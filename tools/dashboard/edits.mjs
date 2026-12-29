@@ -110,7 +110,7 @@ try {
     await shot('outcome');
     await click('Details');
     await see('On the chain');
-    await shows(['Landed', `Block ${height}`, 'Measured on this node', 'Accepted gain', 'Unlocks at block 118'], 'the edit');
+    await shows(['Landed', `Block ${height}`, 'Measured on this node', 'Accepted gain', 'Paid in parts. Edit rewards shows each one'], 'the edit');
     assert.ok((await page.run("document.querySelector('dialog[open] [title]').title")).startsWith(commit));
     await shot('landed');
     console.log(`The landed edit: ${await page.run("[...document.querySelectorAll('dialog[open] .kv')].slice(-2).map(node => node.textContent).join(' | ')")}`);
