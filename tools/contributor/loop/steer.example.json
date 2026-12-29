@@ -1,0 +1,12 @@
+{
+  "state": "/Users/owner/.nacre-contributor/steer",
+  "contributor": "/Users/owner/Library/Application Support/nacre/data/contributor",
+  "exchange": "/Users/owner/.nacre-contributor/exchange",
+  "transport": {"rsync": "training-1:/var/lib/nacre/data"},
+  "remote_contributor": "contributor",
+  "remote_outbox": "contributor-loop/steer/outbox",
+  "remote_inbox": "contributor-loop/steer/inbox",
+  "capacity_file": "/Users/owner/.nacre-contributor/capacity.json",
+  "max_tokens": 4096,
+  "poll_seconds": 30
+}

@@ -1,0 +1,256 @@
+{
+ "version": 1,
+ "note": "A starter set of EXAMPLES, not the place to get data. Every entry enters the registry as pending and trains only after a human approves it. Agents search for other sources and propose them.",
+ "pinned": "2026-12-29",
+ "sources": [
+  {
+   "id": "wikipedia-en-20261201",
+   "name": "Wikipedia (English), articles dump 2026-12-01, first part",
+   "url": "https://dumps.wikimedia.org/enwiki/20261201/enwiki-20261201-pages-articles-multistream1.xml-p1p41242.bz2",
+   "revision": "20261201",
+   "license": "cc-by-sa-4.0",
+   "license_evidence_url": "https://dumps.wikimedia.org/legal.html",
+   "size_bytes": 301862734,
+   "provenance_note": "Wikimedia dump; sha1 from enwiki-20261201-sha1sums.txt. Share-alike terms and attribution apply: check they fit the network's terms for derived weights.",
+   "kind": "file",
+   "format": "wikimedia-xml-bz2",
+   "hash": {
+    "sha1": "95153bf6e2fd41b65cf53c35b5cac3bbbc384e92"
+   },
+   "languages": [
+    "en"
+   ],
+   "default_weight": 1.0
+  },
+  {
+   "id": "wikipedia-de-20261201",
+   "name": "Wikipedia (German), articles dump 2026-12-01, first part",
+   "url": "https://dumps.wikimedia.org/dewiki/20261201/dewiki-20261201-pages-articles-multistream1.xml-p1p297012.bz2",
+   "revision": "20261201",
+   "license": "cc-by-sa-4.0",
+   "license_evidence_url": "https://dumps.wikimedia.org/legal.html",
+   "size_bytes": 620340848,
+   "provenance_note": "Wikimedia dump; sha1 from dewiki-20261201-sha1sums.txt. Share-alike terms and attribution apply: check they fit the network's terms for derived weights.",
+   "kind": "file",
+   "format": "wikimedia-xml-bz2",
+   "hash": {
+    "sha1": "5c94fde263de84542bfc5ace40f2d64d0bac5ece"
+   },
+   "languages": [
+    "de"
+   ],
+   "default_weight": 1.0
+  },
+  {
+   "id": "wikipedia-fr-20261201",
+   "name": "Wikipedia (French), articles dump 2026-12-01, first part",
+   "url": "https://dumps.wikimedia.org/frwiki/20261201/frwiki-20261201-pages-articles-multistream1.xml-p1p306134.bz2",
+   "revision": "20261201",
+   "license": "cc-by-sa-4.0",
+   "license_evidence_url": "https://dumps.wikimedia.org/legal.html",
+   "size_bytes": 695520350,
+   "provenance_note": "Wikimedia dump; sha1 from frwiki-20261201-sha1sums.txt. Share-alike terms and attribution apply: check they fit the network's terms for derived weights.",
+   "kind": "file",
+   "format": "wikimedia-xml-bz2",
+   "hash": {
+    "sha1": "f2f6fa5b2b0e049163951e45d7ee89e421c90450"
+   },
+   "languages": [
+    "fr"
+   ],
+   "default_weight": 1.0
+  },
+  {
+   "id": "wikipedia-ja-20261201",
+   "name": "Wikipedia (Japanese), articles dump 2026-12-01, first part",
+   "url": "https://dumps.wikimedia.org/jawiki/20261201/jawiki-20261201-pages-articles-multistream1.xml-p1p114794.bz2",
+   "revision": "20261201",
+   "license": "cc-by-sa-4.0",
+   "license_evidence_url": "https://dumps.wikimedia.org/legal.html",
+   "size_bytes": 409419560,
+   "provenance_note": "Wikimedia dump; sha1 from jawiki-20261201-sha1sums.txt. Share-alike terms and attribution apply: check they fit the network's terms for derived weights.",
+   "kind": "file",
+   "format": "wikimedia-xml-bz2",
+   "hash": {
+    "sha1": "c5751e63528293bc074332727ed2c1e8a792aa07"
+   },
+   "languages": [
+    "ja"
+   ],
+   "default_weight": 1.0
+  },
+  {
+   "id": "wikipedia-hi-20261201",
+   "name": "Wikipedia (Hindi), articles dump 2026-12-01",
+   "url": "https://dumps.wikimedia.org/hiwiki/20261201/hiwiki-20261201-pages-articles-multistream.xml.bz2",
+   "revision": "20261201",
+   "license": "cc-by-sa-4.0",
+   "license_evidence_url": "https://dumps.wikimedia.org/legal.html",
+   "size_bytes": 253198856,
+   "provenance_note": "Wikimedia dump; sha1 from hiwiki-20261201-sha1sums.txt. Share-alike terms and attribution apply: check they fit the network's terms for derived weights.",
+   "kind": "file",
+   "format": "wikimedia-xml-bz2",
+   "hash": {
+    "sha1": "ef3b5230ae5f39a79e395d573c3bcc33624c5ed1"
+   },
+   "languages": [
+    "hi"
+   ],
+   "default_weight": 1.0
+  },
+  {
+   "id": "wikipedia-sw-20261201",
+   "name": "Wikipedia (Swahili), articles dump 2026-12-01",
+   "url": "https://dumps.wikimedia.org/swwiki/20261201/swwiki-20261201-pages-articles-multistream.xml.bz2",
+   "revision": "20261201",
+   "license": "cc-by-sa-4.0",
+   "license_evidence_url": "https://dumps.wikimedia.org/legal.html",
+   "size_bytes": 86941102,
+   "provenance_note": "Wikimedia dump; sha1 from swwiki-20261201-sha1sums.txt. Share-alike terms and attribution apply: check they fit the network's terms for derived weights.",
+   "kind": "file",
+   "format": "wikimedia-xml-bz2",
+   "hash": {
+    "sha1": "3e4fa5a40e19fa8d2b3d7728919050ed962d88ae"
+   },
+   "languages": [
+    "sw"
+   ],
+   "default_weight": 1.0
+  },
+  {
+   "id": "oasst1-ready-trees",
+   "name": "OpenAssistant OASST1 conversation trees (ready)",
+   "url": "https://huggingface.co/datasets/OpenAssistant/oasst1/resolve/fdf72ae0827c1cda404aff25b6603abec9e3399b/2023-04-12_oasst_ready.trees.jsonl.gz",
+   "revision": "fdf72ae0827c1cda404aff25b6603abec9e3399b",
+   "license": "apache-2.0",
+   "license_evidence_url": "https://huggingface.co/datasets/OpenAssistant/oasst1/blob/fdf72ae0827c1cda404aff25b6603abec9e3399b/LICENSE",
+   "size_bytes": 34145252,
+   "provenance_note": "Human-written assistant conversations (2023); sha256 is the file's LFS object ID at this revision.",
+   "kind": "file",
+   "format": "oasst-trees-jsonl-gz",
+   "hash": {
+    "sha256": "2a9a8fd343e9b28e04a895a669d3253f82d93e9c174d440199ae19d5fafbdff7"
+   },
+   "languages": [
+    "multi"
+   ],
+   "default_weight": 1.0
+  },
+  {
+   "id": "lean-mathlib4",
+   "name": "Lean 4 mathlib at 21daec3045c2",
+   "url": "https://github.com/leanprover-community/mathlib4/tree/21daec3045c2cc9e9a92164cc95a9defd72ebcaa",
+   "revision": "21daec3045c2cc9e9a92164cc95a9defd72ebcaa",
+   "license": "apache-2.0",
+   "license_evidence_url": "https://github.com/leanprover-community/mathlib4/blob/21daec3045c2cc9e9a92164cc95a9defd72ebcaa/LICENSE",
+   "size_bytes": 560494592,
+   "provenance_note": "Formal mathematics in Lean 4. Pinned by git commit; size is the repository with history, a depth-1 checkout is smaller.",
+   "kind": "git",
+   "repository": "https://github.com/leanprover-community/mathlib4.git",
+   "format": "git-tree",
+   "hash": {
+    "git": "21daec3045c2cc9e9a92164cc95a9defd72ebcaa"
+   },
+   "extensions": [
+    ".lean"
+   ],
+   "languages": [
+    "code"
+   ],
+   "default_weight": 0.5
+  },
+  {
+   "id": "code-go",
+   "name": "Go source tree at d8a24c1c9c55",
+   "url": "https://github.com/golang/go/tree/d8a24c1c9c551029d7e96bede05c9824b3d5a9aa",
+   "revision": "d8a24c1c9c551029d7e96bede05c9824b3d5a9aa",
+   "license": "bsd-3-clause",
+   "license_evidence_url": "https://github.com/golang/go/blob/d8a24c1c9c551029d7e96bede05c9824b3d5a9aa/LICENSE",
+   "size_bytes": 498086912,
+   "provenance_note": "Go compiler, runtime and standard library. Pinned by git commit; size is the repository with history, a depth-1 checkout is smaller.",
+   "kind": "git",
+   "repository": "https://github.com/golang/go.git",
+   "format": "git-tree",
+   "hash": {
+    "git": "d8a24c1c9c551029d7e96bede05c9824b3d5a9aa"
+   },
+   "extensions": [
+    ".go",
+    ".md"
+   ],
+   "languages": [
+    "code"
+   ],
+   "default_weight": 0.5
+  },
+  {
+   "id": "code-cpython",
+   "name": "CPython source tree at 804bc649354b",
+   "url": "https://github.com/python/cpython/tree/804bc649354ba0f329cfe0eaf5ce9fe8ac24fcd7",
+   "revision": "804bc649354ba0f329cfe0eaf5ce9fe8ac24fcd7",
+   "license": "psf-2.0",
+   "license_evidence_url": "https://github.com/python/cpython/blob/804bc649354ba0f329cfe0eaf5ce9fe8ac24fcd7/LICENSE",
+   "size_bytes": 936481792,
+   "provenance_note": "Python interpreter and standard library; the LICENSE file holds the PSF terms. Pinned by git commit; size is the repository with history, a depth-1 checkout is smaller.",
+   "kind": "git",
+   "repository": "https://github.com/python/cpython.git",
+   "format": "git-tree",
+   "hash": {
+    "git": "804bc649354ba0f329cfe0eaf5ce9fe8ac24fcd7"
+   },
+   "extensions": [
+    ".py",
+    ".c",
+    ".h",
+    ".rst"
+   ],
+   "languages": [
+    "code"
+   ],
+   "default_weight": 0.5
+  },
+  {
+   "id": "code-cargo",
+   "name": "Cargo source tree at 07d08f62d3ac",
+   "url": "https://github.com/rust-lang/cargo/tree/07d08f62d3ac0f694c50fa14bd67c07cbcc7b770",
+   "revision": "07d08f62d3ac0f694c50fa14bd67c07cbcc7b770",
+   "license": "mit OR apache-2.0",
+   "license_evidence_url": "https://github.com/rust-lang/cargo/blob/07d08f62d3ac0f694c50fa14bd67c07cbcc7b770/LICENSE-APACHE",
+   "size_bytes": 80513024,
+   "provenance_note": "Rust package manager; dual MIT and Apache-2.0. Pinned by git commit; size is the repository with history, a depth-1 checkout is smaller.",
+   "kind": "git",
+   "repository": "https://github.com/rust-lang/cargo.git",
+   "format": "git-tree",
+   "hash": {
+    "git": "07d08f62d3ac0f694c50fa14bd67c07cbcc7b770"
+   },
+   "extensions": [
+    ".rs",
+    ".md"
+   ],
+   "languages": [
+    "code"
+   ],
+   "default_weight": 0.5
+  },
+  {
+   "id": "books-gutenberg-en-0",
+   "name": "Project Gutenberg books (English), first shard",
+   "url": "https://huggingface.co/datasets/manu/project_gutenberg/resolve/164853d214065df26a630ee1ab91a0c39e461caf/data/en-00000-of-00052-7cda8f63c262acf8.parquet",
+   "revision": "164853d214065df26a630ee1ab91a0c39e461caf",
+   "license": "public-domain",
+   "license_evidence_url": "https://www.gutenberg.org/policy/license.html",
+   "size_bytes": 196766094,
+   "provenance_note": "Public-domain (US) books from Project Gutenberg. The dataset card names no license: check the books' status for your jurisdiction. Parquet: reading it needs pyarrow.",
+   "kind": "file",
+   "format": "parquet-text",
+   "hash": {
+    "sha256": "63d4ba4e7541798d3ae9fca4326ea7f4cec522fe237dbf1176cf010b8dd94e50"
+   },
+   "languages": [
+    "en"
+   ],
+   "default_weight": 1.0
+  }
+ ]
+}

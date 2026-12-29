@@ -1,0 +1,80 @@
+"""A stand-in for `nacre --json --data D ...` driven by a JSON state file.
+
+MOCK_NACRE_STATE names the file. Every call is appended to its "calls" list.
+State fields: height, model, trials, release (by commit), results, fail (by
+operation: error code), jobs (by id: state).
+"""
+import fcntl
+import json
+import os
+import sys
+
+path = os.environ["MOCK_NACRE_STATE"]
+args = sys.argv[1:]
+assert args[0] == "--json" and args[1] == "--data", args
+argv = args[3:]
+operation = "/".join(argv[:2])
+with open(path + ".lock", "a+") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    state = json.load(open(path))
+    state.setdefault("calls", []).append(argv)
+
+    def reply(data):
+        json.dump(state, open(path, "w"))
+        print(json.dumps({"ok": True, "data": data}))
+        sys.exit(0)
+
+    def error(code):
+        json.dump(state, open(path, "w"))
+        print(json.dumps({"ok": False, "error": {"code": code, "message": code, "hint": "", "deadline": None}}))
+        sys.exit(3)
+
+    if operation in state.get("fail", {}):
+        error(state["fail"][operation])
+    height = state["height"]
+    at = {"network": 1, "fork": 0, "height": str(height), "block_id": "%064x" % height}
+    if operation == "chain/head":
+        reply(at)
+    if operation == "node/sync":
+        reply({"job_id": "ab" * 32})
+    if operation == "model/info":
+        reply({"model": state["model"]})
+    if operation == "chain/trials":
+        start = height + 1
+        reply({"items": [{"anchor": "cd" * 32, "start": str(start), "trial": "0", "seal": str(start + 1),
+                          "draw_height": str(start + 4), "first": str(start + 7), "last": str(start + 17)}],
+               "next_cursor": None})
+    if operation == "work/build":
+        agent = json.loads(argv[argv.index("--agent") + 1])
+        assert agent["profile"] == "inert", agent
+        state.setdefault("jobs", {})["b1" * 32] = state.get("build_state", "complete")
+        reply({"job_id": "b1" * 32})
+    if operation == "jobs/status":
+        job = argv[argv.index("--job-id") + 1]
+        reply({"job_id": job, "state": state["jobs"][job], "done": "1", "total": "1", "at": at, "result": None,
+               "error": None})
+    if operation == "work/commit-prepare":
+        payload = json.loads(argv[argv.index("--payload") + 1])
+        start = height + 1
+        state["prepared_payload"] = payload
+        reply({"at": at, "prepared": "ee" * 32, "payload": payload["id"], "payload_bytes": payload["bytes"],
+               "deadline": {"anchor": "cd" * 32, "start": str(start), "trial": "0", "seal": str(start + 1),
+                            "draw_height": str(start + 4), "first": str(start + 7), "last": str(start + 17)},
+               "register_by": str(start + 1), "author": "aa" * 32, "payer": "aa" * 32, "fee": "0",
+               "stamp_bits": 9, "stamp": "3", "rebase": False, "initial": True, "core": "AAAA"})
+    if operation == "work/commit":
+        state["committed"] = argv
+        state.setdefault("release", {})[state.get("commit", "c0" * 32)] = {
+            "registration": {"registered": str(height + 1), "burn": "1100"}, "fee": "1100", "measured": None,
+            "phase": "registered"}
+        reply({"id": state.get("commit", "c0" * 32), "burn_if_registered": "1100", "burn_if_skipped": "0",
+               "refund_on_omission": "0", "burn_at_parent": None, "register_by": str(height + 1)})
+    if operation == "work/release-status":
+        commit = argv[2]
+        reply(state["release"][commit])
+    if operation == "work/reveal":
+        state["revealed"] = argv
+        reply({"id": "0f" * 32})
+    if operation == "work/results":
+        reply({"items": state.get("results", []), "next_cursor": None})
+    error("unsupported")

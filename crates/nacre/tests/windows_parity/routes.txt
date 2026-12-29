@@ -398,6 +398,6 @@ mcp nacre_work_release_status	enabled	isError=true invalid-argument	8e7558f01aff
 mcp nacre_work_repair_submit	disabled	isError=true invalid-argument	ac60d645684524205155669792cac833
 mcp nacre_work_results	enabled	isError=true invalid-argument	b07c65211324ec88b2f1f43e57b40b2e
 mcp nacre_work_reveal	enabled	isError=true invalid-argument	8445f61e8ffb3f674e6f493117d308f8
-resource nacre://contributor-manual	local	contents=1	feceaf08acec90dc0dff71f0df22d4cb
+resource nacre://contributor-manual	local	contents=1	30e03ac210d6673841f5171d821ea142
 resource nacre://manual	local	contents=1	64702f1e6252cfa521dca30a60bf4383
 resource nacre://status	local	contents=1	158bd9173dd1ed68e24c668225dc08c0

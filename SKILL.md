@@ -831,6 +831,78 @@ hold the history.
 6. Compare: `nacre --json chain block --source '{"height":"H"}'` gives the same `id` on the rebuilt archive and on
    another archive for every height you check, and the sampler agrees again.
 
+## Contribute autonomously
+
+The contributor loop (`tools/contributor/loop`) trains the shared model without a person present, like the
+miner mines. It submits only edits that pass the exact local check, clear the network floor with a margin
+and also lower the loss on held-out broad text. The full procedure is the "How to train" chapter of
+`docs/contributor-manual.md` (MCP resource `nacre://contributor-manual`).
+
+The node's agent runs (`work agent-start`) cannot host it. Their runner is built only on macOS, gives a run
+no network, an empty environment and one image of at most 16 MiB, ends it after 24 hours, and cannot
+commit or reveal.
+
+### What the person decides
+
+Ask the person, and wait for a yes, before each of these (see [Ask the person first](#ask-the-person-first)):
+
+- that the loop may file edits unattended within the grant: starting the daemon is that consent;
+- the grant in `training/policy.json`, the isolated signers the config names, and the daemon config's
+  `provision` choice: `"builtin"` lets the loop set `build_payload` in that grant for each edit, while a
+  command list does it the person's own way. Never edit `training/policy.json` yourself;
+- every data source: each one enters `contributor/sources.json` as `pending`, and only the person approves
+  it, in the dashboard or with `loop.py sources decide` at a terminal;
+- the model budget: the keys, their files and the daily caps stay as the access rules set them.
+
+### Set it up
+
+1. On the training machine, copy `tools/contributor/loop/daemon.example.json` and fill in the node binary,
+   data root, trainer command, held-out directory, signers and caps. Install
+   `tools/contributor/loop/nacre-contributor.service` with its placeholders filled in. It caps the group at
+   `MemoryMax=40G`, `CPUQuota=1400%` and `Nice=19`.
+2. Set `pause_when` to a command that exits 0 while the machine's other work (an inference service) is
+   busy and 1 when it is free. The loop pauses the trainer meanwhile.
+3. On the machine with the model keys, copy `steer.example.json` (state directory, the local node's
+   `contributor/` folder, the transport to the training machine) and run
+   `python3 -I tools/contributor/loop/loop.py steer --config steer.json`. It mirrors the machine's
+   `contributor/` files into the local data directory for the dashboard.
+4. Have the person approve sources. Then run `tools/contributor/data/fetch.py` and `prepare.py` (manual,
+   "Data") to build the token shards and the held-out set.
+
+### What to pick and why
+
+- Data: choose by criteria, not from a list. The license must allow training and redistributing derived
+  weights, the provenance must be verifiable (revision, hash, license file), the source must contain no
+  Claude or GPT output, no exam or held-out audit material, and it must have enough clean, broad text.
+  `tools/contributor/data/starter.json` holds pinned examples only. Search for datasets yourself or ask the
+  person which to use; the steering agent can also search and propose.
+- Method: `gradient` with a small rank on broad text first. Use `grow` when gradient gains stall near the
+  floor, and `weight-space` for small, fast, narrow edits. Repeat what landed, change what failed.
+- Never tune on the exam: a gain the held-out set does not confirm is memorized and is not submitted.
+
+### Budgets
+
+The contributor key may spend $4 per UTC day and the teacher key $1, holds included. At most two requests
+are in flight project-wide. Teacher text comes only from DeepSeek between 00:00 and 06:00 UTC or from
+Rororova on fresh spare capacity. Registration burns are charged only for registered attempts.
+`control.json` (`run`, `max_memory_gb`, `steering`) stops the loop, lowers its memory cap or turns steering
+off.
+
+### Supervise and read results
+
+- `python3 -I tools/contributor/loop/loop.py status --config daemon.json` prints `contributor/status.json`:
+  the state, the plan with its steering model and request IDs, the local figures, the resources and today's
+  spend.
+- `contributor/history.jsonl` has one line per attempt. `outcome` is `landed`, `missed`, `not-registered`,
+  `gate-failed`, `no-gain`, `out-of-budget`, `refused`, `stale-base`, `interrupted` or `failed`. `why`
+  names the reason, and `verdict`, `gain`, `award`, `burn` and `fees` hold the network result.
+- `state` `paused` with "no approved data source" means the person has not approved a source yet.
+  `error` means the node did not answer; check it as in [When the node falls behind](#when-the-node-falls-behind).
+- Many `gate-failed` lines with a small held-out drop mean the data is too narrow. `missed` with
+  `below-required-gain` means the local estimate was optimistic.
+- To stop: `control.json` with `"run": false`, or `systemctl stop nacre-contributor`. A restart resumes from
+  the journal.
+
 ## Dashboard
 
 The node serves its own dashboard on its loopback address. With AgentHub, open Nacre's page there. Standalone,

@@ -1,0 +1,27 @@
+{
+  "nacre": "/opt/nacre/nacre",
+  "data": "/var/lib/nacre/data",
+  "work": "/var/lib/nacre/data/contributor-loop",
+  "trainer": ["/opt/nacre/venv/bin/python", "-I", "/opt/nacre/repo/tools/contributor/trainer/trainer.py"],
+  "trainer_env": {"PATH": "/usr/bin:/bin", "HOME": "/var/lib/nacre", "NACRE_TEXT_TOKENIZER_DIR": "/var/lib/nacre/tokenizer"},
+  "heldout": "/var/lib/nacre/datasets/heldout",
+  "starter": "/opt/nacre/repo/tools/contributor/data/starter.json",
+  "teacher_dir": "/var/lib/nacre/datasets/teacher",
+  "principal": "contributor",
+  "provision": "builtin",
+  "signer": {
+    "commit": ["/opt/nacre/signer/sign-commit"],
+    "opening": ["/opt/nacre/signer/sign-opening"]
+  },
+  "pause_when": ["/opt/nacre/bin/inference-busy"],
+  "pause_mode": "stop",
+  "caps": {"seconds": 9000, "steps": 200000, "memory_gb": 36},
+  "evaluate_reserve_seconds": 1800,
+  "plan_wait_seconds": 600,
+  "block_seconds": 600,
+  "margin": {"factor": 1.25, "ticks": 0, "heldout_nats": 0.0005, "heldout_relative": 0.0002,
+             "heldout_min_tokens": 100000},
+  "evaluate_fields": {},
+  "gpu": "NVIDIA GB10",
+  "machine": "training-1"
+}
