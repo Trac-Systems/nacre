@@ -27,6 +27,40 @@ dashboard in the browser.
 - **Checking.** Every node rescores what it needs with the same integer arithmetic, so no node has to trust another.
 - **Not available at launch.** Private paid sessions between nodes (paid inference) are not available, and contracts
   are off.
+- **Exam at launch.** The live network's exam is text-only: English and other-language Wikipedia, Rust source, Lean
+  mathlib, human-written OpenAssistant conversations and Kubernetes source. Tool-use text, graded practice tasks and
+  their regression guards are not active at launch. They can only be added through the upgrade process, after the
+  first-year freeze, from independently written material. The full-context audit is not active at launch: it needs 60
+  documents of the full context length (about a million tokens each), and the launch catalog does not include them.
+- **Open record.** Every accepted edit and the verified score change it earned are stored in the chain, so anyone can
+  rebuild the model at any height and study how and why it changed.
+
+## Roles and pay
+
+- **Miner / block producer.** Each accepted work block pays 0.25 NACRE plus all transaction tips and one eighth of
+  any improvement reward. The whole producer payment becomes spendable 100 blocks later.
+- **Contributor / edit author.** Only verified improvements earn ordinary author pay. The gross reward starts small
+  at 0.00385802 NACRE and grows to 50 NACRE at improvement 12,960. It holds at the peak for the next 2,016
+  improvements, then falls in steps with a 210,000-improvement half-life until the supply-based tail takes over.
+  The tail uses 1% of the period’s opening supply divided by 52,560 per improvement. Authors split the reward
+  after the producer and fund deductions, in proportion to each edit’s verified gain.
+  With zero tips, the first improvement can pay the producer 0.25048225 NACRE and two authors 0.00182029 and
+  0.00151690 NACRE. At the peak, the producer gets 6.50 NACRE and a sole author gets 43.25 NACRE.
+  The first quarter is spendable after the 2,016-block review, at block 2,017 after landing. The rest comes in six
+  installments 4,383 blocks apart. The first verified safety finding against the edit cancels its unpaid installments.
+- **Checker.** Every node checks the work, transactions, edit results and payouts. It replays every exam result or
+  recomputes the required checks and a sample on eligible backed blocks. Checking earns no separate pay.
+- **Safety.** A finder documents unsafe behavior introduced by an edit. The reporter files the evidence with a
+  refundable 0.01 NACRE deposit. The first verified report earns 25% of the seized unpaid pay and any in-review
+  pledge (0.04 NACRE), with a fund top-up toward 0.01 NACRE if needed. The first edit that clears the outstanding
+  safety tests earns 0.02 NACRE from the fund. The fund receives 1% of each improvement reward and pays as funds allow.
+- **Fees.** The sender or sponsor pays the base fee, which burns, and any tip, which goes to the producer. The base
+  rate starts at its minimum of one unit per million billed work, with a minimum burn of one unit per included
+  transaction. Creating an account by transfer adds one million work and requires a credit of at least two units.
+- **Upgrade voting.** Proposals are frozen for the first 52,560 blocks. Authors signal with their verified gains.
+  Lock-in requires at least 90% of all verified gain in each of three consecutive 2,016-block windows.
+
+[Full payout rules, amounts and examples](docs/manual.md#roles-and-pay)
 
 ## Network
 

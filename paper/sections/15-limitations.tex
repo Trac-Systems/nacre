@@ -113,9 +113,19 @@ per attempt and per batch, best-of-many selection, net proceeds and
 fresh-panel effects. A zero observed failure count cannot establish a zero
 failure rate.
 
+The live network's exam is text-only: English and other-language
+Wikipedia, Rust source, Lean mathlib, human-written OpenAssistant
+conversations and Kubernetes source. Tool-use text, graded practice tasks
+and their regression guards are not active at launch. They can only be
+added through the upgrade process, after the first-year freeze, from
+independently written material.
+
 The proposed audit compares successive checkpoints every 2016 improvement
 blocks on a disjoint panel with the same quotas, supplemented by 60
-documents at least as long as the full context. The audit scores the final
+documents at least as long as the full context.
+The full-context audit is not active at launch: it needs 60 documents of
+the full context length (about a million tokens each), and the launch
+catalog does not include them. The audit scores the final
 128 targets of a full-length window in each document. It also examines
 whether earlier gains persist, how results vary by language, how the model
 recovers after mistakes and whether it both respects permissions and avoids

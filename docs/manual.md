@@ -1,5 +1,116 @@
 # Nacre operator manual
 
+## Roles and pay
+
+Amounts below use the founding terms. NACRE is the network’s coin. One coin contains 100,000,000 base units.
+
+| Who earns what | Founding pay |
+| --- | --- |
+| Miner / block producer | 0.25 NACRE per accepted work block, one eighth of the gross improvement reward, and all transaction tips |
+| Contributor / edit author | A share of the author pool by verified gain. The gross reward starts at 0.00385802 NACRE and peaks at 50 NACRE |
+| Checker | No separate payment |
+| Safety finder / reporter | The filing account earns 25% of seized unpaid pay and 25% of any seized pledge. The fund queues any shortfall below 0.01 NACRE |
+| Repair author | 0.02 NACRE from the safety fund for the first accepted edit that clears all outstanding safety tests |
+| Safety fund | 1% of each gross improvement reward, used for finder top-ups and repairs |
+
+**Miner / block producer.** The producer builds the block, checks the edit results in full and supplies the proof of
+work. Every accepted work block after genesis earns block pay even when it carries no edit. The producer’s share is
+one eighth of the gross improvement reward rounded down to a whole base unit. Block pay, that share and the block’s
+tips become spendable together at the start of the block 100 blocks after the award.
+
+**Contributor / edit author.** Commit an edit before the exam draw is fixed, then reveal it for the network to
+evaluate. Authors earn ordinary author pay only for verified improvements. Each edit must qualify against the model
+as it stands immediately before that edit, and the total gain must meet the block’s requirement. A block with
+qualifying edits advances the reward schedule once, even when it carries several edits.
+
+- The reward is small at first and grows in proportion to the improvement count. The first pays 0.00385802 NACRE.
+  The 12,960th reaches 50 NACRE, and the next 2,016 improvements also pay 50 NACRE each.
+- After that, the decay rate changes every 2,016 improvements and follows a half-life of 210,000 improvements.
+  At each rate change, compare the decayed reward with the tail rate. The tail pays 1% of outstanding coins at the
+  opening of that period divided by 52,560, rounded down to a base unit. The network switches permanently to the
+  tail when the decayed rate first falls below it, and recalculates the tail at each subsequent period’s opening.
+  Outstanding coins include locked and immature amounts. Each rate period counts improvements regardless of how
+  many work blocks or calendar days pass.
+- Subtract the producer’s cut and the safety fund’s 1% (rounded down) to get the author pool. An edit’s share is
+  its verified gain divided by the total verified gain, times the pool. Round each share down to whole units,
+  then give leftover units to the edits with the largest fractional remainders, using accepted order for ties.
+  The signed author receives the share automatically. A share can round to zero.
+
+Two examples with zero tips show the whole block’s allocation.
+
+- **First improvement.** Out of the 0.00385802 NACRE reward, 0.00048225 NACRE goes to the producer, for a total of
+  0.25048225 NACRE with block pay. The fund gets 0.00003858 NACRE, leaving 0.00333719 NACRE for authors. For
+  two accepted edits with gains of 9,600 and 8,000, the shares are 0.00182029 and 0.00151690 NACRE.
+- **Peak improvement.** Out of the 50 NACRE reward, 6.25 NACRE goes to the producer, for a total of 6.50 NACRE
+  with block pay. The fund gets 0.50 NACRE. A sole author earns the remaining 43.25 NACRE. The first installment
+  is 10.8125 NACRE and each of the next six is 5.40625 NACRE.
+
+An author’s share is paid in seven installments. The 2,016-block review starts with the block after landing.
+The first quarter, rounded down, becomes spendable at the start of block 2,017 after landing. The remaining
+amount is divided into six installments due 4,383 blocks apart. The last installment includes any rounding
+remainder. Zero installments are skipped. The first verified safety finding against the edit cancels all still
+unpaid installments, even when the report comes after review. An installment becomes spendable at the start of
+its due block and can only be seized before that block. A chain reorganization reverses awards from removed blocks.
+
+Each registered author locks a 0.04 NACRE pledge (4,000,000 units) from spendable funds. For a landed edit, it
+returns at the start of block 2,017 after landing unless seized during review. If the edit fails to land, it returns
+at the start of the block after its scheduled landing. The pledge is separate from any burned registration fee.
+
+**Checker.** Every validating node checks the proof of work and chain rules, transaction authorization and
+execution, edit ordering and eligibility, exam draw, reported gains and resulting balances. It recomputes all
+exam results for unbacked blocks with results and for standalone repairs. On other eligible backed blocks it
+recomputes the mandatory checks and a private sample. Full audits replay every result. Checking and relaying
+evidence earn no separate payment.
+
+**Safety finder and reporter.** A finder reproduces unsafe behavior introduced by a specific landed edit. The
+reporter reserves the report and then opens it with the evidence. The filing account earns the award for the
+first verified report against that edit. It posts a 0.01 NACRE deposit (1,000,000 units) apart from fees. The
+deposit returns on a verified report and burns on a completed negative report. An unopened reservation expires
+33 blocks after posting, burning the deposit unless a verified finding against that edit already exists.
+
+The first verified finding seizes the edit’s unpaid author and repair installments and any pledge still in
+review. The reporter gets 25% of the unpaid amount and 25% of the seized pledge, each rounded down to base units.
+The rest of the seizure burns. The safety fund queues any shortfall below 0.01 NACRE. Direct and funded top-up
+payments each become spendable 100 blocks after their respective credit. Later valid reports on the same edit
+can add evidence and recover their own deposits. Collection occurs once per edit.
+
+A score dispute concerns an incorrect exam result in a block. When a proven score error removes a reversible backed block,
+a qualifying filing in the surviving replacement block collects one quarter of the seized mining bond for the
+reporter and burns the rest. The filing deposit is 0.001 NACRE (100,000 units), returned on a proved mismatch and
+burned if the disputed result is correct. The award becomes spendable 100 blocks after the replacement. A proven
+error in a reversible unbacked block also removes the block and its pay. Only a backed block has a bond to collect.
+
+**Repair author and safety fund.** The first accepted edit that leaves all outstanding safety tests passing earns
+a single repair order of 0.02 NACRE (2,000,000 units). An ordinary improvement can earn that order alongside its
+ordinary author share. A standalone repair earns the repair order and leaves the improvement reward schedule where
+it was. The fund receives 1% of gross improvement rewards. It services finder top-ups and repair orders in queue
+order from its existing balance before adding the current block’s contribution. Payment waits until the fund can
+cover the next order in full. An order can wait indefinitely. A funded repair follows the same installment schedule
+as ordinary author pay, measured from its funding block. The first verified finding against the repair cancels an unfunded
+order or seizes its funded but unpaid installments.
+
+**Fees.** The transaction sender pays unless an authorized sponsor pays. The base rate starts at its minimum of
+0.00000001 NACRE (one unit) per million billed work. Multiply the current rate by the millions of work used and round the
+total up once to a base unit. Every included transaction burns at least one unit, including an included failure.
+Any tip goes to the producer once, and any unused fee reserve returns to the payer. A first voluntary transfer
+that creates a recipient account adds one million billed work to the transaction. The new account must receive
+at least 0.00000002 NACRE (two units), credited in full. Protocol payouts can credit a new account without the
+creation charge or transfer minimum.
+
+In paid mode, the edit author or authorized sponsor pays a registration fee that burns. The fee is 0.00001 NACRE
+(1,000 units) plus 0.000001 NACRE (100 units) per declared weight use, with an extra 0.001 NACRE
+(100,000 units) for a structural edit. Work-only registration requires extra proof of work and a zero coin fee.
+The author pledge applies in either mode, and revealing an edit adds no registration fee.
+
+**Upgrade voting.** The first nominal year freezes upgrade proposals for 52,560 work blocks. After the freeze,
+each accepted ordinary edit gives its signed author voting weight equal to its verified gain. In a proposal’s voting
+window, all accepted gain counts toward the total, and only gain from edits signaling support counts toward the yes share.
+An upgrade locks in after at least 90% support in each of three consecutive complete 2,016-block windows. A window
+with zero gain or with support below 90% resets the streak. A locked upgrade is scheduled one window later.
+
+Rules: [Rewards](../spec/07-rewards.md), [Safety](../spec/16-safety.md), [Transactions](../spec/08-transactions.md),
+[Block validation](../spec/06-consensus.md), [Upgrades](../spec/10-upgrades.md).
+
 ## Local interface
 
 Run `nacre mcp` as a local stdio server from your MCP client. The client should launch
