@@ -648,9 +648,10 @@ pub(in crate::node) fn measure_genesis_catalog(
         match key.kind {
             Kind::Pool => {
                 // A founding genesis roots its catalog in Pool 4 (spec 16),
-                // whose loss buckets keep their stored form.
+                // whose loss buckets keep their stored form. Either founding
+                // policy reads here: the safety base (2) or the text base (3).
                 let loss = if raw.starts_with(&4u16.to_le_bytes()) {
-                    SafetyPool::decode_exact(&raw)?.loss
+                    SafetyPool::decode_policy(&raw)?.1.loss
                 } else {
                     Pool::decode_exact(&raw)?.loss
                 };

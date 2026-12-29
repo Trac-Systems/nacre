@@ -7,7 +7,7 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-nacre-host = { version = "0.0.4", path = "../nacre-host" }
+nacre-host = { version = "0.0.5", path = "../nacre-host" }
 nacre-codec = { path = "../nacre-codec" }
 nacre-edit = { path = "../nacre-edit" }
 nacre-exam = { path = "../nacre-exam" }
@@ -32,7 +32,7 @@ workspace = true
 
 [dev-dependencies]
 nacre-crypto = { path = "../nacre-crypto" }
-nacre-host = { version = "0.0.4", path = "../nacre-host" }
+nacre-host = { version = "0.0.5", path = "../nacre-host" }
 nacre-order = { path = "../nacre-order", features = ["fixture-replay"] }
 
 [target.'cfg(unix)'.dependencies]
