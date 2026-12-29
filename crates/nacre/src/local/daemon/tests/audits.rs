@@ -158,4 +158,12 @@ async fn audit_modes() {
     .await;
     assert_eq!(all, block);
     assert_eq!(fs::read(plan).unwrap(), saved);
+    // Windows roots hold their directories open without delete sharing.
+    // Close the node, then the launcher's roots, before removing the fixture.
+    let Reads {
+        admission, _tree, ..
+    } = reads;
+    drop(admission);
+    drop(launcher);
+    drop(_tree);
 }
