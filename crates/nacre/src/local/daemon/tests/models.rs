@@ -318,11 +318,20 @@ async fn publication_after_a_failed_complete_keeps_its_result() {
     assert_eq!(job["ok"], true, "{job}");
     let ran = Models::run_next(&admission);
 
-    // The host can already consume the release under its object ID.
+    // The host can already consume the release under its object ID. Names
+    // that start with `.` are writer state, such as the Windows writer lease.
     let publications = tree.0.join("data").join("model-publications");
-    let published: Vec<_> = fs::read_dir(&publications)
-        .unwrap()
-        .map(|entry| fs::read(entry.unwrap().path()).unwrap())
+    let objects = || {
+        fs::read_dir(&publications)
+            .unwrap()
+            .map(|entry| entry.unwrap())
+            .filter(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
+            .map(|entry| entry.path())
+            .collect::<Vec<_>>()
+    };
+    let published: Vec<_> = objects()
+        .iter()
+        .map(|path| fs::read(path).unwrap())
         .collect();
     let [published] = published.as_slice() else {
         panic!("expected one publication");
@@ -369,7 +378,7 @@ async fn publication_after_a_failed_complete_keeps_its_result() {
             .join(blake3::Hash::from_bytes(next.id()).to_hex().as_str())
             .exists()
     );
-    assert_eq!(fs::read_dir(&publications).unwrap().count(), 1);
+    assert_eq!(objects().len(), 1);
 }
 
 /// Let the fixture principal publish releases on the head's network.
