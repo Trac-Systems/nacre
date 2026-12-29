@@ -318,6 +318,51 @@ class PrepareTest(unittest.TestCase):
                                    fraction=0.5, heldout_tokens=500)
         self.assertLess(manifest["heldout"]["tokens"], 500 + 200)
 
+    def teacher_shard(self, teacher, name, texts, provenance=True):
+        directory = os.path.join(teacher, name)
+        os.makedirs(directory)
+        with open(os.path.join(directory, "data.jsonl"), "w") as handle:
+            for number, text in enumerate(texts):
+                handle.write(json.dumps({"text": text, "model": "example-model-a",
+                                         "request_ids": ["req-%d" % number]}) + "\n")
+        if provenance:
+            with open(os.path.join(directory, "provenance.json"), "w") as handle:
+                json.dump({"teacher": [{"model": "example-model-a", "request_ids": ["req-0"]}],
+                           "records": len(texts)}, handle)
+
+    def test_teacher_shards_join_an_existing_heldout_set_without_rebuilding_it(self):
+        out = os.path.join(self.root, "prepared")
+        manifest = prepare.prepare(self.fetched, encode, [self.catalog([])], out, fraction=0.2)
+        heldout = os.path.join(out, "heldout", "heldout.bin")
+        with open(heldout, "rb") as handle:
+            before = handle.read()
+        docs = dict(prepare.documents(os.path.join(self.fetched, "wiki")))
+        held = sorted(n for n in self.held_names(manifest) if n.startswith("Article"))
+        exam = "An exam question about " + " ".join("e%d" % j for j in range(30))
+        fresh = ["Teacher answer %d: %s" % (i, " ".join("t%d_%d" % (i, j) for j in range(40))) for i in range(3)]
+        teacher = os.path.join(self.root, "teacher")
+        # Fresh texts, one held-out article verbatim and one exam document.
+        self.teacher_shard(teacher, "teacher-notes-1", fresh + [docs[held[0]], exam])
+        self.teacher_shard(teacher, "teacher-copied", [docs[held[1]]])
+        self.teacher_shard(teacher, "teacher-unsigned", fresh, provenance=False)
+        report = prepare.add_teacher(teacher, encode, [self.catalog([{"id": "x", "text": exam}])], out)
+        self.assertEqual(report["added"], {"teacher-notes-1": {"documents": 3, "tokens": sum(
+            len(encode(t)) for t in fresh), "removed_near_heldout": 1, "removed_exam": 1}})
+        self.assertEqual({r["source"]: r["reason"] for r in report["rejected"]},
+                         {"teacher-copied": "no usable training records",
+                          "teacher-unsigned": "provenance.json names no single teacher model with request IDs"})
+        with open(heldout, "rb") as handle:
+            self.assertEqual(handle.read(), before)
+        shard = os.path.join(out, "train", "teacher-notes-1")
+        self.assertEqual([d for d in prepare.read_shard(shard)], [encode(t) for t in fresh])
+        self.assertFalse(os.path.exists(os.path.join(out, "train", "teacher-copied.bin")))
+        self.assertEqual([n for n in os.listdir(os.path.join(out, "train")) if "partial" in n], [])
+        # A second run keeps the shard it made and adds nothing else.
+        again = prepare.add_teacher(teacher, encode, [self.catalog([])], out, only=["teacher-notes-1"])
+        self.assertEqual((again["added"], again["kept"]), ({}, ["teacher-notes-1"]))
+        with self.assertRaises(SystemExit):
+            prepare.add_teacher(teacher, encode, [self.catalog([])], os.path.join(self.root, "empty"))
+
     @unittest.skipUnless(os.environ.get("NACRE_TEXT_TOKENIZER_DIR"), "needs NACRE_TEXT_TOKENIZER_DIR")
     def test_real_tokenizer(self):
         encode_real = prepare.tokenizer(os.environ["NACRE_TEXT_TOKENIZER_DIR"])

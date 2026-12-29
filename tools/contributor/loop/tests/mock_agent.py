@@ -4,7 +4,8 @@ MOCK_AGENT_STATE names the file. Every call is appended to its "calls" list
 as {"op", "data", "job"}. State fields:
 
   selection   the `agent models` answer, or {"error": code} for a refusal
-  replies     by model ID: a queue of {"content", "id"} or {"error": code}
+  replies     by model ID: a queue of {"content", "id"} or {"error": code,
+              "message": optional text in place of the default}
   runs        kept by the mock: a run holds the model of its first job, and a
               job's step must be the number of its completed steps, as in
               the node's scheduler
@@ -31,9 +32,9 @@ with open(path + ".lock", "a+") as lock:
         print(json.dumps(envelope))
         sys.exit(code)
 
-    def error(code):
-        finish({"ok": False, "error": {"code": code, "message": "The node refused: %s." % code, "hint": "",
-                                       "deadline": None}}, 3)
+    def error(code, message=None):
+        finish({"ok": False, "error": {"code": code, "message": message or "The node refused: %s." % code,
+                                       "hint": "", "deadline": None}}, 3)
 
     if operation == "models":
         selection = state["selection"]
@@ -51,7 +52,7 @@ with open(path + ".lock", "a+") as lock:
         error("unverified")
     reply = queue.pop(0)
     if "error" in reply:
-        error(reply["error"])
+        error(reply["error"], reply.get("message"))
     run["steps"] += 1
     body = {"id": reply["id"], "model": reply.get("model", model), "object": "chat.completion",
             "choices": [{"index": 0, "message": {"role": "assistant", "content": reply["content"]},

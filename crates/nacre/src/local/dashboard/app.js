@@ -17,10 +17,10 @@ import wallet from '/views/wallet.js';
 /** The six places a person goes to: the title, the picture and what draws it. */
 const SCREENS = {
   home: ['Home', 'home', home],
-  blocks: ['Blocks', 'blocks', blocks],
-  wallet: ['Wallet', 'wallet', wallet],
-  mining: ['Mining', 'mine', mining],
   training: ['Training', 'train', training],
+  wallet: ['Wallet', 'wallet', wallet],
+  blocks: ['Blocks', 'blocks', blocks],
+  mining: ['Mining', 'mine', mining],
   settings: ['Settings', 'settings', settings],
 };
 /** Screens that are opened from another one: the title, where they belong and what draws them. */

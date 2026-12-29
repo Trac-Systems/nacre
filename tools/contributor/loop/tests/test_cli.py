@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -96,6 +97,17 @@ class CliTest(unittest.TestCase):
         self.assertNotEqual(done.returncode, 0)
         self.assertIn(b"unknown steer config field(s): key_files, models_file", done.stderr)
 
+    def test_steering_instructions_and_effort_are_checked_at_start(self):
+        missing = os.path.join(self.root, "missing.txt")
+        for fields, words in (({"instructions": "steering.txt"}, b"instructions is the absolute path"),
+                              ({"instructions": missing}, b"the steering instructions cannot be used"),
+                              ({"reasoning_effort": "two words"}, b"reasoning_effort is one word")):
+            config, prompts, _ = self.teacher_config(**fields)
+            done = self.teacher(config, prompts, "teacher-8")
+            self.assertNotEqual(done.returncode, 0)
+            self.assertIn(words, done.stderr)
+            self.assertEqual(self.agent.calls(), [])
+
     def test_teacher_writes_a_shard_of_one_model_through_the_node(self):
         config, prompts, _ = self.teacher_config(prompts=("first", "second"))
         self.agent.update(replies={MODEL_A: [{"error": "limit-exceeded"}],
@@ -140,6 +152,67 @@ class CliTest(unittest.TestCase):
         self.assertEqual(done.returncode, 1)
         self.assertIn(b"no teacher text was produced", done.stderr)
         self.assertFalse(os.path.exists(os.path.join(self.root, "shards", "teacher-7")))
+
+class DistillCliTest(unittest.TestCase):
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="distill-cli-")
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.agent = Agent(self, selection=selection(teachers=(MODEL_A,)))
+        self.config = os.path.join(self.root, "steer.json")
+        store.write_json(self.config, {
+            "state": self.agent.state_dir, "contributor": self.root, "exchange": os.path.join(self.root, "x"),
+            "transport": {"local": os.path.join(self.root, "machine")}, "nacre": self.agent.binary,
+            "data": self.agent.data})
+        self.categories = os.path.join(self.root, "categories.json")
+        store.write_json(self.categories, {
+            "version": 1, "license": "teacher-output", "max_requests": 10, "request_seconds": 120,
+            "categories": [{"id": "notes", "check": "none", "records": 1, "batch": 2, "topics": ["data structures"],
+                            "prompts": {"system": "You write study questions.",
+                                        "user": "Write {count} questions on {topic}. Avoid: {avoid}"},
+                            "answer": {"system": "You answer study questions.", "user": "{prompt}"}}]})
+
+    def distill(self, *extra):
+        return subprocess.run([sys.executable, "-I", LOOP, "distill", "--config", self.config, "--categories",
+                               self.categories, "--out", os.path.join(self.root, "teacher"), *extra],
+                              capture_output=True, stdin=subprocess.DEVNULL)
+
+    def test_distill_writes_a_pending_shard_through_the_node(self):
+        self.agent.update(replies={MODEL_A: [
+            {"content": json.dumps([{"prompt": "What is a hash map?"}]), "id": "chatcmpl-1"},
+            {"content": "A map from keys to values with constant expected lookup.", "id": "chatcmpl-2"}]})
+        done = self.distill("--until", "23:59" if time.gmtime().tm_hour < 23 else "2099-01-01T00:00:00Z")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        summary = json.loads(done.stdout.decode().splitlines()[-1])
+        self.assertEqual((summary["category"], summary["records"], summary["requests"]), ("notes", 1, 2))
+        jobs = [call["job"] for call in self.agent.calls() if call["job"]]
+        self.assertEqual([(job["step"], job["timeout_seconds"], job["chat"]["max_tokens"]) for job in jobs],
+                         [(0, 120, 4096), (1, 120, 4096)])
+        self.assertEqual({call["op"] for call in self.agent.calls() if call["job"]}, {"teacher"})
+        provenance = store.read_json(os.path.join(summary["shard"], "provenance.json"))
+        self.assertEqual(provenance["teacher"], [{"model": MODEL_A, "request_ids": ["chatcmpl-1", "chatcmpl-2"]}])
+        entry = next(e for e in sources.load(self.root) if e["id"] == summary["source"])
+        self.assertEqual((entry["status"], entry["license"]), ("pending", "teacher-output"))
+
+    def test_distill_refuses_bad_input_before_any_request(self):
+        for extra, words in ((("--until", "2000-01-01T00:00:00Z"), b"in the past"),
+                             (("--until", "tomorrow"), b"--until is"),
+                             (("--only", "other"), b"--only names a category"),
+                             (("--records", "0"), b"--records")):
+            done = self.distill(*extra)
+            self.assertNotEqual(done.returncode, 0)
+            self.assertIn(words, done.stderr)
+        store.write_json(self.categories, {"version": 1, "categories": []})
+        done = self.distill()
+        self.assertIn(b"the categories file cannot be used", done.stderr)
+        self.assertEqual(self.agent.calls(), [])
+
+    def test_distill_sends_nothing_with_the_stop_file(self):
+        open(os.path.join(self.agent.state_dir, "STOP"), "w").close()
+        done = self.distill()
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn(b"STOP", done.stderr)
+        self.assertEqual(self.agent.calls(), [])
+
 
 if __name__ == "__main__":
     unittest.main()

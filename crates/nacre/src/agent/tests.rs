@@ -259,6 +259,128 @@ fn each_model_admits_up_to_its_max_in_flight_requests() {
 }
 
 #[test]
+fn a_list_wide_limit_counts_requests_across_every_model() {
+    let tree = TestTree::new();
+    let data = tree.root();
+    let config = data.create_dir("config").unwrap();
+    let mut value = list();
+    value["max_in_flight"] = json!(1);
+    let models = models::tests::models(&value);
+    let teacher = job("teacher", MODEL_A, "batch", false);
+    let contributor = job("contributor", MODEL_B, "batch", false);
+    let admit = |task: &Job, role: Role, total: Option<usize>| {
+        reserve_dispatch(
+            &data,
+            &Scheduler(&config),
+            task,
+            role,
+            models.model(&task.chat.model).unwrap(),
+            total,
+            [6; 32],
+            || Ok(100),
+        )
+    };
+    let key = admit(&teacher, Role::Teacher, models.max_in_flight()).unwrap();
+    // The other model has a free place of its own, but the list is full.
+    assert_eq!(
+        admit(&contributor, Role::Contributor, models.max_in_flight()),
+        Err(Error::Capacity)
+    );
+    Scheduler(&config)
+        .settle(|state| {
+            state.finish(
+                &teacher,
+                &key,
+                Outcome::Completed {
+                    id: "fixture-receipt".into(),
+                    output: None,
+                },
+                at(100),
+                0,
+                [0; 32],
+            )
+        })
+        .unwrap();
+    admit(&contributor, Role::Contributor, models.max_in_flight()).unwrap();
+    // Without the list-wide limit only each model's own limit applies.
+    let other = job("another-teacher", MODEL_A, "batch", false);
+    assert_eq!(
+        admit(&other, Role::Teacher, models.max_in_flight()),
+        Err(Error::Capacity)
+    );
+    admit(&other, Role::Teacher, None).unwrap();
+}
+
+/// Each role reads the key file named for it and never falls back to
+/// another role's key, also when its own file is unavailable.
+#[cfg(unix)]
+#[test]
+fn each_role_reads_its_own_key_file_and_never_another() {
+    use std::os::unix::fs::DirBuilderExt;
+
+    let tree = TestTree::new();
+    let data = tree.0.join("data");
+    let keys = tree.0.join("keys");
+    for dir in [&data, &keys] {
+        std::fs::DirBuilder::new().mode(0o700).create(dir).unwrap();
+    }
+    let data_root = Root::test_approved(&data);
+    put(
+        &Root::test_approved(&keys),
+        "contributor-key",
+        b"contributor-secret\n",
+    );
+    put(
+        &Root::test_approved(&keys),
+        "teacher-key",
+        b"teacher-secret\n",
+    );
+    let path = |name: &str| keys.join(name).to_str().unwrap().to_owned();
+    let mut value = list();
+    value["key_file"] = json!(path("contributor-key"));
+    value["key_files"] = json!({"teacher": path("teacher-key")});
+    let models = models::tests::models(&value);
+    let key = |task: &Job, role: Role| {
+        credential(&models, task, role, &[&data_root])
+            .map(|key| key.map(|key| key.expose().to_owned()))
+    };
+    let teacher = job("teacher", MODEL_A, "batch", false);
+    let batch = job("batch", MODEL_A, "batch", false);
+    let interactive = job("interactive", MODEL_A, "interactive", false);
+    assert_eq!(
+        key(&teacher, Role::Teacher).unwrap().as_deref(),
+        Some("teacher-secret")
+    );
+    for (task, role) in [
+        (&batch, Role::Contributor),
+        (&interactive, Role::Contributor),
+    ] {
+        assert_eq!(
+            key(task, role).unwrap().as_deref(),
+            Some("contributor-secret")
+        );
+    }
+    // Teacher work in interactive mode needs no key: it is refused first.
+    assert_eq!(key(&interactive, Role::Teacher), Err(Error::Policy));
+
+    std::fs::remove_file(keys.join("teacher-key")).unwrap();
+    assert_eq!(key(&teacher, Role::Teacher), Err(Error::Credential));
+    assert_eq!(
+        key(&batch, Role::Contributor).unwrap().as_deref(),
+        Some("contributor-secret")
+    );
+
+    // A role without an entry and without the shared key file sends no key.
+    value.as_object_mut().unwrap().remove("key_file");
+    value["key_files"] = json!({"contributor": path("contributor-key")});
+    let models = models::tests::models(&value);
+    assert_eq!(
+        credential(&models, &teacher, Role::Teacher, &[&data_root]).map(|key| key.is_none()),
+        Ok(true)
+    );
+}
+
+#[test]
 fn the_durable_scheduler_counts_both_roles_and_uncertain_streams() {
     let tree = TestTree::new();
     let root = tree.root();
@@ -533,6 +655,7 @@ fn stop_requires_reconciliation_before_dispatch_can_resume_on_another_model() {
             task,
             Role::Contributor,
             models.model(&task.chat.model).unwrap(),
+            models.max_in_flight(),
             [2; 32],
             || Ok(100),
         )
@@ -902,6 +1025,7 @@ fn a_changed_list_refuses_the_reservation_of_a_job_checked_against_the_old_one()
             &task,
             Role::Contributor,
             models.model(MODEL_B).unwrap(),
+            models.max_in_flight(),
             [3; 32],
             || {
                 same_list(&config, &models)?;

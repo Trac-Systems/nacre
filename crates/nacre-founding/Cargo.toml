@@ -13,20 +13,20 @@ name = "nacre-founding"
 path = "src/main.rs"
 
 [dependencies]
-nacre-codec = { version = "0.0.7", path = "../nacre-codec" }
-nacre-exam = { version = "0.0.7", path = "../nacre-exam" }
-nacre-model = { version = "0.0.7", path = "../nacre-model" }
-nacre-rules = { version = "0.0.7", path = "../nacre-rules" }
-nacre-store = { version = "0.0.7", path = "../nacre-store" }
-nacre-text = { version = "0.0.7", path = "../nacre-text" }
+nacre-codec = { version = "0.0.8", path = "../nacre-codec" }
+nacre-exam = { version = "0.0.8", path = "../nacre-exam" }
+nacre-model = { version = "0.0.8", path = "../nacre-model" }
+nacre-rules = { version = "0.0.8", path = "../nacre-rules" }
+nacre-store = { version = "0.0.8", path = "../nacre-store" }
+nacre-text = { version = "0.0.8", path = "../nacre-text" }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.11.3"
 
 [dev-dependencies]
 blake3 = "=1.8.9"
-nacre-replay = { version = "0.0.7", path = "../nacre-replay" }
-nacre-scorer = { version = "0.0.7", path = "../nacre-scorer" }
+nacre-replay = { version = "0.0.8", path = "../nacre-replay" }
+nacre-scorer = { version = "0.0.8", path = "../nacre-scorer" }
 
 [lints]
 workspace = true

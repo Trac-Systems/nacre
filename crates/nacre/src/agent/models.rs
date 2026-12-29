@@ -39,6 +39,8 @@ pub(in crate::local) const MAX_ID_BYTES: usize = crate::local::manifest::schema:
 const STEERING_WORDS: [&str; 2] = ["auto", "off"];
 const MAX_HEADERS: usize = 8;
 const MAX_IN_FLIGHT: u64 = 8;
+/// The bound of the list-wide limit: every model at its own largest limit.
+const MAX_TOTAL_IN_FLIGHT: u64 = MAX_IN_FLIGHT * MAX_MODELS as u64;
 const MAX_ENDPOINT_BYTES: usize = 2048;
 const MAX_KEY_PATH_BYTES: usize = 4096;
 const MAX_HEADER_NAME_BYTES: usize = 64;
@@ -89,6 +91,10 @@ impl ModelRole {
 pub(in crate::local) struct Models {
     endpoint: Endpoint,
     key_file: Option<PathBuf>,
+    /// The key file of a role, in place of `key_file` for that role.
+    role_keys: Vec<(ModelRole, PathBuf)>,
+    /// How many requests may run at once across every model.
+    max_in_flight: Option<u8>,
     models: Vec<Model>,
 }
 
@@ -132,7 +138,14 @@ impl Models {
         let fields = Fields::new(
             fields,
             "models.json",
-            &["version", "endpoint", "key_file", "models"],
+            &[
+                "version",
+                "endpoint",
+                "key_file",
+                "key_files",
+                "max_in_flight",
+                "models",
+            ],
         )?;
         if fields.require("version")?.as_u64() != Some(1) {
             return Err(Invalid::new("`version` must be 1."));
@@ -150,6 +163,25 @@ impl Models {
                     path.as_str()
                         .ok_or_else(|| Invalid::new("`key_file` must be a text path."))?,
                 )
+            })
+            .transpose()?;
+        let role_keys = match fields.optional("key_files") {
+            None => Vec::new(),
+            Some(Value::Object(paths)) => role_keys(paths)?,
+            Some(_) => return Err(Invalid::new("`key_files` must be an object.")),
+        };
+        let max_in_flight = fields
+            .optional("max_in_flight")
+            .map(|value| {
+                value
+                    .as_u64()
+                    .filter(|count| (1..=MAX_TOTAL_IN_FLIGHT).contains(count))
+                    .and_then(|count| u8::try_from(count).ok())
+                    .ok_or_else(|| {
+                        Invalid(format!(
+                            "`max_in_flight` must be a whole number from 1 to {MAX_TOTAL_IN_FLIGHT}."
+                        ))
+                    })
             })
             .transpose()?;
         let Value::Array(entries) = fields.require("models")? else {
@@ -174,6 +206,8 @@ impl Models {
         Ok(Self {
             endpoint,
             key_file,
+            role_keys,
+            max_in_flight,
             models,
         })
     }
@@ -184,6 +218,23 @@ impl Models {
 
     pub(in crate::local) fn key_file(&self) -> Option<&Path> {
         self.key_file.as_deref()
+    }
+
+    /// The key file for work that needs `role`: its own entry in
+    /// `key_files`, otherwise `key_file`. A role with an entry never falls
+    /// back to another role's key, also when its own file is unavailable.
+    pub(in crate::local) fn key_file_for(&self, role: ModelRole) -> Option<&Path> {
+        self.role_keys
+            .iter()
+            .find(|(named, _)| *named == role)
+            .map(|(_, path)| path.as_path())
+            .or(self.key_file())
+    }
+
+    /// How many requests may run at once across every model, counted across
+    /// every caller, or `None` when only each model's own limit applies.
+    pub(in crate::local) fn max_in_flight(&self) -> Option<usize> {
+        self.max_in_flight.map(usize::from)
     }
 
     /// Every configured model in the order of the file.
@@ -493,6 +544,34 @@ fn key_file(path: &str) -> Result<PathBuf, Invalid> {
         return Err(refuse());
     }
     Ok(path.to_path_buf())
+}
+
+/// The `key_files` object: one checked path for each role it names.
+fn role_keys(paths: &Map<String, Value>) -> Result<Vec<(ModelRole, PathBuf)>, Invalid> {
+    if paths.is_empty() {
+        return Err(Invalid::new("`key_files` must name at least one role."));
+    }
+    paths
+        .iter()
+        .map(|(name, path)| {
+            let role = ModelRole::ALL
+                .into_iter()
+                .find(|role| role.name() == name)
+                .ok_or_else(|| {
+                    Invalid::new(
+                        "`key_files` may name only \"interactive\", \"contributor\" and \"teacher\".",
+                    )
+                })?;
+            let at = format!("key_files.{}", role.name());
+            let path = path
+                .as_str()
+                .ok_or_else(|| Invalid(format!("`{at}` must be a text path.")))?;
+            let named = |Invalid(message): Invalid| {
+                Invalid(message.replacen("`key_file`", &format!("`{at}`"), 1))
+            };
+            key_file(path).map(|path| (role, path)).map_err(named)
+        })
+        .collect()
 }
 
 fn headers_of(headers: &Map<String, Value>, at: &str) -> Result<Vec<(String, String)>, Invalid> {

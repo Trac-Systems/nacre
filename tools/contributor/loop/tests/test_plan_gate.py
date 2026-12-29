@@ -190,5 +190,52 @@ class GateTest(unittest.TestCase):
             self.assertFalse(gate.decide(evaluation)[0], heldout)
 
 
+class MethodsTest(unittest.TestCase):
+    MIX = {"window": 4, "groups": [{"methods": ["weight-space"], "min_share": 0.5},
+                                   {"methods": ["gradient", "grow"], "min_share": 0.25}]}
+
+    def view(self, methods, allowed=plans.METHODS, mix=None):
+        history = [{"method": m, "outcome": "gate-failed"} for m in methods]
+        return plans.mix_view(history, list(allowed), plans.check_mix(mix or self.MIX, list(allowed)))
+
+    def test_a_plan_with_a_method_outside_the_round_is_refused(self):
+        with self.assertRaises(plans.PlanError) as caught:
+            check(PLAN, methods=["weight-space"])
+        self.assertIn("not allowed", str(caught.exception))
+        self.assertEqual(check(PLAN, methods=["gradient", "grow"])["method"], "gradient")
+
+    def test_the_group_furthest_below_its_share_is_due(self):
+        self.assertIsNone(self.view([])["due"])
+        self.assertEqual(self.view(["gradient"])["due"], ["weight-space"])
+        self.assertEqual(self.view(["weight-space"])["due"], ["gradient", "grow"])
+        self.assertIsNone(self.view(["weight-space", "grow"])["due"])
+        # Only the last WINDOW attempts count, whatever their outcome.
+        view = self.view(["weight-space"] * 5 + ["gradient"] * 3)
+        self.assertEqual((view["attempts"], [g["used"] for g in view["groups"]]), (4, [1, 3]))
+        self.assertEqual(view["due"], ["weight-space"])
+        # Methods the machine does not allow, and entries without one, are not counted.
+        history = [{"method": "grow"}, {"method": None}, {"why": "no source"}, {"method": "weight-space"}]
+        view = plans.mix_view(history, ["weight-space"], plans.check_mix(
+            {"window": 4, "groups": [{"methods": ["weight-space"], "min_share": 1}]}, ["weight-space"]))
+        self.assertEqual((view["attempts"], view["due"]), (1, None))
+        self.assertIsNone(plans.mix_view(history, list(plans.METHODS), None))
+
+    def test_round_methods_follow_the_due_group(self):
+        self.assertEqual(plans.round_methods(["gradient", "weight-space"], None), ["gradient", "weight-space"])
+        self.assertEqual(plans.round_methods(list(plans.METHODS), self.view(["weight-space"])),
+                         ["gradient", "grow"])
+
+    def test_default_plans_use_only_the_allowed_methods(self):
+        history = [{"method": "weight-space", "outcome": "landed"}] * 3
+        for allowed in (["weight-space"], ["gradient"], ["grow", "weight-space"]):
+            plan = plans.default_plan(1, history, SOURCES, {"regions": ["layers.0.mlp"]}, CAPS, allowed)
+            self.assertIn(plan["method"], allowed)
+            check(plan, methods=allowed)
+        # A zero model starts with a mechanical method when one is allowed.
+        zero = {"zero_model": True, "regions": ["layers.0.mlp"]}
+        self.assertEqual(plans.default_plan(0, [], SOURCES, zero, CAPS, ["weight-space", "grow"])["method"], "grow")
+        self.assertEqual(plans.default_plan(0, [], SOURCES, zero, CAPS, ["weight-space"])["method"], "weight-space")
+
+
 if __name__ == "__main__":
     unittest.main()

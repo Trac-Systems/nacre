@@ -6,6 +6,8 @@
   loop.py steer --config STEER.json [--once]       answer steering requests and mirror (next to the local node)
   loop.py teacher --config STEER.json --prompts FILE --source ID --out DIR [--max-tokens N]
                                                    write a teacher shard with its provenance
+  loop.py distill --config STEER.json --categories FILE --out DIR [--only ID ...] [--until TIME] [--records N]
+                                                   checked teacher shards by category (prompts and answers)
   loop.py sources list --contributor DIR
   loop.py sources decide --contributor DIR ID approved|rejected
                                                    a human decision, typed at a terminal
@@ -17,6 +19,7 @@ the key; without that file they send no model request.
 """
 
 import argparse
+import datetime
 import json
 import os
 import signal
@@ -26,7 +29,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from contributor_loop import daemon as daemons  # noqa: E402
-from contributor_loop import chat, sources, steer, store  # noqa: E402
+from contributor_loop import chat, distill, sources, steer, store  # noqa: E402
 
 
 def run_daemon(args):
@@ -63,7 +66,8 @@ def steer_parts(path):
     with open(path) as handle:
         config = json.load(handle)
     allowed = {"state", "contributor", "exchange", "transport", "max_tokens", "poll_seconds", "nacre", "data",
-               "timeout_seconds", "remote_contributor", "remote_outbox", "remote_inbox"}
+               "timeout_seconds", "remote_contributor", "remote_outbox", "remote_inbox", "instructions",
+               "reasoning_effort"}
     unknown = set(config) - allowed
     if unknown:
         raise SystemExit("unknown steer config field(s): %s" % ", ".join(sorted(unknown)))
@@ -77,6 +81,18 @@ def steer_parts(path):
     timeout = config.get("timeout_seconds", 600)
     if type(timeout) is not int or not 1 <= timeout <= 3600:
         raise SystemExit("timeout_seconds is an integer from 1 to 3600")
+    effort = config.get("reasoning_effort")
+    if effort is not None and not chat.effort_ok(effort):
+        raise SystemExit("reasoning_effort is one word of 1 to 32 letters, digits, - or _, or absent")
+    instructions = None
+    if config.get("instructions") is not None:
+        path = config["instructions"]
+        if not isinstance(path, str) or not os.path.isabs(path):
+            raise SystemExit("instructions is the absolute path of the deployment's steering instructions")
+        try:
+            instructions = steer.read_instructions(path)
+        except (OSError, ValueError) as error:
+            raise SystemExit("the steering instructions cannot be used: %s" % error)
     client = chat.Client(config["nacre"], config["data"], config["state"], timeout=timeout)
     transport = config.get("transport") or {}
     if "local" in transport:
@@ -86,7 +102,7 @@ def steer_parts(path):
     else:
         raise SystemExit('transport is {"local": DIR} or {"rsync": "host:/data-root"}')
     log = store.BoundedLog(os.path.join(config["state"], "steer.log"))
-    steering = steer.Steering(client, max_tokens, log)
+    steering = steer.Steering(client, max_tokens, log, instructions=instructions, reasoning_effort=effort)
     mirror = steer.Mirror(link, config["contributor"], config["exchange"],
                           remote_contributor=config.get("remote_contributor", "contributor"),
                           remote_outbox=config.get("remote_outbox", "contributor-loop/steer/outbox"),
@@ -189,6 +205,63 @@ def run_teacher(args):
     return 0
 
 
+def end_time(text, now=None):
+    """--until: an ISO 8601 UTC time (2026-01-01T05:50:00Z) or HH:MM UTC later today."""
+    now = time.time() if now is None else now
+    if text is None:
+        return None
+    try:
+        if len(text) == 5 and text[2] == ":":
+            today = datetime.datetime.fromtimestamp(now, datetime.timezone.utc)
+            hour, minute = int(text[:2]), int(text[3:])
+            value = today.replace(hour=hour, minute=minute, second=0, microsecond=0).timestamp()
+        else:
+            if not text.endswith("Z"):
+                raise ValueError
+            value = datetime.datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(
+                tzinfo=datetime.timezone.utc).timestamp()
+    except ValueError:
+        raise SystemExit("--until is YYYY-MM-DDTHH:MM:SSZ or HH:MM (UTC)")
+    if value <= now:
+        raise SystemExit("--until is in the past")
+    return value
+
+
+def run_distill(args):
+    config, client, _, _ = steer_parts(args.config)
+    try:
+        categories = distill.load_categories(args.categories)
+    except (OSError, distill.ConfigError) as error:
+        raise SystemExit("the categories file cannot be used: %s" % error)
+    if args.records is not None and args.records < 1:
+        raise SystemExit("--records is a positive integer")
+    known = {c["id"] for c in categories["categories"]}
+    if args.only and not set(args.only) <= known:
+        raise SystemExit("--only names a category the file does not have")
+    until = end_time(args.until)
+    client = chat.Client(config["nacre"], config["data"], config["state"], timeout=categories["request_seconds"])
+    stopping = []
+
+    def stop(*_):
+        # The request in flight finishes; no further one is sent.
+        stopping.append(True)
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    stopped = client.stopped
+    client.stopped = lambda: bool(stopping) or stopped()
+    try:
+        summaries = distill.run(client, config["contributor"], categories, args.out, only=args.only,
+                                until=until, records=args.records)
+    except distill.Ended as error:
+        raise SystemExit(str(error))
+    for summary in summaries:
+        print(json.dumps(summary, sort_keys=True))
+    if not summaries:
+        print("no teacher text was produced", file=sys.stderr)
+        return 1
+    return 0
+
+
 def run_sources(args):
     entries = sources.load(args.contributor)
     if args.action == "list":
@@ -226,6 +299,13 @@ def main(argv=None):
     command.add_argument("--source", required=True)
     command.add_argument("--out", required=True)
     command.add_argument("--max-tokens", type=int, default=None)
+    command = commands.add_parser("distill")
+    command.add_argument("--config", required=True)
+    command.add_argument("--categories", required=True)
+    command.add_argument("--out", required=True)
+    command.add_argument("--only", nargs="+")
+    command.add_argument("--until")
+    command.add_argument("--records", type=int)
     command = commands.add_parser("sources")
     command.add_argument("action", choices=("list", "decide"))
     command.add_argument("--contributor", required=True)
@@ -235,7 +315,7 @@ def main(argv=None):
     if args.command == "sources" and args.action == "decide" and not (args.id and args.decision):
         parser.error("decide needs ID and approved|rejected")
     return {"daemon": run_daemon, "status": run_status, "steer": run_steer, "teacher": run_teacher,
-            "sources": run_sources}[args.command](args)
+            "distill": run_distill, "sources": run_sources}[args.command](args)
 
 
 if __name__ == "__main__":

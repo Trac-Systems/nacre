@@ -2,12 +2,12 @@
 // attempts, and the data it may learn from. That program is another process.
 // It writes files the node reads, and it follows what a person decides here.
 
-import { call, everything, served } from '/api.js';
+import { call, collect, everything, served } from '/api.js';
 import { coin, columns, limits, segments } from '/charts.js';
 import { ask } from '/consent.js';
 import { h } from '/dom.js';
-import { showEdit } from '/edits.js';
-import { big, compact, count, date, money, size, until, words } from '/format.js';
+import { ATTEMPT, showEdit } from '/edits.js';
+import { NACRE, big, compact, count, date, money, size, until, words } from '/format.js';
 import { node } from '/state.js';
 import { button, dialog, empty, facts, form, id, kv, lead, notice, paged, pages, pill, stats, toast } from '/ui.js';
 
@@ -74,13 +74,13 @@ const STOP = { title: 'Stop training?', yes: 'Stop training', why: 'The current 
 
 const status = () => call('work/training-status');
 
-const ABSENT = () => empty('Training is not set up', 'Your agent can set it up on this computer. It then shows up here.');
+const ABSENT = () => empty('You do not take part yet', 'Your agent can set up training on this computer. It then shows up here.');
 
 /** `alone` is the card while training is not set up. The others come with it once it is. */
 function machine(scope, alone) {
   return scope.panel({
-    title: 'Training',
-    why: 'Your computer tries to make the shared AI model better. The network tests each result and pays for real improvements.',
+    title: 'Your training',
+    why: 'What your computer does for the model right now.',
     needs: ['work/training-status'],
     wide: true,
     every: 10,
@@ -300,6 +300,82 @@ function history(scope) {
 }
 
 export const attempts = scope => [record(scope), history(scope)];
+
+// ---- this node's part, as Home shows it
+
+const go = (href, text, tone = 'sec') => h('a', { class: `btn ${tone} small`, href }, text);
+/** Accounts whose improvements the node keeps to itself. It is asked once. */
+const closed = new Set();
+/** The most earnings read for one sum. */
+const MOST = 400;
+
+/**
+ * What the chain says about the account of these screens. It stands in where no
+ * training program runs, because an agent can send improvements without one.
+ */
+async function onChain() {
+  const account = node.payout;
+  if (!account || !served('work/my-edits') || closed.has(account)) return null;
+  try {
+    // The node lists them in the order they came in.
+    const rows = (await everything('work/my-edits', { account })).sort((a, b) => Number(big(b.at.height) - big(a.at.height)));
+    const paid = rows.length && served('wallet/earnings') ? await collect('wallet/earnings', { account }, MOST) : [];
+    return { rows, cut: paid.length >= MOST, earned: paid.filter(row => ['author', 'author-lot'].includes(row.kind) && row.asset === NACRE).reduce((all, row) => all + big(row.amount) - big(row.canceled), 0n) };
+  } catch (error) {
+    if (error.code !== 'permission-denied') throw error;
+    closed.add(account);
+    return null;
+  }
+}
+
+const REWARD = 'A quarter is paid after two weeks, the rest in six monthly parts.';
+const SENT = 'Out of those that were sent to the network.';
+/** One improvement that was sent: what it is, when, how it stands and what it earned. */
+const sent = (title, note, state, award, open) => h('div', { class: 'line' }, h('div', null, title, h('small', null, note)), award && h('strong', null, coin(award)), pill(...state), open && button('Details', open, { small: true, tone: 'ghost' }));
+
+/** What this node does for the shared model: its training, what it sent and what that earned. */
+export function part(scope) {
+  return scope.panel({
+    title: 'Your part in training',
+    why: 'Your computer looks for changes that make the model better. The network tests each one and pays for real improvements.',
+    needs: ['work/training-status'],
+    wide: true,
+    every: 15,
+    live: true,
+    load: async () => {
+      const found = await status();
+      const tries = found.loop && served('work/training-history') ? await everything('work/training-history') : [];
+      return { now: trainer(found), trial: found.loop?.trial ?? null, tries: tries.filter(row => row.submitted), chain: found.loop ? null : await onChain(), head: node.status.verified.height };
+    },
+    render: ({ now, trial, tries, chain, head }) => {
+      if (now) {
+        const waits = trial?.start && trial.last && big(trial.last) >= big(head);
+        return [
+          h('div', { class: 'line' }, h('div', null, h('b', { class: 'big' }, now.title)), pill(now.label, now.tone)),
+          tries.length > 0 && stats(
+            lead(`${count(tries.filter(won).length)} of ${count(tries.length)}`, 'Accepted', undefined, SENT),
+            lead(coin(sum(tries, 'award')), 'Earned', undefined, REWARD)),
+          tries.length > 0 || waits ? [h('h3', null, 'Latest improvements you sent'), h('div', { class: 'job-list' },
+            waits && sent(`Sent in block ${count(trial.start)}`, `Result at block ${count(trial.last)}, ${until(trial.last, head)}`, ATTEMPT.live),
+            tries.slice(0, 3).map(row => sent(method(row.method), [row.time && date(row.time), row.gain !== null && gain(row.gain)].filter(Boolean).join(', '), outcome(row), row.award, () => showAttempt(row))))]
+            : empty('Nothing sent yet', 'An improvement shows up here once it passes the test on this computer.'),
+          h('div', { class: 'row' }, go('#/training', 'Open training', now.tone === 'off' ? 'go' : 'sec'), tries.length > 0 && go('#/training/results', 'All results', 'ghost')),
+        ];
+      }
+      if (!chain?.rows.length) return empty('You do not take part yet', 'Your agent can set up training on this computer. What it sends and earns then shows up here.', go('#/training', 'Open training'));
+      const done = chain.rows.filter(row => row.kind !== 'live');
+      return [
+        stats(
+          done.length > 0 && lead(`${count(done.filter(row => row.kind === 'landed').length)} of ${count(done.length)}`, 'Accepted', undefined, SENT),
+          lead(count(chain.rows.length - done.length), 'Still open'),
+          lead(coin(chain.earned), chain.cut ? 'Earned lately' : 'Earned', undefined, REWARD)),
+        h('h3', null, 'Latest improvements you sent'),
+        h('div', { class: 'job-list' }, chain.rows.slice(0, 3).map(row => sent(`Sent in block ${count(row.at.height)}`, until(row.at.height, head), ATTEMPT[row.kind] ?? [words(row.kind), 'off'], null, served('work/parent-status') && (() => showEdit(row.id))))),
+        h('div', { class: 'row' }, go('#/advanced/improvements', 'All improvements'), go('#/training', 'Open training', 'ghost')),
+      ];
+    },
+  });
+}
 
 // ---- data sources
 

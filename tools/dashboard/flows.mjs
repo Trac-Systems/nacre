@@ -93,20 +93,106 @@ const pills = where => `[...(${where}).querySelectorAll('.pill')].map(item => it
 /** The card with this title. */
 const cardOf = title => `[...document.querySelectorAll('main .card')].find(item => item.querySelector('h2')?.textContent.trim() === ${JSON.stringify(title)})`;
 
+/** The part of this node in the training, on Home. */
+const PART = cardOf('Your part in training');
+const MODEL = cardOf('The shared model');
+
 const flows = {
+  // The shared model comes first, then what this node does for it, then everything else.
+  async purpose() {
+    const { node, page, open, shot, end } = await session();
+    assert.deepEqual(await page.run("[...document.querySelectorAll('aside nav a')].map(item => [item.textContent, item.getAttribute('href')])"),
+      [['Home', '#/home'], ['Training', '#/training'], ['Wallet', '#/wallet'], ['Blocks', '#/blocks'], ['Mining', '#/mining'], ['Settings', '#/settings']]);
+    await open('home');
+    const titles = await page.run("[...document.querySelectorAll('main .card h2')].map(item => item.textContent.trim())");
+    assert.deepEqual(titles.slice(0, 5), ['The shared model', 'Your part in training', 'Wallet', 'Node', 'Mining']);
+    const height = node.height();
+    const text = await page.run(`(${MODEL}).textContent`);
+    for (const part of [`Version from block ${height.toLocaleString('en')}`, 'Improvements in all', 'In the newest 48 blocks', 'pointsLatest gain', 'Chat with the model']) assert.ok(text.includes(part), `${part}: ${text}`);
+    assert.ok(await page.run(`(${MODEL}).querySelectorAll('.mark').length`) === 48, 'one place for each block');
+    assert.ok(await page.run(`(${MODEL}).getBoundingClientRect().height > Math.max(...[...document.querySelectorAll('.tile')].map(item => item.getBoundingClientRect().height))`), 'the model is larger than the tiles');
+    // What it sent, how that stands and what it earned.
+    const part = await page.run(`(${PART}).textContent`);
+    for (const piece of ['Learning', 'Running', '5 of 7Accepted', '0.0157 NACREEarned', 'Sent in block 51,228Result at block 51,245', 'Fine adjustments', '+16.1K points']) assert.ok(part.includes(piece), `${piece}: ${part}`);
+    assert.equal(await page.run(`(${PART}).querySelectorAll('.job-list .line').length`), 4);
+    await page.run(`t.button('Details', ${PART}).click()`);
+    await page.wait("t.top().includes('On the network')", 'one of them in full');
+    await page.run("document.querySelector('dialog[open]').close()");
+    // A new block is a new version.
+    node.tick();
+    await page.wait(`(${MODEL}).textContent.includes('Version from block ${(height + 1).toLocaleString('en')}')`, 'the next version', 12);
+    await open('training');
+    assert.equal(await page.run("document.querySelector('main h2.page').textContent.trim()"), 'Help train the shared model');
+    assert.ok((await page.run('t.why()')).includes('Nacre trains one open language model in public.'));
+    await shot('purpose-training');
+    await end();
+  },
+  // The model does not get better with every block, and at first with none.
+  async quiet() {
+    // Long ago: the page finds the block without reading all of them.
+    const old = await session({ better: [9000, 700, 300] });
+    await old.open('home');
+    await old.page.wait(`(${MODEL})?.textContent.includes('Latest gain')`, 'the last improvement');
+    const text = await old.page.run(`(${MODEL}).textContent`);
+    for (const part of ['3Improvements in all', '0Improvements lately', `Block ${(old.node.height() - 300).toLocaleString('en')}, 300 blocks ago`, 'Nothing new lately']) assert.ok(text.includes(part), `${part}: ${text}`);
+    assert.ok(await old.page.run("t.asked.filter(([url]) => url === '/v1/chain/block').length") < 120, 'a search, not the whole chain');
+    await old.shot('quiet');
+    // The next block has no gain either, and the known one is not searched again.
+    await old.page.run('t.asked.length = 0');
+    old.node.tick();
+    await old.page.wait(`(${MODEL}).textContent.includes('301 blocks ago')`, 'the same improvement a block later', 12);
+    assert.ok(await old.page.run("t.asked.filter(([url]) => url === '/v1/chain/block').length") < 12, 'not searched again');
+    await old.end();
+    // Never: no gain and no number stands in for one.
+    const none = await session({ better: [] });
+    await none.open('home');
+    const first = await none.page.run(`(${MODEL}).textContent`);
+    assert.ok(first.includes('No improvement accepted yet') && first.includes('once the network accepts it'), first);
+    for (const part of ['points', 'Latest gain', 'Improvements in all']) assert.equal(first.includes(part), false, `${part}: ${first}`);
+    await none.shot('quiet-never');
+    await none.end();
+  },
+  // An agent can send improvements without the training program. The chain knows them.
+  async sent() {
+    const { node, page, open, again, shot, end } = await session({ oldestFirst: true });
+    node.training.status.loop = null;
+    // Coming from another screen Home reads it at once.
+    await open('wallet');
+    await open('home');
+    const text = await page.run(`(${PART}).textContent`);
+    for (const part of ['Accepted', '1Still open', 'Earned', 'Sent in block 51,232', 'Open', 'All improvements']) assert.ok(text.includes(part), `${part}: ${text}`);
+    assert.equal(text.includes('Learning'), false, text);
+    // The newest first, whatever the order of the node.
+    const blocks = await page.run(`[...(${PART}).querySelectorAll('.job-list .line')].map(item => item.querySelector('div').firstChild.textContent)`);
+    assert.deepEqual(blocks, ['Sent in block 51,232', 'Sent in block 51,203', 'Sent in block 51,179']);
+    await shot('sent');
+    await page.run(`t.button('Details', ${PART}).click()`);
+    await page.wait("t.top().includes('Improvement ID') || document.querySelector('dialog[open]')?.textContent.includes('Entry fee')", 'one of them in full');
+    await page.run("document.querySelector('dialog[open]').close()");
+    // An account the node keeps to itself is asked about once, and nothing is made up for it.
+    node.fail('work/my-edits', 'permission-denied');
+    await again();
+    await open('home');
+    await page.wait(`(${PART})?.textContent.includes('You do not take part yet')`, 'the way in');
+    await open('wallet');
+    await open('home');
+    assert.equal(await page.run("t.asked.filter(([url]) => url === '/v1/work/my-edits').length") <= 1, true, 'asked once');
+    page.problems.splice(0, page.problems.length, ...page.problems.filter(text => !text.includes('409')));
+    await end();
+  },
   // Stop and start the training program, and change what it may use. Each change is one reviewed request.
   async training() {
     const { node, page, open, asked, shot, end } = await session();
     await open('training');
     const text = title => page.run(`${cardOf(title)}.textContent`);
-    for (const part of ['Learning', 'studio', 'Running', 'Sent in block51,228']) assert.ok((await text('Training')).includes(part), part);
+    for (const part of ['Learning', 'studio', 'Running', 'Sent in block51,228']) assert.ok((await text('Your training')).includes(part), part);
     for (const part of ['Learning from data', 'Planned by planner-large', 'The exam is weakest on long texts', 'Short stories40%', 'My own letters10%']) assert.ok((await text('Current attempt')).includes(part), part);
     for (const part of ['+18.8K points', '8,000 pointsNeeded', 'Good enough to send', '2.914', '2.842', 'Lower by 0.072']) assert.ok((await text('Test on this computer')).includes(part), part);
     const uses = await text('In use now');
     for (const part of ['21 GB of 48 GB', 'Apple GPU, 40 cores']) assert.ok(uses.includes(part), part);
     // Only what this computer uses: no spending, no limits on it and no service by name.
     for (const part of ['$', 'Planning', 'Examples']) assert.equal(uses.includes(part), false, part);
-    assert.deepEqual(await page.run("[...document.querySelectorAll('main select[name=steering] option')].map(item => item.textContent)"), ['Automatic', 'Nobody, built-in plans only']);
+    assert.deepEqual(await page.run("[...document.querySelectorAll('main select[name=steering] option')].map(item => item.textContent)"), ['Automatic', 'example-model-a', 'example-model-b', 'Nobody, built-in plans only']);
     await page.run("t.click('Stop training')");
     await page.wait("t.top().includes('Stop training?')", 'the question');
     assert.ok((await page.run('t.why()')).includes('The current attempt is dropped'));
@@ -120,7 +206,7 @@ const flows = {
     await page.run("t.click('Stop training', 'dialog[open] footer')");
     await page.wait("t.button('Start training')", 'the other button');
     assert.deepEqual(await asked('work/training-control'), { run: false, steering: 'auto' });
-    assert.ok((await text('Training')).includes('Stopping…'));
+    assert.ok((await text('Your training')).includes('Stopping…'));
     // The limits keep the switch where it is.
     await open('home');
     await open('training');
@@ -133,9 +219,9 @@ const flows = {
     // A program that writes nothing any more does not look like one that trains.
     node.training.silent = 40;
     await open('home');
-    assert.ok((await page.run("[...document.querySelectorAll('.tile')].find(item => item.textContent.startsWith('Training')).textContent")).includes('No answer'));
+    assert.ok((await page.run(`(${PART}).textContent`)).includes('No answer'));
     await open('training');
-    assert.ok((await text('Training')).includes('Nothing heard for 40 minutes'));
+    assert.ok((await text('Your training')).includes('Nothing heard for 40 minutes'));
     await shot('training-silent');
     await end();
   },
@@ -210,7 +296,7 @@ const flows = {
     await page.wait("!window.old && document.querySelector('.shell')", 'the page without an account');
     const main = "document.querySelector('main').textContent";
     await open('home');
-    for (const part of ['Connecting', 'Nothing yet', 'Not mining']) assert.ok((await page.run(main)).includes(part), `${part}: ${await page.run(main)}`);
+    for (const part of ['No blocks here yet', 'You do not take part yet', 'Connecting', 'Nothing yet', 'Not mining']) assert.ok((await page.run(main)).includes(part), `${part}: ${await page.run(main)}`);
     assert.ok(await page.run("[...document.querySelectorAll('.tile .btn')].some(item => item.textContent === 'Make an account')"));
     await shot('newcomer-home');
     await page.run("[...document.querySelectorAll('.tile .btn')].find(item => item.textContent === 'Start mining').click()");
@@ -311,18 +397,18 @@ const flows = {
     const { page, open, shot, end } = await session();
     await open('home');
     const tile = name => `[...document.querySelectorAll('.tile')].find(item => item.querySelector('h2').textContent === '${name}')`;
-    await page.wait(`(${tile('Training')})?.textContent.includes('Earned') && (${tile('Mining')})?.textContent.includes('Earned in all')`, 'the tiles');
-    for (const [name, label, text, exact] of [['Wallet', 'Ready soon', '63 NACRE'], ['Mining', 'Earned in all', '26.85 NACRE', '26.852 NACRE'], ['Training', 'Earned', '0.0157 NACRE', '0.01570586 NACRE']]) {
+    await page.wait(`(${PART})?.textContent.includes('Earned') && (${tile('Mining')})?.textContent.includes('Earned in all')`, 'the amounts');
+    for (const [name, label, text, exact] of [['Wallet', 'Ready soon', '63 NACRE'], ['Mining', 'Earned in all', '26.85 NACRE', '26.852 NACRE']]) {
       const row = `[...(${tile(name)}).querySelectorAll('dl div')].find(item => item.firstChild.textContent === '${label}')`;
       assert.equal(await page.run(`(${row}).lastChild.textContent`), text);
       assert.equal(await page.run(`(${row}).querySelector('.cut')?.getAttribute('aria-label') ?? null`), exact ?? null, `${name}, ${label}`);
     }
-    await page.run(`(${tile('Training')}).querySelector('.cut').focus()`);
+    await page.run(`(${PART}).querySelector('.cut').focus()`);
     assert.equal(await page.run("document.querySelector('.tip:not([hidden])')?.textContent"), '0.01570586 NACRE', 'the exact amount');
     await shot('amount-exact');
     // On a phone the box stays on the screen, in one line.
     await page.on('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
-    await page.run(`document.activeElement.blur(); (${tile('Training')}).querySelector('.cut').focus()`);
+    await page.run(`document.activeElement.blur(); (${PART}).querySelector('.cut').focus()`);
     const box = await page.run("(({ left, right, height }) => ({ left, right, height }))(document.querySelector('.tip').getBoundingClientRect())");
     assert.ok(box.left >= 8 && box.right <= 383 && box.height < 45, JSON.stringify(box));
     await page.on('Emulation.setDeviceMetricsOverride', { width: 1360, height: 900, deviceScaleFactor: 1.5, mobile: false });
@@ -1745,7 +1831,7 @@ const flows = {
     const { node, page, open, shot, end } = await session();
     await open('home');
     await page.wait(`(${MINES})?.textContent.includes('Blocks found')`, 'the blocks on Home');
-    const all = await page.run(`[...(${MINES}).querySelectorAll('dl div')].find(item => item.textContent.startsWith('Blocks found')).querySelector('dd').textContent`);
+    const all = await page.run(`(${MINES}).querySelector('.figure').firstChild.textContent`);
     assert.ok(Number(all) > 0, all);
     const shown = `[...(${MINER}).querySelectorAll('.stat')].find(item => item.textContent.includes('Blocks found'))?.querySelector('b').textContent`;
     await open('mining');
@@ -1753,7 +1839,7 @@ const flows = {
     assert.equal(await page.run(shown), all);
     node.mining.start = node.mining.running = false;
     await open('home');
-    await page.wait(`(${MINES})?.textContent.includes('Blocks found${all}')`, 'the same count without a miner');
+    await page.wait(`(${MINES})?.textContent.includes('${all}Blocks found')`, 'the same count without a miner');
     await shot('total-off');
     node.mining.start = node.mining.running = true;
     await open('mining');

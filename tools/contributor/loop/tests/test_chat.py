@@ -124,6 +124,32 @@ class CompleteTest(unittest.TestCase):
         self.assertNotIn("max_tokens", second["job"]["chat"])
         self.assertEqual(second["job"]["step"], 1)
 
+    def test_a_reasoning_effort_is_passed_on_only_when_given(self):
+        agent = Agent(self, replies={MODEL_A: [{"content": "x", "id": "chatcmpl-1"}]})
+        client = agent.client()
+        messages = [{"role": "user", "content": "t"}]
+        client.complete("teacher", MODEL_A, "teacher-e-1", 0, messages, max_tokens=8, reasoning_effort="low")
+        self.assertEqual(agent.calls()[0]["job"]["chat"]["reasoning_effort"], "low")
+        for bad in ("", "two words", "x" * 33, 3):
+            with self.assertRaises(chat.AccessError):
+                client.complete("teacher", MODEL_A, "teacher-e-1", 1, messages, reasoning_effort=bad)
+        self.assertEqual(len(agent.calls()), 1)
+
+    def test_capacity_and_job_rule_refusals_are_told_apart(self):
+        agent = Agent(self, replies={MODEL_A: [
+            {"error": "unverified", "message": "Development capacity is unavailable."},
+            {"error": "limit-exceeded"},
+            {"error": "unverified", "message": "The job names no model with the needed role in models.json, "
+                                               "or breaks a job rule."},
+            {"error": "unverified", "message": "The development request did not produce a verified result."}]})
+        client = agent.client()
+        kinds = []
+        for _ in range(4):
+            with self.assertRaises(chat.AccessError) as caught:
+                client.complete("teacher", MODEL_A, "teacher-k-1", 0, [{"role": "user", "content": "t"}])
+            kinds.append((chat.capacity(caught.exception), chat.policy(caught.exception)))
+        self.assertEqual(kinds, [(True, False), (True, False), (False, True), (False, False)])
+
     def test_run_ids_fit_the_node_and_bind_one_model(self):
         for model in (MODEL_A, MODEL_B, "m" * 128):
             ident = chat.run_id("teacher", "teacher-" + "s" * 90, model)

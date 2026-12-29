@@ -114,6 +114,75 @@ export function skippedReleases(scope) {
   });
 }
 
+/** How many of the newest blocks a chart of gains covers. */
+const LATELY = 48;
+const lately = () => {
+  const top = Number(node.status.verified.height);
+  return headers(Array.from({ length: Math.min(LATELY, top) }, (_, i) => top - i));
+};
+
+/** The block of the last improvement this page looked for. */
+let last = null;
+
+/**
+ * The block that made the model what `newest` says, when it is further back
+ * than the chart. Every header counts the improvements so far, so halving the
+ * chain finds the first one with the same count.
+ */
+async function lastBetter(newest) {
+  const right = row => row?.improvements === newest.improvements && row.gain !== '0';
+  if (last?.improvements === newest.improvements) {
+    const [row] = await headers([last.height]);
+    if (right(row)) return row;
+  }
+  let [low, high] = [1, Number(newest.height)];
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    const [row] = await headers([middle]);
+    if (row.improvements === newest.improvements) high = middle;
+    else low = middle + 1;
+  }
+  const [row] = await headers([low]);
+  // The newest blocks can change during the search.
+  last = right(row) ? row : null;
+  return last;
+}
+
+/** The model everyone trains, as Home shows it: its version, the last improvement and the newest gains. */
+export function shared(scope) {
+  return scope.panel({
+    title: 'The shared model',
+    why: 'Everyone here trains this one open language model, in public. It keeps growing with every accepted improvement.',
+    wide: true,
+    every: 30,
+    live: true,
+    load: async () => {
+      const { verified: { height }, improvements } = node.status;
+      const rows = canReadHeaders() ? await lately() : null;
+      const newest = rows?.at(-1);
+      const total = newest?.improvements ?? improvements;
+      const better = !newest || total === '0' ? null : rows.findLast(row => row.gain !== '0') ?? await lastBetter(newest).catch(() => null);
+      return { height, total, rows, better };
+    },
+    render: ({ height, total, rows, better }) => {
+      if (height === '0') return empty('No blocks here yet', 'The model and how it grows show up here once this node has its first blocks.');
+      const some = rows?.filter(row => row.gain !== '0').length;
+      return [
+        h('div', { class: 'sum' }, `Version from block ${count(height)}`),
+        total === '0' ? empty('No improvement accepted yet', 'The first one shows up here, with its gain, once the network accepts it.') : [
+          stats(
+            lead(count(total), 'Improvements in all', undefined, 'Changes to the model that the network tested and accepted.'),
+            rows && lead(count(some), 'Improvements lately', `In the newest ${count(rows.length)} blocks`),
+            better && lead(`${count(better.gain)} points`, 'Latest gain', `Block ${count(better.height)}, ${better.height === height ? 'the newest' : until(better.height, height)}`, 'How much better the model did in the test of that block.')),
+          rows && (some ? gainChart(rows.map(row => ({ height: row.height, gain: row.gain, note: date(row.time) })))
+            : empty('Nothing new lately', 'The next accepted improvement shows up here.'))],
+        h('div', { class: 'row' }, served('chat/complete') && h('a', { class: 'btn sec small', href: '#/training/chat' }, 'Chat with the model'),
+          h('a', { class: 'btn ghost small', href: '#/training/model' }, 'See its progress')),
+      ];
+    },
+  });
+}
+
 /** Sampled evenly over the chain, so the cost stays the same as it grows. */
 export function progress(scope) {
   if (!canReadHeaders()) return null;
@@ -139,10 +208,7 @@ function gains(scope) {
     title: 'Recent improvements',
     wide: true,
     live: true,
-    load: () => {
-      const top = Number(node.status.verified.height);
-      return headers(Array.from({ length: Math.min(48, top) }, (_, i) => top - i));
-    },
+    load: lately,
     render: rows => (rows.some(row => row.gain !== '0') ? gainChart(rows.map(row => ({ height: row.height, gain: row.gain, note: date(row.time) })))
       : empty('None in the newest blocks')),
   });

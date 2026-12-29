@@ -17,7 +17,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 
-from contributor_loop import daemon as daemons, sources, store  # noqa: E402
+from contributor_loop import daemon as daemons, plan as plans, sources, store  # noqa: E402
 
 PASS = {"check_local": {"valid": True, "detail": "ok"},
         "gain": {"estimated": 9000, "floor": 4295, "required": 4295},
@@ -1035,6 +1035,146 @@ class DaemonTest(unittest.TestCase):
         daemon.procs[pid].wait(timeout=10)
         daemon.step()
         self.assertIsNone(daemon.state["training"])
+
+
+class MethodsTest(unittest.TestCase):
+    """The machine's allowed methods and the method mix."""
+
+    def request(self, fixture, training):
+        return store.read_json(os.path.join(fixture.config["steer"]["outbox"],
+                                            "request-%s.json" % training["request"]))
+
+    def reply(self, fixture, training, plan):
+        store.write_json(os.path.join(fixture.config["steer"]["inbox"], "plan-%s.json" % training["request"]),
+                         {"request": training["request"], "plan": plan,
+                          "steering": {"model": "example-model-a", "request_ids": ["req-1"]}})
+
+    def plan(self, method, **hyper):
+        return {"method": method, "regions": ["layers.1.attn"], "data": [{"source": "code-a", "weight": 1}],
+                "hyper": hyper, "seed": 5, "rationale": "test"}
+
+    def history(self, fixture, methods):
+        with open(os.path.join(fixture.contributor, "history.jsonl"), "w") as handle:
+            for cycle, method in enumerate(methods):
+                handle.write(json.dumps({"cycle": 1000 + cycle, "method": method, "outcome": "gate-failed"}) + "\n")
+
+    def test_config_refuses_unknown_methods_and_a_mix_outside_them(self):
+        fixture = Fixture(self)
+        base = {k: fixture.config[k] for k in ("nacre", "data", "work", "heldout", "train", "trainer", "caps",
+                                               "provision")}
+        for fields, words in (
+                ({"methods": []}, "methods lists"),
+                ({"methods": ["gradient", "gradient"]}, "methods lists"),
+                ({"methods": ["sampling"]}, "methods lists"),
+                ({"methods": ["weight-space"], "method_mix": {"window": 4, "groups": [
+                    {"methods": ["gradient"], "min_share": 0.5}]}}, "only the allowed methods"),
+                ({"method_mix": {"window": 0, "groups": [{"methods": ["gradient"], "min_share": 0.5}]}},
+                 "window"),
+                ({"method_mix": {"window": 4, "groups": [{"methods": ["gradient"], "min_share": 0.7},
+                                                         {"methods": ["grow"], "min_share": 0.4}]}}, "add up"),
+                ({"method_mix": {"window": 4, "groups": [{"methods": ["gradient"], "min_share": 0.2},
+                                                         {"methods": ["gradient", "grow"], "min_share": 0.2}]}},
+                 "disjoint"),
+                ({"method_mix": {"window": 4, "groups": [{"methods": ["gradient"], "min_share": 0}]}},
+                 "min_share")):
+            with self.assertRaises(daemons.ConfigError) as caught:
+                daemons.make_config(dict(base, **fields))
+            self.assertIn(words, str(caught.exception), fields)
+        config = daemons.make_config(dict(base, methods=["weight-space", "gradient"]))
+        self.assertEqual(config["methods"], ["gradient", "weight-space"])
+        self.assertEqual(daemons.make_config(base)["methods"], ["gradient", "grow", "weight-space"])
+
+    def test_a_weight_space_only_machine_refuses_other_plans_before_any_run(self):
+        fixture = Fixture(self, steering="auto", methods=["weight-space"])
+        daemon = fixture.start(approve=True)
+        daemon.step()
+        training = daemon.state["training"]
+        request = self.request(fixture, training)
+        self.assertEqual(request["methods"], ["weight-space"])
+        self.assertEqual(set(request["hyper_bounds"]), {"weight-space"})
+        self.assertIsNone(request["method_mix"])
+        self.reply(fixture, training, self.plan("gradient", lr=1e-5))
+        daemon.step()
+        self.assertIn("plan-refused", fixture.journal())
+        used = daemon.state["training"]
+        self.assertEqual((used["plan_source"], used["plan"]["method"]), ("default", "weight-space"))
+        daemon.stop_training("test end")
+        # Every trainer attempt the daemon started ran weight-space.
+        plans_run = [store.read_json(os.path.join(fixture.config["work"], "attempts", name, "plan.json"))
+                     for name in os.listdir(os.path.join(fixture.config["work"], "attempts"))
+                     if os.path.exists(os.path.join(fixture.config["work"], "attempts", name, "plan.json"))]
+        self.assertTrue(plans_run)
+        self.assertEqual({p["method"] for p in plans_run}, {"weight-space"})
+
+    def test_a_weight_space_plan_is_used_on_a_weight_space_only_machine(self):
+        fixture = Fixture(self, steering="auto", methods=["weight-space"])
+        daemon = fixture.start(approve=True)
+        daemon.step()
+        training = daemon.state["training"]
+        self.reply(fixture, training, self.plan("weight-space", rank=4))
+        daemon.step()
+        used = daemon.state["training"]
+        self.assertEqual((used["plan_source"], used["plan"]["method"]), ("steering", "weight-space"))
+        self.assertEqual(used["phase"], "training")
+        daemon.stop_training("test end")
+
+    def test_an_allowed_method_is_refused_when_the_config_no_longer_allows_it(self):
+        fixture = Fixture(self, steering="auto")
+        daemon = fixture.start(approve=True)
+        daemon.step()
+        training = daemon.state["training"]
+        self.assertEqual(training["methods"], ["gradient", "grow", "weight-space"])
+        # The machine is narrowed to weight-space while the cycle plans; a
+        # plan chosen under the old list never reaches the trainer.
+        daemon.config["methods"] = ["weight-space"]
+        self.assertEqual(daemon.round_methods(training), ["weight-space"])
+
+        def take(current):
+            current["plan"] = plans.default_plan(0, [], {"code-a": {}}, {}, daemon.config["caps"], ["gradient"])
+            return True
+        daemon.take_plan = take
+        daemon.step()
+        self.assertEqual(fixture.history()[-1]["outcome"], "refused")
+        self.assertIn("not allowed on this machine", fixture.history()[-1]["why"])
+        self.assertFalse(os.path.exists(os.path.join(training["dir"], "attempt.out")))
+        self.assertNotIn("attempt", fixture.journal())
+
+    def test_the_mix_makes_the_due_group_the_only_choice_of_the_round(self):
+        mix = {"window": 6, "groups": [{"methods": ["weight-space"], "min_share": 0.4},
+                                       {"methods": ["gradient", "grow"], "min_share": 0.4}]}
+        fixture = Fixture(self, steering="auto", method_mix=mix)
+        self.history(fixture, ["weight-space", "weight-space", "gradient"])
+        daemon = fixture.start(approve=True)
+        daemon.step()
+        training = daemon.state["training"]
+        request = self.request(fixture, training)
+        self.assertEqual(request["methods"], ["gradient", "grow"])
+        self.assertEqual(set(request["hyper_bounds"]), {"gradient", "grow"})
+        self.assertEqual(request["method_mix"]["due"], ["gradient", "grow"])
+        self.assertEqual([g["used"] for g in request["method_mix"]["groups"]], [2, 1])
+        # A weight-space plan does not fit this round; the default plan does.
+        self.reply(fixture, training, self.plan("weight-space", rank=4))
+        daemon.step()
+        used = daemon.state["training"]
+        self.assertEqual(used["plan_source"], "default")
+        self.assertIn(used["plan"]["method"], ("gradient", "grow"))
+        daemon.stop_training("test end")
+
+    def test_without_a_due_group_the_steering_model_picks_any_allowed_method(self):
+        mix = {"window": 6, "groups": [{"methods": ["weight-space"], "min_share": 0.4},
+                                       {"methods": ["gradient", "grow"], "min_share": 0.4}]}
+        fixture = Fixture(self, steering="auto", method_mix=mix)
+        self.history(fixture, ["weight-space", "gradient", "grow", "weight-space"])
+        daemon = fixture.start(approve=True)
+        daemon.step()
+        training = daemon.state["training"]
+        request = self.request(fixture, training)
+        self.assertEqual(request["methods"], ["gradient", "grow", "weight-space"])
+        self.assertIsNone(request["method_mix"]["due"])
+        self.reply(fixture, training, self.plan("weight-space", rank=4))
+        daemon.step()
+        self.assertEqual(daemon.state["training"]["plan"]["method"], "weight-space")
+        daemon.stop_training("test end")
 
 
 if __name__ == "__main__":

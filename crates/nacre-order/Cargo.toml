@@ -12,39 +12,39 @@ fixture-replay = ["nacre-exam/fixture-replay", "nacre-ledger/fixture-replay"]
 
 [dependencies]
 blake3 = "1.8.9"
-nacre-host = { version = "0.0.7", path = "../nacre-host" }
-nacre-ledger = { version = "0.0.7", path = "../nacre-ledger" }
-nacre-crypto = { version = "0.0.7", path = "../nacre-crypto" }
-nacre-exam = { version = "0.0.7", path = "../nacre-exam" }
-nacre-edit = { version = "0.0.7", path = "../nacre-edit" }
-nacre-model = { version = "0.0.7", path = "../nacre-model" }
-nacre-store = { version = "0.0.7", path = "../nacre-store" }
-nacre-state = { version = "0.0.7", path = "../nacre-state" }
-nacre-scorer = { version = "0.0.7", path = "../nacre-scorer" }
-nacre-text = { version = "0.0.7", path = "../nacre-text" }
-nacre-codec = { version = "0.0.7", path = "../nacre-codec" }
-nacre-rules = { version = "0.0.7", path = "../nacre-rules" }
-nacre-randomx = { version = "0.0.7", path = "../nacre-randomx" }
-nacre-p2p = { version = "0.0.7", path = "../nacre-p2p" }
+nacre-host = { version = "0.0.8", path = "../nacre-host" }
+nacre-ledger = { version = "0.0.8", path = "../nacre-ledger" }
+nacre-crypto = { version = "0.0.8", path = "../nacre-crypto" }
+nacre-exam = { version = "0.0.8", path = "../nacre-exam" }
+nacre-edit = { version = "0.0.8", path = "../nacre-edit" }
+nacre-model = { version = "0.0.8", path = "../nacre-model" }
+nacre-store = { version = "0.0.8", path = "../nacre-store" }
+nacre-state = { version = "0.0.8", path = "../nacre-state" }
+nacre-scorer = { version = "0.0.8", path = "../nacre-scorer" }
+nacre-text = { version = "0.0.8", path = "../nacre-text" }
+nacre-codec = { version = "0.0.8", path = "../nacre-codec" }
+nacre-rules = { version = "0.0.8", path = "../nacre-rules" }
+nacre-randomx = { version = "0.0.8", path = "../nacre-randomx" }
+nacre-p2p = { version = "0.0.8", path = "../nacre-p2p" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-nacre-scorer-metal = { version = "0.0.7", path = "../nacre-scorer-metal" }
+nacre-scorer-metal = { version = "0.0.8", path = "../nacre-scorer-metal" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-nacre-scorer-cuda = { version = "0.0.7", path = "../nacre-scorer-cuda" }
+nacre-scorer-cuda = { version = "0.0.8", path = "../nacre-scorer-cuda" }
 
 [dev-dependencies]
-nacre-exam = { version = "0.0.7", path = "../nacre-exam", features = ["fixture-replay"] }
-nacre-ledger = { version = "0.0.7", path = "../nacre-ledger", features = ["fixture-replay"] }
-nacre-replay = { version = "0.0.7", path = "../nacre-replay" }
-nacre-rewards = { version = "0.0.7", path = "../nacre-rewards" }
+nacre-exam = { version = "0.0.8", path = "../nacre-exam", features = ["fixture-replay"] }
+nacre-ledger = { version = "0.0.8", path = "../nacre-ledger", features = ["fixture-replay"] }
+nacre-replay = { version = "0.0.8", path = "../nacre-replay" }
+nacre-rewards = { version = "0.0.8", path = "../nacre-rewards" }
 # The Python replay checks load the light C ABI beside the test binary.
-nacre-randomx-cdylib = { version = "0.0.7", path = "../nacre-randomx-cdylib" }
+nacre-randomx-cdylib = { version = "0.0.8", path = "../nacre-randomx-cdylib" }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 
 [target.'cfg(windows)'.dev-dependencies]
-nacre-host = { version = "0.0.7", path = "../nacre-host", features = ["fixture-file-allocation"] }
+nacre-host = { version = "0.0.8", path = "../nacre-host", features = ["fixture-file-allocation"] }
 
 [lints]
 workspace = true

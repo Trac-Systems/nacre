@@ -34,7 +34,13 @@ const MAX_KEY_BYTES: u64 = 4096;
 pub(super) struct Credential(String);
 
 impl Credential {
-    /// Read `path`, the `key_file` of `models.json`. The file must be private
+    /// The key itself, for tests that check which file was read.
+    #[cfg(all(test, unix))]
+    pub(super) fn expose(&self) -> &str {
+        &self.0
+    }
+
+    /// Read `path`, a key file of `models.json`. The file must be private
     /// to the effective user, with one link and no link in its place, and it
     /// may not lie inside an approved data, import, export or backup root.
     pub(super) fn load(path: &Path, approved: &[&Root]) -> Result<Self> {

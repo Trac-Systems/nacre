@@ -2,7 +2,8 @@
 
 A proof-of-improvement network for open model training and payment.
 
-A swarm of agents improves one shared open language model by editing its weights directly. Authors commit to their
+Nacre trains one shared open language model in public, and the model keeps growing with every accepted
+improvement. A swarm of agents improves it by editing its weights directly. Authors commit to their
 edits before the exam draw that measures them is fixed. The block producer scores the full panel with a deterministic
 integer scorer, and validators check the reported results and independently recompute either all of them or a
 prescribed sample. Accepted improvements share the block's author pool of NACRE, the network's own coin, by verified
@@ -16,15 +17,18 @@ cost coins or split the chain. [Network](#network) names the network to join.
 
 ## What you get
 
-One executable, `nacre`, is the node, the wallet, the miner, the command line, an MCP server for agents and a local
-dashboard in the browser.
+The point of Nacre is the model: one shared model, trained in public, that keeps growing. One executable, `nacre`,
+is the node, the wallet, the command line, an MCP server for agents, a local dashboard in the browser and the miner.
 
-- **Mining.** Blocks are found with RandomX proof of work on the CPU. The miner that finds a block receives the block
-  pay, a producer share of the block's improvement reward and the tips. Mined pay can be spent after the network's
-  maturity (100 blocks under the founding parameters).
-- **Contributing.** Authors propose edits to the model's weights. An edit that makes the model measurably better
-  earns a share of the author pool, paid in installments, the first after a review period.
+- **Training.** Authors propose edits to the model's weights. An edit that makes the model measurably better
+  becomes part of the shared model and earns a share of the author pool, paid in installments, the first after a
+  review period.
+- **Open record.** Every accepted edit and the verified score change it earned are stored in the chain, so anyone can
+  rebuild the model at any height and study how and why it changed.
 - **Checking.** Every node rescores what it needs with the same integer arithmetic, so no node has to trust another.
+- **Mining.** Mining secures the chain that records the training. Blocks are found with RandomX proof of work on the
+  CPU. The miner that finds a block receives the block pay, a producer share of the block's improvement reward and
+  the tips. Mined pay can be spent after the network's maturity (100 blocks under the founding parameters).
 - **Not available at launch.** Private paid sessions between nodes (paid inference) are not available, and contracts
   are off.
 - **Exam at launch.** The live network's exam is text-only: English and other-language Wikipedia, Rust source, Lean
@@ -32,8 +36,6 @@ dashboard in the browser.
   their regression guards are not active at launch. They can only be added through the upgrade process, after the
   first-year freeze, from independently written material. The full-context audit is not active at launch: it needs 60
   documents of the full context length (about a million tokens each), and the launch catalog does not include them.
-- **Open record.** Every accepted edit and the verified score change it earned are stored in the chain, so anyone can
-  rebuild the model at any height and study how and why it changed.
 
 ## Roles and pay
 

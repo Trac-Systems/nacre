@@ -1,14 +1,16 @@
-// Four answers at a glance: is this node in sync, what do I own, is mining on
-// and what did it earn, and is training on. Below them the newest blocks.
+// First the shared model and what this node does for it. Below them three
+// answers at a glance: what do I own, is this node in sync, and is mining on.
+// The newest blocks and the last payments follow.
 
-import { call, collect, everything, served, HEAD } from '/api.js';
+import { call, collect, served, HEAD } from '/api.js';
 import { coin, fork } from '/charts.js';
 import { h, fill, icon } from '/dom.js';
-import { NACRE, address, ago, clock, compact, count, until } from '/format.js';
+import { NACRE, address, ago, clock, count, until } from '/format.js';
 import { CONFLICT, chosenSplit, follows, headers, miner, node, standstill, startFollowing, synced, upgrade, warnings } from '/state.js';
-import { trainer } from '/training.js';
+import { part } from '/training.js';
 import { button, copyBox, empty, id, notice, pill, table } from '/ui.js';
 import { strip } from '/views/blocks.js';
+import { shared } from '/views/model.js';
 import { makeAccount } from '/views/wallet.js';
 
 const MINED = ['block-pay', 'producer-cut', 'tips'];
@@ -20,7 +22,7 @@ const go = (href, text, tone = 'sec') => h('a', { class: `btn ${tone} small`, hr
 const pairs = rows => h('dl', null, rows.filter(Boolean).map(([name, value]) => h('div', null, h('dt', null, name), h('dd', null, value))));
 const coins = units => coin(units, NACRE, h('small', null, 'NACRE'));
 
-/** One of the four. `load` answers the question and `render` gives the state, the figure, two facts and the way on. */
+/** One of the three. `load` answers the question and `render` gives the state, the figure, two facts and the way on. */
 function tile(scope, { title, glyph, load, render, every = 15 }) {
   const body = h('div', { class: 'card-body', 'aria-busy': 'true' }, h('div', { class: 'skeleton' }), h('div', { class: 'skeleton short' }));
   const state = h('span');
@@ -116,26 +118,14 @@ const mining = scope => tile(scope, {
   },
   render: ({ off, now, today, all, found, more }) => {
     const { state } = now ? miner(now) : { state: 'off' };
-    const [mark, figure] = { on: [['On', 'ok'], 'Mining'], waiting: [['Waiting', 'warn'], 'Waiting'], off: [['Off'], 'Not mining'] }[standstill() ? 'off' : state];
+    const [mark, text] = { on: [['On', 'ok'], 'Mining'], waiting: [['Waiting', 'warn'], 'Waiting'], off: [['Off'], 'Not mining'] }[standstill() ? 'off' : state];
+    const idle = off || (state === 'off' && all === 0n);
     return {
-      mark, figure: off || (state === 'off' && all === 0n) ? figure : [coins(today), h('span', null, 'Earned today')],
-      rows: off ? [] : [[more ? 'Earned lately' : 'Earned in all', coin(all)], found !== null && ['Blocks found', count(found)], state === 'on' && now.hash_rate != null && ['Speed', `${compact(now.hash_rate)} H/s`]],
-      actions: go('#/mining', state === 'off' ? 'Start mining' : 'Open mining', state === 'off' && !standstill() ? 'go' : 'sec'),
+      mark, figure: idle || found === null ? text : [count(found), h('span', null, 'Blocks found')],
+      rows: idle ? [] : [['Earned today', coin(today)], [more ? 'Earned lately' : 'Earned in all', coin(all)]],
+      actions: go('#/mining', state === 'off' ? 'Start mining' : 'Open mining'),
     };
   },
-});
-
-const training = scope => tile(scope, {
-  title: 'Training', glyph: 'train',
-  load: async () => {
-    const found = served('work/training-status') ? await call('work/training-status') : null;
-    const rows = found?.loop && served('work/training-history') ? await everything('work/training-history').catch(() => []) : [];
-    return { state: found?.control ? trainer(found) : null, tries: rows.length, good: rows.filter(row => row.verdict === 'accepted').length, earned: rows.reduce((all, row) => all + BigInt(row.award ?? 0), 0n) };
-  },
-  render: ({ state, tries, good, earned }) => (state ? {
-    mark: [state.on ? 'On' : state.label, state.tone], figure: state.title,
-    rows: [['Attempts', count(tries)], ['Accepted', count(good)], ['Earned', coin(earned)]], actions: go('#/training', 'Open training'),
-  } : { mark: ['Off'], figure: 'Not set up', rows: [], actions: [go('#/training', 'Open training'), served('chat/complete') && go('#/training/chat', 'Chat with the model', 'ghost')] }),
 });
 
 // ---- what needs a person
@@ -170,7 +160,7 @@ function accepted({ state, at }, { head }) {
   return h('div', { class: `notice ${tone}` }, icon(state === 'coming' ? 'check' : 'alert'), h('div', null, h('b', null, title), h('p', null, text), h('div', { class: 'row' }, go('#/settings/updates', 'See the update'))));
 }
 
-/** Everything the node wants a person to know, above the four answers. */
+/** Everything the node wants a person to know, above everything else. */
 function alerts(scope) {
   const box = h('div', { class: 'stack' });
   let shown;
@@ -223,7 +213,8 @@ export default scope => {
   if (!node.status) return alerts(scope);
   return [
     alerts(scope),
-    h('div', { class: 'tiles' }, sync(scope), wallet(scope), mining(scope), training(scope)),
+    h('div', { class: 'grid' }, shared(scope), part(scope)),
+    h('div', { class: 'tiles' }, wallet(scope), sync(scope), mining(scope)),
     strip(scope, { most: 12, tools: h('a', { class: 'btn ghost small', href: '#/blocks' }, 'All blocks') }),
     h('div', { class: 'grid' }, moneyMoves(scope), activity(scope)),
   ];

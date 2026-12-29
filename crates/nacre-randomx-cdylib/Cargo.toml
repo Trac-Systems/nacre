@@ -17,7 +17,7 @@ doc = false
 test = false
 
 [dependencies]
-engine = { package = "nacre-randomx", version = "0.0.7", path = "../nacre-randomx" }
+engine = { package = "nacre-randomx", version = "0.0.8", path = "../nacre-randomx" }
 
 [lints]
 workspace = true

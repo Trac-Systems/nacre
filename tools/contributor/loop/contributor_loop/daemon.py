@@ -75,6 +75,10 @@ DEFAULTS = {
     "starter": None,
     "gpu": None,
     "teacher_dir": None,
+    # The methods this machine may train with (null: every method), and an
+    # optional minimum share per group of them over the recent attempts.
+    "methods": None,
+    "method_mix": None,
 }
 
 
@@ -144,6 +148,12 @@ def make_config(raw, base="."):
         raise ConfigError('provision is "builtin" or the owner\'s command list')
     if config["pause_mode"] not in ("stop", "end"):
         raise ConfigError("pause_mode is stop or end")
+    try:
+        config["methods"] = (plans.check_methods(config["methods"]) if config["methods"] is not None
+                             else list(plans.METHODS))
+        config["method_mix"] = plans.check_mix(config["method_mix"], config["methods"])
+    except plans.PlanError as error:
+        raise ConfigError(str(error)) from None
     for key in ("data", "heldout", "train", "work", "starter", "teacher_dir"):
         if isinstance(config.get(key), str) and not os.path.isabs(config[key]):
             config[key] = os.path.join(base, config[key])
@@ -631,22 +641,35 @@ class Daemon:
             deadlines = []
         layout = nodes.offsets(deadlines)
         digest = self.model_digest()
+        mix = plans.mix_view(self.history(), self.config["methods"], self.config["method_mix"])
         training = {"cycle": cycle, "phase": "planning", "dir": directory, "target_start": target,
                     "window": window, "model": digest, "layout": layout, "inspection": inspection is not None,
-                    "started": self.clock(), "pid": None, "paused": False, "paused_seconds": 0.0}
+                    "started": self.clock(), "pid": None, "paused": False, "paused_seconds": 0.0,
+                    "methods": plans.round_methods(self.config["methods"], mix)}
         if control["steering"] == "off":
             training["plan_deadline"] = self.clock()
             training["request"] = None
         else:
-            request = self.steer_request(cycle, inspection, approved, target, window, control)
+            request = self.steer_request(cycle, inspection, approved, target, window, control,
+                                         training["methods"], mix)
             training["request"] = request
             training["plan_deadline"] = self.clock() + wait
         self.state["training"] = training
         store.write_json(os.path.join(directory, "inspection.json"), inspection or {})
         self.record("cycle", cycle=cycle, target_start=target, window=store.iso(window),
-                    block_seconds=round(self.block_seconds(), 1), steering=control["steering"])
+                    block_seconds=round(self.block_seconds(), 1), steering=control["steering"],
+                    methods=training["methods"])
 
-    def steer_request(self, cycle, inspection, approved, target, window, control):
+    def round_methods(self, training):
+        """The methods this attempt may use: those chosen when its cycle
+        started, never more than the config allows now."""
+        chosen = training.get("methods")
+        allowed = self.config["methods"]
+        if isinstance(chosen, list):
+            chosen = [m for m in allowed if m in chosen]
+        return chosen or list(allowed)
+
+    def steer_request(self, cycle, inspection, approved, target, window, control, methods=None, mix=None):
         ident = "c%06d-%s" % (cycle, hashlib.sha256(os.urandom(16)).hexdigest()[:12])
         history = self.history(40)
         request = {
@@ -658,8 +681,11 @@ class Daemon:
             "budget": {"caps": self.config["caps"], "memory_cap_gb": self.memory_cap(),
                        "target_start": target, "window_opens": int(window * 1000),
                        "head": self.head["height"], "block_seconds": round(self.block_seconds(), 1)},
-            "methods": list(plans.METHODS),
-            "hyper_bounds": self.config["hyper_bounds"] or plans.HYPER_BOUNDS,
+            "methods": list(methods or self.config["methods"]),
+            "method_mix": mix,
+            "hyper_bounds": {method: bounds for method, bounds in
+                             (self.config["hyper_bounds"] or plans.HYPER_BOUNDS).items()
+                             if method in (methods or self.config["methods"])},
             "regions": plans.region_names(inspection),
             "sources": {ident_: {k: entry.get(k) for k in ("name", "license", "size_bytes", "origin",
                                                             "provenance_note")}
@@ -706,6 +732,7 @@ class Daemon:
             return False
         inspection = store.read_json(os.path.join(training["dir"], "inspection.json"), {})
         caps = self.attempt_caps(training)
+        methods = self.round_methods(training)
         source = "default"
         steering = {"model": None, "request_ids": []}
         chosen = None
@@ -721,7 +748,7 @@ class Daemon:
                 chosen = plans.validate(reply.get("plan"), sources=approved, caps=caps,
                                         regions=plans.region_names(inspection),
                                         bounds=self.config["hyper_bounds"],
-                                        assist_models=(model,) if model else ())
+                                        assist_models=(model,) if model else (), methods=methods)
                 source = "steering"
                 steering = {"model": model,
                             "request_ids": [i for i in steer.get("request_ids", []) if isinstance(i, str)][:64]}
@@ -732,9 +759,9 @@ class Daemon:
         if chosen is None:
             try:
                 chosen = plans.validate(
-                    plans.default_plan(training["cycle"], self.history(), approved, inspection, caps),
+                    plans.default_plan(training["cycle"], self.history(), approved, inspection, caps, methods),
                     sources=approved, caps=caps, regions=plans.region_names(inspection),
-                    bounds=self.config["hyper_bounds"])
+                    bounds=self.config["hyper_bounds"], methods=methods)
             except plans.PlanError as error:
                 # A refused fallback ends the cycle instead of failing every poll.
                 self.record("plan-refused", cycle=training["cycle"], reason="default plan: %s" % error)
@@ -945,6 +972,11 @@ class Daemon:
                 self.set_state("paused", "the inference service is busy")
                 return
             if not self.take_plan(training):
+                return
+            if training["plan"]["method"] not in self.config["methods"]:
+                # Checked once more right before any trainer process starts.
+                self.finish_training(training, "refused", "method %s is not allowed on this machine"
+                                     % training["plan"]["method"])
                 return
             if self.attempt_caps(training)["seconds"] < self.config["min_attempt_seconds"]:
                 self.finish_training(training, "out-of-budget", "too little time before the window")

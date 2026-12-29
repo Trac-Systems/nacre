@@ -210,8 +210,13 @@ impl State {
         }
     }
 
-    /// Admit one request to `model`, which the job names. The model's
-    /// `max_in_flight` is the only limit on concurrent requests.
+    /// How many requests are in flight across every model.
+    pub(super) fn in_flight(&self) -> usize {
+        self.live.active.len()
+    }
+
+    /// Admit one request to `model`, which the job names, within the
+    /// model's `max_in_flight`. The caller checks a list-wide limit first.
     pub(super) fn reserve(
         &mut self,
         job: &Job,

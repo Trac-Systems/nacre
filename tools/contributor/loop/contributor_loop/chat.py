@@ -22,6 +22,7 @@ file, so it can be logged as it is.
 import hashlib
 import json
 import os
+import re
 import subprocess
 
 from . import plan as plans
@@ -30,6 +31,13 @@ ROLES = ("contributor", "teacher")
 # The node's own limit applies too; this bounds the wait for its answer.
 NODE_MARGIN_SECONDS = 60
 MAX_REPLY_BYTES = 16 << 20
+# A reasoning effort as the node passes it on: a short word.
+EFFORT = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
+# The node's fixed refusals: no place free for the model right now, and a
+# job that breaks a job rule (its run cannot continue at that step).
+CAPACITY_TEXT = "capacity is unavailable"
+CAPACITY_CODE = "limit-exceeded:"
+POLICY_TEXT = "breaks a job rule"
 
 
 class AccessError(RuntimeError):
@@ -42,6 +50,21 @@ class Stopped(AccessError):
 
 class Invalid(AccessError):
     """The node accepted a reply the loop cannot record (no request ID it can keep)."""
+
+
+def capacity(error):
+    """True when the node refused only because no place was free for the model."""
+    text = str(error)
+    return CAPACITY_TEXT in text or text.startswith(CAPACITY_CODE)
+
+
+def policy(error):
+    """True when the node refused the job by a job rule, not for capacity."""
+    return POLICY_TEXT in str(error)
+
+
+def effort_ok(value):
+    return isinstance(value, str) and EFFORT.fullmatch(value) is not None
 
 
 class Selection:
@@ -117,12 +140,13 @@ class Client:
                 raise AccessError("the node gave no model selection") from None
         return Selection(value)
 
-    def complete(self, role, model, run, step, messages, max_tokens=None):
+    def complete(self, role, model, run, step, messages, max_tokens=None, reasoning_effort=None):
         """One chat completion through the node. Returns {"content", "model", "request_id"}.
 
         ROLE is contributor (unattended planning) or teacher. RUN and STEP
         name the node run: a run holds one model, and STEP is the number of
-        its earlier completed requests."""
+        its earlier completed requests. REASONING_EFFORT, when given, is
+        passed on as the service names it."""
         if role not in ROLES:
             raise AccessError("unknown role %r" % (role,))
         if self.stopped():
@@ -132,6 +156,10 @@ class Client:
             if type(max_tokens) is not int or max_tokens < 1:
                 raise AccessError("max_tokens must be a positive integer")
             chat["max_tokens"] = max_tokens
+        if reasoning_effort is not None:
+            if not effort_ok(reasoning_effort):
+                raise AccessError("reasoning_effort must be one word of 1 to 32 letters, digits, - or _")
+            chat["reasoning_effort"] = reasoning_effort
         job = {"run": run, "step": step, "mode": "batch", "timeout_seconds": self.timeout,
                "public_provenance": True, "chat": chat}
         data = self._call(role, job)

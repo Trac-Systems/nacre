@@ -48,6 +48,10 @@ fn a_list_keeps_file_order_roles_headers_and_request_limits() {
     assert_eq!(models.endpoint().url(), ENDPOINT);
     assert_eq!(models.endpoint().protocol(), "=https");
     assert_eq!(models.key_file(), None);
+    for role in ModelRole::ALL {
+        assert_eq!(models.key_file_for(role), None);
+    }
+    assert_eq!(models.max_in_flight(), None);
     let ids: Vec<_> = models.models().iter().map(Model::id).collect();
     assert_eq!(ids, [MODEL_A, MODEL_B]);
     let [first, second] = models.models() else {
@@ -324,6 +328,89 @@ fn key_files_are_absolute_paths_without_relative_parts() {
     }
     let message = refusal(&with(|value| value["key_file"] = json!(null)));
     assert!(message.contains("`key_file`"), "{message}");
+}
+
+#[test]
+fn key_files_name_one_key_per_role_in_place_of_the_shared_key_file() {
+    #[cfg(unix)]
+    let (shared, teacher, contributor, relative) = (
+        "/keys/model-key",
+        "/keys/teacher-key",
+        "/keys/contributor-key",
+        "keys/teacher-key",
+    );
+    #[cfg(windows)]
+    let (shared, teacher, contributor, relative) = (
+        r"C:\keys\model-key",
+        r"C:\keys\teacher-key",
+        r"C:\keys\contributor-key",
+        r"keys\teacher-key",
+    );
+    let both = models(&with(|value| {
+        value["key_file"] = json!(shared);
+        value["key_files"] = json!({"teacher": teacher});
+    }));
+    assert_eq!(
+        both.key_file_for(ModelRole::Teacher),
+        Some(Path::new(teacher))
+    );
+    // A role without its own entry keeps the shared key file.
+    for role in [ModelRole::Interactive, ModelRole::Contributor] {
+        assert_eq!(both.key_file_for(role), Some(Path::new(shared)));
+    }
+    // Without a shared key file, a role without an entry sends no key.
+    let split = models(&with(|value| {
+        value["key_files"] = json!({"teacher": teacher, "contributor": contributor});
+    }));
+    assert_eq!(split.key_file(), None);
+    assert_eq!(
+        split.key_file_for(ModelRole::Contributor),
+        Some(Path::new(contributor))
+    );
+    assert_eq!(
+        split.key_file_for(ModelRole::Teacher),
+        Some(Path::new(teacher))
+    );
+    assert_eq!(split.key_file_for(ModelRole::Interactive), None);
+
+    for (paths, field) in [
+        (json!({"teacher": relative}), "`key_files.teacher`"),
+        (json!({"contributor": null}), "`key_files.contributor`"),
+        (json!({"admin": teacher}), "`key_files` may name only"),
+        (json!({}), "`key_files` must name at least one role"),
+        (json!([teacher]), "`key_files` must be an object"),
+    ] {
+        let message = refusal(&with(|value| value["key_files"] = paths.clone()));
+        assert!(message.contains(field), "{paths}: {message}");
+        assert!(!message.contains("teacher-key"), "{message}");
+    }
+    let repeated = format!(
+        r#"{{"version":1,"endpoint":"{ENDPOINT}","key_files":{{"teacher":"{}","teacher":"{}"}},"models":[{{"id":"{MODEL_A}","roles":["teacher"]}}]}}"#,
+        teacher.replace('\\', "\\\\"),
+        shared.replace('\\', "\\\\"),
+    );
+    let message = Models::parse(repeated.as_bytes()).unwrap_err().0;
+    assert!(message.contains("repeats a field name"), "{message}");
+}
+
+#[test]
+fn a_list_wide_request_limit_is_optional_and_bounded() {
+    let largest = MAX_IN_FLIGHT * MAX_MODELS as u64;
+    for limit in [1, largest] {
+        let models = models(&with(|value| value["max_in_flight"] = json!(limit)));
+        assert_eq!(models.max_in_flight(), Some(limit as usize));
+    }
+    for limit in [
+        json!(0),
+        json!(largest + 1),
+        json!(1.5),
+        json!("1"),
+        json!(-1),
+        json!(null),
+    ] {
+        let message = refusal(&with(|value| value["max_in_flight"] = limit.clone()));
+        assert!(message.starts_with("`max_in_flight` must be"), "{message}");
+    }
 }
 
 #[cfg(unix)]

@@ -1,15 +1,18 @@
 # Nacre agent manual
 
-This manual is for an agent that installs Nacre, runs a node and keeps a miner going for a person. It names
-the exact commands, MCP tools and files of this build. `docs/manual.md` (MCP resource `nacre://manual`) is the
-detailed operations reference, and `spec/` holds the full rules.
+This manual is for an agent that installs Nacre for a person, runs a node and takes part in training the shared
+model, with a miner kept going alongside. It names the exact commands, MCP tools and files of this build.
+`docs/manual.md` (MCP resource `nacre://manual`) is the detailed operations reference, and `spec/` holds the full
+rules.
 
 ## What Nacre is
 
-Nacre is a peer-to-peer network that improves one shared open language model. Contributors propose edits to
+Nacre is a peer-to-peer network that trains one shared open language model in public. The model keeps growing
+with every accepted improvement: that model is the point of the network. Contributors propose edits to
 the model's weights. Every node scores the model with the same deterministic integer scorer, so the whole
 network agrees on whether an edit made the model better. Accepted improvements are paid in NACRE, the network's
-own coin. Blocks are found with RandomX proof of work, and the miner that finds a block is paid for it.
+own coin. Mining secures the chain that records the training: blocks are found with RandomX proof of work, and
+the miner that finds a block is paid for it.
 
 One executable, `nacre`, is the node, the wallet, the miner, the command line (CLI), the MCP server and the
 local dashboard.
@@ -224,7 +227,10 @@ file. Version 1:
 - `endpoint` (required) is https with a host and a path, or http only to `127.0.0.1`, `localhost` or `[::1]`
   for a local model server. A path with a `.` or `..` segment is refused.
 - `key_file` (optional, an absolute path; local servers need none) is read by the node at request time and
-  never logged or copied. A reply that holds the key in any form is refused.
+  never logged or copied. A reply that holds the key in any form is refused. `key_files` (optional) names a
+  key file per role (`interactive`, `contributor`, `teacher`); work for a role named there uses only that file,
+  never another role's key. A top-level `max_in_flight` (optional, 1 to 128) caps the requests in flight across
+  all models together.
 - `models` lists 1 to 16 models in preference order. Each `id` is unique, 1 to 128 ASCII letters, digits or
   `/ _ . -`, and never `auto` or `off`. `roles` is a nonempty subset of `interactive`, `contributor` and
   `teacher`. `headers` (optional, at most 8) adds request headers; the names the node sets itself

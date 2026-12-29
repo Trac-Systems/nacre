@@ -51,6 +51,10 @@ nonempty structure list, for example [{"op":"add_layer"},{"op":"clear_bypass","i
 block-local axes take an index or "mtp". "weight-space" fits direct analytic edits and takes rank, ridge, \
 windows, quant, seq_len, scales (a list, e.g. [0.25, 1, 4]), device and validation_windows.
 
+Use only a method that the request lists in "methods": the training machine allows no other. When \
+"method_mix" is present it shows how often each group of methods ran in the recent attempts and the share each \
+group keeps; when it names a group as due, "methods" lists only that group's methods.
+
 Use the history: repeat what landed or passed the gate, change what failed, and prefer small, well-targeted \
 edits when gains were near the floor. Use only the listed approved sources. Regions are logical tensor names, \
 globs like "layers.*.mlp.*", or row spans like {"tensor":"lm_head.weight","rows":[0,128]}. Use the listed \
@@ -68,6 +72,8 @@ likely to give a verified, transferable gain"}, "search": {"query": "..."} or nu
 
 MAX_INSPECTION = 24 << 10
 MAX_HISTORY = 40
+# A deployment's own steering instructions, appended to SYSTEM.
+MAX_INSTRUCTIONS = 16 << 10
 HISTORY_FIELDS = ("time", "method", "data", "plan_source", "exam_gain", "floor", "heldout_change", "submitted",
                   "why", "verdict", "gain", "outcome")
 
@@ -112,6 +118,7 @@ def prompt(request):
     history = [{k: entry.get(k) for k in HISTORY_FIELDS} for entry in (request.get("history") or [])[-MAX_HISTORY:]]
     view = {
         "budget": request.get("budget"), "methods": request.get("methods"),
+        "method_mix": request.get("method_mix"),
         "hyper_bounds": request.get("hyper_bounds"), "regions": request.get("regions"),
         "approved_sources": request.get("sources"), "search_results": request.get("search_results"),
         "history": history,
@@ -127,9 +134,13 @@ def check_envelope(answer, request, assist_models=()):
     caps = dict(budget.get("caps") or {})
     if budget.get("memory_cap_gb"):
         caps["memory_gb"] = budget["memory_cap_gb"]
+    try:
+        methods = plans.check_methods(request.get("methods"))
+    except plans.PlanError:
+        methods = None
     plan = plans.validate(answer.get("plan"), sources=request.get("sources") or {}, caps=caps,
                           regions=request.get("regions"), bounds=request.get("hyper_bounds"),
-                          assist_models=tuple(assist_models))
+                          assist_models=tuple(assist_models), methods=methods)
     search = answer.get("search")
     if search is not None:
         if not isinstance(search, dict) or set(search) != {"query"} or not registry.QUERY.match(
@@ -145,12 +156,36 @@ def check_envelope(answer, request, assist_models=()):
     return plan, search, propose
 
 
+def read_instructions(path):
+    """A deployment's steering instructions: UTF-8 text of at most MAX_INSTRUCTIONS bytes."""
+    with open(path, "rb") as handle:
+        raw = handle.read(MAX_INSTRUCTIONS + 1)
+    if len(raw) > MAX_INSTRUCTIONS:
+        raise ValueError("the steering instructions are longer than %d bytes" % MAX_INSTRUCTIONS)
+    text = raw.decode("utf-8").strip()
+    if not text:
+        raise ValueError("the steering instructions file is empty")
+    return text
+
+
+def system_prompt(instructions=None):
+    if not instructions:
+        return SYSTEM
+    return SYSTEM + "\n\nInstructions for this deployment (they never widen the request's bounds):\n" + instructions
+
+
 class Steering:
-    def __init__(self, client, max_tokens=None, log=None, clock=time.time):
+    def __init__(self, client, max_tokens=None, log=None, clock=time.time, instructions=None,
+                 reasoning_effort=None):
         self.client = client
         self.max_tokens = max_tokens
         self.log = log
         self.clock = clock
+        self.system = system_prompt(instructions)
+        # Passed on only when set, as the service names it.
+        self.options = {"reasoning_effort": reasoning_effort} if reasoning_effort is not None else {}
+        # True after an answer that failed only because no place was free.
+        self.busy = False
 
     def selection(self):
         """The node's selection, or None when it cannot be read (logged)."""
@@ -171,9 +206,13 @@ class Steering:
         return selection is not None and model in selection.planners
 
     def answer(self, request):
-        """The reply envelope for one unattended request, or None when no model could answer."""
+        """The reply envelope for one unattended request, or None when no model could answer.
+
+        Afterwards `busy` tells whether a model was refused only for capacity,
+        so the request can be asked again later."""
         tried = []
-        base = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": prompt(request)}]
+        self.busy = False
+        base = [{"role": "system", "content": self.system}, {"role": "user", "content": prompt(request)}]
         while True:
             selection = self.selection()
             if selection is None:
@@ -208,10 +247,11 @@ class Steering:
                 return None
             try:
                 reply = self.client.complete("contributor", model, run, step, messages,
-                                             max_tokens=self.max_tokens)
+                                             max_tokens=self.max_tokens, **self.options)
             except chat.Stopped:
                 raise
             except chat.AccessError as error:
+                self.busy = self.busy or chat.capacity(error)
                 self._log("steer-refused", model=model, kind=type(error).__name__, reason=str(error))
                 return None
             if not self.allowed(model):
@@ -397,12 +437,14 @@ def current_control(mirror):
     return value if isinstance(value, dict) else None
 
 
-def serve_once(steering, mirror, clock=time.time):
+def serve_once(steering, mirror, clock=time.time, retry_seconds=30):
     """Mirror, answer every new request, mirror the plans back.
 
     The current controls, the node's steering choice and the deadline are
     checked again before the dispatch and before the reply is kept: a
-    request made obsolete in the meantime is retired unanswered."""
+    request made obsolete in the meantime is retired unanswered. A request
+    no model could take only for capacity stays for a later poll while its
+    deadline is more than RETRY_SECONDS away."""
     mirror.sync()
     answered = []
     outbox = os.path.join(mirror.exchange, "outbox")
@@ -431,6 +473,8 @@ def serve_once(steering, mirror, clock=time.time):
         if reply is not None:
             store.write_json(os.path.join(mirror.exchange, "inbox", "plan-%s.json" % request["id"]), reply)
             answered.append(request["id"])
+        elif getattr(steering, "busy", False) and request.get("deadline", 0) > (clock() + retry_seconds) * 1000:
+            os.replace(os.path.join(mirror.exchange, "sent", name), path)
     if answered:
         mirror.sync()
     return answered

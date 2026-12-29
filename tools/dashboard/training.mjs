@@ -20,7 +20,7 @@ export function training(scene) {
     status, history: empty ? [] : history, sources: empty ? [] : sources, silent: 0,
     pages: { 'work/training-history': () => self.history, 'work/data-sources': () => self.sources },
     single: {
-      'work/training-status': () => ({ control: self.status.control, models: self.status.models, loop: empty ? null : { ...self.status.loop, written: String(Date.now() - 20000 - self.silent * 60000) } }),
+      'work/training-status': () => ({ control: self.status.control, models: self.status.models, loop: empty || !self.status.loop ? null : { ...self.status.loop, written: String(Date.now() - 20000 - self.silent * 60000) } }),
       'work/training-control': ({ run, max_memory = null, steering }) => { self.status.control = { run, max_memory, steering }; return { accepted: true }; },
       'work/source-add': input => {
         if (!input.url.startsWith('https://')) refuse('invalid-argument', 'The request is invalid.');

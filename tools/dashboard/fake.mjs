@@ -93,7 +93,8 @@ function manifest(served) {
   return { version: '0.0.1, sample data', operations: { ...FIXTURE, ...operations } };
 }
 
-function world(scene, served, message = { role: 'assistant', content: 'Hello.' }) {
+/** `better` lists the only blocks that made the model better, as blocks before the start. Without it about every fifth one did. */
+function world(scene, served, message = { role: 'assistant', content: 'Hello.' }, better = null) {
   let head = scene === 'empty' ? 0 : 51234;
   const base = head;
   const born = Date.now();
@@ -101,8 +102,8 @@ function world(scene, served, message = { role: 'assistant', content: 'Hello.' }
   let split = null;
   const replaced = height => split !== null && height > split;
   const at = height => ({ ...NET, height: String(height), block_id: hash(`block ${height}${replaced(height) ? ' b' : ''}`) });
-  const improved = height => height > 0 && Number.parseInt(hash(`gain ${height}`).slice(0, 4), 16) % 5 === 0;
-  const improvements = height => Math.floor(height / 5.2);
+  const improved = height => (better ? better.includes(base - height) : height > 0 && Number.parseInt(hash(`gain ${height}`).slice(0, 4), 16) % 5 === 0);
+  const improvements = height => (better ? better.filter(ago => base - ago <= height).length : Math.floor(height / 5.2));
   const jobs = new Map();
   const DOES = { agent: 'work/agent-start', verify: 'verify/block', pull: 'model/pull', export: 'model/export', build: 'work/build', 'older build': 'work/build' };
   const results = new Map();
@@ -368,7 +369,8 @@ function world(scene, served, message = { role: 'assistant', content: 'Hello.' }
         return input.account === me ? [...twin, keep('SessionRecord', sessionRecord(base, Z)), ...(scene === 'busy' ? [keep('SessionRecord', sessionRecord(base, Z, { lane: 5, acts: 1n, to: [other], day: 40n }))] : [])] : [];
       },
       'work/mining-exposure': () => [{ at: at(head), grant: hash('grant'), limit: String(20n * COIN), lost: '0', closed: null, pinned: false, returned: '0', rollback_risk: String(20n * COIN) }, { at: at(head), grant: hash('old grant'), limit: String(COIN / 50n), lost: String(COIN / 100n), closed: String(base - 900), pinned: true, returned: String(COIN / 100n), rollback_risk: '0' }],
-      'work/my-edits': () => edits().map(({ row }) => row),
+      // A real node lists them in the order they came in, which `oldestFirst` does here too.
+      'work/my-edits': () => { const rows = edits().map(({ row }) => row); return data.oldestFirst ? rows.reverse() : rows; },
       'wallet/swap-plan': input => {
         if (input.chain === 'TNK') throw { code: 'unsupported', message: 'This operation is not supported.', hint: '' };
         const unit = { ETH: 'unix-seconds' }[input.chain] ?? 'bitcoin-blocks';
@@ -600,12 +602,12 @@ function world(scene, served, message = { role: 'assistant', content: 'Hello.' }
 }
 
 /** `without` lists operations the grant of the page leaves out. `kind` is the kind of node. */
-export function fake({ served = 'all', scene = 'busy', port = 0, kind = 'full', without = [], message, waits = null, keyless = null, idle = undefined } = {}) {
+export function fake({ served = 'all', scene = 'busy', port = 0, kind = 'full', without = [], message, waits = null, keyless = null, idle = undefined, better = null, oldestFirst = false } = {}) {
   const page = Buffer.from(JSON.stringify(manifest(served)));
   const operations = JSON.parse(page).operations;
-  const data = world(scene, served, message);
+  const data = world(scene, served, message, better);
   if (keyless === 'watched') Object.assign(data.mining, { payout: null, start: false, running: false });
-  Object.assign(data, { kind, waits, keyless, idle, operations: Object.keys(operations).filter(name => operations[name].served && !without.includes(name)).sort() });
+  Object.assign(data, { kind, waits, keyless, idle, oldestFirst, operations: Object.keys(operations).filter(name => operations[name].served && !without.includes(name)).sort() });
   const tickets = new Set();
   const sessions = new Map();
   const consents = new Map();

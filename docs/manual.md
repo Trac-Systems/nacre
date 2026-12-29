@@ -623,6 +623,14 @@ agent or request changes it. Without it those commands refuse every job. For exa
   link itself and not inside an approved folder. The command reads it for each request and
   sends it only in the `Authorization: Bearer` header. A reply that contains the key is refused,
   also when a JSON escape spells it or when it is split over streamed parts or adjacent strings.
+- `key_files` is optional: a key file per role, such as
+  `{"contributor":"/home/you/.config/model-key","teacher":"/home/you/.config/teacher-key"}`,
+  each path with the same rules as `key_file`. Work that needs a role named there reads only
+  that role's file, also when it is missing or not private; it never falls back to `key_file`
+  or to another role's key. A role it does not name uses `key_file`, or sends no key without one.
+- `max_in_flight` at the top level is optional, 1 to 128: how many requests may run at once
+  across every model of the list, counted across every `nacre agent` call, besides each model's
+  own limit. Without it only the per-model limits apply.
 - `models` lists 1 to 16 models, in your order of preference for each role. Each `id` is 1 to
   128 ASCII letters, digits or `/ _ . -`, as an edit recipe records it, never `auto` or `off`
   in any letter case, and no two are the same.

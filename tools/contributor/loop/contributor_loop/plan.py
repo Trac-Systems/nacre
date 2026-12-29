@@ -78,8 +78,81 @@ DEFAULT_HYPER = {
 }
 
 
+MIX_WINDOW_MAX = 1000
+MIX_GROUPS_MAX = len(METHODS)
+
+
 class PlanError(ValueError):
     pass
+
+
+def check_methods(value, name="methods"):
+    """A nonempty list of distinct supported methods, in METHODS order."""
+    if (not isinstance(value, list) or not value or len(set(map(str, value))) != len(value)
+            or not all(isinstance(m, str) and m in METHODS for m in value)):
+        raise PlanError("%s lists one or more distinct methods of %s" % (name, ", ".join(METHODS)))
+    return [m for m in METHODS if m in value]
+
+
+def check_mix(mix, methods):
+    """The method mix of a deployment, or None.
+
+    {"window": N, "groups": [{"methods": [...], "min_share": x}, ...]}: over
+    the last N attempts with an allowed method, each group of methods keeps
+    at least its share. Groups are disjoint subsets of METHODS, and their
+    shares add up to at most 1."""
+    if mix is None:
+        return None
+    if not isinstance(mix, dict) or set(mix) != {"window", "groups"}:
+        raise PlanError('method_mix is {"window": n, "groups": [{"methods": [...], "min_share": x}]}')
+    window = mix["window"]
+    if type(window) is not int or not 1 <= window <= MIX_WINDOW_MAX:
+        raise PlanError("method_mix.window is an integer from 1 to %d" % MIX_WINDOW_MAX)
+    groups = mix["groups"]
+    if not isinstance(groups, list) or not 1 <= len(groups) <= MIX_GROUPS_MAX:
+        raise PlanError("method_mix.groups lists 1 to %d groups" % MIX_GROUPS_MAX)
+    seen, total, clean = set(), 0.0, []
+    for group in groups:
+        if not isinstance(group, dict) or set(group) != {"methods", "min_share"}:
+            raise PlanError('each method_mix group is {"methods": [...], "min_share": x}')
+        names = check_methods(group["methods"], "a method_mix group")
+        if seen & set(names) or not set(names) <= set(methods):
+            raise PlanError("method_mix groups are disjoint and use only the allowed methods")
+        seen |= set(names)
+        share = group["min_share"]
+        if isinstance(share, bool) or not isinstance(share, (int, float)) or not 0 < share <= 1:
+            raise PlanError("method_mix min_share is a number in (0, 1]")
+        total += share
+        clean.append({"methods": names, "min_share": float(share)})
+    if total > 1 + 1e-9:
+        raise PlanError("the method_mix shares add up to more than 1")
+    return {"window": window, "groups": clean}
+
+
+def mix_view(history, methods, mix):
+    """How the recent attempts used each group, and the group that is due.
+
+    The last WINDOW history entries with an allowed method are counted,
+    whatever their outcome. A group is due when its count is below its
+    share of those entries; of several, the one furthest below its share
+    (the first in the config on a tie). Returns None without a mix."""
+    if mix is None:
+        return None
+    recent = [e.get("method") for e in history if isinstance(e, dict) and e.get("method") in methods]
+    recent = recent[-mix["window"]:]
+    groups, due, gap = [], None, 0.0
+    for group in mix["groups"]:
+        used = sum(1 for method in recent if method in group["methods"])
+        groups.append({"methods": list(group["methods"]), "min_share": group["min_share"], "used": used})
+        missing = group["min_share"] * len(recent) - used
+        if missing > gap + 1e-9:
+            due, gap = list(group["methods"]), missing
+    return {"window": mix["window"], "attempts": len(recent), "groups": groups, "due": due}
+
+
+def round_methods(methods, view):
+    """The methods one round may use: the due group, or every allowed method."""
+    return list(view["due"]) if view and view.get("due") else list(methods)
 
 
 def _number(value, kind):
@@ -188,7 +261,7 @@ def steering_choice_ok(value):
     return value in STEERING_WORDS or model_id_ok(value)
 
 
-def validate(plan, *, sources, caps, regions=None, bounds=None, assist_models=None):
+def validate(plan, *, sources, caps, regions=None, bounds=None, assist_models=None, methods=None):
     """Return the normalized plan or raise PlanError.
 
     sources: {id: manifest entry} usable for training.
@@ -196,6 +269,7 @@ def validate(plan, *, sources, caps, regions=None, bounds=None, assist_models=No
     regions: the inspection's region names, or None to check names only.
     assist_models: model IDs a recorded assist may name, or None for any
     well-formed model ID.
+    methods: the methods this attempt may use, or None for every method.
     """
     bounds = bounds or HYPER_BOUNDS
     if not isinstance(plan, dict):
@@ -206,6 +280,8 @@ def validate(plan, *, sources, caps, regions=None, bounds=None, assist_models=No
     method = plan.get("method")
     if method not in METHODS:
         raise PlanError("method must be one of %s" % ", ".join(METHODS))
+    if methods is not None and method not in methods:
+        raise PlanError("method %s is not allowed for this attempt; use %s" % (method, " or ".join(methods)))
 
     chosen = plan.get("regions", [])
     if not isinstance(chosen, list) or not 1 <= len(chosen) <= MAX_REGIONS:
@@ -308,13 +384,13 @@ def validate(plan, *, sources, caps, regions=None, bounds=None, assist_models=No
     }
 
 
-def method_scores(history):
+def method_scores(history, methods=METHODS):
     """Per-method upper-confidence scores from earlier attempts.
 
     A landed improvement counts 1, a submission that passed the local gate
     0.5, everything else 0. Untried methods score highest.
     """
-    totals = {method: [0.0, 0] for method in METHODS}
+    totals = {method: [0.0, 0] for method in methods}
     for entry in history:
         method = entry.get("method")
         if method not in totals:
@@ -330,17 +406,19 @@ def method_scores(history):
     return scores
 
 
-def default_plan(cycle, history, sources, inspection, caps):
+def default_plan(cycle, history, sources, inspection, caps, methods=METHODS):
     """A plan built without a steering model, so the loop never stops.
 
-    Picks the method with the best upper-confidence score (ties go in the
-    METHODS order), all manifest sources at their default weights and a
-    rotating window of the inspection's regions.
+    Picks the allowed method with the best upper-confidence score (ties go
+    in the METHODS order), all manifest sources at their default weights
+    and a rotating window of the inspection's regions.
     """
-    scores = method_scores(history)
-    method = max(METHODS, key=lambda m: (scores[m], -METHODS.index(m)))
-    if (inspection or {}).get("zero_model") and method == "weight-space":
-        method = max(("gradient", "grow"), key=scores.get)
+    methods = [m for m in METHODS if m in methods]
+    scores = method_scores(history, methods)
+    method = max(methods, key=lambda m: (scores[m], -METHODS.index(m)))
+    mechanical = [m for m in ("gradient", "grow") if m in methods]
+    if (inspection or {}).get("zero_model") and method == "weight-space" and mechanical:
+        method = max(mechanical, key=scores.get)
     names = region_names(inspection) or BOOTSTRAP_REGIONS
     width = min(4, len(names))
     first = (cycle * width) % len(names)

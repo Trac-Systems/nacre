@@ -268,11 +268,7 @@ fn dispatch(
     let _fixture_dirs = require_fixture_trees(data)?;
     require_running(data, &scheduler)?;
     let payload = client::payload(&job)?;
-    // The key is read for each request and only into memory.
-    let credential = models
-        .key_file()
-        .map(|path| Credential::load(path, approved_roots))
-        .transpose()?;
+    let credential = credential(models, &job, role, approved_roots)?;
     let route = Route::new(models, model, credential.as_ref());
     let client = client::Client::resolve()?;
     let mut binding = Hasher::new(HashContext::RecipeInput);
@@ -288,6 +284,7 @@ fn dispatch(
         &job,
         role,
         model,
+        models.max_in_flight(),
         binding.finalize(),
         || {
             same_list(scheduler.0, models)?;
@@ -318,12 +315,29 @@ fn dispatch(
         .ok_or(delivery.refusal.unwrap_or(Error::Transport))
 }
 
+/// The key for `job`, read for each request and only into memory: the key
+/// file of the role the job needs, never the key of another role.
+fn credential(
+    models: &Models,
+    job: &Job,
+    role: Role,
+    approved_roots: &[&Root],
+) -> Result<Option<Credential>> {
+    models
+        .key_file_for(job.needs(role)?)
+        .map(|path| Credential::load(path, approved_roots))
+        .transpose()
+}
+
+#[allow(clippy::too_many_arguments)]
 fn reserve_dispatch(
     data: &Root,
     scheduler: &Scheduler<'_>,
     job: &Job,
     role: Role,
     model: &Model,
+    // The list-wide `max_in_flight`, counted over every model.
+    total: Option<usize>,
     payload: Hash,
     // Runs under the scheduler lock: the time, or the refusal of a job whose
     // checks no longer hold.
@@ -337,6 +351,9 @@ fn reserve_dispatch(
                 return Ok(None);
             }
             let now = clock()?;
+            if total.is_some_and(|limit| state.in_flight() >= limit) {
+                return Err(Error::Capacity);
+            }
             state.reserve(job, role, model, now, payload).map(Some)
         })?
         .ok_or(Error::Capacity)

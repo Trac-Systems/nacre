@@ -3,6 +3,8 @@
 
   prepare.py --fetched DIR --tokenizer TOKENIZER_DIR --catalog CATALOG.jsonl [--catalog ...] --out OUT
              [--heldout-fraction 0.01] [--heldout-tokens 1000000] [--max-docs N] [--only ID ...]
+  prepare.py --add-teacher TEACHER_DIR --tokenizer TOKENIZER_DIR --catalog CATALOG.jsonl [--catalog ...]
+             --out OUT [--only ID ...]
 
 Documents come from each fetched source by its format: Wikimedia XML dumps
 (wikitext cleaned to plain text), OASST conversation trees, git trees (files
@@ -25,6 +27,14 @@ offset and the total as little-endian uint64):
   OUT/train/<source>.bin, .idx      per source
   OUT/heldout/heldout.bin, .idx     the held-out set
   OUT/heldout/manifest.json         documents, counts and the catalog check
+
+--add-teacher adds teacher shards (<TEACHER_DIR>/<source>/data.jsonl with
+its provenance.json, as `loop.py teacher` and `loop.py distill` write them)
+next to an existing held-out set, which is read and never rebuilt: a record
+that matches the exam catalog or shares a 13-token shingle with a held-out
+document is dropped. A source that
+already has its training shard keeps it, since a teacher source ID is
+never reused. OUT/train/<source>.json records the counts.
 """
 
 import argparse
@@ -41,6 +51,8 @@ import xml.etree.ElementTree as ElementTree
 
 SHINGLE = 13
 MAX_FILE = 1 << 20
+SOURCE_ID = re.compile(r"^[a-z0-9][a-z0-9._-]{0,95}$")
+REQUEST_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
 
 
 # ---- documents ---------------------------------------------------------
@@ -331,7 +343,7 @@ def prepare(fetched, encode, catalogs, out, fraction=0.01, heldout_tokens=1_000_
             if str(name)[:200] in held_names:
                 continue
             tokens = encode(text)
-            if text_key(text) in held_keys or has_shingle(tokens, held_shingles):
+            if has_shingle(tokens, held_shingles):
                 removed += 1
                 continue
             # Exam items stay out of training too, held out or not.
@@ -361,9 +373,98 @@ def prepare(fetched, encode, catalogs, out, fraction=0.01, heldout_tokens=1_000_
     return manifest
 
 
+# ---- teacher shards next to an existing held-out set ------------------
+
+def read_shard(prefix):
+    """The documents of a token shard written by Shard, as token lists."""
+    with open(prefix + ".idx", "rb") as handle:
+        offsets = array.array("Q")
+        offsets.frombytes(handle.read())
+    with open(prefix + ".bin", "rb") as handle:
+        tokens = array.array("I")
+        tokens.frombytes(handle.read())
+    if sys.byteorder != "little":
+        offsets.byteswap()
+        tokens.byteswap()
+    if not offsets or offsets[-1] != len(tokens) or any(a > b for a, b in zip(offsets, offsets[1:])):
+        raise SystemExit("%s.idx does not describe %s.bin" % (prefix, prefix))
+    for begin, end in zip(offsets, offsets[1:]):
+        yield tokens[begin:end].tolist()
+
+
+def teacher_provenance(directory):
+    """True when the shard names exactly one teacher model and its request IDs."""
+    try:
+        with open(os.path.join(directory, "provenance.json")) as handle:
+            value = json.load(handle)
+    except (OSError, ValueError):
+        return False
+    records = value.get("teacher") if isinstance(value, dict) else None
+    if not isinstance(records, list) or len(records) != 1 or not isinstance(records[0], dict):
+        return False
+    ids = records[0].get("request_ids")
+    return (isinstance(records[0].get("model"), str) and isinstance(ids, list) and bool(ids)
+            and all(isinstance(i, str) and REQUEST_ID.fullmatch(i) for i in ids))
+
+
+def add_teacher(teacher, encode, catalogs, out, only=None):
+    prefix = os.path.join(out, "heldout", "heldout")
+    if not (os.path.isfile(prefix + ".bin") and os.path.isfile(prefix + ".idx")):
+        raise SystemExit("%s has no held-out set: prepare the fetched sources first" % out)
+    catalog = Catalog(catalogs, encode)
+    held_shingles = set()
+    for tokens in read_shard(prefix):
+        held_shingles |= shingles(tokens)
+    os.makedirs(os.path.join(out, "train"), exist_ok=True)
+    report = {"added": {}, "kept": [], "rejected": []}
+    for name in sorted(os.listdir(teacher)):
+        directory = os.path.join(teacher, name)
+        if (only and name not in only) or not os.path.isfile(os.path.join(directory, "data.jsonl")):
+            continue
+        if not SOURCE_ID.fullmatch(name):
+            report["rejected"].append({"source": name, "reason": "not a source ID"})
+            continue
+        if not teacher_provenance(directory):
+            report["rejected"].append({"source": name, "reason": "provenance.json names no single teacher model "
+                                                                 "with request IDs"})
+            continue
+        target = os.path.join(out, "train", name)
+        if os.path.exists(target + ".bin"):
+            report["kept"].append(name)
+            continue
+        partial = target + ".partial-%d" % os.getpid()
+        shard = Shard(partial)
+        removed = exam = 0
+        for doc, text in json_lines(os.path.join(directory, "data.jsonl")):
+            tokens = encode(text)
+            if has_shingle(tokens, held_shingles):
+                removed += 1
+                continue
+            if catalog.collides(doc, text, tokens):
+                exam += 1
+                continue
+            shard.add(tokens)
+        shard.close()
+        if not shard.docs:
+            for suffix in (".bin", ".idx"):
+                os.remove(partial + suffix)
+            report["rejected"].append({"source": name, "reason": "no usable training records"})
+            continue
+        counts = {"documents": shard.docs, "tokens": shard.offset, "removed_near_heldout": removed,
+                  "removed_exam": exam}
+        with open(target + ".json", "w") as handle:
+            json.dump(dict(counts, version=1, kind="teacher"), handle, indent=1, sort_keys=True)
+        # The index first: a training shard is used once its .bin exists.
+        os.replace(partial + ".idx", target + ".idx")
+        os.replace(partial + ".bin", target + ".bin")
+        report["added"][name] = counts
+    return report
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--fetched", required=True)
+    parser.add_argument("--fetched")
+    parser.add_argument("--add-teacher", metavar="TEACHER_DIR")
     parser.add_argument("--tokenizer", required=True)
     parser.add_argument("--catalog", action="append", required=True)
     parser.add_argument("--out", required=True)
@@ -372,6 +473,12 @@ def main(argv=None):
     parser.add_argument("--max-docs", type=int)
     parser.add_argument("--only", nargs="*")
     args = parser.parse_args(argv)
+    if (args.fetched is None) == (args.add_teacher is None):
+        parser.error("give --fetched or --add-teacher")
+    if args.add_teacher is not None:
+        report = add_teacher(args.add_teacher, tokenizer(args.tokenizer), args.catalog, args.out, args.only)
+        print(json.dumps(report, sort_keys=True))
+        return 1 if report["rejected"] else 0
     manifest = prepare(args.fetched, tokenizer(args.tokenizer), args.catalog, args.out, args.heldout_fraction,
                        args.heldout_tokens, args.max_docs, args.only)
     print(json.dumps({"heldout": {k: v for k, v in manifest["heldout"].items() if k != "items"},

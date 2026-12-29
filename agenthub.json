@@ -2,8 +2,8 @@
   "spec": 1,
   "id": "nacre",
   "name": "Nacre",
-  "version": "0.0.7",
-  "description": "Nacre node, wallet, mining, CLI, MCP server and local dashboard in one executable.",
+  "version": "0.0.8",
+  "description": "Train one shared open language model in public. It keeps growing with every accepted improvement. Node, wallet, MCP server and dashboard in one executable.",
   "icon": "assets/icon.svg",
   "toolPrefix": "nacre",
   "publisher": {
