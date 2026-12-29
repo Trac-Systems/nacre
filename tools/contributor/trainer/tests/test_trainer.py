@@ -3,6 +3,7 @@
 Run: python -m unittest discover -s tools/contributor/trainer/tests -p 'test_trainer.py'
 """
 import os
+import shutil
 import tempfile
 import unittest
 
@@ -171,6 +172,10 @@ class Cli(unittest.TestCase):
         cls.sources, cls.heldout = write_data(cls.dir)
         layout.Model.zero(layout.Config("tiny")).save(os.path.join(cls.dir, "model.safetensors"))
         cls.common = ["--node", "/nonexistent", "--model-dir", cls.dir]
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.dir, ignore_errors=True)
 
     def plan(self, name, **fields):
         base = {"method": "gradient", "regions": ["embed_tokens.weight", "norm.weight", "lm_head.weight"],

@@ -130,6 +130,35 @@ CUDA gets `set_per_process_memory_fraction`, and the measured peak after the fir
 is checked again. `seconds` and `steps` end training; the edit is built from the state
 reached. A CUDA out-of-memory error also exits 3.
 
+## CUDA
+
+The only switch from CPU to CUDA is the device: set `"device": "cuda"` in the plan's
+`hyper` and pass `--device cuda` to `evaluate`. Both default to `cuda` whenever
+`torch.cuda.is_available()` (then `mps`, then `cpu`), so omitting them on the target
+machine selects CUDA. The trainer sets `CUBLAS_WORKSPACE_CONFIG=:4096:8` if absent,
+enables deterministic kernels, disables TF32, and caps the process with
+`torch.cuda.set_per_process_memory_fraction(memory_gb * 1e9 / device total)`.
+
+Smoke check without a node (zero production model, synthetic tokens, one grow
+attempt of 20 steps at 4 x 256 tokens, held-out evaluate, and tiny parity on the
+device when the scorer example is built):
+
+```
+python tools/contributor/trainer/smoke.py --device cuda --profile nacre \
+    --oracle target/release/examples/position_losses
+```
+
+It prints one JSON line with `"ok": true` and exits 0. Measured here: production on
+MPS 70 s (held-out 11.95 -> 1.21 nats on the synthetic source, 13 GB device memory),
+tiny on CPU 15 s; parity on the device mean |d| 1.1e-4 nats. `--profile tiny` needs
+under a minute.
+
+## Token files
+
+`tokens.py --tokenizer DIR OUT.u32 DOC.txt ...` encodes UTF-8 documents with the
+pinned `tokenizer.json` (checked against its SHA-256; no special tokens added) and
+joins them with end-of-text 154820.
+
 ## Tests
 
 ```

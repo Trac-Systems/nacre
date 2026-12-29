@@ -62,10 +62,14 @@ class Budget:
             raise Refused("budget values must be positive")
         self.device = device
         self.start = time.monotonic()
+        # The memory calls need an indexed device; a bare "cuda" means the current one.
+        self.cuda = None
         if device.type == "cuda":
-            total = torch.cuda.get_device_properties(device).total_memory
-            torch.cuda.set_per_process_memory_fraction(min(1.0, self.memory / total), device)
-            torch.cuda.reset_peak_memory_stats(device)
+            index = device.index if device.index is not None else torch.cuda.current_device()
+            self.cuda = torch.device("cuda", index)
+            total = torch.cuda.get_device_properties(self.cuda).total_memory
+            torch.cuda.set_per_process_memory_fraction(min(1.0, self.memory / total), self.cuda)
+            torch.cuda.reset_peak_memory_stats(self.cuda)
 
     def elapsed(self):
         return time.monotonic() - self.start
@@ -79,7 +83,7 @@ class Budget:
 
     def measured(self):
         if self.device.type == "cuda":
-            return torch.cuda.max_memory_allocated(self.device)
+            return torch.cuda.max_memory_allocated(self.cuda)
         if self.device.type == "mps":
             return torch.mps.driver_allocated_memory()
         return 0
@@ -246,7 +250,7 @@ def gradient_train(model, selection, mixture, hyper, budget, device, extra_train
             budget.check_measured()
         history.append(float(loss.detach()))
         if log and (step % 10 == 0 or step == steps - 1):
-            log(f"step {step} loss {float(loss):.4f} elapsed {budget.elapsed():.0f}s")
+            log(f"step {step} loss {history[-1]:.4f} elapsed {budget.elapsed():.0f}s")
     trained = dict(base)
     for n in names:
         trained[n] = params[n].detach().to("cpu")
