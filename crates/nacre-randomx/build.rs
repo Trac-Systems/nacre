@@ -203,6 +203,19 @@ fn clean_env() -> impl Iterator<Item = (std::ffi::OsString, std::ffi::OsString)>
     env::vars_os().filter(|(key, _)| !ambient_flags(&key.to_string_lossy()))
 }
 
+/// Map the crate and build directories to stable relative names in
+/// `__FILE__`, assertion messages and debug information, so the objects carry
+/// no build-host path. The output directory comes last so the more specific
+/// mapping wins under both GCC and Clang.
+fn prefix_maps() -> [String; 2] {
+    let root = env::var("CARGO_MANIFEST_DIR").expect("UTF-8 crate directory");
+    let out = env::var("OUT_DIR").expect("UTF-8 build directory");
+    [
+        format!("-ffile-prefix-map={root}=nacre-randomx"),
+        format!("-ffile-prefix-map={out}=nacre-randomx/out"),
+    ]
+}
+
 fn build(src: &Path, target_flag: &str, windows: bool) -> cc::Build {
     let mut build = cc::Build::new();
     build
@@ -211,6 +224,13 @@ fn build(src: &Path, target_flag: &str, windows: bool) -> cc::Build {
         .include(src)
         .opt_level(2)
         .warnings(false);
+    for map in prefix_maps() {
+        if windows {
+            build.flag(format!("/clang:{map}"));
+        } else {
+            build.flag(map);
+        }
+    }
     if windows {
         build
             .prefer_clang_cl_over_msvc(true)
@@ -248,6 +268,7 @@ fn coff_assembly(src: &Path, jit: &str, target: &str, machine: u16) -> PathBuf {
             "-fintegrated-as",
             "-c",
         ])
+        .args(prefix_maps())
         .arg(&input)
         .arg("-o")
         .arg(&object)

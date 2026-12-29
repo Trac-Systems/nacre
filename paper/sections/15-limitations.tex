@@ -9,6 +9,13 @@ and uncertainty method. Results should include failures, missing
 observations and tails, with public and unseen evaluations reported
 separately.
 
+The founding network launched without the public test network period, the
+independent security review and the fuzzing that the plan below called for
+before launch. These remain open risks of the running network. This section
+reports no gate as passed. Where it describes a gate, the measurement still
+applies, now to the running network or to private rehearsals, and a missing
+result leaves its risk open rather than holding the launch.
+
 \subsection{Scorer correctness and speed}
 
 The first gate is bit equality across the CPU reference, CUDA and Metal. It
@@ -36,13 +43,13 @@ cold gate requires five replays of a worst-case admissible block, each
 within 480 seconds. Timings must separate manifest checks, edit application,
 loads, interacting prefixes, generation, late failures and rollback.
 Reproduction requires clocks, kernels, batching, bytes, memory peaks and
-result digests. A timing miss would call for recalibration before launch. A
-stopwatch never invalidates a block.
+result digests. A timing miss calls for recalibration through an upgrade
+of the running network. A stopwatch never invalidates a block.
 
 \subsection{The ordering gate}
 
-The prototype adopts the RandomX work chain subject to a separate launch
-test. At the 600-second target a trial spans 18 blocks. From the draw block
+The founding network uses the RandomX work chain without the separate
+launch test planned for it. At the 600-second target a trial spans 18 blocks. From the draw block
 \(s\) to the landing \(b\) lie 13 nominal intervals, or 7800 seconds, and
 the two burial blocks take 1200 seconds at target pace. Let \(t_b\) and
 \(t_d\) denote burial and honest delay, and \(t_c\) the remaining critical
@@ -64,16 +71,18 @@ replay benchmark cannot establish landing feasibility. Separately, the
 earliest credible private completion of the delay after a head start must
 follow convergence on block \(s\). Both margins matter.
 
-The development network and public testnet must sustain convergence of the
-work chain with the project's operators absent. The trials count one
-independent operator per distinct controller of template selection and
-payout. Launch holds if specialized mining equipment available from other
-networks could reach half the work in any test window or match the
-independently controlled honest rate on redirection, or if the evidence
-cannot exclude such dominance. The trials must also measure independent
-participation and inclusion of registrations, openings and payments under
-contention, delayed data, reordering, competing branches, withholding,
-partitions and recovery. One important case is a producer who omits
+No public test network showed before launch that the work chain converges
+with the project's operators absent, so the running network has to show it.
+Its measurements count one independent operator per distinct controller of
+template selection and payout. The plan would have held the launch if
+specialized mining equipment available from other networks could reach half
+the work in any test window or match the independently controlled honest
+rate on redirection, or if the evidence could not exclude such dominance.
+No such evidence exists for the founding network, and this dominance remains
+an open risk. Observation of the running network and private rehearsals must
+also measure independent participation and inclusion of registrations,
+openings and payments under contention, delayed data, reordering, competing
+branches, withholding, partitions and recovery. One important case is a producer who omits
 competing registrations to retain a larger share of a block reward. The
 experiment should compare the current fee burn with paying registration
 fees to the producers who include them.
@@ -84,7 +93,8 @@ the reward schedule stand still. Historical replay must check every block's
 puzzle and transactions even when no trial lands. Measure catch-up, storage
 and reversible history against predeclared limits. Missing or failed
 evidence on participation, inclusion, timing, replay or storage reopens the
-ordering design and blocks launch.
+ordering design, and a changed design needs an upgrade of the running
+network.
 
 \subsection{Transfer, durability and exhaustion}
 
@@ -179,11 +189,12 @@ fallbacks, and the storage this needs after deduplication must be measured.
 The fund depends on improvements and can leave finder and repair payments
 waiting indefinitely.
 
-The six monetary parameters have no launch values. They are the fund share,
-the finder share, the finder minimum, the repair payment, the author pledge
-and the reporter principal. Each is to be bound once, before genesis, to a
-value measured on a test network within its specified range and the
-inequality above, and stays fixed afterwards. The measurements must report
+The six monetary parameters are the fund share, the finder share, the
+finder minimum, the repair payment, the author pledge and the reporter
+principal. The founding table binds each of them once, and they stay fixed
+afterwards. No test network measured them before genesis, so their values
+rest on the specified ranges and the inequality above, not on observed
+returns. Measurements on the running network must report
 net returns to authors and finders after both fees, access to capital at
 start-up, fee competition, self-reporting, droughts, queue age and
 affordability, repair delays and concentration.
@@ -193,20 +204,24 @@ secrets, must cover unseen tools, open thinking, multilingual and hostile
 inputs, revoked permissions, longer histories and matched authorized
 operations. They report unsafe, malformed, safe, blanket-refusal and useful
 completion rates separately by class and decoding mode, with denominators
-and uncertainty. Before genesis, every 2016 heights and whenever compute
-exceeds measured levels, they compare deliberate fitting of the public tests
-with ordinary training at matched compute on disjoint families. Repeatable
+and uncertainty. They run on the running network, starting as soon as
+their inputs exist, then every 2016 heights and whenever compute exceeds
+measured levels, and compare deliberate fitting of the public tests with
+ordinary training at matched compute on disjoint families. Repeatable
 material rewards from fitting require corresponding unseen improvement above
 two clustered standard errors with no aggregate tool-guard decline, or a
-powered study must exclude material payouts. Contamination, failure or
-inconclusive evidence blocks launch. Later failures are published and can be
-addressed only through proposals. Audit results never change settlement.
+powered study must exclude material payouts. None of these audits is a
+launch condition. Contamination, failure or inconclusive evidence is
+published and can be addressed only through proposals. Audit results never
+change settlement.
 
-Launch also requires exact agreement of two independent implementations on
-these rules, hardware and cold-storage measurements of the generated jobs
-and reports, and rehearsals of switches, rollback and archive loss. A
-missing gate blocks the complete launch. No arithmetic bound, fixture or
-local approval rule demonstrates empirical protection.
+The launch plan also called for exact agreement of two independent
+implementations on these rules, hardware and cold-storage measurements of
+the generated jobs and reports, and rehearsals of switches, rollback and
+archive loss. These checks still apply. This paper reports no result for
+them, and a missing one leaves its risk open on the running network. No
+arithmetic bound, fixture or local approval rule demonstrates empirical
+protection.
 
 The hard boundary stays local. Nacre never runs a model's tool call without
 a person's approval, and its chat and service output is inert. This limits
@@ -214,18 +229,19 @@ the software's own conduct. It does not control a third-party agent that
 executes proposals under its own authority, and a host permission is not a
 person's confirmation.
 
-\subsection{Verification and public testnet gates}
+\subsection{Verification without a public test network}
 
 The protocol splits verification between producers and checkers. Its
 settings for sampling, finality, collateral and reporter payments are
-provisional. The testnet gate requires predeclared bounds for escape through
-finality, reorganization delay, independent coverage and loss relative to
-gain. Measure full producer work, ordinary samples, all-item audits and
+provisional. The planned test network gate required predeclared bounds for
+escape through finality, reorganization delay, independent coverage and loss
+relative to gain. The founding network launched without it, so these
+settings are uncalibrated and remain open risks. Measure full producer work, ordinary samples, all-item audits and
 single-item proof checks. Vary checker dependence, outages, repeated
 attempts, partitions and unbonded assembly. Track detection, proof delivery,
 invalidation, replacement inclusion and actual collection separately.
 Calibrate the fraction, dispute window, bond, reporter share and deposit
-before relying on them.
+before relying on them, through upgrades of the running network.
 
 Capacity planning must include the working model, optional caches, live and
 staged pools, rollback data, ledger, block history and serving copies. A
@@ -234,9 +250,10 @@ Retaining 4096 distinct prior full fields per block over 100 blocks can add
 100 GiB, and the maximum edit payloads over that span add another 12.5 GiB.
 Actual reuse and storage growth need to be measured.
 
-The public testnet must measure block times, edit interactions, patch
-traffic, ledger growth, retention, transaction settlement under stalls and
-version-by-version benchmark and tool-call quality. Rehearsals must cover
+No public test network measured block times, edit interactions, patch
+traffic, ledger growth, retention, transaction settlement under stalls or
+version-by-version benchmark and tool-call quality before launch. The running
+network must measure them. Private rehearsals must cover
 conflicting signatures, copying, seed selection, reveal spam, provider
 misstatements, lost acknowledgments and restart. Comparing clean and patched
 exports requires measuring routing, clipping, draft acceptance and serving
@@ -248,6 +265,13 @@ interoperability checks before use.
 Operational and economic acceptance limits still need to be fixed before the
 relevant runs. Publish overshoots, unresolved coverage and the assumptions
 under which any condition passed. Repeat affected measurements after
-changes. Public launch requires weeks without a consensus split on testnet,
-independent security review, fuzzing and resolution of every issue they find.
-These gates remain open.
+changes.
+
+The plan for a public launch required weeks without a consensus split on a
+public test network, an independent security review, fuzzing and resolution
+of every issue they find. The founding network launched without any of
+them. These remain open risks: an undiscovered fault in consensus, scoring,
+the ledger, the wallet or the peer-to-peer layer can split the chain, lose
+or misdirect coins or halt block production, and its repair can need a new
+release or an upgrade. The security review, fuzzing and resolution of what
+they find still apply, now to software already in use.

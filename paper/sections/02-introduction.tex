@@ -52,7 +52,10 @@ Coupling these functions still has a concrete cost. Checking an improvement
 is far more expensive than checking a payment, a producer can ignore costly
 edits, and a false score must be detectable and costly. The following design
 gives conditions for detecting and pricing false claims, and identifies the
-experiments needed before the system can support a public launch.
+measurements that remain open. The founding network launched before most of
+them, without a public test network period, without an independent security
+review and without fuzzing, so they now have to be made on the running
+network.
 
 \subsection{Related work}
 
@@ -91,7 +94,8 @@ wrong item to be proven and the block that claimed it to be undone.
 The paper describes the proposed founding profile of the protocol, which
 applies its safety rules from genesis. The companion specification fixes
 the byte encodings, arithmetic tables and validation rules. The limitations
-section lists the mechanisms that still depend on experimental gates. Some
+section lists the mechanisms whose evidence is still missing, including the
+gates the founding network launched without, and the risks they leave. Some
 numerical examples come from earlier profiles of the specification, with
 1544-row comparisons, no generated tool jobs and no fund allocation, and
 the text labels them as such. The other examples use the proposed founding

@@ -10,7 +10,9 @@ gain, subject to rounding. A standalone safety repair earns no share of new coin
 only when the safety fund can cover it. Nacre is its own peer-to-peer chain: no company, server, oracle or admin key in
 the middle.
 
-Status: in development. No public network is running yet.
+Status: this release runs on the live founding network. The network launched without a public test network
+period, without an independent security review and without fuzzing. These remain open risks: faults can still
+cost coins or split the chain. [Network](#network) names the network to join.
 
 ## What you get
 
@@ -25,6 +27,16 @@ dashboard in the browser.
 - **Checking.** Every node rescores what it needs with the same integer arithmetic, so no node has to trust another.
 - **Not available at launch.** Private paid sessions between nodes (paid inference) are not available, and contracts
   are off.
+
+## Network
+
+The project publishes the network definition here. Join only the network named in this section.
+
+- **Genesis hash:** `GENESIS`
+- **Bundle:** the release asset `nacre-network-bundle`
+
+Both values are filled in when the network is founded. Take the genesis hash from this section, never from the
+bundle itself: provisioning checks the bundle against it.
 
 ## Install
 
@@ -70,10 +82,10 @@ nacre approve-dir --import "$HOME/nacre-import"
 ```
 
 On Windows, [Approve the directories](SKILL.md#approve-the-directories) in `SKILL.md` has the PowerShell version
-with owner-only directories and native paths. The network's announcement gives the bundle and the genesis hash.
-Copy the bundle into `~/nacre-import`. Take the genesis hash from the announcement's trusted network definition,
-never from the bundle itself. Then provision the data directory, with `BUNDLE` the bundle's path relative to
-`~/nacre-import`, and create the wallet:
+with owner-only directories and native paths. [Network](#network) gives the bundle and the genesis hash.
+Copy the bundle into `~/nacre-import`. Take the genesis hash from that section, never from the bundle itself.
+Then provision the data directory, with `BUNDLE` the bundle's path relative to `~/nacre-import` and `GENESIS`
+the genesis hash, and create the wallet:
 
 ```sh
 nacre node provision --data "$HOME/.nacre/data" --bundle BUNDLE --genesis GENESIS --json
@@ -142,8 +154,8 @@ HOME="$ARCHIVE" nacre approve-dir --data "$ARCHIVE/data"
 HOME="$ARCHIVE" nacre approve-dir --import "$ARCHIVE/import"
 ```
 
-Copy the bundle into `$ARCHIVE/import` and provision with its relative path and the genesis hash from the
-trusted network definition, as for the miner. Save the archive's grant in `$ARCHIVE/.nacre/grants.json` (the
+Copy the bundle into `$ARCHIVE/import` and provision with its relative path and the genesis hash from
+[Network](#network), as for the miner. Save the archive's grant in `$ARCHIVE/.nacre/grants.json` (the
 archive grant in `SKILL.md`, which includes `node/sync`) before you start it:
 
 ```sh

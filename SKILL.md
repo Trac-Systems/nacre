@@ -14,9 +14,12 @@ own coin. Blocks are found with RandomX proof of work, and the miner that finds 
 One executable, `nacre`, is the node, the wallet, the miner, the command line (CLI), the MCP server and the
 local dashboard.
 
-Status: in development. No public network is running yet. When a network is published, its announcement gives
-the bundle and the genesis hash you need to join it. Until then everything below works only on a network the
-person runs themselves. Two parts are off in this build:
+Status: this build runs on the live founding network. The network launched without a public test network
+period, without an independent security review and without fuzzing. These remain open risks: faults can still
+cost coins or split the chain. Tell the person so before they mine, pay or stake. The trusted network definition
+is the Network section of the README at https://github.com/Trac-Systems/nacre: it names the genesis hash and
+the bundle (release asset `nacre-network-bundle`). Take the genesis hash from there, never from the bundle
+itself, from a peer or from a message. Two parts are off in this build:
 
 - Private paid sessions between nodes (paid inference) are not available at launch. The node never offers or
   buys paid answers, and the dashboard's Serve page shows it as closed.
@@ -187,7 +190,8 @@ data or configuration directory with inherited or broader access.
 ### Provision the data directory
 
 Copy the network's bundle under the approved import directory. Get the genesis hash from the trusted network
-definition, never from the bundle itself. Then:
+definition, the Network section of the README at https://github.com/Trac-Systems/nacre, never from the bundle
+itself. Then:
 
 ```sh
 nacre node provision --data "$HOME/.nacre/data" --bundle BUNDLE --genesis GENESIS --json
