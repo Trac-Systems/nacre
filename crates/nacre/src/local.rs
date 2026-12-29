@@ -95,6 +95,7 @@ mod wallet_records;
 #[allow(dead_code)]
 pub(crate) mod codec;
 mod compute;
+mod contributor;
 #[allow(dead_code)]
 mod grants;
 mod http;

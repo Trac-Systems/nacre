@@ -11,6 +11,7 @@ import { join } from 'node:path';
 
 import { launch } from './chrome.mjs';
 import { WAITS, fake } from './fake.mjs';
+import { TRAINING } from './training.mjs';
 
 const [out, ...only] = process.argv.slice(2);
 if (!out) throw new Error('Name an output directory.');
@@ -48,7 +49,7 @@ const HELP = `
     return reply;
   };
   // Decisions on the requests of others take the same two steps.
-  fetch('/operations.json').then(reply => reply.json()).then(({ operations }) => { t.money = new Set(Object.entries(operations).filter(([name, row]) => row.money || ['approval/approve', 'approval/deny'].includes(name)).map(([name]) => '/v1/' + name)); });
+  fetch('/operations.json').then(reply => reply.json()).then(({ operations }) => { t.money = new Set(Object.entries(operations).filter(([name, row]) => row.money || ['approval/approve', 'approval/deny', ...${JSON.stringify(TRAINING)}].includes(name)).map(([name]) => '/v1/' + name)); });
   true`;
 
 const chrome = await launch();
@@ -88,7 +89,222 @@ const MINES = "[...document.querySelectorAll('.roles li')].find(item => item.que
 const MINER = "[...document.querySelectorAll('main .card')].find(item => item.querySelector('h2')?.textContent === 'Miner')";
 const pills = where => `[...(${where}).querySelectorAll('.pill')].map(item => item.textContent)`;
 
+/** The card with this title. */
+const cardOf = title => `[...document.querySelectorAll('main .card')].find(item => item.querySelector('h2')?.textContent === ${JSON.stringify(title)})`;
+
 const flows = {
+  // Stop and start the training program, and change what it may use. Each change is one reviewed request.
+  async training() {
+    const { node, page, open, asked, shot, end } = await session();
+    await open('contribute/training');
+    const text = title => page.run(`${cardOf(title)}.textContent`);
+    for (const part of ['Training', 'studio', 'Running', 'From block 51,228']) assert.ok((await text('Training on this machine')).includes(part), part);
+    for (const part of ['Gradient training', 'Planned by planner-large', 'The exam is weakest on long texts', 'Short stories40%', 'My own letters10%']) assert.ok((await text('Current plan')).includes(part), part);
+    for (const part of ['+18.8K ticks', '8,000 ticksThe network needs', 'Enough to submit', '2.914', '2.842', 'Lower by 0.072']) assert.ok((await text('Results on this machine')).includes(part), part);
+    for (const part of ['21 GB of 48 GB', '$1.37 of $4.00', '$0.42 of $1.00']) assert.ok((await text('What it uses today')).includes(part), part);
+    await page.run("t.click('Stop training')");
+    await page.wait("t.top().includes('Stop training?')", 'the question');
+    assert.ok((await page.run('t.top()')).includes('The attempt it works on is dropped'));
+    assert.equal(await asked('work/training-control'), null, 'nothing is sent before the answer');
+    await shot('training-stop');
+    await page.run("t.click('Deny')");
+    await page.wait("!document.querySelector('dialog[open]')", 'the page');
+    assert.equal(await asked('work/training-control'), null, 'a denial sends nothing');
+    await page.run("t.click('Stop training')");
+    await page.wait("t.top().includes('Stop training?')", 'the question again');
+    await page.run("t.click('Stop training', 'dialog[open] footer')");
+    await page.wait("t.button('Start training')", 'the other button');
+    assert.deepEqual(await asked('work/training-control'), { run: false, steering: 'auto' });
+    assert.ok((await text('Training on this machine')).includes('It stops with its next step.'));
+    // The limits keep the switch where it is.
+    await open('home');
+    await open('contribute/training');
+    await page.run("t.set('Memory limit', '32'); t.set('Plans come from', 'off'); t.click('Review')");
+    await page.wait("t.top().includes('Change how it trains?')", 'the review');
+    for (const part of ['TrainingStops', '32 GB', 'Nobody, built-in plans only']) assert.ok((await page.run('t.top()')).includes(part), part);
+    await page.run("t.click('Save')");
+    await page.wait("!document.querySelector('dialog[open]')", 'the page');
+    assert.deepEqual(await asked('work/training-control'), { run: false, steering: 'off', max_memory: '32000000000' });
+    // A program that writes nothing any more does not look like one that trains.
+    node.training.silent = 40;
+    await open('home');
+    assert.ok((await page.run("[...document.querySelectorAll('.roles li')].find(item => item.textContent.includes('Improve the model')).textContent")).includes('No answer from the training program'));
+    await open('contribute/training');
+    assert.ok((await text('Training on this machine')).includes('It said nothing for 40 minutes'));
+    await shot('training-silent');
+    await end();
+  },
+  async attempts() {
+    const { page, open, shot, end } = await session();
+    await open('contribute/attempts');
+    const text = title => page.run(`${cardOf(title)}.textContent`);
+    for (const part of ['15Attempts', '5 of 7Accepted by the network', '0.01570586 NACREAwards']) assert.ok((await text('Gain of each attempt')).includes(part), `${part}: ${await text('Gain of each attempt')}`);
+    // Every way an attempt can end has its own words.
+    for (const part of ['Landed', 'Did not land', 'Not registered', 'Failed the local exam', 'No gain', 'Refused by the trainer', 'Ran out of time', 'Interrupted', 'The model moved on', 'Failed']) assert.ok((await text('All attempts')).includes(part), part);
+    await page.run(`[...${cardOf('All attempts')}.querySelectorAll('tbody tr')].find(row => row.textContent.includes('Missed the window')).querySelector('.btn').click()`);
+    await page.wait("t.top().includes('On the network')", 'the attempt');
+    for (const part of ['Did not land', 'Lower by 0.047', 'Lower is better', 'Missed the window', '0.000014 NACRE', 'The edit was published after its window.']) assert.ok((await page.run('t.top()')).includes(part), `${part}: ${await page.run('t.top()')}`);
+    await shot('attempt');
+    await page.run("document.querySelector('dialog[open]').close()");
+    await page.run(`[...${cardOf('All attempts')}.querySelectorAll('tbody tr')].find(row => row.textContent.includes('No gain')).querySelector('.btn').click()`);
+    await page.wait("t.top().includes('Higher by 0.009')", 'the worse attempt');
+    assert.ok(!(await page.run('t.top()')).includes('On the network'), 'the network never saw it');
+    await end();
+  },
+  // The agent proposes, a person decides, and a source added by hand waits like any other one.
+  async sources() {
+    const { node, page, open, asked, shot, end } = await session();
+    await open('contribute/sources');
+    const list = () => page.run(`${cardOf('Data the training may use')}.textContent`);
+    assert.ok((await list()).includes('The agent may propose sources. You decide.'));
+    const press = (name, text) => page.run(`[...[...document.querySelectorAll('main .line')].find(row => row.querySelector('b')?.textContent === '${name}').querySelectorAll('.btn')].find(item => item.textContent === '${text}').click()`);
+    await press('Open manuals', 'Approve');
+    await page.wait("t.top().includes('Approve this source?')", 'the question');
+    for (const part of ['Open manuals', 'apache-2.0', 'https://example.org/data/open-manuals', 'Proposed by the agent', 'Found by a dataset search']) assert.ok((await page.run('t.top()')).includes(part), part);
+    assert.equal(await asked('work/source-decide'), null, 'nothing is sent before the answer');
+    await shot('source-approve');
+    await page.run("t.click('Approve source')");
+    await page.wait("[...document.querySelectorAll('.stat')].some(item => item.textContent === '5Approved')", 'the decision');
+    const sent = await asked('work/source-decide');
+    assert.equal(sent.id, 'open-manuals');
+    assert.equal(sent.approve, true);
+    // An entry that changed since the look is not decided.
+    node.training.sources.find(row => row.id === 'starter-notes').digest = 'ab'.repeat(32);
+    await press('Public notes', 'Reject');
+    await page.wait("t.top().includes('Reject this source?')", 'the other question');
+    await page.run("t.click('Reject source')");
+    await page.wait("t.top().includes('This entry changed.')", 'the refusal');
+    await page.run("t.click('Close')");
+    // One without a license says so first, and answers of a teacher stay on this computer.
+    await press('Forum archive', 'Approve');
+    await page.wait("t.top().includes('This source names no license')", 'the warning');
+    await page.run("t.click('Deny')");
+    await press('Teacher answers, first set', 'Details');
+    await page.wait("t.top().includes('Kept on this computer')", 'the local source');
+    assert.equal(await page.run("document.querySelectorAll('dialog[open] a').length"), 0, 'it has no link');
+    await page.run("document.querySelector('dialog[open]').close()");
+    const links = await page.run("[...document.querySelectorAll('main a[target]')].map(item => [item.href, item.rel])");
+    assert.ok(links.length && links.every(([href, rel]) => href.startsWith('https://') && rel === 'noopener noreferrer'), JSON.stringify(links));
+    // By hand.
+    await page.run("t.set('Name', 'Village songs'); t.set('License', 'cc0-1.0'); t.set('Link', 'http://example.org/songs'); t.set('Link that shows the license', 'https://example.org/songs/license'); t.set('Version', '2026-12'); t.set('Size', '12'); t.click('Review')");
+    await page.wait("document.querySelector('main .form-error:not([hidden])')?.textContent.includes('Link: use a web address that starts with https')", 'the link error');
+    await page.run("t.set('Link', 'https://example.org/songs'); t.click('Review')");
+    await page.wait("t.top().includes('Add this source?')", 'the review');
+    assert.ok((await page.run('t.top()')).includes('Training uses it once you approve it.'));
+    await page.run("t.click('Add source')");
+    await page.wait("[...document.querySelectorAll('main .line b')].some(item => item.textContent === 'Village songs')", 'the new source');
+    assert.deepEqual(await asked('work/source-add'), { name: 'Village songs', license: 'cc0-1.0', url: 'https://example.org/songs', license_evidence_url: 'https://example.org/songs/license', revision: '2026-12', size: '12000000' });
+    assert.ok((await page.run("[...document.querySelectorAll('main .line')].find(row => row.textContent.includes('Village songs')).textContent")).includes('Added by you'));
+    await shot('source-added');
+    page.problems.splice(0, page.problems.length, ...page.problems.filter(text => !text.includes('409')));
+    await end();
+  },
+  // Someone who opens this for the first time gets a next step on every screen and never a bare refusal.
+  async newcomer() {
+    const { node, page, open, shot, end } = await session({ scene: 'empty', served: 'today' });
+    const main = "document.querySelector('main').textContent";
+    await open('home');
+    assert.ok((await page.run(main)).includes('First step: mine blocks'), await page.run(main));
+    await shot('newcomer-home');
+    await page.run("t.click('Set up mining')");
+    await page.wait("location.hash === '#/contribute/mine'", 'the mining section');
+    // The node keeps edits of other accounts to itself.
+    node.fail('work/my-edits', 'permission-denied');
+    await open('contribute/train');
+    const train = await page.run(main);
+    assert.ok(train.includes('No edits of yours yet') && train.includes('Start a training machine'), train);
+    assert.ok(!train.includes('Permission denied') && !train.includes('does not allow'), train);
+    await shot('newcomer-edits');
+    await page.run("t.click('Choose another account')");
+    await page.wait(`${main}.includes('Author account')`, 'the account form');
+    // Serving is closed and there is nothing to show, so the note is all there is.
+    await open('serve');
+    assert.equal(await page.run("document.querySelectorAll('main .card').length"), 1);
+    assert.ok((await page.run(main)).includes('Paid answers are closed on this node'));
+    await shot('newcomer-serve');
+    page.problems.splice(0, page.problems.length, ...page.problems.filter(text => !text.includes('409') && !text.includes('404')));
+    await end();
+  },
+  // A training program that is set up and stopped is the first step before mining.
+  async startstep() {
+    const { node, page, open, end } = await session({ waits: null });
+    await page.run("sessionStorage.removeItem('nacre-payout'); window.old = true; location.reload()");
+    await page.wait("!window.old && document.querySelector('.shell')", 'the page without an account');
+    node.training.status.loop.state = 'stopped';
+    node.finishAgents();
+    await open('settings');
+    await open('home');
+    const main = "document.querySelector('main').textContent";
+    await page.wait(`${main}.includes('First step: start training')`, 'the first step');
+    node.training.status.loop.state = 'training';
+    await open('settings');
+    await open('home');
+    assert.ok(!(await page.run(main)).includes('First step'), 'a node that trains needs no first step');
+    await end();
+  },
+  // Six words explain themselves where a screen first uses them, and only there.
+  async words() {
+    const { node, page, open, shot, end } = await session();
+    const all = () => page.run("[...document.querySelectorAll('main .term')].map(item => item.dataset.term)");
+    const found = new Set();
+    for (const path of ['home', 'wallet', 'contribute/trials', 'contribute/mine', 'contribute/training', 'contribute/attempts', 'contribute/exams', 'serve']) {
+      await open(path);
+      await page.run('new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))');
+      const terms = await all();
+      assert.equal(new Set(terms).size, terms.length, `${path} explains a word once: ${terms}`);
+      terms.forEach(term => found.add(term));
+      assert.equal(await page.run("document.querySelectorAll('button .term, a .term, label .term, code .term').length"), 0, `${path} leaves controls alone`);
+    }
+    assert.deepEqual([...found].sort(), ['enroll', 'exam draw', 'landing', 'stake', 'tab', 'trial']);
+    await open('contribute/trials');
+    await page.wait("document.querySelector('main .term[data-term=\"exam draw\"]')", 'the word');
+    const place = await page.run("(() => { const box = document.querySelector('main .term[data-term=\"exam draw\"]').getBoundingClientRect(); return { x: box.left + box.width / 2, y: box.top + box.height / 2 }; })()");
+    await page.on('Input.dispatchMouseEvent', { type: 'mouseMoved', ...place });
+    await page.wait("!document.querySelector('.tip').hidden && document.querySelector('.tip').textContent.includes('the network picks the test questions')", 'the sentence');
+    await shot('words');
+    await page.on('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 5, y: 5 });
+    await page.wait("document.querySelector('.tip').hidden", 'the end of it');
+    // A tap and the keyboard work too, and new blocks do not lose or double the hint.
+    await page.run("document.querySelector('main .term[data-term=trial]').focus()");
+    await page.wait("!document.querySelector('.tip').hidden && document.querySelector('.tip').textContent.startsWith('A round in which')", 'the sentence by keyboard');
+    await page.run('document.activeElement.blur()');
+    for (let i = 0; i < 3; i += 1) node.tick();
+    await open('home');
+    await open('contribute/trials');
+    await page.wait("document.querySelectorAll('main .term[data-term=trial]').length === 1", 'one hint after new blocks');
+    await end();
+  },
+  // The manual opens at the part about the section it is opened from.
+  async help() {
+    const { page, open, end } = await session();
+    const places = await page.run("import('/views/contribute.js').then(({ HELP }) => HELP)");
+    const manual = readFileSync(new URL('../../docs/manual.md', import.meta.url), 'utf8').split(/\n(?=## )/).find(part => part.startsWith('## Dashboard')).replaceAll('`', '').replaceAll(/\s+/g, ' ');
+    for (const [section, words] of Object.entries(places)) assert.ok(manual.includes(words), `${section}: ${words}`);
+    for (const section of ['trials', 'mine', 'training', 'attempts', 'sources', 'train', 'check', 'safety', 'capacity', 'exams', 'bounties']) {
+      await open(`contribute/${section}`);
+      await page.run("t.click('Manual', 'main')");
+      await page.wait("document.querySelector('dialog[open] select')?.value === 'Dashboard'", `the manual from ${section}`);
+      if (places[section]) await page.wait(`(() => { const top = document.querySelector('dialog[open]').getBoundingClientRect(); return [...document.querySelectorAll('dialog[open] .host > *')].some(part => { const box = part.getBoundingClientRect(); return part.textContent.includes(${JSON.stringify(places[section])}) && box.top < top.bottom && box.bottom > top.top; }); })()`, `the part about ${section}`);
+      await page.run("document.querySelector('dialog[open]').close()");
+    }
+    await end();
+  },
+  async earning() {
+    const { page, open, shot, end } = await session();
+    await open('home');
+    const text = await page.run(`${cardOf('How you earn')}.textContent`);
+    for (const part of ['0.25 NACRE for each block', 'one eighth', 'after 100 blocks', '0.004 NACRE', '50 NACRE at the 12,960th', '1% for the safety fund', '25% after a two-week review', 'six monthly parts', 'test network']) assert.ok(text.includes(part), part);
+    // The manual opens in the page. Any section of it can be read there.
+    await page.run("t.click('All roles and their pay')");
+    await page.wait("document.querySelector('dialog[open] select')", 'the manual');
+    assert.equal(await page.run("document.querySelector('dialog[open] select').value"), 'Roles and pay');
+    await page.run("t.set('Section', 'Dashboard')");
+    await page.wait("t.top().includes('The node serves its own dashboard')", 'another section');
+    assert.equal(await page.run("document.querySelectorAll('dialog[open] a').length"), 0);
+    await shot('manual');
+    await shot('earning');
+    await end();
+  },
   async send() {
     const { node, page, open, asked, shot, end } = await session();
     await open('wallet');
@@ -1470,7 +1686,7 @@ const flows = {
     node.unapprove();
     await open('home');
     await open('contribute/train');
-    await page.wait(`${main}.includes('No training work is approved for you')`, 'the missing approval');
+    await page.wait(`${main}.includes('No agent runs are set up')`, 'the missing approval');
     assert.equal(await page.run("Boolean(t.button('Review'))"), false);
     await end();
   },

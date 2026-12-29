@@ -114,6 +114,8 @@ const SETTLED = { 'not-found': ['This lock is settled already.', 'The money went
 const ENDED = ['This bounty is settled already.', 'Its reward went out in an earlier block.'];
 const PAUSED = { unverified: ['Paused while the node checks newer blocks.', 'Prices and tabs come back when it has caught up.'] };
 
+const WRITING = ['The training program is writing the list right now.', 'Try again in a moment.'];
+const SHARED = ['The node did not take this.', 'This page needs an approval for it, and the contributor folder in the data directory has to be writable by your account only.'];
 const ENDED_ASK = ['This request is over.', 'It ran out, changed or was taken back.'];
 const UNLISTED = { 'permission-denied': ['This page has no approval for this account.', 'It needs a session key of this account that the operator approved for this page.'] };
 const CLOSED = ['Closed on this node.', 'The network has not opened paid answers yet. Nothing was started or sent.'];
@@ -187,6 +189,9 @@ const REFUSED = {
   },
   'wallet/refund': { ...SETTLED, busy: ['It is too early to refund this lock.', 'The recipient can still show the secret.'], 'invalid-argument': ['This lock cannot be refunded.', 'Only a lock with a secret can.'] },
   'wallet/swap-plan': { expired: ['Your refund block is too close.', 'Choose one at least two blocks ahead.'] },
+  'work/training-control': { 'permission-denied': SHARED },
+  'work/source-add': { 'invalid-argument': ['The node did not take this source.', 'A link is a web address that starts with https, and each version can be in the list once.'], busy: WRITING, 'stale-reference': ['The list changed just now.', 'Review it again.'], 'limit-exceeded': ['The list is full.', ''], 'permission-denied': SHARED },
+  'work/source-decide': { busy: WRITING, 'stale-reference': ['This entry changed.', 'Look at it again, then decide.'], 'not-found': ['This source is not in the list any more.', ''], 'permission-denied': SHARED },
   'wallet/stream-withdraw': NOTHING, 'wallet/schedule-claim': NOTHING,
   'upgrade/set-signals': { 'stale-reference': ['The proposals changed.', 'Look at the new list and choose again.'] },
   'wallet/tab-open': { unavailable: ['This account is not an active provider.', 'Choose one under Serve.'] },

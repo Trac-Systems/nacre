@@ -137,6 +137,7 @@ work/check-local	not-found
 work/check-trial	job:human-action-required
 work/commit	human-action-required
 work/commit-prepare	human-action-required
+work/data-sources	ok
 work/loss-map	ok
 work/mining-exposure	ok
 work/mining-status	ok
@@ -149,3 +150,8 @@ work/regions	ok
 work/release-status	ok
 work/results	permission-denied
 work/reveal	human-action-required
+work/source-add	invalid-argument
+work/source-decide	not-found
+work/training-control	invalid-argument
+work/training-history	ok
+work/training-status	ok

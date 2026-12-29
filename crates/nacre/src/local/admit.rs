@@ -225,6 +225,11 @@ pub(crate) trait Policy {
         Ok(())
     }
 
+    /// Whether another program holds the list of data sources right now.
+    fn sources_held(&self) -> bool {
+        false
+    }
+
     /// Closed profiles refuse VM actions, disabled private service and
     /// their batches before any authority or effect. Only an admission test
     /// fixture that simulates a later enabled profile turns them off.

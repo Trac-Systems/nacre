@@ -15,6 +15,7 @@ import { fileURLToPath } from 'node:url';
 
 import { digest, objectId, testHash } from '../../crates/nacre/src/local/dashboard/hash.js';
 import { FIXTURE, safety } from './safety.mjs';
+import { TRAINING, training } from './training.mjs';
 
 const root = fileURLToPath(new URL('../../crates/nacre/src/local/', import.meta.url));
 const PAGE = `${root}dashboard/`;
@@ -22,7 +23,7 @@ const TODAY = readFileSync(new URL('../../crates/nacre/tests/ops_matrix/producti
 const TERMINAL = ['node/finality-recover', 'chain/dispute', 'exam/open', 'exam/post', 'upgrade/propose', 'upgrade/reject', 'wallet/mining-close', 'wallet/mining-grant', 'wallet/escrow-refund', 'wallet/escrow-release', 'wallet/schedule-cancel', 'wallet/sponsor-sign', 'wallet/stream-cancel', 'wallet/submit',
   'wallet/set-auth', 'wallet/session-key-add', 'wallet/session-key-revoke', 'wallet/recovery-start', 'wallet/recovery-cancel', 'wallet/recovery-finish', 'wallet/close-account', 'wallet/stake', 'wallet/unstake', 'wallet/withdraw', 'wallet/name-register', 'wallet/name-renew', 'wallet/name-transfer', 'wallet/name-set-target',
   'wallet/asset-create', 'wallet/asset-mint', 'wallet/asset-burn', 'wallet/asset-set-authority', 'wallet/tab-redeem', 'serve/provider-register', 'serve/provider-update', 'serve/dispute'];
-const TYPES = { html: 'text/html; charset=utf-8', css: 'text/css; charset=utf-8', js: 'text/javascript; charset=utf-8', svg: 'image/svg+xml', woff2: 'font/woff2', txt: 'text/plain; charset=utf-8' };
+const TYPES = { html: 'text/html; charset=utf-8', css: 'text/css; charset=utf-8', js: 'text/javascript; charset=utf-8', svg: 'image/svg+xml', woff2: 'font/woff2', txt: 'text/plain; charset=utf-8', md: 'text/plain; charset=utf-8' };
 const ASSETS = new Map([...readFileSync(`${root}dashboard.rs`, 'utf8').matchAll(/"(\/[^"]*)" (?:HTML|CSS|JS|"[^"]+") => "([^"]+)"/g)].map(m => [m[1], m[2]]));
 
 /** Why a running miner holds its work, with what the rest of the node says then. The log line is the node's own. */
@@ -554,6 +555,9 @@ function world(scene, served, message = { role: 'assistant', content: 'Hello.' }
   data.safety = safety({ at, height: () => head, base, me, other, hash, release, empty: scene === 'empty', coin: COIN });
   Object.assign(data.pages, data.safety.pages);
   Object.assign(data.single, data.safety.single);
+  data.training = training(scene);
+  Object.assign(data.pages, data.training.pages);
+  Object.assign(data.single, data.training.single);
   return data;
 }
 
@@ -624,7 +628,7 @@ export function fake({ served = 'all', scene = 'busy', port = 0, kind = 'full', 
     if (name === 'work/agent-start' && !['inert', 'fixture'].includes(input.agent.profile)) return refuse(403, 'permission-denied', 'The approved scope does not allow this operation.');
     // Two steps, like the node: check it and hand out one consent, then run it.
     // A decision on someone else's request takes them too.
-    if (row.money || ['approval/approve', 'approval/deny'].includes(name)) {
+    if (row.money || ['approval/approve', 'approval/deny', ...TRAINING].includes(name)) {
       const given = headers['x-nacre-consent'];
       const terms = `${name} ${raw}`;
       if (given === undefined) {
@@ -673,7 +677,7 @@ export function fake({ served = 'all', scene = 'busy', port = 0, kind = 'full', 
   return new Promise(resolve => server.listen(port, '127.0.0.1', () => {
     origin = `http://127.0.0.1:${server.address().port}`;
     const link = () => { const ticket = token(); tickets.add(ticket); return `${origin}/#ticket=${ticket}`; };
-    resolve({ origin, link, tick: data.tick, leap: data.leap, height: data.height, switchBranch: data.switchBranch, moveName: () => { data.moved = true; }, endVote: () => { data.ended = true; }, halt: kind => { data.conflict = kind; }, rules: state => { data.rules = state; }, idle: reason => { data.idle = reason; }, miss: how => { data.missed = how; }, pause: () => { [...data.jobs()].forEach(item => { if (item.operation === 'work/agent-start') item.state = 'paused'; }); }, undo: () => { data.undone = true; }, scaleOff: () => { data.off = true; }, crowd: (count, lost = false) => Object.assign(data, { crowd: count, lost }), both: () => { data.both = true; }, say: text => { data.said = text; }, erase: id => { data.erased = id; }, fillJobs: data.fillJobs, between: () => { data.between = true; }, wait: reason => { data.waits = reason; }, twin: () => { data.twin = true; }, price: units => { data.price = units; }, settle: name => { data.settled.add(name); }, finish: id => { data.over.add(id); }, unapprove: () => { data.unapproved = true; }, openai: () => { data.openai = true; }, agree: (price_in, price_out) => Object.assign(data.agreed, { price_in, price_out }), recover: () => { data.recovery = true; }, fail: (name, code) => { if (code) data.failing.set(name, code); else data.failing.delete(name); }, safety: data.safety, close: () => server.close(), account: hash('operator account') });
+    resolve({ origin, link, tick: data.tick, leap: data.leap, height: data.height, switchBranch: data.switchBranch, moveName: () => { data.moved = true; }, endVote: () => { data.ended = true; }, halt: kind => { data.conflict = kind; }, rules: state => { data.rules = state; }, idle: reason => { data.idle = reason; }, miss: how => { data.missed = how; }, pause: () => { [...data.jobs()].forEach(item => { if (item.operation === 'work/agent-start') item.state = 'paused'; }); }, undo: () => { data.undone = true; }, scaleOff: () => { data.off = true; }, crowd: (count, lost = false) => Object.assign(data, { crowd: count, lost }), both: () => { data.both = true; }, say: text => { data.said = text; }, erase: id => { data.erased = id; }, fillJobs: data.fillJobs, between: () => { data.between = true; }, wait: reason => { data.waits = reason; }, twin: () => { data.twin = true; }, price: units => { data.price = units; }, settle: name => { data.settled.add(name); }, finish: id => { data.over.add(id); }, finishAgents: () => { [...data.jobs()].forEach(item => { if (item.operation === 'work/agent-start') item.state = 'complete'; }); }, unapprove: () => { data.unapproved = true; }, openai: () => { data.openai = true; }, agree: (price_in, price_out) => Object.assign(data.agreed, { price_in, price_out }), recover: () => { data.recovery = true; }, fail: (name, code) => { if (code) data.failing.set(name, code); else data.failing.delete(name); }, safety: data.safety, training: data.training, close: () => server.close(), account: hash('operator account') });
   }));
 }
 

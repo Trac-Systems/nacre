@@ -473,6 +473,56 @@ pub(in crate::local) const SCHEMAS: &[(&str, &str)] = &[
         "{id:H,terms:H,created_ms:N,expires_ms:N,role:Label,console:B,review:JSON}",
     ),
     ("ApprovalDecision", "{id:H,expires_ms:N}"),
+    // What a contributor loop says about itself. Money is in millionths of a
+    // dollar, memory in bytes, held-out loss and weights in millionths.
+    (
+        "TrainingStatus",
+        "{loop:TrainingLoop|null,control:TrainingControl}",
+    ),
+    (
+        "TrainingControl",
+        "{run:B,max_memory:N|null,steering:Label}",
+    ),
+    (
+        "TrainingLoop",
+        "{state:Label|null,since:N|null,written:N,paused_reason:Text|null,machine:Label|null,\
+        trial:TrainingTrial|null,plan:TrainingPlan|null,local:TrainingResult,\
+        resources:TrainingResources,spend:TrainingSpend}",
+    ),
+    (
+        "TrainingTrial",
+        "{anchor:H|null,start:N|null,seal:N|null,draw_height:N|null,last:N|null}",
+    ),
+    (
+        "TrainingPlan",
+        "{method:Label|null,regions:[Label,64],data:[TrainingData,64],rationale:Text|null,steering:Label|null}",
+    ),
+    ("TrainingData", "{source:Label,weight:A|null}"),
+    (
+        "TrainingResult",
+        "{exam_gain:i128|null,floor:i128|null,heldout_before:i128|null,heldout_after:i128|null}",
+    ),
+    (
+        "TrainingResources",
+        "{memory:N|null,memory_cap:N|null,gpu:Label|null}",
+    ),
+    (
+        "TrainingSpend",
+        "{contributor:N|null,contributor_cap:N|null,teacher:N|null,teacher_cap:N|null}",
+    ),
+    (
+        "TrainingAttempt",
+        "{time:N|null,trial:TrainingTrial|null,commit:H|null,method:Label|null,data:[TrainingData,64],\
+        rationale:Text|null,steering:Label|null,exam_gain:i128|null,floor:i128|null,\
+        heldout_change:i128|null,submitted:B,why:Text|null,outcome:Label|null,verdict:Label|null,gain:i128|null,\
+        award:A|null,burn:A|null,fees:A|null}",
+    ),
+    (
+        "DataSource",
+        "{id:Label,digest:H,name:Label|null,url:Text|null,revision:Label|null,license:Label|null,\
+        license_evidence_url:Text|null,size:N|null,origin:Label|null,note:Text|null,status:Label,\
+        decided_at:N|null}",
+    ),
     ("Price", "{price_in:A,price_out:A}"),
     (
         "Export",

@@ -18,7 +18,7 @@ mkdirSync(out, { recursive: true });
 const SCREENS = [
   ['home', 'home'], ['wallet', 'wallet'],
   ['model', 'model'], ['model-versions', 'model/versions'], ['model-copy', 'model/copy'], ['model-publish', 'model/publish'], ['model-chat', 'model/chat'],
-  ['contribute-trials', 'contribute/trials'], ['contribute-mine', 'contribute/mine'], ['contribute-train', 'contribute/train'],
+  ['contribute-trials', 'contribute/trials'], ['contribute-mine', 'contribute/mine'], ['contribute-training', 'contribute/training'], ['contribute-attempts', 'contribute/attempts'], ['contribute-sources', 'contribute/sources'], ['contribute-train', 'contribute/train'],
   ['contribute-check', 'contribute/check'], ['contribute-safety', 'contribute/safety'], ['contribute-capacity', 'contribute/capacity'], ['contribute-exams', 'contribute/exams'], ['contribute-bounties', 'contribute/bounties'],
   ['serve', 'serve'], ['network', 'network/chain'], ['network-peers', 'network/peers'], ['network-log', 'network/logs'], ['approvals', 'approvals'],
   ['settings', 'settings'], ['settings-upgrades', 'settings/upgrades'], ['settings-operations', 'settings/operations'],
@@ -27,9 +27,9 @@ const PHONE = { width: 390, height: 844, scale: 2, mobile: true };
 const SETS = [
   { name: '', node: { served: 'all' }, screens: SCREENS },
   { name: 'today-', node: { served: 'today' }, screens: SCREENS.filter(([name]) => ['home', 'wallet', 'model', 'contribute-mine', 'contribute-train', 'contribute-check', 'contribute-safety', 'serve', 'network', 'approvals', 'settings'].includes(name)) },
-  { name: 'empty-', node: { scene: 'empty' }, screens: SCREENS.filter(([name]) => ['home', 'wallet', 'model', 'model-chat', 'contribute-trials', 'contribute-safety', 'serve', 'network-peers', 'approvals'].includes(name)), blank: true },
+  { name: 'empty-', node: { scene: 'empty' }, screens: SCREENS.filter(([name]) => ['home', 'wallet', 'model', 'model-chat', 'contribute-trials', 'contribute-training', 'contribute-attempts', 'contribute-sources', 'contribute-safety', 'serve', 'network-peers', 'approvals'].includes(name)), blank: true },
   { name: 'trouble-', node: { scene: 'trouble' }, screens: SCREENS.filter(([name]) => ['home', 'contribute-mine'].includes(name)) },
-  { name: 'phone-', node: { served: 'all' }, view: PHONE, screens: SCREENS.filter(([name]) => ['home', 'wallet', 'model', 'model-publish', 'contribute-trials', 'contribute-mine', 'contribute-check', 'contribute-safety', 'contribute-exams', 'serve', 'approvals', 'network', 'network-peers', 'settings', 'settings-upgrades'].includes(name)) },
+  { name: 'phone-', node: { served: 'all' }, view: PHONE, screens: SCREENS.filter(([name]) => ['home', 'wallet', 'model', 'model-publish', 'contribute-trials', 'contribute-mine', 'contribute-training', 'contribute-attempts', 'contribute-sources', 'contribute-check', 'contribute-safety', 'contribute-exams', 'serve', 'approvals', 'network', 'network-peers', 'settings', 'settings-upgrades'].includes(name)) },
   // A miner that is on but holds its work, once for every reason.
   ...Object.keys(WAITS).flatMap(waits => [['', undefined], ['phone-', PHONE]].map(([size, view]) =>
     ({ name: `${size}wait-${waits}-`, node: { waits }, view, screens: SCREENS.filter(([name]) => ['home', 'contribute-mine'].includes(name)) }))),

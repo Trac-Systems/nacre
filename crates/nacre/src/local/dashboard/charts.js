@@ -8,9 +8,15 @@ const ONE = 'var(--c2)';
 
 const tip = h('div', { class: 'tip', role: 'tooltip', hidden: true });
 
-function hover(node, lines) {
+const hover = (node, lines) => point(node, () => lines.map(([label, value]) => h('div', null, h('b', null, value), h('span', null, label))), lines.map(([label, value]) => `${label}: ${value}`).join(', '), 'img');
+
+/** A word that says what it means under the pointer, on a tap and with the keyboard. */
+export const hint = (word, name, sentence) => point(h('span', { class: 'term', 'data-term': name }, word), () => h('p', null, sentence), `${word}: ${sentence}`, 'note');
+
+/** Show `content()` in the one small box next to the pointer. */
+function point(node, content, label, role) {
   const show = event => {
-    fill(tip, lines.map(([label, value]) => h('div', null, h('b', null, value), h('span', null, label))));
+    fill(tip, content());
     if (!tip.isConnected) document.body.append(tip);
     tip.hidden = false;
     const box = event.target.getBoundingClientRect();
@@ -26,9 +32,10 @@ function hover(node, lines) {
   node.addEventListener('pointerleave', hide);
   node.addEventListener('focus', show);
   node.addEventListener('blur', hide);
+  if (role === 'note') node.addEventListener('click', show);
   node.setAttribute('tabindex', '0');
-  node.setAttribute('role', 'img');
-  node.setAttribute('aria-label', lines.map(([label, value]) => `${label}: ${value}`).join(', '));
+  node.setAttribute('role', role);
+  node.setAttribute('aria-label', label);
   return node;
 }
 

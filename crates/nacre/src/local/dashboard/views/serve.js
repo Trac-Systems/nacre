@@ -14,7 +14,7 @@ import { answering } from '/views/model.js';
 
 /** Why nothing can be started or asked from here. */
 const NOTES = {
-  closed: () => notice('Paid answers are closed on this node', 'The network has not opened them yet, so nobody can serve or ask here. Prices, tabs and offers can be read all the same.'),
+  closed: () => notice('Paid answers are closed on this node', 'The network has not opened them yet, so nobody can serve or ask here. There is nothing to set up.'),
   unknown: () => notice('Not known whether paid answers are open', standstill() ? 'The chain stands still. Home shows why.'
     : ['serve/request', 'serve/set-price', 'serve/start'].some(served) ? 'The node did not say. Open this screen again in a moment.'
       : 'This page may not ask. Its grant needs serve/request to ask a provider, or serve/start and serve/set-price to be one.'),
@@ -155,6 +155,16 @@ function evidence(scope, paid) {
   });
 }
 
+/** Whether there is nothing to show: no provider, no tabs and no offers. Paid answers are closed then, so the note is the whole screen. */
+async function nothing(owner) {
+  const none = (operation, input) => (served(operation) ? call(operation, { ...input, limit: 1 }).then(page => page.items.length === 0, () => true) : true);
+  const provider = served('serve/status') ? await call('serve/status').then(now => !/^0+$/.test(now.account), () => false) : false;
+  if (provider) return false;
+  // A tab this account pays for is in the wallet, not here.
+  const idle = async () => (served('serve/tabs') ? (await collect('serve/tabs', { account: owner }, 100).catch(() => [])).every(item => tab(item.terms)?.provider !== owner) : true);
+  return (await Promise.all([none('serve/providers', { source: HEAD }), owner ? idle() : true, owner ? none('serve/earnings', { account: owner }) : true])).every(Boolean);
+}
+
 export default async scope => {
   if (!node.status) return empty('No status yet', 'Waiting for the node to answer.');
   let owner = node.payout;
@@ -167,6 +177,7 @@ export default async scope => {
     }
   }
   const paid = await service();
+  if (paid === 'closed' && await nothing(owner)) return h('div', { class: 'grid' }, state(scope, paid));
   return h('div', { class: 'grid' }, state(scope, paid), answering(scope), owner && [earnings(scope, owner, 'Paid by clients', { operation: 'serve/earnings', keep: entry => entry.kind === 'tab-redeemed', none: 'Collected tabs show up here.' }), tabs(scope, owner), owed(scope, owner)],
     !owner && (scope.has('Open tabs', 'serve/tabs'), scope.has('Paid by clients', 'serve/earnings'), null), providers(scope), buy(scope, paid), evidence(scope, paid));
 };

@@ -287,4 +287,20 @@ pub(in crate::local) const OPERATIONS: &[Operation] = &[
     op!(L "approval/deny" [id: "H"] => Immediate("Ack"); requires_owner = true),
     // The local public swarm key and offered domain, beside node/peers.
     op!(R "node/transport" [] => Immediate("Transport"); requires_owner = true),
+    // Files shared with a contributor loop. The dashboard confirms the writes.
+    op!(R "work/training-status" [] => Immediate("TrainingStatus"); requires_owner = true),
+    op!(R "work/training-history" [] => Page("TrainingAttempt"); requires_owner = true),
+    op!(R "work/data-sources" [] => Page("DataSource"); requires_owner = true),
+    op!(L "work/training-control" [run: "B", max_memory: ("N"), steering: "Label"] => Immediate("Ack"); requires_owner = true),
+    op!(L "work/source-add" [
+        name: "Label",
+        url: "Text<1024>",
+        revision: "Label",
+        license: "Label",
+        license_evidence_url: "Text<1024>",
+        size: ("N"),
+        note: ("Text<1000>"),
+    ] => Immediate("Ack"); requires_owner = true),
+    // `digest` names the exact entry a person looked at.
+    op!(L "work/source-decide" [id: "Label", digest: "H", approve: "B"] => Immediate("Ack"); requires_owner = true),
 ];

@@ -3,7 +3,9 @@ import { fork, strip, timeline, trace } from '/charts.js';
 import { h, fill, icon } from '/dom.js';
 import { amount, clock, compact, count, money, size, until } from '/format.js';
 import { quote } from '/human.js';
+import { manual } from '/manual.js';
 import { CONFLICT, chosenSplit, follows, miner, node, standstill, stopNode, trust, upgrade, warnings } from '/state.js';
+import { trainer } from '/training.js';
 import { active, button, command, empty, facts, id, jobRow, kv, lead, notice, pill, stats, table } from '/ui.js';
 import { agents, rate } from '/views/contribute.js';
 
@@ -159,6 +161,16 @@ function computer(scope) {
   });
 }
 
+/** One thing to start with, as long as this node neither mines nor trains. A set up training program comes first. */
+function first({ mining, training, runs }) {
+  const mines = mining && !mining.failed && miner(mining).state !== 'off';
+  if (mines || training?.on || runs || standstill()) return null;
+  const [title, text, href, yes] = training
+    ? ['First step: start training', 'The training program is set up. It improves the model and earns a share of the reward for each improvement that is accepted.', '#/contribute/training', 'Open Training']
+    : ['First step: mine blocks', 'Your computer earns from the first block it wins. You need no coins to start.', '#/contribute/mine', 'Set up mining'];
+  return h('div', { class: 'notice info' }, icon('play'), h('div', null, h('b', null, title), h('p', null, text), h('div', { class: 'row' }, h('a', { class: 'btn go small', href }, yes))));
+}
+
 /** One line per thing this node can do, with its state and its control. */
 function roles(scope) {
   const line = (glyph, name, detail, state, control) =>
@@ -174,37 +186,56 @@ function roles(scope) {
         return error.code === 'not-found' ? { enabled: false, tabs: '0' } : { failed: error.message };
       }
     };
-    const [mining, serving, trials, all, peers] = await Promise.all([
+    const [mining, serving, trials, all, peers, training] = await Promise.all([
       node.payout ? safe('work/mining-status', { payout: node.payout }) : null,
       safe('serve/status', {}),
       safe('chain/trials', { source: HEAD, limit: 100 }),
       agents(),
       safe('node/peers', { limit: 100 }),
+      safe('work/training-status', {}),
     ]);
-    return { status: node.status, mining, serving, trials: trials?.items?.length, runs: all.filter(active).length, peers: peers?.items?.filter(peer => peer.up).length };
+    return { status: node.status, mining, serving, trials: trials?.items?.length, training: training?.control ? trainer(training) : null, runs: all.filter(active).length, peers: peers?.items?.filter(peer => peer.up).length };
   };
   return scope.panel({
     title: 'What this node does',
     wide: true,
+    tools: manual('Dashboard', 'Manual', { tone: 'ghost' }),
     every: 15,
     live: true,
     load,
-    render: ({ status, mining, serving, trials, runs, peers }) => {
+    render: ({ status, mining, serving, trials, training, runs, peers }) => {
       const still = () => standstill() && pill('Stopped', 'bad');
       const following = status && follows(status);
       const work = mining && !mining.failed ? miner(mining) : { state: 'off' };
-      return h('ul', { class: 'roles' },
+      return [first({ mining, training, runs }), h('ul', { class: 'roles' },
       line('follow', 'Follow the network', status ? `Newest block ${count(status.head.height)}${peers === undefined ? '' : `, ${count(peers)} ${peers === 1 ? 'peer' : 'peers'} connected`}` : 'Waiting for status',
         !status ? pill('Loading') : still() || (status.following && BigInt(status.lag) > 0n ? pill('Catching up', 'warn') : pill(following.text, following.tone)), go(status?.follow_reason === 'waiting-for-peer' ? '#/network/peers' : '#/network/chain', 'Open')),
       line('check', 'Check blocks', status ? CHECKS[status.check] ?? status.check : '', still() || (status?.check === 'none' ? pill('Off') : pill('On', 'ok')), go('#/contribute/check', 'Open')),
       line('mine', 'Mine blocks',
         !node.payout ? 'Choose where rewards go to see its state' : mining?.failed ?? (work.state === 'waiting' ? work.problem : work.state === 'on' ? `${rate(mining.hash_rate)}, ${count(mining.blocks_won ?? 0)} ${mining.blocks_won === '1' ? 'block' : 'blocks'} won, ${mining.mode === 'backed' ? `${money(mining.bond)} at stake` : 'no stake'}` : 'The miner is not running'),
         still() || (!node.payout ? pill('Not set up') : mining?.failed ? pill('Unknown', 'warn') : work.state === 'waiting' ? pill('Waiting', 'warn') : work.state === 'on' ? pill('On', mining.warning ? 'warn' : 'ok') : pill('Off')), go('#/contribute/mine', node.payout ? 'Open' : 'Set up')),
-      line('train', 'Improve the model', trials === undefined ? 'Train and submit edits' : `${count(trials)} live ${trials === 1 ? 'trial' : 'trials'}`,
-        still() || (served('work/agent-start') ? pill(runs ? 'On' : 'Off', runs ? 'ok' : 'off') : absent()), go('#/contribute/train', 'Open')),
+      line('train', 'Improve the model', [training?.title, trials === undefined ? !training && 'Train and submit edits' : `${count(trials)} live ${trials === 1 ? 'trial' : 'trials'}`].filter(Boolean).join(', '),
+        still() || (training && !(runs && !training.on) ? pill(training.on ? 'On' : training.label, training.tone) : served('work/agent-start') ? pill(runs ? 'On' : 'Off', runs ? 'ok' : 'off') : absent()), go('#/contribute/training', 'Open')),
       line('serve', 'Serve the model', serving === undefined ? 'Answer paid requests' : serving?.failed ?? (serving.enabled ? `${count(serving.tabs)} open ${serving.tabs === '1' ? 'tab' : 'tabs'}, ${amount(serving.price_out)} NACRE per million output tokens` : 'Not taking requests'),
-        serving === undefined ? absent() : serving?.failed ? pill('Unknown', 'warn') : pill(serving.enabled ? 'On' : 'Off', serving.enabled ? 'ok' : 'off'), go('#/serve', 'Open')));
+        serving === undefined ? absent() : serving?.failed ? pill('Unknown', 'warn') : pill(serving.enabled ? 'On' : 'Off', serving.enabled ? 'ok' : 'off'), go('#/serve', 'Open')))];
     },
+  });
+}
+
+/** The founding terms (spec 07). Only the live network pays them. */
+function earn(scope) {
+  return scope.panel({
+    title: 'How you earn',
+    wide: true,
+    load: async () => node.network,
+    render: network => [
+      facts(
+        kv('Mine blocks', '0.25 NACRE for each block', 'If the block carries an improvement, its producer also gets one eighth of that reward. You can spend mined pay after 100 blocks.'),
+        kv('Improve the model', 'About 0.004 NACRE for the first improvement, 50 NACRE at the 12,960th', 'The reward grows with each improvement until then. After the producer\u2019s eighth and 1% for the safety fund, the contributors of a block share the rest by verified gain.'),
+        kv('When contributors are paid', '25% after a two-week review', 'The rest follows in six monthly parts.')),
+      network !== 1 && h('p', { class: 'note' }, 'These are the numbers of the live network. This node is on a test network, which can pay other amounts.'),
+      h('div', { class: 'row' }, manual('Roles and pay', 'All roles and their pay')),
+    ],
   });
 }
 
@@ -262,4 +293,4 @@ function running(scope) {
   return h('section', { class: 'card' }, h('header', null, h('h2', null, 'Running jobs')), h('div', { class: 'card-body' }, list));
 }
 
-export default scope => [hero(scope), h('div', { class: 'grid' }, roles(scope), h('div', { class: 'stack' }, next(scope), basis(scope)), h('div', { class: 'stack' }, computer(scope), running(scope), activity(scope)))];
+export default scope => [hero(scope), h('div', { class: 'grid' }, roles(scope), earn(scope), h('div', { class: 'stack' }, next(scope), basis(scope)), h('div', { class: 'stack' }, computer(scope), running(scope), activity(scope)))];

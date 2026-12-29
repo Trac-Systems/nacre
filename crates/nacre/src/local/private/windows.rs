@@ -49,6 +49,15 @@ pub(in crate::local) fn check_private_dir(dir: &Root) -> io::Result<()> {
     dir.private_directory().map(drop)
 }
 
+/// Here the account's own access list covers what another program wrote.
+pub(in crate::local) fn check_owned_dir(dir: &Root) -> io::Result<()> {
+    check_private_dir(dir)
+}
+
+pub(in crate::local) fn open_owned(dir: &Root, name: &str) -> io::Result<File> {
+    open(dir, name)
+}
+
 fn denied() -> io::Error {
     io::Error::new(
         io::ErrorKind::PermissionDenied,

@@ -205,7 +205,8 @@ try {
   })`);
   assert.deepEqual(said, [['serve/request', 'unsupported'], ['serve/set-price', 'unsupported'], ['serve/start', 'unsupported']]);
   await open('serve');
-  await see('Asking an outside checker is closed on this node.');
+  await see('Paid answers are closed on this node');
+  assert.equal(await page.run("document.querySelectorAll('main .card').length"), 1, 'the note is the whole screen');
   console.log('The node says that paid answers are closed, whichever way the page asks.');
 
   for (const path of ['home', 'wallet', 'model', 'model/versions', 'model/copy', 'contribute/trials', 'contribute/mine', 'contribute/train', 'contribute/check', 'contribute/capacity', 'contribute/exams', 'contribute/bounties', 'serve', 'network/chain', 'network/peers', 'settings', 'settings/upgrades', 'settings/operations']) {

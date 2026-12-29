@@ -95,6 +95,9 @@ pub(super) enum Intent {
     Service(Box<super::service_host::Plan>),
     /// `serve/stop` (spec 13 §2).
     ServiceStop,
+    /// A decision on a data source or the controls of a contributor loop. It
+    /// changes a local file and pins no chain state.
+    Contributor,
     /// A waiting review read or decided by the dashboard. The auth state
     /// answers it, so it pins no chain state.
     Approval,
@@ -130,6 +133,7 @@ impl Intent {
             | Self::Stop
             | Self::Service(_)
             | Self::ServiceStop
+            | Self::Contributor
             | Self::Approval => Err(Code::Internal),
             Self::Bounty(_)
             | Self::Check(_)
@@ -184,6 +188,9 @@ fn read_source(check: &Check<'_, (), Intent>, node: &Node) -> Result<Select, Cod
         | "node/transport"
         | "node/logs"
         | "node/relay-status"
+        | super::contributor::STATUS
+        | super::contributor::HISTORY
+        | super::contributor::SOURCES
         | "wallet/accounts"
         | "wallet/receive" => Select::Head,
         "exam/post-status"
@@ -288,6 +295,8 @@ fn paged(operation: &str) -> bool {
             | "node/peers"
             | "node/logs"
             | "node/relay-status"
+            | super::contributor::HISTORY
+            | super::contributor::SOURCES
             | "wallet/accounts"
     )
 }
@@ -331,6 +340,10 @@ impl Policy for Node {
         self.6.check_open()
     }
 
+    fn sources_held(&self) -> bool {
+        super::contributor::held(&self.2)
+    }
+
     /// A fixture simulates the enabled 09 §5 profile (spec 14 §6.1).
     #[cfg(test)]
     fn closed_profiles(&self) -> bool {
@@ -350,6 +363,10 @@ impl Policy for Node {
         // read-only (spec 13 §2).
         if scoped && check.operation == super::service_host::STOP {
             return Ok(Some(Intent::ServiceStop));
+        }
+        // The loop's files are not chain data, so a read-only node takes them.
+        if let Some(intent) = super::contributor::admit(check)? {
+            return Ok(Some(intent));
         }
         self.check_writable()?;
         if scoped {

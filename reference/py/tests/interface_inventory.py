@@ -314,6 +314,32 @@ SCHEMAS = MappingProxyType({
     ),
     "ApprovalReview": '{id:H,terms:H,created_ms:N,expires_ms:N,role:Label,console:B,review:JSON}',
     "ApprovalDecision": '{id:H,expires_ms:N}',
+    "TrainingStatus": '{loop:TrainingLoop|null,control:TrainingControl}',
+    "TrainingControl": '{run:B,max_memory:N|null,steering:Label}',
+    "TrainingLoop": (
+        '{state:Label|null,since:N|null,written:N,paused_reason:Text|null,machine:Label|null,trial:TrainingTr'
+        'ial|null,plan:TrainingPlan|null,local:TrainingResult,resources:TrainingResources,spend:TrainingSpend'
+        '}'
+    ),
+    "TrainingTrial": '{anchor:H|null,start:N|null,seal:N|null,draw_height:N|null,last:N|null}',
+    "TrainingPlan": (
+        '{method:Label|null,regions:[Label,64],data:[TrainingData,64],rationale:Text|null,steering:Label|null'
+        '}'
+    ),
+    "TrainingData": '{source:Label,weight:A|null}',
+    "TrainingResult": '{exam_gain:i128|null,floor:i128|null,heldout_before:i128|null,heldout_after:i128|null}',
+    "TrainingResources": '{memory:N|null,memory_cap:N|null,gpu:Label|null}',
+    "TrainingSpend": '{contributor:N|null,contributor_cap:N|null,teacher:N|null,teacher_cap:N|null}',
+    "TrainingAttempt": (
+        '{time:N|null,trial:TrainingTrial|null,commit:H|null,method:Label|null,data:[TrainingData,64],rationa'
+        'le:Text|null,steering:Label|null,exam_gain:i128|null,floor:i128|null,heldout_change:i128|null,submit'
+        'ted:B,why:Text|null,outcome:Label|null,verdict:Label|null,gain:i128|null,award:A|null,burn:A|null,fe'
+        'es:A|null}'
+    ),
+    "DataSource": (
+        '{id:Label,digest:H,name:Label|null,url:Text|null,revision:Label|null,license:Label|null,license_evid'
+        'ence_url:Text|null,size:N|null,origin:Label|null,note:Text|null,status:Label,decided_at:N|null}'
+    ),
 })
 
 # §2, lines 305–406. Pagination and J expand in _operation.
@@ -419,6 +445,12 @@ T work/agent-start agent:Agent -> J(Page<Entry>)
 R work/agent-profiles -> Page<AgentProfile>
 L work/agent-stop job_id:H -> Ack
 R work/agent-status job_id:H -> Progress
+R work/training-status -> TrainingStatus
+R work/training-history -> Page<TrainingAttempt>
+R work/data-sources -> Page<DataSource>
+L work/training-control run:B max_memory?:N steering:Label -> Ack
+L work/source-add name:Label url:Text<1024> revision:Label license:Label license_evidence_url:Text<1024> size?:N note?:Text<1000> -> Ack
+L work/source-decide id:Label digest:H approve:B -> Ack
 R bounty/list source:Select -> Page<Entry>
 R bounty/show id:H -> Ref<BountyRecord>
 R bounty/tokenize text:Text<16384> store?:B -> BountyTokens

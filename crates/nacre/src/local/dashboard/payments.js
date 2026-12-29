@@ -135,7 +135,7 @@ export function editRewards(scope, owner) {
     live: true,
     load: () => obligations(owner),
     render: ({ checked_safety: checked, checked_history: history, holdings: rows }) => {
-      if (!checked) return empty('Safety holdings unavailable', 'This checked source does not report safety rewards.');
+      if (!checked) return empty('No edit rewards in parts', 'This network pays an edit in one sum. It shows up in the history of the wallet.');
       const lots = lotsOf(rows);
       if (!lots.length) return empty('No edit rewards yet', 'An edit that lands is paid in parts. They show up here with their dates.');
       const { height } = lots[0].at;

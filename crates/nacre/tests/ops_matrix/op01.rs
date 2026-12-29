@@ -237,7 +237,7 @@ impl Samples {
                 (_, "U") => json!(0),
                 (_, "A" | "N") => json!("0"),
                 (_, "Wire<Proof>" | "bytes<65536>") => json!("AA"),
-                (_, "Text" | "Text<16384>" | "Label") => json!("routes"),
+                (_, "Text" | "Text<1024>" | "Text<16384>" | "Label") => json!("routes"),
                 (_, "At") => self.at.clone(),
                 (_, "Select") => select.clone(),
                 (_, "Budget") => budget.clone(),

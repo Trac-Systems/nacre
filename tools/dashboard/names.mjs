@@ -14,7 +14,7 @@ const { parse } = require('internal/deps/acorn/acorn/dist/acorn');
 const root = fileURLToPath(new URL('../../crates/nacre/src/local/dashboard/', import.meta.url));
 const files = ['', 'views/'].flatMap(folder => readdirSync(root + folder).filter(name => name.endsWith('.js')).map(name => folder + name));
 const GLOBALS = new Set([...Object.getOwnPropertyNames(globalThis), 'undefined', 'arguments',
-  'window', 'document', 'location', 'history', 'sessionStorage', 'navigator', 'addEventListener', 'dispatchEvent', 'HashChangeEvent', 'ResizeObserver', 'Node', 'DataTransfer', 'innerWidth', 'innerHeight']);
+  'window', 'document', 'location', 'history', 'sessionStorage', 'navigator', 'addEventListener', 'dispatchEvent', 'HashChangeEvent', 'ResizeObserver', 'MutationObserver', 'requestAnimationFrame', 'Node', 'NodeFilter', 'DataTransfer', 'innerWidth', 'innerHeight']);
 
 const problems = [];
 const exported = new Map();

@@ -171,6 +171,33 @@ pub(super) fn check_directory(dir: &File) -> io::Result<()> {
     Ok(())
 }
 
+/// A directory another program of this account may have made: nobody else
+/// can write in it.
+#[cfg(unix)]
+pub(super) fn check_owned_dir(dir: &Root) -> io::Result<()> {
+    let stat = fs::fstat(dir.launcher_dir())?;
+    if stat.st_uid != Uid::effective().as_raw() || stat.st_mode & 0o022 != 0 {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(())
+}
+
+/// A file another program of this account wrote. Others may read it. Nobody
+/// else can write it.
+#[cfg(unix)]
+pub(super) fn open_owned(dir: &Root, name: &str) -> io::Result<File> {
+    let file = open_file(dir, name)?;
+    let stat = fs::fstat(&file)?;
+    if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile
+        || stat.st_uid != Uid::effective().as_raw()
+        || stat.st_mode & 0o022 != 0
+        || stat.st_nlink != 1
+    {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(file)
+}
+
 #[cfg(unix)]
 fn open_file(dir: &Root, name: &str) -> io::Result<File> {
     Ok(fs::openat(
@@ -662,9 +689,10 @@ mod windows;
     reason = "Some items await the Windows interface consumers."
 )]
 pub(super) use windows::{
-    check_config_dir, check_private_dir, config_dir, open, publish_durable, publish_new,
-    publish_new_durable, read, read_config, remove, replace, replace_bootstrap, replace_durable,
-    replace_locked, sample, sample_generation, scratch, stage, sync,
+    check_config_dir, check_owned_dir, check_private_dir, config_dir, open, open_owned,
+    publish_durable, publish_new, publish_new_durable, read, read_config, remove, replace,
+    replace_bootstrap, replace_durable, replace_locked, sample, sample_generation, scratch, stage,
+    sync,
 };
 
 #[cfg(all(test, windows))]

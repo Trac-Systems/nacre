@@ -1299,6 +1299,9 @@ where
         Ok(launcher) => launcher,
         Err(reply) => return Ok(Some(reply.into())),
     };
+    if let Some(operation) = request.path.strip_prefix("/v1/") {
+        super::contributor::settle(admission, operation).await;
+    }
     let reply = dispatch_request(request, admission, launcher, &body);
     Ok(Some(reply.into()))
 }

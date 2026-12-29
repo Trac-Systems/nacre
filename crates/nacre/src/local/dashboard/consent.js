@@ -183,7 +183,7 @@ const DOES = {
   node: { start: 'Start a node', stop: 'Stop the node' },
   jobs: { cancel: 'Cancel a job' },
   model: { pull: 'Download a model', update: 'Install a model', export: 'Export the model' },
-  work: { commit: 'Register an edit', reveal: 'Publish an edit', 'agent-start': 'Start a training run', 'my-edits': 'Read your edits', results: 'Read what became of an edit' },
+  work: { commit: 'Register an edit', reveal: 'Publish an edit', 'agent-start': 'Start a training run', 'training-control': 'Change the training', 'source-add': 'Add a data source', 'source-decide': 'Decide on a data source', 'my-edits': 'Read your edits', results: 'Read what became of an edit' },
   serve: { start: 'Start serving', 'set-price': 'Change your prices', request: 'Ask a provider', 'check-external': 'Show an answer to a checker' },
   chain: { 'relay-dispute': 'Report a wrong score' },
 };

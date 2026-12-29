@@ -1,0 +1,640 @@
+{
+  "history": [
+    {
+      "award": null,
+      "burn": null,
+      "commit": null,
+      "data": [
+        {
+          "source": "starter-stories",
+          "weight": "400000"
+        },
+        {
+          "source": "tables-small",
+          "weight": "200000"
+        },
+        {
+          "source": "starter-questions",
+          "weight": "300000"
+        },
+        {
+          "source": "my-letters",
+          "weight": "100000"
+        }
+      ],
+      "exam_gain": "17200",
+      "fees": null,
+      "floor": "8000",
+      "gain": null,
+      "heldout_change": "-68000",
+      "method": "gradient",
+      "outcome": "not-registered",
+      "rationale": "The exam is weakest on long texts, so this one trains on stories.",
+      "steering": "planner-large",
+      "submitted": false,
+      "time": "1798383600000",
+      "trial": null,
+      "verdict": null,
+      "why": "The trial closed before the registration was in a block."
+    },
+    {
+      "award": null,
+      "burn": null,
+      "commit": null,
+      "data": [
+        {
+          "source": "starter-stories",
+          "weight": "1000000"
+        }
+      ],
+      "exam_gain": null,
+      "fees": null,
+      "floor": null,
+      "gain": null,
+      "heldout_change": null,
+      "method": "gradient",
+      "outcome": "failed",
+      "rationale": "The exam is weakest on long texts, so this one trains on stories.",
+      "steering": "planner-large",
+      "submitted": false,
+      "time": "1798354800000",
+      "trial": null,
+      "verdict": null,
+      "why": "The test did not finish."
+    },
+    {
+      "award": "361007",
+      "burn": "1400",
+      "commit": "e5a5df08ba0ec41f60385b514435deac2bdb6f5887ea32f9432e957775a5b607",
+      "data": [
+        {
+          "source": "tables-small",
+          "weight": "200000"
+        },
+        {
+          "source": "starter-questions",
+          "weight": "800000"
+        }
+      ],
+      "exam_gain": "16900",
+      "fees": "310",
+      "floor": "8000",
+      "gain": "16100",
+      "heldout_change": "-66000",
+      "method": "weight-space",
+      "outcome": "landed",
+      "rationale": "Two earlier results may add up when they are averaged.",
+      "steering": "planner-small",
+      "submitted": true,
+      "time": "1798326000000",
+      "trial": {
+        "anchor": "001b3dc561a9d3e42d73a52d09065e2f8f44606ad1eb6afec3521e7884bb46e4",
+        "draw_height": null,
+        "last": "51041",
+        "seal": null,
+        "start": "51024"
+      },
+      "verdict": "accepted",
+      "why": "Landed."
+    },
+    {
+      "award": null,
+      "burn": null,
+      "commit": null,
+      "data": [
+        {
+          "source": "tables-small",
+          "weight": "1000000"
+        }
+      ],
+      "exam_gain": null,
+      "fees": null,
+      "floor": null,
+      "gain": null,
+      "heldout_change": null,
+      "method": "grow",
+      "outcome": "refused",
+      "rationale": "The second block is full, so it gets more room first.",
+      "steering": "planner-small",
+      "submitted": false,
+      "time": "1798297200000",
+      "trial": null,
+      "verdict": null,
+      "why": "The plan asks for more memory than the limit."
+    },
+    {
+      "award": null,
+      "burn": null,
+      "commit": null,
+      "data": [
+        {
+          "source": "tables-small",
+          "weight": "1000000"
+        }
+      ],
+      "exam_gain": null,
+      "fees": null,
+      "floor": null,
+      "gain": null,
+      "heldout_change": null,
+      "method": "gradient",
+      "outcome": "interrupted",
+      "rationale": "Numbers in rows are read badly. Small tables teach that at low cost.",
+      "steering": "planner-small",
+      "submitted": false,
+      "time": "1798268400000",
+      "trial": null,
+      "verdict": null,
+      "why": "Stopped by a person."
+    },
+    {
+      "award": "352811",
+      "burn": "1400",
+      "commit": "b7d0cb5c6ca1e85c218766d56b9d648824da36a05267b047522cf4f95b90aa33",
+      "data": [
+        {
+          "source": "tables-small",
+          "weight": "200000"
+        },
+        {
+          "source": "starter-questions",
+          "weight": "800000"
+        }
+      ],
+      "exam_gain": "15300",
+      "fees": "310",
+      "floor": "8000",
+      "gain": "14800",
+      "heldout_change": "-61000",
+      "method": "gradient",
+      "outcome": "landed",
+      "rationale": "Numbers in rows are read badly. Small tables teach that at low cost.",
+      "steering": "planner-small",
+      "submitted": true,
+      "time": "1798239600000",
+      "trial": {
+        "anchor": "2ad873c4920d4bf389eee1529af892375e9b9e57887c0033efa4ebe280bc6579",
+        "draw_height": null,
+        "last": "50885",
+        "seal": null,
+        "start": "50868"
+      },
+      "verdict": "accepted",
+      "why": "Landed."
+    },
+    {
+      "award": null,
+      "burn": null,
+      "commit": null,
+      "data": [
+        {
+          "source": "tables-small",
+          "weight": "400000"
+        },
+        {
+          "source": "starter-questions",
+          "weight": "600000"
+        }
+      ],
+      "exam_gain": "9900",
+      "fees": null,
+      "floor": "8000",
+      "gain": null,
+      "heldout_change": "-26000",
+      "method": "gradient",
+      "outcome": "stale-base",
+      "rationale": "Numbers in rows are read badly. Small tables teach that at low cost.",
+      "steering": "planner-large",
+      "submitted": false,
+      "time": "1798210800000",
+      "trial": null,
+      "verdict": null,
+      "why": "The model changed since the attempt started."
+    },
+    {
+      "award": "341020",
+      "burn": "101400",
+      "commit": "9f97d6cb29e63707e62436373d6a586bbf793808dd64e152c46f1af573376254",
+      "data": [
+        {
+          "source": "starter-stories",
+          "weight": "600000"
+        },
+        {
+          "source": "starter-questions",
+          "weight": "400000"
+        }
+      ],
+      "exam_gain": "14100",
+      "fees": "540",
+      "floor": "8000",
+      "gain": "13200",
+      "heldout_change": "-55000",
+      "method": "grow",
+      "outcome": "landed",
+      "rationale": "The second block is full, so it gets more room first.",
+      "steering": "planner-large",
+      "submitted": true,
+      "time": "1798182000000",
+      "trial": {
+        "anchor": "a974b5171e23db7c72dc38151e557d326a973ec5d0958a17111755ac979d5811",
+        "draw_height": null,
+        "last": "50781",
+        "seal": null,
+        "start": "50764"
+      },
+      "verdict": "accepted",
+      "why": "Landed."
+    },
+    {
+      "award": null,
+      "burn": null,
+      "commit": null,
+      "data": [
+        {
+          "source": "starter-stories",
+          "weight": "1000000"
+        }
+      ],
+      "exam_gain": null,
+      "fees": null,
+      "floor": null,
+      "gain": null,
+      "heldout_change": null,
+      "method": "grow",
+      "outcome": "out-of-budget",
+      "rationale": "The second block is full, so it gets more room first.",
+      "steering": "planner-large",
+      "submitted": false,
+      "time": "1798153200000",
+      "trial": null,
+      "verdict": null,
+      "why": "Too little time before the window."
+    },
+    {
+      "award": "333719",
+      "burn": "1400",
+      "commit": "677186f8895ce9ff1ed5ae752eb663e20b95ef7024a917804330fa2400e2d4c6",
+      "data": [
+        {
+          "source": "starter-stories",
+          "weight": "500000"
+        },
+        {
+          "source": "starter-questions",
+          "weight": "500000"
+        }
+      ],
+      "exam_gain": "12800",
+      "fees": "310",
+      "floor": "8000",
+      "gain": "11900",
+      "heldout_change": "-47000",
+      "method": "gradient",
+      "outcome": "landed",
+      "rationale": "Answers lost points for wrong endings, so this one trains on questions.",
+      "steering": "planner-large",
+      "submitted": true,
+      "time": "1798124400000",
+      "trial": {
+        "anchor": "d79aba314523aa2aa85e5af3e17becdaea712f79e41cee8bad37261f327db555",
+        "draw_height": null,
+        "last": "50677",
+        "seal": null,
+        "start": "50660"
+      },
+      "verdict": "accepted",
+      "why": "Landed."
+    },
+    {
+      "award": null,
+      "burn": "1400",
+      "commit": "fb7334afe2e9445cb9dc31f707241f87cc36c8e1ca12f1b9a87cb679142c32d6",
+      "data": [
+        {
+          "source": "starter-stories",
+          "weight": "500000"
+        },
+        {
+          "source": "starter-questions",
+          "weight": "500000"
+        }
+      ],
+      "exam_gain": "12800",
+      "fees": "310",
+      "floor": "8000",
+      "gain": null,
+      "heldout_change": "-47000",
+      "method": "gradient",
+      "outcome": "missed",
+      "rationale": "Answers lost points for wrong endings, so this one trains on questions.",
+      "steering": "planner-large",
+      "submitted": true,
+      "time": "1798095600000",
+      "trial": {
+        "anchor": "deac3bfa913ba5c77135f8411983d4445093cc544ef99c3079c90996c40ee5b6",
+        "draw_height": null,
+        "last": "50625",
+        "seal": null,
+        "start": "50608"
+      },
+      "verdict": "missed-window",
+      "why": "The edit was published after its window."
+    },
+    {
+      "award": null,
+      "burn": null,
+      "commit": null,
+      "data": [
+        {
+          "source": "starter-questions",
+          "weight": "1000000"
+        }
+      ],
+      "exam_gain": "-2100",
+      "fees": null,
+      "floor": "8000",
+      "gain": null,
+      "heldout_change": "9000",
+      "method": "weight-space",
+      "outcome": "no-gain",
+      "rationale": "Two earlier results may add up when they are averaged.",
+      "steering": "planner-small",
+      "submitted": false,
+      "time": "1798066800000",
+      "trial": null,
+      "verdict": null,
+      "why": "The model got worse."
+    },
+    {
+      "award": "182029",
+      "burn": "1400",
+      "commit": "8b3e2f24dd2c5277c1b66b121be850cfe45232aea2cbee73b6eb2a0d09d8dfb6",
+      "data": [
+        {
+          "source": "starter-questions",
+          "weight": "1000000"
+        }
+      ],
+      "exam_gain": "11200",
+      "fees": "310",
+      "floor": "8000",
+      "gain": "9600",
+      "heldout_change": "-44000",
+      "method": "gradient",
+      "outcome": "landed",
+      "rationale": "Answers lost points for wrong endings, so this one trains on questions.",
+      "steering": "planner-large",
+      "submitted": true,
+      "time": "1798038000000",
+      "trial": {
+        "anchor": "699a9891ff480051a403bc2d78a4b67fe4efb929f7a7554363acc35e43ddb36c",
+        "draw_height": null,
+        "last": "50521",
+        "seal": null,
+        "start": "50504"
+      },
+      "verdict": "accepted",
+      "why": "Landed."
+    },
+    {
+      "award": null,
+      "burn": "1400",
+      "commit": "e600c0cb4a6ef7d2b2a43e69159ced5b64118839cfbd542f55b81d5199628533",
+      "data": [
+        {
+          "source": "starter-stories",
+          "weight": "700000"
+        },
+        {
+          "source": "starter-questions",
+          "weight": "300000"
+        }
+      ],
+      "exam_gain": "8900",
+      "fees": "310",
+      "floor": "8000",
+      "gain": "7100",
+      "heldout_change": "-31000",
+      "method": "gradient",
+      "outcome": "missed",
+      "rationale": "The exam is weakest on long texts, so this one trains on stories.",
+      "steering": "planner-large",
+      "submitted": true,
+      "time": "1798009200000",
+      "trial": {
+        "anchor": "46d6ce468adb4e7f7e70226e6d1f0813fcaecea7b8984ed73e12d105df937ec1",
+        "draw_height": null,
+        "last": "50469",
+        "seal": null,
+        "start": "50452"
+      },
+      "verdict": "rejected",
+      "why": "The gain was below what the block needed."
+    },
+    {
+      "award": null,
+      "burn": null,
+      "commit": null,
+      "data": [
+        {
+          "source": "starter-stories",
+          "weight": "1000000"
+        }
+      ],
+      "exam_gain": "3100",
+      "fees": null,
+      "floor": "8000",
+      "gain": null,
+      "heldout_change": "-12000",
+      "method": "gradient",
+      "outcome": "gate-failed",
+      "rationale": "The built-in plan repeats what worked last.",
+      "steering": null,
+      "submitted": false,
+      "time": "1797980400000",
+      "trial": null,
+      "verdict": null,
+      "why": "The gain is below what the network needs."
+    }
+  ],
+  "sources": [
+    {
+      "decided_at": null,
+      "digest": "e765ac4e16e2f283fe0bda8c5c2b32846123db79603fbb526517ba22e7058bd4",
+      "id": "starter-notes",
+      "license": "cc0-1.0",
+      "license_evidence_url": "https://example.org/data/starter-notes/license",
+      "name": "Public notes",
+      "note": "Ships with the training program.",
+      "origin": "starter",
+      "revision": "ca978112ca1bbdcafac231b39a23dc4da786eff8",
+      "size": "412000000",
+      "status": "pending",
+      "url": "https://example.org/data/starter-notes"
+    },
+    {
+      "decided_at": "1797634800000",
+      "digest": "eef46bd7862c6cad5ca08e734165e686884b45643de007e7c97ed1492d535f66",
+      "id": "starter-stories",
+      "license": "cc-by-4.0",
+      "license_evidence_url": "https://example.org/data/starter-stories/license",
+      "name": "Short stories",
+      "note": "Ships with the training program.",
+      "origin": "starter",
+      "revision": "3e23e8160039594a33894f6564e1b1348bbd7a00",
+      "size": "1860000000",
+      "status": "approved",
+      "url": "https://example.org/data/starter-stories"
+    },
+    {
+      "decided_at": "1797634800000",
+      "digest": "5a7a4b982316e3ebe82b4a57687c71fe3cf774905fcbae9d4c30df7d5890f3ae",
+      "id": "starter-questions",
+      "license": "cc-by-sa-4.0",
+      "license_evidence_url": "https://example.org/data/starter-questions/license",
+      "name": "Questions and answers",
+      "note": "Ships with the training program.",
+      "origin": "starter",
+      "revision": "2e7d2c03a9507ae265ecf5b5356885a53393a202",
+      "size": "734000000",
+      "status": "approved",
+      "url": "https://example.org/data/starter-questions"
+    },
+    {
+      "decided_at": null,
+      "digest": "84745235e55c96bf54f2f15fca2181482db8c3d9ee44765b68a06a4336972668",
+      "id": "open-manuals",
+      "license": "apache-2.0",
+      "license_evidence_url": "https://example.org/data/open-manuals/license",
+      "name": "Open manuals",
+      "note": "Found by a dataset search. The license is from the card of this version.",
+      "origin": "proposed-by-agent",
+      "revision": "18ac3e7343f016890c510e93f935261169d9e3f5",
+      "size": "96500000",
+      "status": "pending",
+      "url": "https://example.org/data/open-manuals"
+    },
+    {
+      "decided_at": "1798153200000",
+      "digest": "496ffb8607a5c19d934e7791002acad95bf7e9179b0e951cd667046f8a671703",
+      "id": "forum-archive",
+      "license": null,
+      "license_evidence_url": null,
+      "name": "Forum archive",
+      "note": "Found by a dataset search. The card names no license.",
+      "origin": "proposed-by-agent",
+      "revision": "3f79bb7b435b05321651daefd374cdc681dc06fa",
+      "size": "5300000000",
+      "status": "rejected",
+      "url": "https://example.org/data/forum-archive"
+    },
+    {
+      "decided_at": "1798239600000",
+      "digest": "efd69ba6333d5f913e7823b41949be8ccfa35259ea93d1c5e054466020e9982f",
+      "id": "tables-small",
+      "license": "mit",
+      "license_evidence_url": "https://example.org/data/tables-small/license",
+      "name": "Small tables",
+      "note": "Found by a dataset search. The license is from the card of this version.",
+      "origin": "proposed-by-agent",
+      "revision": "252f10c83610ebca1a059c0bae8255eba2f95be4",
+      "size": "58000000",
+      "status": "approved",
+      "url": "https://example.org/data/tables-small"
+    },
+    {
+      "decided_at": null,
+      "digest": "e0ce870cee6fc387f2b3f7d219eb685834438dcffde3b8053ef9582674ea80ff",
+      "id": "teacher-answers-1",
+      "license": "teacher-output",
+      "license_evidence_url": null,
+      "name": "Teacher answers, first set",
+      "note": "Written by a teacher model from approved questions.",
+      "origin": "proposed-by-agent",
+      "revision": null,
+      "size": "2400000",
+      "status": "pending",
+      "url": "local:teacher-answers-1"
+    },
+    {
+      "decided_at": "1798326000000",
+      "digest": "850bf0032b8b72e603ec20bb0f5d10043e360527aac4439013b77a57550d2bb8",
+      "id": "my-letters",
+      "license": "cc0-1.0",
+      "license_evidence_url": "https://example.org/data/my-letters/license",
+      "name": "My own letters",
+      "note": "Written and released by this account.",
+      "origin": "added-by-human",
+      "revision": "2026-12-20",
+      "size": "3100000",
+      "status": "approved",
+      "url": "https://example.org/data/my-letters"
+    }
+  ],
+  "status": {
+    "control": {
+      "max_memory": null,
+      "run": true,
+      "steering": "auto"
+    },
+    "loop": {
+      "local": {
+        "exam_gain": "18800",
+        "floor": "8000",
+        "heldout_after": "2842000",
+        "heldout_before": "2914000"
+      },
+      "machine": "studio",
+      "paused_reason": null,
+      "plan": {
+        "data": [
+          {
+            "source": "starter-stories",
+            "weight": "400000"
+          },
+          {
+            "source": "tables-small",
+            "weight": "200000"
+          },
+          {
+            "source": "starter-questions",
+            "weight": "300000"
+          },
+          {
+            "source": "my-letters",
+            "weight": "100000"
+          }
+        ],
+        "method": "gradient",
+        "rationale": "The exam is weakest on long texts, so this one trains on stories.",
+        "regions": [
+          "blocks.2.mlp",
+          "blocks.3.attention"
+        ],
+        "steering": "planner-large"
+      },
+      "resources": {
+        "gpu": "Apple GPU, 40 cores",
+        "memory": "21400000000",
+        "memory_cap": "48000000000"
+      },
+      "since": "1798409700000",
+      "spend": {
+        "contributor": "1370000",
+        "contributor_cap": "4000000",
+        "teacher": "420000",
+        "teacher_cap": "1000000"
+      },
+      "state": "training",
+      "trial": {
+        "anchor": "3aaca34a315476f9b27df281d72573aabc653de46041853439feee2ac7609b01",
+        "draw_height": "51234",
+        "last": "51245",
+        "seal": "51229",
+        "start": "51228"
+      },
+      "written": "0"
+    }
+  }
+}

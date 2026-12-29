@@ -1,0 +1,65 @@
+{
+ "version": 1,
+ "state": "training",
+ "since": 1798409700000,
+ "paused_reason": null,
+ "trial": {
+  "anchor": "3aaca34a315476f9b27df281d72573aabc653de46041853439feee2ac7609b01",
+  "start": 51228,
+  "seal": 51229,
+  "draw_height": 51234,
+  "last": 51245
+ },
+ "plan": {
+  "method": "gradient",
+  "regions": [
+   "blocks.2.mlp",
+   "blocks.3.attention"
+  ],
+  "data": [
+   {
+    "source": "starter-stories",
+    "weight": 0.4
+   },
+   {
+    "source": "tables-small",
+    "weight": 0.2
+   },
+   {
+    "source": "starter-questions",
+    "weight": 0.3
+   },
+   {
+    "source": "my-letters",
+    "weight": 0.1
+   }
+  ],
+  "rationale": "The exam is weakest on long texts, so this one trains on stories.",
+  "steering": {
+   "model": "planner-large",
+   "request_ids": [
+    "request-1"
+   ]
+  }
+ },
+ "local": {
+  "exam_gain": 18800,
+  "heldout_before": 2.914,
+  "heldout_after": 2.842,
+  "floor": 8000
+ },
+ "resources": {
+  "memory_gb": 21.4,
+  "memory_cap_gb": 48,
+  "gpu": "Apple GPU, 40 cores"
+ },
+ "spend_today": {
+  "contributor_usd": 1.37,
+  "teacher_usd": 0.42,
+  "caps_usd": [
+   4,
+   1
+  ]
+ },
+ "machine": "studio"
+}

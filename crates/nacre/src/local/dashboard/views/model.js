@@ -92,7 +92,9 @@ export function answering(scope) {
       const { selection: used } = latest ? newest : stable;
       const point = used && releaseOf(used.release);
       const back = button('Back to stable', () => { release.latest = false; redraw(); }, { small: true });
-      const other = newest.selection && button('Use newest', () => useLatest(newest), { small: true, tone: 'ghost' });
+      // Without a stable release the newest one is the way on. A person still chooses it.
+      const only = !latest && !stable.selection && stable.reason !== 'finality-stop' && newest.selection;
+      const other = newest.selection && button('Use newest', () => useLatest(newest), only ? { tone: 'go' } : { small: true, tone: 'ghost' });
       const missing = stable.reason === 'missing-data' && stable.missing && releaseOf(stable.missing);
       return [
         latest && notice('You chose the newest release', [RISK, used?.warning].filter(Boolean).join(' ')),
@@ -103,11 +105,12 @@ export function answering(scope) {
             lead(days(stable.wait), 'Wait before use', `${count(stable.wait)} blocks`),
             lead(id(used.fingerprint, 'Model ID'), 'Model'))]
           : empty(...without(stable)),
+        only && [h('p', null, 'You can use the newest model until then. It is checked, but its review is not over yet.'), h('div', { class: 'row' }, other)],
         stable.reason !== 'finality-stop' && stable.checked.height !== '0' && releases({ head: stable.checked.height, wait: stable.wait, used: point?.height ?? null, skipped }),
         h('div', { class: 'row' },
           missing && served('model/pull') && button('Download the stable release', () => start('model/pull', { source: { height: missing.height } }, `Download of block ${count(missing.height)}`), { small: true }),
           served('model/set-wait') && button('Change the wait', () => setWait(stable.wait, reload), { small: true }),
-          latest ? back : other),
+          latest ? back : !only && other),
         h('p', { class: 'note' }, 'Training always uses the newest model.'),
       ];
     },

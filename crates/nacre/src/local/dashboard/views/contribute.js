@@ -6,11 +6,13 @@ import { h, fill } from '/dom.js';
 import { ATTEMPT, builds, outcomes, showEdit } from '/edits.js';
 import { amount, blocks, compact, count, digits, money, size, until, words } from '/format.js';
 import { STOP, closeGrant, fundGrant, humanSubmit, quote } from '/human.js';
+import { manual } from '/manual.js';
 import { view } from '/nbe.js';
 import { editRewards } from '/payments.js';
 import { big, budget, planOf, planView, scaled, value } from '/plan.js';
 import { atRisk, safety } from '/risk.js';
 import { follows, miner, minerSays, node, sample, startFollowing, stopNode } from '/state.js';
+import { attempts, sources, training } from '/training.js';
 import { openTx } from '/tx.js';
 import { account, active, button, command, dialog, empty, facts, finding, finished, form, id, jobRow, kindName, kv, lead, nameJob, outcome, paged, pages, pill, sections, start, stats, table, toast } from '/ui.js';
 
@@ -86,7 +88,7 @@ function speed(payout, status) {
 }
 
 /** Hashes per second, as people write them. */
-export const rate = value => (value === null || value === undefined ? 'Not known yet' : `${compact(value)} H/s`);
+export const rate = value => (value === null || value === undefined ? 'Measuring' : `${compact(value)} H/s`);
 
 const RUN = (payout, grant) => `nacre mining run --payout ${payout}${grant ? ` --grant ${grant}` : ''}`;
 
@@ -114,7 +116,7 @@ function mine(scope) {
             more && h('div', { class: 'row' }, status.warning === 'not-following' && status.start ? startFollowing(reload) : h('a', { class: 'btn sec small', href: more[0] }, more[1])))),
           state !== 'off' && [
             stats(
-              state === 'on' && lead(rate(status.hash_rate), 'Speed', status.hash_rate === null && 'Measured while it searches'),
+              state === 'on' && lead(rate(status.hash_rate), 'Speed'),
               lead(count(status.blocks_won ?? 0), 'Blocks won', 'Since mining started'),
               lead(count(status.stale_work ?? 0), 'Tries that came too late', 'Another block was faster')),
             state === 'on' && status.speeds.length > 2 && trace({ label: 'Mining speed', unit: 'hashes per second', points: status.speeds, show: count })],
@@ -298,8 +300,26 @@ export async function agents() {
   return Promise.all(runs.map(job => (active(job) ? call('work/agent-status', { job_id: job.job_id }).catch(() => job) : job)));
 }
 
-function train(scope) {
+/** Edits are private. The node shows them for an account it holds a key for or trains for, and this asks once which one that is. */
+const shows = owner => call('work/my-edits', { account: owner, limit: 1 }).then(() => true, error => error.code !== 'permission-denied');
+
+const toTraining = () => h('div', { class: 'row' }, h('a', { class: 'btn sec small', href: '#/contribute/training' }, 'Open Training'));
+
+async function train(scope) {
   const owner = node.payout;
+  if (owner && served('work/my-edits') && !await shows(owner)) {
+    return [
+      scope.panel({
+        title: 'Your edits',
+        wide: true,
+        render: () => [
+          empty('No edits of yours yet', 'Edits show up here for the account this node trains for. Start a training machine, or choose the account that signs your edits.'),
+          h('div', { class: 'row' }, h('a', { class: 'btn sec small', href: '#/contribute/training' }, 'Open Training'),
+            button('Choose another account', () => { node.setPayout(null); dispatchEvent(new HashChangeEvent('hashchange')); }, { small: true, tone: 'ghost' }))],
+      }),
+      agentPanel(scope), builds(scope), maps(scope, 'Loss by area', 'work/loss-map'), maps(scope, 'Behavior checks', 'work/behavior-map'), byHand(scope),
+    ];
+  }
   return [
     agentPanel(scope),
     owner ? scope.panel({
@@ -348,7 +368,7 @@ const time = ms => (big(ms) < 1000n ? `${count(ms)} ms` : big(ms) < 120000n ? `$
 
 /** What is left of the training approval of this page. */
 function approval({ principal, left }) {
-  if (!left) return empty('No training work is approved for you', `The operator adds ${principal} to training/policy.json.`);
+  if (!left) return [empty('No agent runs are set up', `A training machine needs none of this. To run your own agent here, add ${principal} to training/policy.json.`), toTraining()];
   return stats(
     lead(count(left.requests), 'Requests left', `Approved for ${principal}`),
     lead(time(left.device), 'Device time left'),
@@ -611,7 +631,7 @@ async function opening({ id: seal, first_open: first, last_open: last, at }) {
     h('h3', null, 'Open it now'),
     h('ol', { class: 'steps' }, h('li', null, h('span', null, STOP)), h('li', null, h('span', null, 'Run it. It shows the whole question and asks twice.'))),
     command(`nacre exam open-seal --seal ${seal} --submit ${owner ? quote(JSON.stringify(await humanSubmit(owner, { window: big(last) - big(at.height) }))) : 'JSON'} --disclose true`),
-    h('p', { class: 'note' }, `Opening publishes the question, its answer and your rights to it for good. ${owner ? 'The account in the command has to be the one that sealed it.' : 'Choose the account that sealed it under Train or Mine, and this command is filled in.'}`)];
+    h('p', { class: 'note' }, `Opening publishes the question, its answer and your rights to it for good. ${owner ? 'The account in the command has to be the one that sealed it.' : 'Choose the account that sealed it under Edits or Mine, and this command is filled in.'}`)];
 }
 
 /** What became of a trial, from the lists of live trials around its landing block. */
@@ -738,12 +758,18 @@ function exams(scope) {
   ];
 }
 
-const VIEWS = { trials: ['Trials', trials], mine: ['Mine', mine], train: ['Train', train], check: ['Check', check], safety: ['Safety', safety], capacity: ['Capacity', capacity], exams: ['Exams', exams], bounties: ['Bounties', bounties] };
+const VIEWS = { trials: ['Trials', trials], mine: ['Mine', mine], training: ['Training', training], attempts: ['Attempts', attempts], sources: ['Data sources', sources], train: ['Edits', train], check: ['Check', check], safety: ['Safety', safety], capacity: ['Capacity', capacity], exams: ['Exams', exams], bounties: ['Bounties', bounties] };
 
-export default (scope, section) => {
+/** Where the manual speaks about a section. The others start at its top. */
+export const HELP = {
+  mine: 'runs the node and mines', training: 'Under Contribute, Training', attempts: 'Under Contribute, Training', sources: 'An agent may propose a data source',
+  train: 'An agent run needs an entry', check: 'To check a proof', exams: 'lists the exam posts', bounties: 'Under Contribute, Bounties',
+};
+
+export default async (scope, section) => {
   if (!node.status) return empty('No status yet', 'Waiting for the node to answer.');
   const open = VIEWS[section] ? section : 'trials';
   const body = h('div', { class: 'grid' });
-  fill(body, VIEWS[open][1](scope));
-  return [sections('contribute', open, Object.entries(VIEWS).map(([name, [text]]) => [name, text])), body];
+  fill(body, await VIEWS[open][1](scope));
+  return [h('div', { class: 'bar' }, sections('contribute', open, Object.entries(VIEWS).map(([name, [text]]) => [name, text])), manual('Dashboard', 'Manual', { at: HELP[open], tone: 'ghost' })), body];
 };

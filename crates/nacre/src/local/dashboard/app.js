@@ -4,6 +4,7 @@ import approvals, { canDecide, requests, waiting } from '/consent.js';
 import { h, fill, icon, logo } from '/dom.js';
 import { count, words } from '/format.js';
 import { compare, node, standstill, upgrade, warnings } from '/state.js';
+import { explainTerms } from '/terms.js';
 import { Scope, active, command, halt, jobRow, onJobs, pill, toast } from '/ui.js';
 import contribute from '/views/contribute.js';
 import home from '/views/home.js';
@@ -196,6 +197,7 @@ function shell() {
     main.removeAttribute('aria-busy');
   };
   addEventListener('hashchange', open);
+  explainTerms(main);
   open();
 }
 

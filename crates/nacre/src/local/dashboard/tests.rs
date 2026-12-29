@@ -36,6 +36,7 @@ mod approvals;
 mod cards;
 mod records;
 mod safety_reads;
+mod training;
 
 const HOST: &str = "127.0.0.1:49157";
 const HOME: &str = "http://127.0.0.1:49157";

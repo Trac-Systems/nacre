@@ -9,7 +9,7 @@ use super::{
     admit::{Admission, Attempt, Caller, Effect, Policy},
     auth::{Auth, Invoker, Peer, approvals, decision},
     codec::{ControlCodec, OperationCodec, Value, check_size, encode_error},
-    diagnostic, grants,
+    contributor, diagnostic, grants,
     journal::{AttemptId, EffectId},
     manifest::{Role, entries::CONTROLS, schema::Code},
     objects::Reference,
@@ -489,10 +489,13 @@ impl<'a> Request<'a> {
         let operation = self.path.strip_prefix("/v1/").ok_or(Code::NotFound)?;
         let codec = OperationCodec::new(operation).map_err(|_| Code::NotFound)?;
         let row = codec.operation();
-        // A person approves each request that can cost something, and each
-        // decision on someone else's request. The guard of human-only
+        // A person approves each request that can cost something, each
+        // decision on someone else's request, and what a contributor loop
+        // does and trains on. The guard of human-only
         // operations answers before this.
-        let confirmed = row.money_sensitive || approvals::confirms(operation);
+        let confirmed = row.money_sensitive
+            || approvals::confirms(operation)
+            || contributor::confirms(operation);
         if confirmed && !row.role.human_guarded() {
             let Some(consent) = consent else {
                 if !registry::has_owner(operation) {

@@ -305,9 +305,11 @@ by name. This grant covers everything the page can use in this build:
   "wallet/stream-open","wallet/stream-withdraw","wallet/swap-plan","wallet/tab-close",
   "wallet/tab-open","wallet/tab-top-up","wallet/time-lock","wallet/watch-add",
   "wallet/watch-remove","work/agent-profiles","work/agent-start","work/agent-status",
-  "work/agent-stop","work/behavior-map","work/build","work/check-local","work/loss-map",
-  "work/mining-exposure","work/mining-status","work/mining-templates","work/my-edits",
-  "work/parent-status","work/predicted-risk","work/release-status","work/results"]}
+  "work/agent-stop","work/behavior-map","work/build","work/check-local","work/data-sources",
+  "work/loss-map","work/mining-exposure","work/mining-status","work/mining-templates",
+  "work/my-edits","work/parent-status","work/predicted-risk","work/release-status",
+  "work/results","work/source-add","work/source-decide","work/training-control",
+  "work/training-history","work/training-status"]}
 ```
 
 Leave out what the page should not do. Without the `wallet/send` line it shows balances
@@ -374,6 +376,21 @@ session key that lists these actions. The test is a JSON file with one list of t
 each text, 1 to 16 texts of more than 128 tokens and 4096 in all. The page can write that
 file from plain texts, which only your own node sees. It puts only the hash of the test on
 the chain. Keep the file, because only it can show the test later.
+
+Under Contribute, Training shows what the contributor loop does: its state, the current plan,
+the local results and what it uses today. Attempts lists the newest 200 attempts with the
+verdict of the network, and Data sources lists the data the loop may learn from. The loop is a
+separate program. It and the node share the files `status.json`, `history.jsonl`, `sources.json`
+and `control.json` in the `contributor` folder of the data directory. The folder and the files
+have to belong to your account, and nobody else may be able to write them.
+
+An agent may propose a data source, and you decide on it. A new entry waits as `pending`, also
+one you add yourself, and the loop trains only on entries you approved. The page asks before
+each decision and before it starts, stops or limits the training. The node takes a decision only
+for the exact entry you saw. In the terminal, `nacre work data-sources` lists the entries with
+their digests, and `nacre work source-decide --id ID --digest DIGEST --approve true` decides on
+one. MCP and hosted requests for `work/source-decide`, `work/source-add` and
+`work/training-control` need a fresh approval each time.
 
 An agent run needs an entry in `training/policy.json` and a profile that the operator lists
 in `training/profiles.json`, both for the dashboard's principal. The page shows which
