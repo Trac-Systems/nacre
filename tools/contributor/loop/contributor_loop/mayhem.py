@@ -70,9 +70,10 @@ MODELS = {
 CONTRIBUTOR_ORDER = (FLASH, DEEPSEEK, RORO, KITANI)
 TEACHER_ORDER = (DEEPSEEK, RORO)
 DAILY_CAP = {"contributor": 4.0, "teacher": 1.0}
+# Default key file locations; a deployment sets its own with the "key_files" config entry.
 KEY_FILES = {
-    "contributor": "/Applications/MAMP/htdocs/operationmayhem/.mayhem-local/secrets/nacre/openmayhem-api-key",
-    "teacher": "/Applications/MAMP/htdocs/operationmayhem/.mayhem-local/secrets/nacre/openmayhem-api-key-teacher",
+    "contributor": os.path.expanduser("~/.config/nacre-contributor/openmayhem-contributor.key"),
+    "teacher": os.path.expanduser("~/.config/nacre-contributor/openmayhem-teacher.key"),
 }
 PROJECT_SLOTS = 2
 PARK_SECONDS = 600

@@ -64,7 +64,7 @@ def steer_parts(path):
     unknown = set(config) - allowed
     if unknown:
         raise SystemExit("unknown steer config field(s): %s" % ", ".join(sorted(unknown)))
-    client = mayhem.Client(config["state"], capacity_file=config.get("capacity_file"))
+    client = mayhem.Client(config["state"], capacity_file=config.get("capacity_file"), key_files=config.get("key_files"))
     transport = config.get("transport") or {}
     if "local" in transport:
         link = steer.LocalTransport(transport["local"])
