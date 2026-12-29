@@ -92,8 +92,10 @@ ARTIFACT = ("name", "size", "image", "payload", "locked-modules", "receipt", "co
 PROVENANCE = ("provenance", "attestation")
 RUNTIME = ("sandbox", "work-modes", "manifest-2", "fresh-install")
 RELEASE_ONLY = ("release-tag", "attestation")
+# The checks packaging/windows/verify.ps1 records with -Data. Without -Data it records only
+# `lifecycle` as not run, so the three lifecycle checks stay missing.
 WINDOWS_VERIFY = ("clean-machine", "size", "image", "manifest", "payload", "version", "inventory", "mcp",
-                  "lifecycle")
+                  "start-status", "dashboard-ticket", "stop")
 # Checks that judge release terms, not what the executable is. A failure fails the gate but
 # does not stop the gate from running the executable.
 TERMS = ("size", "licenses", "third-party-licenses")

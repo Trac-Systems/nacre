@@ -50,7 +50,7 @@ PROVENANCE = ("provenance", "attestation")
 RUNTIME = ("sandbox", "work-modes", "manifest-2", "fresh-install")
 RELEASE_ONLY = ("release-tag", "attestation")
 WINDOWS_VERIFY = ("clean-machine", "size", "image", "manifest", "payload", "version", "inventory", "mcp",
-                  "lifecycle")
+                  "start-status", "dashboard-ticket", "stop")
 UNIX = ("darwin-arm64", "linux-arm64", "linux-x64")
 PASS_ALL = "".join(f"status=pass check={name}\n" for name in (*PREFLIGHT, *BUILDS, *ARTIFACT, *PROVENANCE, *RUNTIME)
                    if name not in RELEASE_ONLY) + "".join(f"status=not run check={name}\n" for name in RELEASE_ONLY)
@@ -667,6 +667,37 @@ class GateTest(unittest.TestCase):
         code, log = self.run_release(dists, archive, out)
         self.assertIn("is not a win32-arm64 executable", log)
         self.assertFalse(out.exists())
+
+    def test_release_takes_the_lifecycle_checks_verify_records(self):
+        # verify.ps1 records start-status, dashboard-ticket and stop with -Data, and only
+        # `lifecycle` as not run without it. The gate requires the three recorded checks.
+        self.assertEqual([name for name in agenthub.required_results("win32-x64", False) if name.startswith("windows/")],
+                         [f"windows/{name}" for name in WINDOWS_VERIFY])
+        self.assertNotIn("windows/lifecycle", agenthub.required_results("win32-arm64", True))
+        self.tag()
+        archive = self.source_archive()
+        out = self.scratch / "agenthub.json"
+        dists = self.dists()
+        windows = dists[-1] / "nacre-win32-x64.exe"
+        record = windows.with_name("nacre-win32-x64.exe.results-windows.json")
+        common = {name: "pass" for name in WINDOWS_VERIFY[:8]}
+        for checks, expected in (
+                ({**common, "lifecycle": "not run"}, "no passing result for windows/start-status"),
+                ({**common, "start-status": "fail", "dashboard-ticket": "not run", "stop": "not run"},
+                 "failed windows/start-status"),
+                ({**common, "start-status": "pass", "dashboard-ticket": "pass", "stop": "not run"},
+                 "no passing result for windows/stop")):
+            with self.subTest(expected=expected):
+                record.write_text(json.dumps({"target": agenthub.PLATFORMS["win32-x64"],
+                                              "sha256": agenthub.sha256_file(windows), "failed": 0,
+                                              "checks": checks}))
+                code, log = self.run_release(dists, archive, out)
+                self.assertEqual(code, 1)
+                self.assertIn(expected, log)
+                self.assertFalse(out.exists())
+        self.results(windows)
+        code, log = self.run_release(dists, archive, out)
+        self.assertEqual(code, 0, log)
 
     def test_release_mode_verifies_every_attestation(self):
         self.tag()
