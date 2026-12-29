@@ -1,6 +1,6 @@
 //! A fresh AgentHub install of the release executable that
 //! `ci/agenthub.sh` names in `NACRE_TEST_APP`. The account has
-//! only the host's files: approvals, grants and consent. PATH names no
+//! only the host's files: approvals, grants, consent and agent reads. PATH names no
 //! program, so no system JavaScript runtime can run. Every Hub step uses the
 //! exact agenthub.json argv with `{data}` = `{home}/.nacre/data`, and the
 //! Hub's own decisions come from the manifest's `run` block. The daemon
@@ -30,6 +30,7 @@ use super::{
     clients::{
         Endpoints, Identity,
         Transport::{Tcp, Unix},
+        python_executable, terminal_review,
     },
     error,
     fixture::{TempTree, copy_node_catalog, copy_tokenizer, hash_text, write_node_definition},
@@ -159,6 +160,11 @@ impl Install {
     /// The release executable in the clean account environment.
     fn command(&self) -> Command {
         let mut command = Command::new(&self.app);
+        self.account_environment(&mut command);
+        command
+    }
+
+    fn account_environment(&self, command: &mut Command) {
         command
             .env_clear()
             .env("HOME", &self.home)
@@ -166,7 +172,23 @@ impl Install {
             .env("PATH", &self.path)
             .current_dir(&self.home)
             .stdin(Stdio::null());
-        command
+    }
+
+    fn review_mcp_stop(&self) -> String {
+        let python = PathBuf::from(python_executable());
+        let python = if python.components().count() == 1 {
+            let path = std::env::var_os("PATH").unwrap_or_default();
+            std::env::split_paths(&path)
+                .map(|dir| dir.join(&python))
+                .find(|candidate| candidate.is_file())
+                .expect("find the host Python for the private terminal")
+        } else {
+            python
+        };
+        let mut command = Command::new(std::path::absolute(python).unwrap());
+        self.account_environment(&mut command);
+        terminal_review(command, &self.app, &self.data, "node/stop", "{}", "mcp")
+            .unwrap_or_else(|_| panic!("the private terminal did not approve the MCP node stop"))
     }
 
     /// The agenthub.json argv at `entry`, with `{binary}` and `{data}`.
@@ -768,6 +790,16 @@ fn hub_lifecycle(install: &Install, manifest: &Value, declared: &[String]) -> Ve
     writer.assert_running();
     step("run.start again attached to the standalone writer");
 
+    let mut secrets = vec![token];
+    secrets.extend(default_status_refusals(install, network));
+    drop(writer);
+    private_file(
+        &install.config.join("agent-reads.json"),
+        &json!({"version":1,"reads":["node/status"]}),
+    );
+    let (mut writer, _) = install.start(install.hub(START), "writer-with-agent-reads");
+    secrets.push(install.bootstrap());
+
     // The stop guard blocks the pending duty on every client.
     let cli = install.attach(network, Identity::Cli, "cli", ALLOWED);
     let mcp_handle = install.attach(network, Identity::Mcp, "mcp", ALLOWED);
@@ -822,23 +854,41 @@ fn hub_lifecycle(install: &Install, manifest: &Value, declared: &[String]) -> Ve
             );
         }
     }
+    step("the operator's agent-reads.json allows node/status after restart");
     install.output(install.hub(STOP), 3, "the guarded run.stop");
     same(
         &install.json(install.hub_json(STOP), 3, "run.stop --json"),
         &busy,
         "the busy run.stop",
     );
+    let stop_tool = "nacre_node_stop";
+    let unreviewed = mcp.call(stop_tool, "{}");
     same(
-        &mcp.call("nacre_node_stop", "{}")["structuredContent"],
+        &unreviewed["isError"],
+        &json!(true),
+        "the unreviewed stop result",
+    );
+    same(
+        &unreviewed["structuredContent"]["error"]["code"],
+        &json!("human-action-required"),
+        "the unreviewed stdio node stop",
+    );
+    let approval = install.review_mcp_stop();
+    same(
+        &mcp.call_decided(stop_tool, "{}", &approval)["structuredContent"],
         &busy,
-        "the busy stdio node stop",
+        "the approved stdio node stop",
+    );
+    same(
+        &mcp.call_decided(stop_tool, "{}", &approval)["structuredContent"]["error"]["code"],
+        &json!("stale-reference"),
+        "the replayed stdio node stop approval",
     );
     writer.assert_running();
-    step(&format!(
+    step(
         "run.stopGuard.expect blocks the stop while data.pending is set; node stop is busy on \
-         both listeners, CLI and {} MCP tools",
-        listed.len()
-    ));
+         both listeners, CLI and MCP with a one-use approval",
+    );
 
     // Denied principals on the CLI and the stdio tool.
     install.grants(
@@ -879,7 +929,7 @@ fn hub_lifecycle(install: &Install, manifest: &Value, declared: &[String]) -> Ve
     writer.assert_running();
     step("denied principals get permission-denied from the CLI, the stdio tool and both listeners");
 
-    let mut secrets = vec![token, cli, mcp_handle, denied];
+    secrets.extend([cli, mcp_handle, denied]);
     secrets.extend(hosted_consent(install, network, &read));
     secrets.extend(dashboard(install, &endpoints, &read));
 
@@ -938,18 +988,41 @@ fn hub_lifecycle(install: &Install, manifest: &Value, declared: &[String]) -> Ve
     secrets
 }
 
+fn default_status_refusals(install: &Install, network: u32) -> [String; 2] {
+    let endpoints = install.endpoints();
+    let mcp = install.attach(network, Identity::Mcp, "mcp", ALLOWED);
+    let consent = install.config.join("hub.json");
+    private_file(&consent, &consent_record(network, 1, &["localhost", "p2p"]));
+    let hosted = install.attach(network, Identity::Cli, "cli", ALLOWED);
+    for (handle, what) in [(&mcp, "MCP node/status"), (&hosted, "hosted node/status")] {
+        for transport in [Unix, Tcp] {
+            let reply = endpoints.post(transport, "/v1/node/status", handle, "{}", 403);
+            same(&reply["ok"], &json!(false), what);
+            same(
+                &reply["error"]["code"],
+                &json!("human-action-required"),
+                what,
+            );
+        }
+    }
+    fs::remove_file(consent).unwrap();
+    step("MCP and hosted node/status require approval on both listeners with default agent reads");
+    [mcp, hosted]
+}
+
+fn consent_record(network: u32, consent: u8, permissions: &[&str]) -> Value {
+    json!({"version":1,"consents":[{"principal":Identity::Cli.principal(),"client":"cli",
+        "network":network,"fork":0,"consent":hex([consent; 32]),"permissions":permissions,
+        "requests":1,"fees":0,"spend":0,"expiry":10_000}]})
+}
+
 /// AgentHub's consent record: without `localhost` a hosted
 /// handle cannot use the loopback listener. A new record needs a new
 /// attachment, and the record outlives a restart because the host owns it.
 /// Returns both handles.
 fn hosted_consent(install: &Install, network: u32, read: &Value) -> Vec<String> {
-    let row = |consent: u8, permissions: &[&str]| {
-        json!({"version":1,"consents":[{"principal":Identity::Cli.principal(),"client":"cli",
-            "network":network,"fork":0,"consent":hex([consent; 32]),"permissions":permissions,
-            "requests":1,"fees":0,"spend":0,"expiry":10_000}]})
-    };
     let path = install.config.join("hub.json");
-    private_file(&path, &row(1, &["p2p"]));
+    private_file(&path, &consent_record(network, 2, &["p2p"]));
     let endpoints = install.endpoints();
     let hosted = install.attach(network, Identity::Cli, "cli", ALLOWED);
     same_status(
@@ -962,7 +1035,10 @@ fn hosted_consent(install: &Install, network: u32, read: &Value) -> Vec<String> 
         &error("permission-denied"),
         "hosted node/status without localhost",
     );
-    private_file(&path, &row(2, &["localhost", "money", "p2p"]));
+    private_file(
+        &path,
+        &consent_record(network, 3, &["localhost", "money", "p2p"]),
+    );
     for transport in [Unix, Tcp] {
         same(
             &endpoints.post(transport, "/v1/node/status", &hosted, "{}", 403),

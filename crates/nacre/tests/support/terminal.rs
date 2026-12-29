@@ -141,9 +141,10 @@ fn unix_exchange(
     }
 
     check_input(answer)?;
-    python
-        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-        .args(["-B", "-S", "-c", include_str!("private_terminal.py")]);
+    if !python.get_envs().any(|(key, _)| key == "PATH") {
+        python.env("PATH", std::env::var_os("PATH").unwrap_or_default());
+    }
+    python.args(["-B", "-S", "-c", include_str!("private_terminal.py")]);
     if !append_newline {
         python.arg("--exact-input");
     }
