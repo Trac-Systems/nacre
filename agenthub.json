@@ -2,7 +2,7 @@
   "spec": 1,
   "id": "nacre",
   "name": "Nacre",
-  "version": "0.0.6",
+  "version": "0.0.7",
   "description": "Nacre node, wallet, mining, CLI, MCP server and local dashboard in one executable.",
   "icon": "assets/icon.svg",
   "toolPrefix": "nacre",
@@ -14,7 +14,7 @@
   "source": {
     "type": "github",
     "repo": "Trac-Systems/nacre",
-    "tag": "v0.0.6",
+    "tag": "v0.0.7",
     "sha256": "TO_BE_FILLED_BY_REGISTRY_BUILD"
   },
   "runtime": {
@@ -80,7 +80,7 @@
       "argv": [
         "{binary}",
         "node",
-        "status",
+        "stop-check",
         "--json",
         "--data",
         "{data}"

@@ -123,10 +123,10 @@ AgentHub runs a plain node. It never mines by itself, because mining needs the p
 
 ## Update with AgentHub
 
-AgentHub waits until the stop guard passes (`node status` reports no pending deadline), stops the node,
-installs the new release and starts it again. The previous version stays on disk for `hub_rollback`. The data
-directory, wallet and configuration stay in place. After an update, restart open MCP agent sessions so they
-read the current job records. A miner that runs as a service (see [Start mining
+AgentHub uses `node stop-check` to allow a stop when the node is already stopped or has no pending deadline.
+It stops the node if needed, installs the new release and starts it again. The previous version stays on
+disk for `hub_rollback`. The data directory, wallet and configuration stay in place. After an update,
+restart open MCP agent sessions so they read the current job records. A miner that runs as a service (see [Start mining
 unattended](#start-mining-unattended)) keeps its own executable path: update it as in [Update
 standalone](#update-standalone).
 
@@ -303,11 +303,10 @@ the checks in this manual, with `NETWORK` replaced by the network number:
 ]}
 ```
 
-`node/sync` lets the person save the node's sync job once (see [Start the node and save the sync
-job](#start-the-node-and-save-the-sync-job)). Adding a peer by hand (`node peer-add`) needs `"node/peer-add"` in
-this row too. Add a row with `"client":"mcp"` for MCP agents and one with `"client":"dashboard"` for the dashboard
-(`docs/manual.md` has the complete dashboard grant). Leave out what a client should not do. Removing a row ends
-that client's access at its next request.
+`node/sync` lets the person restart a cancelled or failed sync job. Adding a peer by hand (`node peer-add`)
+needs `"node/peer-add"` in this row too. Add a row with `"client":"mcp"` for MCP agents and one with
+`"client":"dashboard"` for the dashboard (`docs/manual.md` has the complete dashboard grant).
+Leave out what a client should not do. Removing a row ends that client's access at its next request.
 
 ### Create the wallet
 
@@ -320,7 +319,7 @@ nacre --data "$HOME/.nacre/data" wallet create
 Then they approve a private backup directory with `nacre approve-dir --backup DIR` and make an encrypted
 backup into it with `nacre --data PATH wallet backup --path FILE`, with `FILE` relative to that directory.
 
-### Start the node and save the sync job
+### Start the node
 
 With the grants saved, the person starts a plain node. It runs in the foreground and holds that terminal:
 
@@ -328,17 +327,10 @@ With the grants saved, the person starts a plain node. It runs in the foreground
 nacre node start --data "$HOME/.nacre/data"
 ```
 
-A fresh node does not follow the network until it has a sync job. From a second terminal, save it once:
-
-```sh
-nacre --json node sync --data "$HOME/.nacre/data"
-```
-
-The reply carries the `job_id`. The job is saved in the data directory and resumes after every restart, also
-when `nacre mining run` opens the same directory later. Without it `node status` shows `following` false with
-`follow_reason` `not-started`, and a miner waits with `not-following`. Run it again only after the job was
-cancelled or failed (`follow_reason` `cancelled` or `failed`) and the cause is fixed. While the node runs,
-`nacre --json wallet accounts --data "$HOME/.nacre/data"` lists the account IDs.
+A freshly provisioned validating node starts syncing automatically. The saved job resumes after a restart,
+including when the miner opens the same data directory. If the job was cancelled or failed, the person can
+start syncing again once the cause is fixed. While the node runs, list account IDs with
+`nacre --json wallet accounts --data "$HOME/.nacre/data"`.
 
 ## Start, check and stop the node
 
@@ -351,7 +343,7 @@ cancelled or failed (`follow_reason` `cancelled` or `failed`) and the cause is f
 | Add a peer | `nacre node peer-add --key KEY --data PATH` | `nacre_node_peer_add` |
 | Logs | `nacre --json node logs --data PATH` | `nacre_node_logs` |
 | Stop | `nacre node stop --data PATH` | `nacre_node_stop` |
-| Save the sync job (once) | `nacre --json node sync --data PATH` | `nacre_node_sync` |
+| Restart a cancelled or failed sync job | `nacre --json node sync --data PATH` | `nacre_node_sync` |
 
 `node start` options: `--kind full|serving|archive|light|sampler` (default `full`), `--check sample|all` for
 validating kinds, `--home-router` (or `NACRE_HOME_ROUTER=1`) for home router mode and `--openai-port PORT` for
@@ -384,10 +376,10 @@ every improvement in a mined block is checked in full and no key is needed. Mine
 
 ### Choose the payout account
 
-Ask the person which account receives the mining pay. While the plain node from [Start the node and save the
-sync job](#start-the-node-and-save-the-sync-job) runs, list their accounts with
-`nacre --json wallet accounts --data PATH` and show the `account` ID (64 hex characters) and `address` back to
-them. Wait for their yes. The person then saves this as `~/.nacre/mining.json`, readable only by them:
+Ask the person which account receives the mining pay. While the plain node from [Start the node](#start-the-node)
+runs, list their accounts with `nacre --json wallet accounts --data PATH` and show the `account` ID (64 hex
+characters) and `address` back to them. Wait for their yes. The person then saves this as `~/.nacre/mining.json`,
+readable only by them:
 
 ```json
 {"version":1,"payout":"ACCOUNT"}
@@ -458,11 +450,9 @@ nacre mining run --data /Users/NAME/.nacre/data --payout ACCOUNT
 ```
 
 By default, `mining run` refuses to start if the transport cannot start. Check the service log and `sidecar/startup.log`
-in the data directory. Once started, the miner waits for a usable peer, the saved `node sync` job running and
-a completed sync round with no more history offered. If the data directory has no sync job yet (see [Start the
-node and save the sync job](#start-the-node-and-save-the-sync-job)), the person saves it once from a second
-terminal while the miner runs: `nacre --json node sync --data /Users/NAME/.nacre/data`. The miner checks again
-after a reconnect. Only a private network (ID 4 or higher) can opt out of these readiness checks with
+in the data directory. The miner starts the sync job if none is saved. It waits for a usable peer and a
+completed sync round with no more history offered. The miner checks again after a reconnect. Only a private
+network (ID 4 or higher) can opt out of these readiness checks with
 `"isolated":true` in `mining.json`.
 
 macOS: a launchd agent in `~/Library/LaunchAgents/network.nacre.miner.plist`:
@@ -641,7 +631,7 @@ record when mining waits and resumes.
 |---|---|
 | `no-transport` | The transport is down. Check `node logs` and `sidecar/startup.log`. Give it up to two minutes to recover. If it stays down, let the guarded stop finish and fix the transport error before starting again. |
 | `no-peer` | The transport is up without a usable peer. Check `node peers`, the network connection and peer setup. Wait for a peer to connect. If none appears after five minutes, report the missing peer and check the network setup below. |
-| `not-following` | The sync job is idle or blocked. Check `follow_reason` in `node status` and read `node logs`. Wait while it starts or a peer reconnects. Report a finality conflict or missing rules. `not-started` means the data directory has no sync job: the person runs `nacre --json node sync --data PATH` once from a second terminal (see [Start the node and save the sync job](#start-the-node-and-save-the-sync-job)). If the job was cancelled or failed, tell the person so they can fix the cause and run `node sync` again. |
+| `not-following` | The sync job is idle or blocked. Check `follow_reason` in `node status` and read `node logs`. Wait while it starts or a peer reconnects. Report a finality conflict or missing rules. If the job was cancelled or failed, tell the person so they can fix the cause and start syncing again. |
 | `catching-up` | A sync round has yet to confirm the checked head on the current link. Check head height and lag in `node status` and peer changes in `node logs`. Wait while sync makes progress. If progress stalls for five minutes, report the lag and log errors. |
 | `resource-limit` | CPU or memory pressure is holding work. Check `node logs` for the caps and check service usage. Wait for a brief spike to pass. If it keeps happening, ask the person to reduce competing work or review the caps. |
 
@@ -771,13 +761,7 @@ start holds its terminal:
 HOME="$ARCHIVE" nacre node start --data "$ARCHIVE/data" --kind archive --check all
 ```
 
-While it runs, save its sync job once from a second terminal, with the same `HOME` and data path:
-
-```sh
-HOME="$ARCHIVE" nacre --json node sync --data "$ARCHIVE/data"
-```
-
-The sync job is saved and resumes after every restart. Check the archive with
+The archive starts syncing automatically and resumes the job after a restart. Check the archive with
 `HOME="$ARCHIVE" nacre --json node status --data "$ARCHIVE/data"`:
 
 - `kind` `archive`, `check` `all`, `sync` `genesis`, `checkpoint` null and `skipped` empty: it checks every block
@@ -894,9 +878,8 @@ hold the history.
 2. Move the damaged directory aside (or confirm it is gone), then create a new empty private one at the same path
    and approve it again: `HOME="$ARCHIVE" nacre approve-dir --data "$ARCHIVE/data"`. The old approval pinned the
    old directory.
-3. Provision it again from the bundle with the genesis hash from the trusted network definition, start the archive
-   service and, while it runs, run `node sync` once from a second terminal, as in [Set up the
-   archive](#set-up-the-archive).
+3. Provision it again from the bundle with the genesis hash from the trusted network definition and start the
+   archive service. It starts syncing automatically.
 4. Watch `node status`: `head` and `verified` start at 0 and rise to the network's tip, with `kind` `archive`,
    `check` `all`, `sync` `genesis` and `lag` 0 at the end. `node peers` shows the peers it rebuilt from.
 5. Issue a new `archive/check` handle for the sampler operator. The old one ended with the old process.
@@ -1110,8 +1093,8 @@ Install Nacre on this computer and start a miner that leaves room for my other w
 First read the Nacre agent manual (agent-hub://nacre/skill in AgentHub, otherwise SKILL.md of the Nacre release or repository) and follow its rules for agents. Never print, copy or send a key, recovery phrase, password, token, dashboard link or approval reference. Never answer a private-terminal prompt and never approve your own request. Ask me before anything that spends, signs, pledges, files or discloses.
 
 1. Install. With AgentHub, install the app nacre with the reviewed install and explain any scan finding before I confirm. Otherwise download the release asset for this platform and the release agenthub.json, check the SHA-256 and run gh attestation verify with the release tag, the tag's commit and the SLSA predicate as the manual's "Install standalone" section says. Stop and tell me if a check fails.
-2. First run. Give me, one at a time, the commands I must run myself on a private terminal: approve-dir for the data and import directories, copying the network's bundle into the import directory, node provision with the bundle's relative path and the genesis hash from the trusted network definition, and wallet create. Show me the grants.json text for the cli client from the manual, which includes node/sync, for me to save. Wait until I say each step is done.
-3. Node. Ask me to start a plain node in its own terminal with nacre node start --data DATA (with AgentHub, start Nacre there instead). With my yes, run nacre --json node sync --data DATA once from a second terminal: it saves the sync job, which the miner resumes later. Read nacre --json node status --data DATA and report following and follow_reason.
+2. First run. Give me, one at a time, the commands I must run myself on a private terminal: approve-dir for the data and import directories, copying the network's bundle into the import directory, node provision with the bundle's relative path and the genesis hash from the trusted network definition, and wallet create. Show me the grants.json text for the cli client from the manual for me to save. Wait until I say each step is done.
+3. Node. Ask me to start a plain node in its own terminal with nacre node start --data DATA (with AgentHub, start Nacre there instead). The node starts syncing automatically. Read nacre --json node status --data DATA and report following and follow_reason.
 4. Payout. While that node runs, list my accounts with nacre --json wallet accounts --data DATA, ask which one receives the mining pay, show its ID back to me and wait for my yes. Give me the mining.json text for me to save.
 5. Caps. Ask how much of this computer the miner may use. Give me the limits.json text to save beside mining.json. For an 8-CPU, 32 GiB machine shared with a GPU model service, start from {"version":1,"threads":4,"memory_mib":8192,"gpu_headroom_mib":4096} and leave scoring on the CPU. Use environment variables only for lower-level limits. The smaller applicable limit wins, including under systemd.
 6. Agent reads. Ask whether an agent may check this miner over MCP without my approval for each read. If yes, give me the agent-reads.json text and the mcp grant row from the manual's "Let an agent care for the miner" section to save beside grants.json. Never write them yourself.
@@ -1173,7 +1156,7 @@ First read the Nacre agent manual (agent-hub://nacre/skill in AgentHub, otherwis
 1. Miner first. Read nacre_node_status and nacre_work_mining_status for the miner (CLI: node status, work mining-status --payout ACCOUNT). Report head height, lag and miner state. The archive runs beside the miner and never replaces it or shares its data directory.
 2. Plan. Propose the archive's own home folder (on Windows its own local user account), data and import directories and service name from the manual, and its limits.json caps so that the archive's and the miner's threads and memory_mib together leave room for my other work. Check the free space of the volume for the data directory: the archive keeps every block from genesis and only grows. Wait for my yes.
 3. First run. Give me, one at a time, the commands I must run myself on a private terminal with HOME set to the archive's home: approve-dir for its data and import directories and node provision with the network's bundle and genesis hash. Show me the grants.json and limits.json texts from the manual for me to save in the archive's own .nacre folder. Wait until I say each step is done.
-4. Service. With my yes, write the archive service for this platform from "Run the archive as a service" (the same restart policy as the miner service, nacre node start --data DATA --kind archive --check all), start it and, while it runs, run nacre --json node sync --data DATA once from a second terminal with HOME set to the archive's home (on Windows, as the archive's account).
+4. Service. With my yes, write the archive service for this platform from "Run the archive as a service" (the same restart policy as the miner service, nacre node start --data DATA --kind archive --check all), then start it. The archive starts syncing automatically.
 5. Check. After a few minutes read node status, node peers and node logs of the archive, with HOME set to its home and its data directory. Report kind, check, sync, head, verified, lag, the usable peers and the "Service caps:" line. It is healthy when kind is archive, check is all, sync is genesis, verified equals head, lag is 0 and its head matches the miner's chain head.
 6. Care. On later checks report the same fields, the free space of its volume and any warning. If the service stopped, read its output and start it once after the cause has cleared. If its data is lost or damaged, go through "After archive data loss" with me step by step: I approve and provision the new directory myself. When a sampler operator needs this archive's read handle, tell me: I issue it as the manual shows, and you never see it.
 ```

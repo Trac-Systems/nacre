@@ -540,7 +540,7 @@ class Producer:
         p = self.chain.network.parent
         for _ in range(FUNDED):
             p = self.produce(p, SafetyBody(), case="idle")
-        first = transfer(p, MINER, 0, RECIPIENT.account, 600000, reveal=True)
+        first = transfer(p, MINER, 0, RECIPIENT.account, 600000, reveal=True, limit=1_500_000)
         p = self.produce(p, SafetyBody(transactions=(first,)), case="transfer")
         both = (transfer(p, RECIPIENT, 0, MINER.account, 10000, reveal=True),
                 transfer(p, MINER, 1, RECIPIENT.account, 1000, reveal=False))
@@ -607,7 +607,7 @@ class Producer:
         p = self.wait(p, MINER, REPORTER_FUNDS + 500000 + FEE_ROOM, after=EXPIRY)
         require(p.book._read_safety(30, opaque) is None, "opaque reservation expired")
         p = self.produce(p, SafetyBody(transactions=(
-            transfer(p, MINER, 6, REPORTER.account, REPORTER_FUNDS, reveal=False),)), case="fund-reporter")
+            transfer(p, MINER, 6, REPORTER.account, REPORTER_FUNDS, reveal=False, limit=1_500_000),)), case="fund-reporter")
         commit, reserved = sealed(p, REPORTER, 0, target, witness, proofs[0])
         p = self.produce(p, SafetyBody(transactions=(commit,)), case="seal")
         require(self.statuses(p) == [(0, None)], "first seal")

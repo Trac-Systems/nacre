@@ -363,14 +363,11 @@ fn run_foreground(
         windows::fixture_transport(data, &mut transport)?;
     }
     drop(splits);
-    let status = status::local(&node, &pin)?;
-    let envelope = OperationCodec::new("node/status")
-        .and_then(|codec| codec.encode_result(&status))
-        .map_err(Failure::Interface)?;
     #[cfg(all(unix, nacre_nt1_cli_test))]
     if descriptor_fixture::selected().is_some()
         || descriptor_fixture::row(data).is_some_and(|(stage, _)| stage == "node-open")
     {
+        let (_, envelope) = node_startup(&node)?;
         let output = if let Some(id) = job {
             super::launch_job::write_status(data, id, &envelope)
         } else {
@@ -463,6 +460,16 @@ fn run_foreground(
         let connection_limit = listeners
             .connection_limit(transported.then_some(allowance).flatten())
             .map_err(Failure::ListenerCapacity)?;
+        if !node.17.has_job(net) {
+            // The checked node owns following even when no client grant has
+            // been installed. Use the host's CLI principal when selected.
+            let principal = Launcher::subject(launcher.config(), super::grants::Client::Cli)
+                .map_or_else(|_| "operator".to_owned(), |subject| subject.principal);
+            let mut id = [0; 32];
+            getrandom::fill(&mut id).map_err(|_| Code::Internal)?;
+            node.17.start(&principal, net, id)?;
+        }
+        let (status, envelope) = node_startup(&node)?;
         let shutdown = node.6.subscribe();
         node.15.set_wait(chat.wait);
         let admission = Arc::new(
@@ -885,6 +892,13 @@ fn publish_port(
     data.check_writer_path(launcher.data_path())
         .map_err(data_root_io)?;
     Ok(port)
+}
+
+fn node_startup(node: &Node) -> Result<(Value, Vec<u8>), Failure> {
+    let pin = node.0.read_status().map_err(startup_failure)?;
+    let status = status::local(node, &pin)?;
+    let envelope = OperationCodec::new("node/status")?.encode_result(&status)?;
+    Ok((status, envelope))
 }
 
 /// MiningStatus at the head for the startup report, from the same owner
@@ -1354,7 +1368,7 @@ fn open_at(
     let mut jobs = Jobs::open_checked(data)?;
     jobs.recover_model_update(&storage.join(install::DIRECTORY), Code::Unavailable)?;
     let network = open_network(data)?;
-    let follow = Follow::open(data, storage)?;
+    let follow = Follow::open(data, storage, bundle.genesis.hash())?;
     let mut node = Node(
         node,
         pager,

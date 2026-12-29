@@ -2393,6 +2393,7 @@ fn check_speculative_baseline(
 }
 
 const TRANSFER_FUNDS: u128 = 250_000_000;
+const TRANSFER_UNIT_LIMIT: u64 = 1_500_000;
 const RECIPIENT: Hash = [0x52; 32];
 /// The smallest NACRE transfer that may create its recipient account.
 const CREATING_TRANSFER: u128 = 200_000;
@@ -2422,16 +2423,16 @@ const FIRST_TRANSFER_LIMIT: FeeLimitCase = FeeLimitCase {
 // FeeLimit must be twice FeeTarget, so these are the adjacent legal limits.
 const PREFIX_LIMITS: [FeeLimitCase; 3] = [
     FeeLimitCase {
-        limit: 469_822,
-        included_units: &[250_800],
+        limit: 1_469_822,
+        included_units: &[1_250_800],
     },
     FeeLimitCase {
-        limit: 469_824,
-        included_units: &[250_800, 219_024],
+        limit: 1_469_824,
+        included_units: &[1_250_800, 219_024],
     },
     FeeLimitCase {
-        limit: 469_826,
-        included_units: &[250_800, 219_024],
+        limit: 1_469_826,
+        included_units: &[1_250_800, 219_024],
     },
 ];
 
@@ -2494,7 +2495,7 @@ fn fee_limit_transfer(
     rule.encode(&mut core);
     1u128.encode(&mut core);
     tip.encode(&mut core);
-    400_000u64.encode(&mut core);
+    TRANSFER_UNIT_LIMIT.encode(&mut core);
     80u64.encode(&mut core);
     core.extend([0, 1, 0]); // No sponsor, one transfer.
     recipient.encode(&mut core);
@@ -2537,7 +2538,7 @@ fn check_fee_limit_template(
         assert_eq!(receipt.outcome, Outcome::Success);
         assert_eq!(
             (receipt.units, receipt.fee_burned, receipt.tip),
-            (units, u128::from(units), 0)
+            (units, nacre_rewards::base_fee(1, units).unwrap(), 0)
         );
     }
     assert_eq!(
@@ -2626,8 +2627,8 @@ fn pilot_template_fee_limit_scored() {
 #[test]
 fn pilot_template_fee_limit_keeps_later_tip() {
     let (_dir, mut builder, payout) = rowless_fee_limit_builder(FeeLimitCase {
-        limit: 230_000,
-        included_units: &[219_024],
+        limit: 1_230_000,
+        included_units: &[1_219_024],
     });
     let (first, rule) = first_use_sender();
     let later = [0xff; 32];
@@ -2652,7 +2653,7 @@ fn pilot_template_fee_limit_keeps_later_tip() {
     assert_eq!(template.transactions.receipts.len(), 1);
     let receipt = &template.transactions.receipts[0];
     assert_eq!(receipt.outcome, Outcome::Success);
-    assert_eq!((receipt.units, receipt.tip), (219_024, tip));
+    assert_eq!((receipt.units, receipt.tip), (1_219_024, tip));
     assert_eq!(template.transactions.tips, tip);
     template.transactions.omitted.clear();
     assert_eq!(template.transactions, survivor.transactions);
@@ -2690,7 +2691,7 @@ fn transfer_at(domain: Net, expiry: u64, nonce: u64, amount: u128) -> Vec<u8> {
     RECIPIENT.encode(&mut action);
     [0u8; 32].encode(&mut action);
     amount.encode(&mut action);
-    signed_at(domain, expiry, nonce, &action)
+    signed_actions_at_with_limit(domain, expiry, nonce, &[&action], TRANSFER_UNIT_LIMIT)
 }
 
 fn next_time(node: &Node) -> u64 {
@@ -3079,10 +3080,13 @@ fn pilot_template_transactions_omission() {
             assert_eq!(receipts[0].0, nacre_ledger::Outcome::Success);
         }
         assert_eq!(run(with(cap + 1, base_rate)), (refused.clone(), vec![]));
-        assert_eq!(run(with(500_000, base_rate - 1)), (refused, vec![]));
+        assert_eq!(
+            run(with(TRANSFER_UNIT_LIMIT, base_rate - 1)),
+            (refused, vec![])
+        );
         for max_base_fee in [base_rate, base_rate + 1] {
             assert_eq!(
-                run(with(500_000, max_base_fee)).1[0].0,
+                run(with(TRANSFER_UNIT_LIMIT, max_base_fee)).1[0].0,
                 nacre_ledger::Outcome::Success
             );
         }
@@ -3283,7 +3287,7 @@ fn pilot_template_transactions_omission() {
         .unwrap();
         1u128.encode(&mut core);
         0u128.encode(&mut core);
-        400_000u64.encode(&mut core);
+        TRANSFER_UNIT_LIMIT.encode(&mut core);
         80u64.encode(&mut core);
         core.push(0);
         VarU64(1).encode(&mut core);
@@ -3498,7 +3502,8 @@ fn check_registration_fee_order() {
         .unwrap()
         .unwrap()
         .balance;
-    let reserve = tip.ledger.state().base_rate * 500_000;
+    let reserve =
+        nacre_rewards::base_fee(tip.ledger.state().base_rate, TRANSFER_UNIT_LIMIT).unwrap();
     let largest = balance - fee - reserve;
     let outcome = |registered: bool, amount: u128| {
         let raw = transfer_at(net(), 80, 0, amount);
@@ -3690,7 +3695,7 @@ fn check_registration_units(node: &mut Node) {
         .unwrap()
         .balance;
     let base_rate = tip.ledger.state().base_rate;
-    let reserve = base_rate * 500_000;
+    let reserve = nacre_rewards::base_fee(base_rate, TRANSFER_UNIT_LIMIT).unwrap();
     let ids: Vec<_> = records
         .iter()
         .map(|raw| h(HashContext::Commit, raw))
@@ -3854,18 +3859,18 @@ fn check_registration_units(node: &mut Node) {
     );
     assert_eq!(
         spent,
-        limit as u128 * fee + amount + u128::from(receipt.units) * base_rate
+        limit as u128 * fee + amount + nacre_rewards::base_fee(base_rate, receipt.units).unwrap()
     );
 }
 
 #[test]
 fn pilot_template_backed_scored_signs_and_replays() {
-    backed_fixture(3_000_000);
+    backed_fixture(2 * tiny_genesis::FIRST_SCORE_BOND);
 }
 
 #[test]
 fn pilot_template_backed_scored_short_grant_keeps_keyless() {
-    backed_fixture(999_999);
+    backed_fixture(tiny_genesis::FIRST_SCORE_BOND - 1);
 }
 
 /// A funded Master opens one grant at height 2 and lands one comparison at
@@ -3920,7 +3925,7 @@ fn backed_fixture(limit: u128) {
     assert_eq!(work.keyless.test_input().header, plain.header);
     assert_eq!(work.keyless.test_input().body, plain.body);
     let required = work.keyless.required_bond();
-    assert_eq!(required, 1_000_000, "the floor covers tiny exposure");
+    assert_eq!(required, tiny_genesis::FIRST_SCORE_BOND);
 
     if limit < required {
         use super::tiny_genesis::mining::lifecycle::{MiningWork, SigningState};
@@ -4246,7 +4251,7 @@ fn grant_509() {
         backing::{GrantPin, HostSigner},
     };
 
-    let limit = 2_000_000;
+    let limit = 2 * tiny_genesis::FIRST_SCORE_BOND;
     let password = "disposable grant test";
     let identity = LockedIdentity::generate(password).unwrap();
     let mut landing = backed_landing_for(limit, identity.public_key());
@@ -4307,7 +4312,7 @@ fn grant_509() {
         .expect("host landing on a checked parent");
     let export = work.backed.as_ref().expect("usable grant");
     let required = export.required_bond();
-    assert_eq!(required, 1_000_000, "zero tips leave the floor");
+    assert_eq!(required, tiny_genesis::FIRST_SCORE_BOND);
     for ledger in [export.parent_ledger(), export.post_tx_ledger()] {
         let entry = ledger.mining_grant(payout).unwrap().unwrap();
         assert_eq!((entry.free, entry.locked), (limit, 0));
@@ -4515,7 +4520,7 @@ fn grant_revoked_while_rowless() {
         backing::{GrantPin, HostSigner},
     };
 
-    let limit = 2_000_000;
+    let limit = 2 * tiny_genesis::FIRST_SCORE_BOND;
     let password = "disposable grant test";
     let identity = LockedIdentity::generate(password).unwrap();
     let mut landing = backed_landing_for(limit, identity.public_key());

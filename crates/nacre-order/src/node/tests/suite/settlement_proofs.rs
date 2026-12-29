@@ -42,6 +42,27 @@ fn active_wire_matches_python() {
         AuthorityPolicy::from_table(&ParameterTable::active()).unwrap(),
     )
     .unwrap();
+    let block = bytes(&vector, "block_id");
+    let singleton = [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0];
+    let archived_tx = [&[3, 0][..], &block, &signed, &singleton, &singleton].concat();
+    let archived_full = [&[3, 0][..], &archived_tx, &raw_receipt, &singleton].concat();
+    assert_eq!(header.id().as_slice(), block);
+    assert_eq!(header.fields().receipt_root, merkle_root(&[&raw_receipt]));
+    let paths = Settlement::from_envelope(&header).unwrap();
+    assert_eq!(paths.verify_tx(&archived_tx, id, 0).unwrap().wire, signed);
+    assert_eq!(
+        paths.verify_receipt(&archived_full, id, 0),
+        Err(Error::InvalidValue("receipt fee"))
+    );
+
+    let receipt = Receipt {
+        fee_burned: nacre_rewards::base_fee(2, receipt.units).unwrap(),
+        ..receipt
+    };
+    let raw_receipt = receipt.encode_to_vec();
+    let mut fields = header.fields().clone();
+    fields.receipt_root = merkle_root(&[&raw_receipt]);
+    let header = HeaderEnvelope::new(BlockVersion::Active, fields);
     let paths = Settlement::from_envelope(&header).unwrap();
     let (tx, full) = paths
         .build(
@@ -52,14 +73,11 @@ fn active_wire_matches_python() {
             0,
         )
         .unwrap();
-    let block = bytes(&vector, "block_id");
-    let singleton = [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0];
     assert_eq!(
         tx,
-        [&[3, 0][..], &block, &signed, &singleton, &singleton].concat()
+        [&[3, 0][..], &header.id(), &signed, &singleton, &singleton].concat()
     );
     assert_eq!(full, [&[3, 0][..], &tx, &raw_receipt, &singleton].concat());
-    assert_eq!(header.id().as_slice(), block);
     assert_eq!(paths.verify_tx(&tx, id, 0).unwrap().wire, signed);
     assert_eq!(paths.verify_receipt(&full, id, 0), Ok(receipt));
     assert!(matches!(
@@ -138,7 +156,7 @@ fn framing_and_paths_authenticate_each_column_independently() {
     let receipts = ids.map(|tx_id| Receipt {
         tx_id,
         units: 100,
-        fee_burned: 200,
+        fee_burned: 1,
         tip: 0,
         outcome: Outcome::Success,
     });
@@ -213,8 +231,13 @@ fn framing_and_paths_authenticate_each_column_independently() {
         Err(Error::InvalidValue("settlement list path"))
     ));
     let mut receipt_only = full.clone();
-    receipt_only[2 + tx.len() + 44] = 202;
-    receipt_only[2 + tx.len() + 36] = 101;
+    let changed = Receipt {
+        units: 101,
+        ..receipts[1].clone()
+    }
+    .encode_to_vec();
+    let start = 2 + tx.len();
+    receipt_only[start..start + changed.len()].copy_from_slice(&changed);
     assert_eq!(
         paths.verify_receipt(&receipt_only, ids[1], 1),
         Err(Error::InvalidValue("settlement list path"))

@@ -1015,7 +1015,10 @@ fn checked_drafts_and_durable_sibling_evidence() {
     assert!(!node.dispute([1; 32], &proof(6)).unwrap());
     assert_eq!(node.tip().release, genesis.release);
     node.follow([]).unwrap();
-    assert_eq!(node.tip().ledger.state().supply, 2_185_802);
+    assert_eq!(
+        node.tip().ledger.state().supply,
+        u128::from(landing) * nacre_rewards::BLOCK_PAY + 385_802
+    );
     assert_eq!(
         node.tip().score_work,
         row.summary["scoring"]["total"].as_u64().unwrap() as u128
@@ -1193,6 +1196,9 @@ fn signed_actions_at_with_fee(
     out.push(0);
     out
 }
+// The seal declares a 16,000-byte opening at the minimum byte deposit.
+const SEAL_DEPOSIT: u128 = 1_000_000 + 16_000;
+
 fn seal(nonce: u64) -> Vec<u8> {
     let mut action = vec![56];
     ExamSeal {
@@ -1206,7 +1212,7 @@ fn seal(nonce: u64) -> Vec<u8> {
         .unwrap(),
         kind: 0,
         digest: [nonce as u8; 32],
-        deposit: 17_000_000,
+        deposit: SEAL_DEPOSIT,
     }
     .encode(&mut action);
     signed(nonce, &action)
@@ -1403,7 +1409,7 @@ fn negative_receipt_seal_assignment_and_failed_attachment() {
     );
     assert_eq!(node.orphans(), [first]);
     assert!(node.tip().ledger.ledger().seal(&tx_id).is_none());
-    assert_eq!(old.ledger.ledger().seal_principal().unwrap(), 17_000_000);
+    assert_eq!(old.ledger.ledger().seal_principal().unwrap(), SEAL_DEPOSIT);
     assert_eq!(node.tip().release.block_id, b);
 }
 
@@ -1644,7 +1650,7 @@ fn snapshot_needs_receipt_lookback_and_restores_eight_seals() {
     assert_eq!(restored.tip().ledger.state(), state);
     assert_eq!(
         restored.tip().ledger.ledger().seal_principal().unwrap(),
-        136_000_000
+        8 * SEAL_DEPOSIT
     );
     let next = ordinary(&origin, end, 1, &[seal(8)]).unwrap();
     let mut ids = Vec::new();
@@ -1655,7 +1661,7 @@ fn snapshot_needs_receipt_lookback_and_restores_eight_seals() {
         assert_eq!(checked.ledger.ledger().next_trial_seals(), 1);
         assert_eq!(
             checked.ledger.ledger().seal_principal().unwrap(),
-            153_000_000
+            9 * SEAL_DEPOSIT
         );
         ids.push(id);
     }
@@ -1677,9 +1683,9 @@ fn signed_batch_bills_attempts_and_discards_partial_output() {
     let root = parent_id(&node);
     let mut actions = action.clone();
     0u128.encode(&mut actions);
-    let failed = signed(0, &actions);
+    let failed = signed_actions_at_with_limit(net(), 80, 0, &[&actions], 1_500_000);
     1u128.encode(&mut action);
-    let success = signed(1, &action);
+    let success = signed_actions_at_with_limit(net(), 80, 1, &[&action], 1_500_000);
     let block = ordinary(&node, root, 1, &[failed.clone(), success.clone()]).unwrap();
     let mut other = block.clone();
     let at = 4 + failed.len() + success.len() - 3;
@@ -1688,7 +1694,10 @@ fn signed_batch_bills_attempts_and_discards_partial_output() {
     header.body_id = h(HashContext::BlockBody, &other.body);
     other.header = mine(header);
     assert!(node.stage(other).is_err());
-    assert_eq!(node.tip().ledger.state().supply, 250_100_000);
+    assert_eq!(
+        node.tip().ledger.state().supply,
+        250_000_000 + nacre_rewards::BLOCK_PAY
+    );
     let id = node.stage(block).unwrap();
     node.follow([]).unwrap();
     let head = node.tip();
@@ -1709,11 +1718,17 @@ fn signed_batch_bills_attempts_and_discards_partial_output() {
             * 64
     };
     let step = write(SENDER) + write(account);
-    assert_eq!(first.units, 4000 + 16 * failed.len() as u64 + step);
-    assert_eq!(second.units, 4000 + 16 * success.len() as u64 + 2 * step);
+    assert_eq!(
+        first.units,
+        4000 + nacre_ledger::NEW_ACCOUNT_WORK + 16 * failed.len() as u64 + step
+    );
+    assert_eq!(
+        second.units,
+        4000 + nacre_ledger::NEW_ACCOUNT_WORK + 16 * success.len() as u64 + 2 * step
+    );
     assert_eq!(
         head.ledger.state().supply,
-        250_200_000 - first.fee_burned - second.fee_burned
+        250_000_000 + 2 * nacre_rewards::BLOCK_PAY - first.fee_burned - second.fee_burned
     );
 }
 

@@ -1361,7 +1361,7 @@ fn cold_replay_prepares_only_reached_catalog_after_prefetch_exhaustion() {
         expiry,
         2,
         &[&transfer, &proposal_action(&q)],
-        800_000,
+        800_000 + nacre_ledger::NEW_ACCOUNT_WORK,
     );
     let input = payment(&node, parent, payout, &[skipped, reached]).unwrap();
     // One replacement catalog fits. After both Pool definitions are
@@ -2496,8 +2496,11 @@ fn signed_windows_close_paid_and_unpaid_proposals() {
     let closed = ledger(&node, decided);
     assert!(closed.proposal(ids[2]).unwrap().is_none());
     let later_deposit = closed.proposal(later_id).unwrap().unwrap().deposit;
-    let fee =
-        u128::from(state.receipts[0].units) * node.nodes[&before].state.ledger.state().base_rate;
+    let fee = nacre_rewards::base_fee(
+        node.nodes[&before].state.ledger.state().base_rate,
+        state.receipts[0].units,
+    )
+    .unwrap();
     assert_eq!(
         balance(&node, decided),
         balance(&node, before) + deposits[2] - PROPOSAL_PRINCIPAL - later_deposit - fee
@@ -2687,7 +2690,8 @@ fn signed_proposal_locks_and_activates_branch_parameters() {
     let miner = tiny_genesis::mining_key();
     let mut setup = vec![42];
     setup.extend(miner.public_key().unwrap().to_nbe());
-    2_000_000u128.encode(&mut setup);
+    let grant_limit = 100_000_000u128;
+    grant_limit.encode(&mut setup);
     let p = node
         .stage(ordinary(&node, p, 1, &[signed_at(net(), 2999, 0, &setup)]).unwrap())
         .unwrap();
@@ -3389,7 +3393,7 @@ fn signed_proposal_locks_and_activates_branch_parameters() {
     assert_eq!(tip.rules.order.value(7, "Maturity"), 100);
     assert!(tip.ledger.ledger().proposal(pid).unwrap().is_none());
     let restored = tip.ledger.ledger().mining_grant(SENDER).unwrap().unwrap();
-    assert_eq!((restored.free, restored.locked), (2_000_000, 0));
+    assert_eq!((restored.free, restored.locked), (grant_limit, 0));
     assert_eq!(node.nodes[&failed].state.score_work, 0);
 
     let tip = advance(&mut node, active, 10104, 1);
@@ -3408,7 +3412,7 @@ fn signed_proposal_locks_and_activates_branch_parameters() {
         .mining_grant(SENDER)
         .unwrap()
         .unwrap();
-    assert_eq!((returned.free, returned.locked), (2_000_000, 0));
+    assert_eq!((returned.free, returned.locked), (grant_limit, 0));
 
     // Connect the installed embedding with a final norm gain and rewrite
     // the migrated head in the first regular improvement.

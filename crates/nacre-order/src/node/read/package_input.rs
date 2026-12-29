@@ -3,9 +3,14 @@ use crate::node::{package::Copies, replay::ReplayBounds};
 use std::io::{self, Read};
 
 impl<S: CatalogSource, D: Clone> Coordinator<S, D> {
-    /// Assemble the exact inputs of a child of the published head or a
-    /// checked staging leaf. An advanced staging cursor is stale. Each opener
-    /// call receives the owner hash context and ID and must start at byte zero.
+    /// Assemble the exact inputs of a child of a checked block: the published
+    /// head, a checked staging leaf or an interior block of a checked branch.
+    /// A fork may replace any descendant of the checkpoint, and selection
+    /// compares it by work (06 Finality and recovery), so an interior parent
+    /// is read through its own prefix, as staging reads it. A child that is
+    /// already checked below a leaf is stale: its cursor has advanced. Each
+    /// opener call receives the owner hash context and ID and must start at
+    /// byte zero.
     ///
     /// The read allowance is debited for returned bytes and one credit per
     /// successful EOF probe, including on failure. The other allowances bound
@@ -31,10 +36,23 @@ impl<S: CatalogSource, D: Clone> Coordinator<S, D> {
             return Err(Failure::WrongBranch);
         }
         let state = &self.nodes.get(&parent).ok_or(Failure::Pending)?.state;
+        let prefix;
         let order = if parent == self.published.tip.release.block_id {
             self.selected_order()?
+        } else if let Some(cursor) = self.cursors.get(&parent) {
+            cursor
+        } else if self.nodes.contains_key(&child) {
+            return Err(Failure::StaleCursor);
         } else {
-            self.cursors.get(&parent).ok_or(Failure::StaleCursor)?
+            // The same bound as staging this child: one copy of the
+            // branch history up to the parent.
+            let height = state.release.point.height;
+            let bytes = self
+                .history_containing(parent, height)?
+                .clone_capacity_bytes();
+            capacity::MemoryAllowance::sample(self.env.capacity_source.as_ref())?.reserve(bytes)?;
+            prefix = self.prefix(parent)?;
+            &prefix
         };
         let mut copies = Copies::new(
             |object: crate::node::package::Object| {

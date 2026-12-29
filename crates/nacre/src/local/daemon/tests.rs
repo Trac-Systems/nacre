@@ -48,6 +48,48 @@ pub(in crate::local) mod tab_settlement;
 mod upgrades;
 
 #[test]
+fn cancelled_follow_job_survives_domain_changes() {
+    let tree = TempTree::new();
+    let data = Root::approve_data(tree.0.to_str().unwrap()).unwrap();
+    let net = Net::new(4, 0).unwrap();
+    let fork = Net::new(4, 1).unwrap();
+    let genesis = [1; 32];
+    let id = [2; 32];
+    let reopen = |net, genesis| {
+        let mut follow = Follow::open(&data, &tree.0, genesis).unwrap();
+        follow.load(net).unwrap();
+        follow
+    };
+
+    let mut follow = reopen(net, genesis);
+    assert!(!follow.has_job(net));
+    follow.start("operator", net, id).unwrap();
+    assert_eq!(follow.cancel("operator", net, id), Some(Ok(true)));
+    let path = tree.0.join("follow/job.json");
+    let cancelled = fs::read(&path).unwrap();
+
+    for (other_net, other_genesis) in [(fork, genesis), (net, [3; 32])] {
+        let mut other = reopen(other_net, other_genesis);
+        assert!(!other.has_job(other_net));
+        other.start("operator", other_net, [4; 32]).unwrap();
+
+        let mut returned = reopen(net, genesis);
+        assert!(returned.has_job(net));
+        assert_eq!(returned.cancel("operator", net, id), Some(Ok(false)));
+        assert_eq!(fs::read(&path).unwrap(), cancelled);
+    }
+
+    let mut legacy: serde_json::Value = serde_json::from_slice(&cancelled).unwrap();
+    legacy.as_object_mut().unwrap().remove("genesis");
+    let legacy = serde_json::to_vec(&legacy).unwrap();
+    private::replace_durable(&data.follow().unwrap(), "job.json", &legacy).unwrap();
+    let mut returned = reopen(net, genesis);
+    assert!(returned.has_job(net));
+    assert_eq!(returned.cancel("operator", net, id), Some(Ok(false)));
+    assert_eq!(fs::read(&path).unwrap(), legacy);
+}
+
+#[test]
 fn home_router_sets_the_embeddable_transport_option() {
     let runtime = Path::new("runtime");
     let data = Path::new("data");
@@ -2551,6 +2593,8 @@ fn mining_host_state_stays_private_and_preserves_explicit_configuration() {
 
 pub(in crate::local) mod check;
 mod diagnostics;
+#[cfg(unix)]
+mod fork_follow;
 mod item_disputes;
 mod mining_ready;
 #[cfg(unix)]

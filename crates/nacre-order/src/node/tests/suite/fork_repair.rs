@@ -21,7 +21,7 @@ mod fork_repair {
             node.env.capacity_source = single_volume_capacity(&dir.0);
             let genesis = parent_id(&node);
             let funded = advance(&mut node, genesis, 1, 1);
-            let setup = signed_at(net(), 2, 0, &tiny_genesis::mining_grant_action(1_000_000));
+            let setup = signed_at(net(), 2, 0, &tiny_genesis::mining_grant_action(tiny_genesis::FIRST_SCORE_BOND));
             let grant_parent = node
                 .stage(ordinary(&node, funded, 1, &[setup]).unwrap())
                 .unwrap();
@@ -49,7 +49,7 @@ mod fork_repair {
                 .collect();
             let bad = tiny_genesis::score_block(&node, parent, &training, &key(), SENDER, Some(grant), true);
             let (header, proof) = tiny_genesis::item_evidence(&node, parent, &bad);
-            assert_eq!(header.bond, 1_000_000);
+            assert_eq!(header.bond, tiny_genesis::FIRST_SCORE_BOND);
             Fault {
                 parent,
                 prefix,

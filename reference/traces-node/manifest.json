@@ -369,8 +369,8 @@
     "landings/README.md",
     "landings/SHA256SUMS",
     "landings/funded/ancestry.nbe",
-    "landings/funded/commitments/7b542909b6c9e102c645e82068a8ebf10777690dd9feb49cc0982d04f1ccb99b.nbe",
-    "landings/funded/commitments/f1146299e399916e294bce8dd00bd9e9cd90ac424c1ce2e06003ab6c71691fdb.nbe",
+    "landings/funded/commitments/b4b3465447b30826f5a90201aecb2ebe113f906c9ba564c2cd2dfa6b8dd9a8d4.nbe",
+    "landings/funded/commitments/fbceb7f976341d648010fa373eb1733f0778a0cfc56ba7baeaa03682d89f9998.nbe",
     "landings/funded/draw.nbe",
     "landings/funded/expected.json",
     "landings/funded/landing.body",
@@ -381,7 +381,7 @@
     "landings/funded/work-key.nbe",
     "landings/simulated-retrieval.json",
     "landings/zero-bond/ancestry.nbe",
-    "landings/zero-bond/commitments/abce9a9aabf97b8ad0dc55e3f206c7fbf4f103f39522657f2431d81883db6ca1.nbe",
+    "landings/zero-bond/commitments/b094fed0d95dff1c7f2c7633480b4c027d59943ec8830b43cced213fcc5bd911.nbe",
     "landings/zero-bond/draw.nbe",
     "landings/zero-bond/expected.json",
     "landings/zero-bond/landing.body",
@@ -392,8 +392,8 @@
    ],
    "pinned": [
     "landings/funded/ancestry.nbe",
-    "landings/funded/commitments/7b542909b6c9e102c645e82068a8ebf10777690dd9feb49cc0982d04f1ccb99b.nbe",
-    "landings/funded/commitments/f1146299e399916e294bce8dd00bd9e9cd90ac424c1ce2e06003ab6c71691fdb.nbe",
+    "landings/funded/commitments/b4b3465447b30826f5a90201aecb2ebe113f906c9ba564c2cd2dfa6b8dd9a8d4.nbe",
+    "landings/funded/commitments/fbceb7f976341d648010fa373eb1733f0778a0cfc56ba7baeaa03682d89f9998.nbe",
     "landings/funded/draw.nbe",
     "landings/funded/expected.json",
     "landings/funded/landing.body",
@@ -404,7 +404,7 @@
     "landings/funded/work-key.nbe",
     "landings/simulated-retrieval.json",
     "landings/zero-bond/ancestry.nbe",
-    "landings/zero-bond/commitments/abce9a9aabf97b8ad0dc55e3f206c7fbf4f103f39522657f2431d81883db6ca1.nbe",
+    "landings/zero-bond/commitments/b094fed0d95dff1c7f2c7633480b4c027d59943ec8830b43cced213fcc5bd911.nbe",
     "landings/zero-bond/draw.nbe",
     "landings/zero-bond/expected.json",
     "landings/zero-bond/landing.body",
@@ -417,22 +417,22 @@
     [
      "landings/funded/expected.json",
      "/block",
-     "5a2ee916536dccdcb54b3fa6559aed09f26e8af67306ff8030e405b10c524095"
+     "8cb62ea49c259f22f8d4b0961d444b91c04d02be7f010d9537c467aeb0f9e039"
     ],
     [
      "landings/funded/expected.json",
      "/draw",
-     "c97773197578f002a5cc90e189d0b2c86c54c1bdc14b7e75dfa85eacc5b0ca17"
+     "f43d9a53b3b77ce6c3badd9d31dab4b405c193cc8a70a345af65213916887626"
     ],
     [
      "landings/funded/expected.json",
      "/item_root",
-     "c2ec7cdb56e331bc3b3e4c01f45bc1b0d18eee03c4bfb4fe102aa5de06062304"
+     "fe5cbdad837456f178c7043cedeed164a2cd3fb873ebb7ddf05cb8b551943e91"
     ],
     [
      "landings/funded/expected.json",
      "/state",
-     "ff2f2d0f60ce8b3ed6d3f40c9f5803745644f56e8bb50aa25904471d0424446a"
+     "46410fdacf674aed93db5f8b866368ab5caffffc5d676f3e9ffe31e9d68885ff"
     ],
     [
      "landings/funded/expected.json",
@@ -447,7 +447,7 @@
     [
      "landings/funded/expected.json",
      "/gain",
-     2143927313
+     2140841634
     ],
     [
      "landings/funded/expected.json",
@@ -457,22 +457,22 @@
     [
      "landings/zero-bond/expected.json",
      "/block",
-     "50dbf2633400d063254761de1e1334f1fb26b6d5a8790a9ef77143374d3b62d7"
+     "05990fc688b3a967cd89670e698639129c8fa4ef1957abfdf5275a070dd87864"
     ],
     [
      "landings/zero-bond/expected.json",
      "/draw",
-     "8aaa07e4ccbb2570dc9b24ccb56cd9d9daddde936f736700903f0034290096db"
+     "fb7ee851ea4ff3d0567c8dba58e38fbfa6c44aaeefd384c25482522821682c33"
     ],
     [
      "landings/zero-bond/expected.json",
      "/item_root",
-     "ad5feceab9bbfba54d75f687bad5e8d0d53264550038a4a2d00b0c903b46e35c"
+     "51db3a38492ad57209310270d1024f74ea46b235239d2aafbaaa1a4ec148eee5"
     ],
     [
      "landings/zero-bond/expected.json",
      "/state",
-     "f766b17ca2a001c7db0792b826b521cfadd6c1e8152b4a0c5717518ad57270d9"
+     "d651119f05516c897996ce12c528a1b0e09d6d6630bb9c28f8156102cef9b50c"
     ],
     [
      "landings/zero-bond/expected.json",
@@ -487,7 +487,7 @@
     [
      "landings/zero-bond/expected.json",
      "/gain",
-     1104773251
+     1104772984
     ],
     [
      "landings/zero-bond/expected.json",
@@ -644,47 +644,47 @@
   {
    "path": "landings/SHA256SUMS",
    "bytes": 2235,
-   "sha256": "0b7d35e025d5f3930b296fef890d34de8189aeba1ddfcfd7a9539e6936f0b448"
+   "sha256": "76df63c2cad16da5f61f808c653058ae7345bc8ca79bb1e24728ed9785c25aed"
   },
   {
    "path": "landings/funded/ancestry.nbe",
    "bytes": 7683,
-   "sha256": "2f5518bef16dd8346e2d98b003fee85b090e1e6f8dda81d96cf558c2af335bf8"
+   "sha256": "5f9fba52c04d6d1aebd5a75547b8f6c89736cf7c6f41bc45591d82065503396d"
   },
   {
-   "path": "landings/funded/commitments/7b542909b6c9e102c645e82068a8ebf10777690dd9feb49cc0982d04f1ccb99b.nbe",
+   "path": "landings/funded/commitments/b4b3465447b30826f5a90201aecb2ebe113f906c9ba564c2cd2dfa6b8dd9a8d4.nbe",
    "bytes": 3736,
-   "sha256": "91d864bcd125c639a5095e5e84eba1f28c7c808948fdcfeee46e927f11af6cbe"
+   "sha256": "0dcf8b189d958c6b0a1e960212183283de6b14598226343c53bfd9bfdfa3c54b"
   },
   {
-   "path": "landings/funded/commitments/f1146299e399916e294bce8dd00bd9e9cd90ac424c1ce2e06003ab6c71691fdb.nbe",
+   "path": "landings/funded/commitments/fbceb7f976341d648010fa373eb1733f0778a0cfc56ba7baeaa03682d89f9998.nbe",
    "bytes": 3736,
-   "sha256": "c4e0ad9c1177d85754ab11eca0b4e2b742b80287c066ced0eb5c4b012e8cb3c2"
+   "sha256": "93ccb56dc2ad3b30cb6083c65e1f0a32c4e6b9a91327ae3dc3c9c33f801ffd5c"
   },
   {
    "path": "landings/funded/draw.nbe",
    "bytes": 112819,
-   "sha256": "d98a75b7afc11ca038ad58e8c8ae5f1519ef754cbe3055c75eebc1adc6c96252"
+   "sha256": "d25fb844e5878ba1f59425e6bdd11025c41665b27688d62e788957e04722c39e"
   },
   {
    "path": "landings/funded/expected.json",
-   "bytes": 1252,
-   "sha256": "272cbbf1ecf48a48092c20c6d9fcde92647fd74c2ba26bedf74067fe35e9a9f8"
+   "bytes": 1255,
+   "sha256": "0c2e6abbceed9bff2a6ee98d766db69f8195a7be0295b8e79c37de4b12f734a9"
   },
   {
    "path": "landings/funded/landing.body",
    "bytes": 202330,
-   "sha256": "a432df7a45d605350ccbf60fdc56c50e9bbb7d9f3469d977a279b8a8442db413"
+   "sha256": "cbb6d0e05ec54b3237100d8fab6589222665f975fce22466956fce7d48d0fb73"
   },
   {
    "path": "landings/funded/landing.header",
    "bytes": 3997,
-   "sha256": "e1fe20cb2e94a446c7fc2e4a6860c91b05711c841d4588304913b372fd31be6b"
+   "sha256": "51b651c90bdd444fa894da5bc3a343f963daab087d1a026b803b6f764ca4ac77"
   },
   {
    "path": "landings/funded/ordinals.nbe",
    "bytes": 6176,
-   "sha256": "710047e06b4a5bd341b81495f8ccf998c34d9fc7fb369f1a42c2681994a656cd"
+   "sha256": "ad8a39bed75515b920589eaf4326899494ef43ede1f7dd1788e2a4d7f0171496"
   },
   {
    "path": "landings/funded/payloads/036b876c207c1dcc53def7f8adaf9926a8cca171e884a2b7f91afdb37ea7de96.nbe",
@@ -699,7 +699,7 @@
   {
    "path": "landings/funded/work-key.nbe",
    "bytes": 32,
-   "sha256": "c2ae9fdf35532bf7ed99d8b37f0868b06054ada2cbd929044f8e560cfa1889d9"
+   "sha256": "8b045d2115b46d1a0fab5292221243057a4ee2df803334bbe87d2918d053c711"
   },
   {
    "path": "landings/simulated-retrieval.json",
@@ -709,37 +709,37 @@
   {
    "path": "landings/zero-bond/ancestry.nbe",
    "bytes": 7683,
-   "sha256": "f1057356237fba39bb15b663ff4f4da1730fe2a147e247c44e0aa36c992e8938"
+   "sha256": "002c6fbb4a93dec07d893348064cf40de3ae0dfc97ac46686af62c61d900dac9"
   },
   {
-   "path": "landings/zero-bond/commitments/abce9a9aabf97b8ad0dc55e3f206c7fbf4f103f39522657f2431d81883db6ca1.nbe",
+   "path": "landings/zero-bond/commitments/b094fed0d95dff1c7f2c7633480b4c027d59943ec8830b43cced213fcc5bd911.nbe",
    "bytes": 3736,
-   "sha256": "35517c0c40b238080d51c584204c56db39068ce5d3af1c621d98e34e54f4322b"
+   "sha256": "2ae56d5b89ddba6b79d2fcd2a2425ecf9151e5f1a645d482a5a7b8fa3e9fcde3"
   },
   {
    "path": "landings/zero-bond/draw.nbe",
    "bytes": 112819,
-   "sha256": "0ada1d30f727c88d8f0910cb2e231aeaa2bde93adcf2fc1e808ed3bafc607c36"
+   "sha256": "dd5e09728dcdf0d94427f7e692a0642d4387754005b9707f86c2201e7f0ebe16"
   },
   {
    "path": "landings/zero-bond/expected.json",
-   "bytes": 1083,
-   "sha256": "5ff81680dc77bb9e2cdbdfc5474a486a65b8342237eb27ca499bcc5f658888e9"
+   "bytes": 1085,
+   "sha256": "7c751f8ab1dcb16caf3caf3a83a0d0028765b7d29fd83466d9b2eaf6d1d276d5"
   },
   {
    "path": "landings/zero-bond/landing.body",
    "bytes": 84271,
-   "sha256": "4b9675416bbf5db95f6c272d4565897cc5035191e52fc8b57f217e40e68bccb4"
+   "sha256": "7b12cb29e3289a2ea59e2f0323654d102df35248befb53b8d4e8ced952424f0f"
   },
   {
    "path": "landings/zero-bond/landing.header",
    "bytes": 591,
-   "sha256": "fed82c883499c22c6256c485b036837ea768085d4e1f8c55d1e13c929ce8ca77"
+   "sha256": "19dc1de4bd6eddd6f8c6c0aeb3bf205a1a40a7ed557bbc27e2ab96cda14fc40a"
   },
   {
    "path": "landings/zero-bond/ordinals.nbe",
    "bytes": 6176,
-   "sha256": "bfcf3da0512eb6714941929266852f26753b4f559170eee9d3798121c92d43ad"
+   "sha256": "ce4e825402354fec5e4ad5fcdbcd16843ee3279993a89481d5a865592469a9b9"
   },
   {
    "path": "landings/zero-bond/payloads/730d114665cb86d3f58ef20bbedecdb56c7c0982c22fa1b17d470a7a621b8716.nbe",
@@ -749,7 +749,7 @@
   {
    "path": "landings/zero-bond/work-key.nbe",
    "bytes": 32,
-   "sha256": "c2ae9fdf35532bf7ed99d8b37f0868b06054ada2cbd929044f8e560cfa1889d9"
+   "sha256": "8b045d2115b46d1a0fab5292221243057a4ee2df803334bbe87d2918d053c711"
   },
   {
    "path": "prices/README.md",

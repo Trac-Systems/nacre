@@ -237,6 +237,7 @@ fn light_boundary_via_foreground_daemon_cli_and_mcp() {
         assert_eq!(started["ok"], true, "{started}");
         assert_eq!(started["data"]["check"], "none");
         assert_eq!(started["data"]["head"]["height"], "0");
+        assert!(!data.join("follow/job.json").exists());
         let later = input.join("00000000000000000002.nbe");
         fixture::write(&later, &fixture::page(one.id(), std::slice::from_ref(&two)));
         fixture::write(
@@ -420,6 +421,7 @@ fn three_archives_via_foreground_daemon_cli_and_mcp() {
     assert_eq!(startup["data"]["kind"], "sampler");
     assert_eq!(startup["data"]["check"], "paths");
     assert_eq!(startup["data"]["sources"].as_array().unwrap().len(), 0);
+    assert!(!data.join("follow/job.json").exists());
 
     let bind = |directory: &Path| {
         let path = directory.join("api.sock");

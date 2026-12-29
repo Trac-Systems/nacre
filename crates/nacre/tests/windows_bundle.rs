@@ -662,7 +662,17 @@ fn manifest_declares_every_target_and_the_spec_commands() {
     let status = json!(["{binary}", "node", "status", "--json", "--data", "{data}"]);
     assert_eq!(argv("/run/status/argv"), status);
     assert_eq!(argv("/run/status/running"), "ok");
-    assert_eq!(argv("/run/stopGuard/argv"), status);
+    assert_eq!(
+        argv("/run/stopGuard/argv"),
+        json!([
+            "{binary}",
+            "node",
+            "stop-check",
+            "--json",
+            "--data",
+            "{data}"
+        ])
+    );
     assert_eq!(argv("/run/stopGuard/expect"), "!data.pending");
     assert_eq!(argv("/run/logs"), json!({"captured": true}));
     assert_eq!(

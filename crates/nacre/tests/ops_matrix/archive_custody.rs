@@ -609,6 +609,84 @@ fn files(dir: &Path, prefix: &str, into: &mut BTreeMap<String, Vec<u8>>) {
 
 // -------------------------------------------------------------------- case
 
+#[test]
+fn foreground_follow_starts_once_and_respects_cancellation() {
+    let tree = TempTree::new();
+    preflight(&tree.0);
+    let install = Install::new(&tree.0);
+    let genesis = fixture::write_node_definition(&directory(&tree.0, "definition"));
+    let operations = &[
+        "jobs/cancel",
+        "jobs/status",
+        "node/status",
+        "node/stop",
+        "work/mining-status",
+    ];
+    let mut miner = Node::new(&tree.0, ("m", "miner"), &genesis, operations);
+    let mut full = Node::new(&tree.0, ("f", "full node"), &genesis, ARCHIVE_OPERATIONS);
+    for node in [&miner, &full] {
+        assert!(fs::read_dir(&node.home.data).unwrap().next().is_none());
+        node.provision(&install);
+        assert!(!node.home.data.join("follow/job.json").exists());
+    }
+    let payout = hex(PAYOUT);
+    private(
+        &miner.home.config.join("mining.json"),
+        &json!({"version":1,"payout":payout,"threads":1}),
+    );
+    let _seed = Seed::start(&install, &[&miner.home.sidecar(), &full.home.sidecar()]);
+    let start = ["--json", "node", "start"];
+    let mining = ["--json", "mining", "run", "--payout", &payout];
+    let saved = miner.home.data.join("follow/job.json");
+    let record = || serde_json::from_slice::<Value>(&fs::read(&saved).unwrap()).unwrap();
+
+    full.start(&install, &start);
+    assert!(full.home.data.join("follow/job.json").is_file());
+    miner.start(&install, &mining);
+    let first = record();
+    let id = hex(serde_json::from_value(first["id"].clone()).unwrap());
+    let job_status = ["jobs", "status", "--job-id", &id];
+    let mining_status = ["work", "mining-status", &payout];
+    eventually(
+        "miner searches a template without an explicit sync request",
+        || {
+            let status = miner.read(&install, &mining_status);
+            (status["active"] == true && status["template"].is_string()).then_some(())
+        },
+    );
+    eventually("full node follows without an explicit sync request", || {
+        (full.status(&install)["following"] == true).then_some(())
+    });
+    miner.stop(&install);
+
+    miner.start(&install, &mining);
+    assert_eq!(record()["id"], first["id"]);
+    assert_eq!(miner.read(&install, &job_status)["job_id"], id);
+    assert_eq!(
+        miner.read(&install, &["jobs", "cancel", "--job-id", &id])["accepted"],
+        true
+    );
+    assert_eq!(miner.read(&install, &job_status)["state"], "cancelled");
+    miner.stop(&install);
+    let cancelled = fs::read(&saved).unwrap();
+
+    miner.start(&install, &mining);
+    assert_eq!(fs::read(&saved).unwrap(), cancelled);
+    assert_eq!(miner.read(&install, &job_status)["state"], "cancelled");
+    assert_eq!(miner.status(&install)["follow_reason"], "cancelled");
+    assert_eq!(miner.read(&install, &mining_status)["active"], false);
+
+    // The owner can still start a replacement and retrieve the same job.
+    let mut explicit = operations.to_vec();
+    explicit.push("node/sync");
+    miner.home.grants(&explicit, &["node/status"]);
+    let replacement = miner.read(&install, &["node", "sync"]);
+    assert_ne!(replacement["job_id"], id);
+    assert_eq!(miner.read(&install, &["node", "sync"]), replacement);
+    miner.stop(&install);
+    full.stop(&install);
+}
+
 /// Step a: three validating archives and a miner start together on one
 /// network, each archive verifies from genesis and the miner's blocks
 /// reach every archive. Step b: without the producer, a fresh full node

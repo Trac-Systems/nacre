@@ -99,6 +99,13 @@ pub(in crate::local) const LOCAL_ENTRIES: &[LocalEntry] = &[
         )
     },
     LocalEntry::new(
+        "node stop-check",
+        Some(Role::R),
+        &[],
+        "{running:B,pending:Deadline|null}",
+        "local CLI with node/status access when running",
+    ),
+    LocalEntry::new(
         "node provision",
         Some(Role::L),
         fields!(bundle: "Text", genesis: "H"),

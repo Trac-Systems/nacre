@@ -94,6 +94,119 @@ fn next<S: CatalogSource + Clone>(
     node.stage(input).unwrap()
 }
 
+/// A follower assembles a peer's child of any interior checked block from
+/// that block's prefix: a heavier branch forking 1, 2 or 5 blocks below the
+/// selected tip is checked and selected, rolling back to the fork point. A
+/// lighter one is checked and stays unselected. Assembling a child the
+/// cursor already passed stays stale and opens no copy.
+#[test]
+fn forks_below_the_tip_are_assembled_and_selected_by_work() {
+    let _work = crate::work::test_work();
+    let (producer_dir, follower_dir) = (Temp::new(), Temp::new());
+    let table = ParameterTable::private_tiny();
+    let mut producer = node(&producer_dir, &table);
+    let mut follower = node(&follower_dir, &table);
+    let origin = follower.tip().release.block_id;
+    assert_eq!(producer.tip().release.block_id, origin);
+    // The follower assembles each block from the producer's exact bytes.
+    let fetch = |follower: &mut TinyNode, parent: Hash, input: &BlockInput| {
+        let header = HeaderEnvelope::decode_framed(&input.header).unwrap();
+        let (child, body) = (header.id(), header.fields().body_id);
+        let mut read = u64::MAX;
+        let assembled = follower
+            .assemble_package(
+                parent,
+                child,
+                &mut read,
+                u64::MAX,
+                u64::MAX,
+                |kind, id| -> std::io::Result<&[u8]> {
+                    match kind {
+                        HashContext::BlockHeader if id == child => Ok(&input.header),
+                        HashContext::BlockBody if id == body => Ok(&input.body),
+                        HashContext::EditPayload => input
+                            .payloads
+                            .get(&id)
+                            .map(Vec::as_slice)
+                            .ok_or_else(|| std::io::ErrorKind::NotFound.into()),
+                        _ => panic!("unexpected package owner {kind:?}"),
+                    }
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            (&assembled.header, &assembled.body, &assembled.payloads),
+            (&input.header, &input.body, &input.payloads)
+        );
+        follower.stage(assembled).unwrap()
+    };
+    let extend = |node: &mut TinyNode, mut tip: Hash, count: usize, producer: u8| {
+        let mut inputs = Vec::new();
+        for _ in 0..count {
+            let input = payment(node, tip, [producer; 32], &[]).unwrap();
+            tip = node.stage(input.clone()).unwrap();
+            inputs.push(input);
+        }
+        (tip, inputs)
+    };
+    let (mut shared, prefix) = extend(&mut producer, origin, 2, 0x51);
+    for input in &prefix {
+        follower.stage(input.clone()).unwrap();
+    }
+    producer.follow([]).unwrap();
+    follower.follow([]).unwrap();
+    for (round, depth) in [1usize, 2, 5].into_iter().enumerate() {
+        let fork = shared;
+        let height = follower.tip().release.point.height;
+        assert_eq!(follower.tip().release.block_id, fork);
+        // The follower's own tip T, `depth` blocks above the fork point.
+        let (own, _) = extend(&mut follower, fork, depth, 0x70 + round as u8);
+        follower.follow([]).unwrap();
+        assert_eq!(follower.tip().release.block_id, own);
+        let interior = follower.tip().release.point.height - depth as u64;
+        assert_eq!(interior, height);
+        // A lighter peer branch from the same fork point is checked and
+        // stays unselected.
+        if depth > 1 {
+            let (lighter, inputs) = extend(&mut producer, fork, depth - 1, 0x60 + round as u8);
+            let mut parent = fork;
+            for input in &inputs {
+                parent = fetch(&mut follower, parent, input);
+            }
+            assert_eq!(parent, lighter);
+            assert!(follower.staged(lighter));
+            follower.follow([]).unwrap();
+            assert_eq!(follower.tip().release.block_id, own);
+        }
+        // The heavier peer branch forks at the interior block and wins.
+        let (heavier, inputs) = extend(&mut producer, fork, depth + 1, 0x50 + round as u8);
+        producer.follow([]).unwrap();
+        assert_eq!(producer.tip().release.block_id, heavier);
+        let mut parent = fork;
+        for input in &inputs {
+            parent = fetch(&mut follower, parent, input);
+        }
+        let switch = follower.follow([]).unwrap();
+        assert_eq!(switch.common_height, height, "fork {depth} below the tip");
+        assert_eq!(switch.detach.len(), depth);
+        assert_eq!(switch.attach.len(), depth + 1);
+        assert_eq!(follower.tip().release, producer.tip().release);
+        assert_eq!(follower.tip().chainwork, producer.tip().chainwork);
+        shared = heavier;
+    }
+    // The checked child of an interior block is no longer assembled: the
+    // staging cursor advanced past it.
+    let first = follower.nodes[&shared].state.release.point.height;
+    let parent = follower.prefix(shared).unwrap().id_at(first - 2).unwrap();
+    let child = follower.prefix(shared).unwrap().id_at(first - 1).unwrap();
+    assert!(matches!(
+        follower.assemble_package::<&[u8]>(parent, child, &mut 0, 0, 0, |_, _| {
+            panic!("an advanced staging cursor opened a copy")
+        }),
+        Err(Failure::StaleCursor)
+    ));
+}
+
 #[test]
 fn metered_inspection_replays_a_complete_journal_at_its_measured_length() {
     let _work = crate::work::test_work();
@@ -217,7 +330,10 @@ fn keyless_payment_pins_at_twenty_four_and_recovers() {
             .unwrap()
             .is_none()
     );
-    assert_eq!(node.tip().ledger.state().supply, 2_600_000);
+    assert_eq!(
+        node.tip().ledger.state().supply,
+        26 * nacre_rewards::BLOCK_PAY
+    );
 
     let scratch = Temp::new();
     let bundle = genesis(&table);
@@ -256,6 +372,9 @@ fn keyless_payment_pins_at_twenty_four_and_recovers() {
 pub(super) fn mining_key() -> HybridSecretKey {
     HybridSecretKey::from_seeds(&[3; 32], &[4; 32]).unwrap()
 }
+
+// Twice the sum of block pay and the first improvement subsidy, with zero tips.
+pub(super) const FIRST_SCORE_BOND: u128 = 50_771_604;
 
 pub(super) fn mining_grant_action(principal: u128) -> Vec<u8> {
     let mut action = vec![42];
@@ -330,7 +449,7 @@ fn matured_keyless_pay_funds_setup_and_close_with_rollback_risk() {
         .account(payout)
         .unwrap()
         .unwrap();
-    assert_eq!(balance.balance, 4_400_000);
+    assert_eq!(balance.balance, 44 * nacre_rewards::BLOCK_PAY);
     assert!(balance.auth.is_none());
     let principal = 1_000_000u128;
     let action = mining_grant_action(principal);
@@ -340,7 +459,7 @@ fn matured_keyless_pay_funds_setup_and_close_with_rollback_risk() {
     let failed = next(&mut node, parent, payout, &[failed]);
     let failed_state = &node.nodes[&failed].state;
     assert_eq!(failed_state.receipts[0].outcome, Outcome::Exhausted(0));
-    assert_eq!(failed_state.receipts[0].fee_burned, 400_000);
+    assert_eq!(failed_state.receipts[0].fee_burned, 1);
     let account = failed_state
         .ledger
         .ledger()
@@ -371,7 +490,7 @@ fn matured_keyless_pay_funds_setup_and_close_with_rollback_risk() {
         .unwrap();
     assert_eq!(
         (grant.free, grant.locked, grant.deposit),
-        (principal, 0, 2_172_000)
+        (principal, 0, 2_172)
     );
     let mut close = vec![43];
     grant.id.encode(&mut close);
@@ -1686,7 +1805,7 @@ pub(super) fn backed_candidate_from<S: CatalogSource + Clone>(
     for _ in 1..=144 {
         parent = next(&mut node, parent, payout, &[]);
     }
-    let action = mining_grant_action(1_000_000);
+    let action = mining_grant_action(FIRST_SCORE_BOND);
     let initial = node.nodes[&parent]
         .state
         .ledger
@@ -1997,7 +2116,7 @@ fn incomplete_saved_plan_is_replaced_on_reopen() {
         .mining_status(payout, None, Some(header.id()))
         .unwrap();
     assert_eq!(old.at.block_id, header.id());
-    assert_eq!(old.grant.locked, 1_000_000);
+    assert_eq!(old.grant.locked, FIRST_SCORE_BOND);
     assert_eq!(
         inspected
             .mining_exposure(payout, Some(header.id()), None, None)
@@ -2065,7 +2184,7 @@ fn incomplete_saved_plan_is_replaced_on_reopen() {
         .mining_status(payout, None, Some(prior.block_id))
         .unwrap();
     assert_eq!(old.at, prior);
-    assert_eq!(old.grant.free, 1_000_000);
+    assert_eq!(old.grant.free, FIRST_SCORE_BOND);
     assert_eq!(old.grant.locked, 0);
     let old_parent = unchecked
         .parent_status(registration.id, Some(prior.block_id))
@@ -2117,7 +2236,7 @@ fn a_backed_block_locks_grant_principal_and_returns_it_after_finality() {
     let table = ParameterTable::private_tiny();
     let (mut node, input, payout) = backed_candidate(&dir, &table);
     let proved = BlockHeader::decode_exact(&input.header).unwrap();
-    assert_eq!((proved.height, proved.bond), (163, 1_000_000));
+    assert_eq!((proved.height, proved.bond), (163, FIRST_SCORE_BOND));
     let mut wrong = input.clone();
     wrong.header[crate::HEADER_PREFIX_BYTES + 1] ^= 1;
     wrong.header = mine(BlockHeader::decode_exact(&wrong.header).unwrap());
@@ -2133,7 +2252,7 @@ fn a_backed_block_locks_grant_principal_and_returns_it_after_finality() {
         }
     );
     let locked = state.ledger.ledger().mining_grant(payout).unwrap().unwrap();
-    assert_eq!((locked.free, locked.locked), (0, 1_000_000));
+    assert_eq!((locked.free, locked.locked), (0, FIRST_SCORE_BOND));
     let backed = node.budget_status(None).unwrap();
     let checks = backed.checks.unwrap();
     assert_eq!(checks.checked_pairs, Some(1));
@@ -2157,10 +2276,10 @@ fn a_backed_block_locks_grant_principal_and_returns_it_after_finality() {
         .unwrap();
     assert_eq!(node.tip().receipts[0].outcome, Outcome::Success);
     assert_eq!(revoked.warning, Some("revoked"));
-    assert_eq!(revoked.grant.locked, 1_000_000);
-    assert_eq!(revoked.grant.remaining_risk, 1_000_000);
+    assert_eq!(revoked.grant.locked, FIRST_SCORE_BOND);
+    assert_eq!(revoked.grant.remaining_risk, FIRST_SCORE_BOND);
     assert_eq!(revoked.exposure[0].closed, None);
-    assert_eq!(revoked.exposure[0].rollback_risk, 1_000_000);
+    assert_eq!(revoked.exposure[0].rollback_risk, FIRST_SCORE_BOND);
     let new_master = HybridSecretKey::from_seeds(&[12; 32], &[13; 32]).unwrap();
     let rotate = nacre_ledger::AuthorityAction::SetAuth(account(&new_master).1);
     let rotate = signed_action(
@@ -2190,7 +2309,7 @@ fn a_backed_block_locks_grant_principal_and_returns_it_after_finality() {
         .mining_grant(payout)
         .unwrap()
         .unwrap();
-    assert_eq!(locked.locked, 1_000_000);
+    assert_eq!(locked.locked, FIRST_SCORE_BOND);
     node.follow([]).unwrap();
     let matured = node.budget_status(None).unwrap();
     assert!(backed.selected.points.iter().any(|&points| points > 0));
@@ -2207,11 +2326,11 @@ fn a_backed_block_locks_grant_principal_and_returns_it_after_finality() {
         .mining_grant(payout)
         .unwrap()
         .unwrap();
-    assert_eq!((returned.free, returned.locked), (1_000_000, 0));
+    assert_eq!((returned.free, returned.locked), (FIRST_SCORE_BOND, 0));
     assert!(returned.revoked);
     node.follow([]).unwrap();
     let released = node.mining_status(payout, None, None).unwrap();
-    assert_eq!(released.grant.remaining_risk, 1_000_000);
+    assert_eq!(released.grant.remaining_risk, FIRST_SCORE_BOND);
     assert_eq!(released.grant.lost, 0);
     assert_eq!(released.exposure[0].closed, None);
 }
@@ -2243,9 +2362,7 @@ fn funded_filing(dir: &Temp, table: &ParameterTable) -> FundedFiling {
             &[],
         );
     }
-    let mut action = vec![42];
-    action.extend(mining_key().public_key().unwrap().to_nbe());
-    1_000_000u128.encode(&mut action);
+    let action = mining_grant_action(FIRST_SCORE_BOND);
     let setup = signed_action(net, 145, 0, 500_000, &action, &master, true);
     parent = next(&mut node, parent, payout, &[setup]);
     let grant = node.nodes[&parent]
@@ -2379,18 +2496,18 @@ fn c06_mining_status_is_bound_to_the_checked_candidate() {
         (
             &backed_header,
             MiningMode::Backed,
-            1_000_000,
-            1_000_000,
+            FIRST_SCORE_BOND,
+            FIRST_SCORE_BOND,
             Some(188),
-            1_000_000,
+            FIRST_SCORE_BOND,
         ),
         (
             &full_header,
             MiningMode::Full,
-            1_000_000,
+            FIRST_SCORE_BOND,
             0,
             None,
-            1_000_000,
+            FIRST_SCORE_BOND,
         ),
         (&rowless_header, MiningMode::Rowless, 0, 0, None, 0),
     ] {
@@ -2406,7 +2523,7 @@ fn c06_mining_status_is_bound_to_the_checked_candidate() {
         assert_eq!(status.candidate.required, Some(required));
         assert_eq!(status.candidate.bond, Some(bond));
         assert_eq!(status.candidate.return_height, due);
-        assert_eq!(status.candidate.post_tx_free, Some(1_000_000));
+        assert_eq!(status.candidate.post_tx_free, Some(FIRST_SCORE_BOND));
         assert_eq!(status.grant.usable_bond, usable);
         assert_eq!(status.warning, None);
         let exposure = node
@@ -2417,7 +2534,7 @@ fn c06_mining_status_is_bound_to_the_checked_candidate() {
 
     let unavailable = replay(&full_header, 0, None);
     let status = observe(running(payout, grant, &full_header, &unavailable));
-    assert_eq!(status.candidate.required, Some(1_000_000));
+    assert_eq!(status.candidate.required, Some(FIRST_SCORE_BOND));
     assert_eq!(status.candidate.bond, Some(0));
     assert_eq!(status.grant.usable_bond, 0);
     assert_eq!(status.warning, Some("unavailable"));
@@ -2426,7 +2543,7 @@ fn c06_mining_status_is_bound_to_the_checked_candidate() {
     let tipped = replay(&full_header, 600_000, Some(entry.key.as_slice()));
     let status = observe(running(payout, grant, &full_header, &tipped));
     let required = terms.required(reward, 600_000).unwrap();
-    assert!(required > 1_000_000);
+    assert!(required > FIRST_SCORE_BOND);
     assert_eq!(status.candidate.required, Some(required));
     assert_eq!(status.candidate.bond, Some(0));
     assert_eq!(status.grant.usable_bond, 0);
@@ -2446,8 +2563,8 @@ fn c06_mining_status_is_bound_to_the_checked_candidate() {
         Some(&entry.key),
     );
     let status = observe(running(payout, grant, &full_header, &evidence));
-    assert_eq!(status.grant.free, 1_000_000);
-    assert_eq!(status.candidate.post_tx_free, Some(1_000_000));
+    assert_eq!(status.grant.free, FIRST_SCORE_BOND);
+    assert_eq!(status.candidate.post_tx_free, Some(FIRST_SCORE_BOND));
     assert_eq!(status.grant.usable_bond, 0);
     assert_eq!(status.warning, Some("stale-epoch"));
 
@@ -2458,7 +2575,7 @@ fn c06_mining_status_is_bound_to_the_checked_candidate() {
         observe(running(payout, grant, &changed, &evidence))
             .grant
             .usable_bond,
-        1_000_000
+        FIRST_SCORE_BOND
     );
     changed.receipt_root[0] ^= 1;
     for observation in [
@@ -2582,9 +2699,8 @@ fn c04_pinned_loss_and_reversible_close_or_collection_at_509() {
         let producer = if height <= 16 { reporter_id } else { payout };
         parent = next(&mut node, parent, producer, &[]);
     }
-    let mut create = vec![42];
-    create.extend(mining_key().public_key().unwrap().to_nbe());
-    2_000_000u128.encode(&mut create);
+    let limit = 2 * FIRST_SCORE_BOND;
+    let create = mining_grant_action(limit);
     let setup = signed_action(net, 460, 0, 500_000, &create, &master, true);
     parent = next(&mut node, parent, payout, &[setup]);
     let grant = node.nodes[&parent]
@@ -2616,7 +2732,7 @@ fn c04_pinned_loss_and_reversible_close_or_collection_at_509() {
         let (header, proof) = item_evidence(node, parent, &target);
         assert_eq!(
             (header.height, header.bond, header.tx_count),
-            (start + 17, 1_000_000, 0)
+            (start + 17, FIRST_SCORE_BOND, 0)
         );
         node.retain_sibling(target).unwrap();
         let mut action = vec![55];
@@ -2648,9 +2764,9 @@ fn c04_pinned_loss_and_reversible_close_or_collection_at_509() {
         .unwrap();
     assert_eq!(
         (before.grant.free, before.grant.locked, before.grant.lost),
-        (1_000_000, 0, 1_000_000)
+        (FIRST_SCORE_BOND, 0, FIRST_SCORE_BOND)
     );
-    assert_eq!(before.exposure[0].rollback_risk, 1_000_000);
+    assert_eq!(before.exposure[0].rollback_risk, FIRST_SCORE_BOND);
 
     let mut delete = vec![43];
     grant.encode(&mut delete);
@@ -2676,7 +2792,7 @@ fn c04_pinned_loss_and_reversible_close_or_collection_at_509() {
         assert_eq!(closed, status.exposure[0]);
         assert_eq!(
             (closed.lost, closed.returned, closed.rollback_risk),
-            (1_000_000, 1_000_000, 1_000_000)
+            (FIRST_SCORE_BOND, FIRST_SCORE_BOND, FIRST_SCORE_BOND)
         );
         assert!(!closed.pinned);
     }
@@ -2689,21 +2805,21 @@ fn c04_pinned_loss_and_reversible_close_or_collection_at_509() {
     assert_eq!(restored.grant.current, Some(grant));
     assert_eq!(
         (restored.grant.remaining_risk, restored.grant.lost),
-        (0, 2_000_000)
+        (0, limit)
     );
     assert_eq!(
         (
             restored.exposure[0].closed,
             restored.exposure[0].rollback_risk
         ),
-        (None, 1_000_000)
+        (None, FIRST_SCORE_BOND)
     );
     assert!(restored.grant.last_closed.is_none());
 
     let exhausted = node.read(Select::Head).unwrap();
     let present = exhausted.mining_summary(payout, None).unwrap().grant;
     assert_eq!(present.current, Some(grant));
-    assert_eq!((present.limit, present.lost), (2_000_000, 2_000_000));
+    assert_eq!((present.limit, present.lost), (limit, limit));
     assert_eq!(
         (present.free, present.locked, present.remaining_risk),
         (0, 0, 0)
@@ -2724,7 +2840,7 @@ fn c04_pinned_loss_and_reversible_close_or_collection_at_509() {
     assert!(closed.pinned);
     assert_eq!(
         (closed.lost, closed.returned, closed.rollback_risk),
-        (1_000_000, 1_000_000, 0)
+        (FIRST_SCORE_BOND, FIRST_SCORE_BOND, 0)
     );
     let at_pin = node
         .mining_exposure(payout, Some(h509), None, None)
@@ -2736,9 +2852,6 @@ fn c04_pinned_loss_and_reversible_close_or_collection_at_509() {
     assert_eq!(
         (below_pin.items[0].closed, below_pin.items[0].rollback_risk),
         (None, 0)
-    );
-    println!(
-        "Close at 509 retained 1000000 rollback risk through 532. Replacement restored an exhausted grant with 2000000 lost. The original close pinned at 533."
     );
 }
 
@@ -2918,21 +3031,22 @@ fn same_parent_filing_collects_from_the_restored_grant_once() {
     assert_eq!(
         pending,
         Some(LedgerLeaf::ImmatureCredit(nacre_ledger::ImmatureCredit {
-            amount: 250_000
+            amount: FIRST_SCORE_BOND / 4
         }))
     );
     println!(
-        "funded filing rehearsal verdict_ns={} reversal_ns={} collection_ns={} detached={} credit=250000",
+        "funded filing rehearsal verdict_ns={} reversal_ns={} collection_ns={} detached={} credit={}",
         admitted_at.duration_since(start).as_nanos(),
         reversed.duration_since(admitted_at).as_nanos(),
         collection.as_nanos(),
         reversal.detach.len(),
+        FIRST_SCORE_BOND / 4,
     );
     let status = node
         .mining_status(payout, Some(&stopped(payout, grant)), None)
         .unwrap();
-    assert_eq!(status.exposure[0].lost, 1_000_000);
-    assert_eq!(status.exposure[0].rollback_risk, 1_000_000);
+    assert_eq!(status.exposure[0].lost, FIRST_SCORE_BOND);
+    assert_eq!(status.exposure[0].rollback_risk, FIRST_SCORE_BOND);
 
     let too_late = signed_action(net, 164, 1, 200_000, &evidence, &reporter, false);
     let later = next(&mut node, replaced, payout, &[too_late]);
@@ -3053,10 +3167,10 @@ fn sibling_payment_review_production_and_reorg() {
         ),
         (1, 0, 0)
     );
-    assert_eq!(equal_review.fee.reserve, 500_000);
+    assert_eq!(equal_review.fee.reserve, 1);
     assert_eq!(equal_review.terms.deposit, 100_000);
-    assert_eq!(equal_review.terms.reporter_credit, 250_000);
-    assert_eq!(equal_review.terms.principal_burn, 750_000);
+    assert_eq!(equal_review.terms.reporter_credit, FIRST_SCORE_BOND / 4);
+    assert_eq!(equal_review.terms.principal_burn, FIRST_SCORE_BOND * 3 / 4);
     assert_eq!(equal_review.terms.reporter_unlock, Some(child + 100));
 
     let (mismatch_target, action, mismatch_tx) = make_filing(&mut node, Some(grant), true);
@@ -3111,13 +3225,13 @@ fn sibling_payment_review_production_and_reorg() {
             ledger.get(&credit).unwrap(),
         )
     };
-    assert_eq!(grant_and_credit(&node), (1_000_000, None));
+    assert_eq!(grant_and_credit(&node), (FIRST_SCORE_BOND, None));
     let equal_tip = node.tip();
     let equal_ledger = equal_tip.ledger.ledger();
     assert_eq!(
         before - equal_ledger.spendable(reporter_id).unwrap(),
         equal_review.fee.deposits
-            + u128::from(equal_review.terms.equal_units)
+            + nacre_rewards::base_fee(1, equal_review.terms.equal_units).unwrap()
             + equal_review.terms.deposit,
     );
 
@@ -3128,17 +3242,18 @@ fn sibling_payment_review_production_and_reorg() {
         (
             0,
             Some(LedgerLeaf::ImmatureCredit(nacre_ledger::ImmatureCredit {
-                amount: 250_000
+                amount: FIRST_SCORE_BOND / 4
             }))
         )
     );
     assert_eq!(
         before - node.tip().ledger.ledger().spendable(reporter_id).unwrap(),
-        equal_review.fee.deposits + u128::from(equal_review.terms.mismatch_units),
+        equal_review.fee.deposits
+            + nacre_rewards::base_fee(1, equal_review.terms.mismatch_units).unwrap(),
     );
     let alt = next(&mut node, parent, payout, &[]);
     assert_eq!(node.switch(alt, None).unwrap().detach, [mismatch_id]);
-    assert_eq!(grant_and_credit(&node), (1_000_000, None));
+    assert_eq!(grant_and_credit(&node), (FIRST_SCORE_BOND, None));
     assert_eq!(
         node.tip().ledger.ledger().spendable(reporter_id).unwrap(),
         before
@@ -3257,7 +3372,7 @@ fn funded_bounty_archive(
     let opening_supply = opened.ledger.state().supply;
     let entry = opened.ledger.ledger().bounty(bounty_id).unwrap().unwrap();
     assert!(entry.tags.as_slice().is_empty());
-    assert_eq!(entry.deposit, 589_000);
+    assert_eq!(entry.deposit, 589);
 
     let model = node
         .env
@@ -3281,7 +3396,7 @@ fn funded_bounty_archive(
     assert_eq!(paid, 1300);
     assert_eq!(
         node.nodes[&a].state.ledger.state().supply,
-        opening_supply + 100_000 - paid
+        opening_supply + nacre_rewards::BLOCK_PAY - paid
     );
     for _ in 122..=137 {
         parent = next(&mut node, parent, payout, &[]);

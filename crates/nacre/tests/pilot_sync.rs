@@ -1177,38 +1177,83 @@ mod unix {
         }
         println!("Finality h+23/24/25 pinned heights 0/1/2");
 
-        // The retry needs a height-relative checked parent export to assemble
-        // a child of a published interior block. An authenticated ID in a
-        // locator reply is insufficient to synthesize that parent.
-        let mut interior = Owners {
-            ids: fast_owners.ids[..=24].to_vec(),
-            raw: BTreeMap::new(),
+        // A peer branch forking at the published interior block 24 is
+        // assembled from that block's prefix and compared by work: a fork
+        // may replace all descendants of the checkpoint. Each one comes
+        // from its own publisher of the shared prefix.
+        let fork_at_24 = |name, payout: Hash, blocks: u64| {
+            let mut publisher = open(name);
+            for &id in &fast_owners.ids[1..=24] {
+                let header = BlockHeader::decode_exact(&fast_owners.raw[&(5, id)]).unwrap();
+                publisher
+                    .stage(BlockInput {
+                        header: fast_owners.raw[&(5, id)].clone(),
+                        body: fast_owners.raw[&(6, header.body_id)].clone(),
+                        payloads: BTreeMap::new(),
+                    })
+                    .unwrap();
+            }
+            publisher.follow([]).unwrap();
+            let mut owners = Owners {
+                ids: fast_owners.ids[..=24].to_vec(),
+                raw: BTreeMap::new(),
+            };
+            for height in 25..25 + blocks {
+                owners.append(&extend(
+                    &mut publisher,
+                    payout,
+                    reference.time_ms + height * 300_000,
+                ));
+            }
+            owners
         };
-        let mut header =
-            BlockHeader::decode_exact(&fast_owners.raw[&(5, fast_owners.ids[25])]).unwrap();
-        header.producer = [33; 32];
-        interior.append(&BlockInput {
-            header: header.encode_to_vec(),
-            body: fast_owners.raw[&(6, header.body_id)].clone(),
-            payloads: BTreeMap::new(),
-        });
-        let mut wire = Direct::new(&hello, &interior, [33; 32]);
-        let mut branch = follower.branch(wire.pin()).unwrap();
-        let outcome = follower.stage_page(
-            &mut branch,
-            &mut last_request,
-            128,
-            &mut wire,
-            &copies,
-            &mut budget,
-        );
-        assert!(
-            matches!(outcome, Err(Error::Archive(Failure::StaleCursor))),
-            "missing checked cursor at common height 24: {outcome:?}"
-        );
-        assert_eq!(wire.fetches, 0);
-        assert_eq!(follower.owner().checkpoint(), (2, fast_owners.ids[2]));
-        println!("Interior parent at height 24 held at StaleCursor before an owner read");
+        let lighter = fork_at_24("lighter", [34; 32], 1);
+        let heavier = fork_at_24("interior", [33; 32], 3);
+        let fork_lengths = |context, id| {
+            lighter
+                .length(context, id)
+                .or_else(|| heavier.length(context, id))
+        };
+        let fork_copies = Copies {
+            quota: quota.clone(),
+            directory,
+            owner_length: &fork_lengths,
+        };
+        let mut stage_fork = |owners: &Owners, key: u8| {
+            let mut wire = Direct::new(&hello, owners, [key; 32]);
+            let mut branch = follower.branch(wire.pin()).unwrap();
+            let more = follower
+                .stage_page(
+                    &mut branch,
+                    &mut last_request,
+                    128,
+                    &mut wire,
+                    &fork_copies,
+                    &mut budget,
+                )
+                .unwrap();
+            assert!(!more);
+            assert!(wire.fetches > 0);
+            let switch = follower.follow(&[&branch], []).unwrap();
+            let owner = follower.owner();
+            assert!(owners.ids[25..].iter().all(|&id| owner.staged(id)));
+            (switch, owner.tip().release, owner.checkpoint())
+        };
+        // One block at 25 weighs less than the selected 25 and 26: checked
+        // and kept, not selected.
+        let (_, tip, checkpoint) = stage_fork(&lighter, 34);
+        assert_eq!(tip.block_id, fast_owners.ids[26]);
+        assert_eq!(checkpoint, (2, fast_owners.ids[2]));
+        // Three blocks from 24 replace 25 and 26.
+        let (switch, tip, checkpoint) = stage_fork(&heavier, 33);
+        assert_eq!(switch.common_height, 24);
+        // Detached from the old tip down.
+        assert_eq!(switch.detach, [fast_owners.ids[26], fast_owners.ids[25]]);
+        assert_eq!(switch.attach, heavier.ids[25..=27]);
+        assert_eq!(tip.block_id, heavier.ids[27]);
+        assert_eq!(tip.point.height, 27);
+        assert_eq!(checkpoint, (3, fast_owners.ids[3]));
+        println!("Interior parent at height 24: lighter fork kept, heavier fork selected at 27");
     }
 
     fn compare<S: CatalogSource, T: CatalogSource>(

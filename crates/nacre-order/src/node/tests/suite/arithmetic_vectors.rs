@@ -860,9 +860,16 @@ fn reject_before_sum_and_apportion_admitted_gains() {
         });
         assert_eq!(gross, want.gross);
         let awards = nacre_rewards::block_awards(gross, 0).unwrap();
+        // The archived vector includes the original per-block payment.
+        const ARCHIVED_BLOCK_PAY: u128 = 100_000;
+        assert_eq!(want.mint, gross + ARCHIVED_BLOCK_PAY);
         assert_eq!(
             (awards.producer, awards.authors, awards.mint),
-            (want.producer, want.author_pool, want.mint)
+            (
+                want.producer - ARCHIVED_BLOCK_PAY + nacre_rewards::BLOCK_PAY,
+                want.author_pool,
+                gross + nacre_rewards::BLOCK_PAY,
+            )
         );
         assert_split(awards.authors, &gains, &want.split);
     }

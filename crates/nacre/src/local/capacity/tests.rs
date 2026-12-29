@@ -117,7 +117,7 @@ async fn checked_archive_pages_through_the_admitted_owner() {
         Default::default(),
         crate::local::chat::Chat::new(tokenizer, data.join("model")),
         crate::local::daemon::open_network(&root).unwrap(),
-        crate::local::follow::Follow::open(&root, &data).unwrap(),
+        crate::local::follow::Follow::open(&root, &data, bundle.genesis.hash()).unwrap(),
         crate::local::upgrades::Governance::open(&root).unwrap(),
         crate::local::service_host::ServiceHost::open(&root, None).unwrap(),
         crate::local::session::Sessions::open(&root).unwrap(),

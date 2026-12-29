@@ -122,9 +122,12 @@ mod templates {
     fn active_attestation_rejects_a_changed_prefix_or_post_tx_grant() {
         let _work = crate::work::test_work();
         let dir = Temp::new();
-        let mut node = fund_amount(dir.current_node(), 50_000_000);
+        let mut node = fund_amount(dir.current_node(), 100_000_000);
         let origin = parent_id(&node);
-        let setup = signed(0, &tiny_genesis::mining_grant_action(3_000_000));
+        let setup = signed(
+            0,
+            &tiny_genesis::mining_grant_action(tiny_genesis::FIRST_SCORE_BOND),
+        );
         let input = ordinary(&node, origin, 1, &[setup]).unwrap();
         let funded = node.stage(input).unwrap();
         node.follow([]).unwrap();

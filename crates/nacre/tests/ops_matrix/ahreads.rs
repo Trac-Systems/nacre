@@ -12,6 +12,7 @@ use super::{
     error,
     fixture::{atomic_write, copy_tokenizer, hash_text, write_node_definition},
     foreground::{point, start},
+    support::eventually,
     tab_12100::{accepted, advance, hash, open, start_market, submit, tab_action},
 };
 
@@ -286,6 +287,10 @@ fn node_model_resources_profiles_job_and_mining_reads() {
     };
     let mut clients = Clients::new(&fixture, endpoints, scope);
     let status_path = "/v1/node/status";
+    eventually("follow job waits for a peer", || {
+        let reply = clients.http(STATUS, &json!({}), 200);
+        (reply["data"]["follow_reason"] == "waiting-for-peer").then_some(())
+    });
     {
         let mut status = || {
             let unix = status_sample(clients.endpoints.post(
@@ -319,7 +324,7 @@ fn node_model_resources_profiles_job_and_mining_reads() {
         };
         let initial = status();
         assert_eq!(initial["following"], false);
-        assert_eq!(initial["follow_reason"], "not-started");
+        assert_eq!(initial["follow_reason"], "waiting-for-peer");
         assert!(initial["installed_model"].is_null());
         assert!(initial["installed_at"].is_null());
         let listed = json!(["example-model-a", "example-model-b"]);

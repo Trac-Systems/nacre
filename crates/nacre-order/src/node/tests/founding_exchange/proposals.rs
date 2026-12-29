@@ -469,7 +469,7 @@ impl Exchange {
             &this.store.node,
             2,
             head + 80,
-            LIMIT,
+            1_500_000,
             &[&transfer(short.id, needed - 1)],
         );
         this.produce("fund-short", &[funding]);

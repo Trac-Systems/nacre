@@ -41,14 +41,14 @@ if __package__:
     from .nacre_ref.consensus import Pending
     from .nacre_ref.model import Config, Model, PRODUCTION
     from .nacre_ref.nbe import H, NONE, V1, seq, string, u8, u32, u64
-    from .nacre_ref.network import Network, PREPARED_FORMATS, format_versions
+    from .nacre_ref.network import Network, PREPARED_FORMATS, TINY_GENESIS, format_versions
     from .nacre_ref.scorer import Work
 else:
     from nacre_ref import staging
     from nacre_ref.consensus import Pending
     from nacre_ref.model import Config, Model, PRODUCTION
     from nacre_ref.nbe import H, NONE, V1, seq, string, u8, u32, u64
-    from nacre_ref.network import Network, PREPARED_FORMATS, format_versions
+    from nacre_ref.network import Network, PREPARED_FORMATS, TINY_GENESIS, format_versions
     from nacre_ref.scorer import Work
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -541,7 +541,7 @@ def check_refusal():
     """The default network cannot reach an exam bridge or the isolated test definition."""
     net = Network()
     history = load(V / "transitions" / "history.json")
-    if net._test_profile is not None or net.id.hex() != history["default_genesis"]:
+    if net._test_profile is not None or net.id.hex() != TINY_GENESIS:
         raise SystemExit("default network carries test approvals or a different genesis")
     prior = next(bytes.fromhex(r["nbe"]) for r in net.trace["objects"] if r["type"] == "RuleSet")
     old = {k: prior[34 + 32 * i:66 + 32 * i] for i, k in enumerate(staging.DIRECT)}

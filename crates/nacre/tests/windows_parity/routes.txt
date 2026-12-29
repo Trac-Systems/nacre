@@ -71,6 +71,7 @@ cli nacre node relay-status	enabled	exit=2 unavailable	1db3ca47c7e0dd777b16a85c8
 cli nacre node start-info	enabled	exit=2 unavailable	1db3ca47c7e0dd777b16a85c87779602
 cli nacre node status	enabled	exit=2 unavailable	1db3ca47c7e0dd777b16a85c87779602
 cli nacre node stop	enabled	exit=2 unavailable	1db3ca47c7e0dd777b16a85c87779602
+cli nacre node stop-check	local	exit=0 ok	58fe25af5b956bfa1fea2dacbfbc6385
 cli nacre node sync	enabled	exit=2 unavailable	1db3ca47c7e0dd777b16a85c87779602
 cli nacre node transport	enabled	exit=2 unavailable	1db3ca47c7e0dd777b16a85c87779602
 cli nacre safety commit	disabled	exit=1 invalid-argument	473b2994d84b607bbd8b76acd1242583

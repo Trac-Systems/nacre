@@ -199,6 +199,33 @@ impl<'a> Invocation<'a> {
                 start(self.data, Value::Object(self.fields), json)?;
                 Ok(ExitCode::SUCCESS)
             }
+            Command::Local(entry) if entry.command == "node stop-check" => {
+                let codec = OperationCodec::new("node/status")?;
+                let (running, pending) = match request(self.data, &codec, b"{}") {
+                    Ok(response) => (
+                        true,
+                        response
+                            .into_data()?
+                            .get("pending")
+                            .cloned()
+                            .ok_or(Code::Internal)?,
+                    ),
+                    Err(Failure::DaemonUnavailable | Failure::NoDataRoot) => (false, Value::Null),
+                    Err(error) => return Err(error),
+                };
+                let result = super::daemon::object([
+                    ("running", Value::Bool(running)),
+                    ("pending", pending),
+                ]);
+                if json {
+                    let data = super::codec::encode_document(&result, entry.result)?;
+                    let data = std::str::from_utf8(&data).map_err(|_| Code::Internal)?;
+                    Ok(crate::failure::success_json(data))
+                } else {
+                    let text = super::client::human_result(&result).map_err(|_| Code::Internal)?;
+                    Ok(crate::failure::success(&text, false))
+                }
+            }
             Command::Local(entry) if entry.command == "node provision" => {
                 super::provision::run(self.data, &Value::Object(self.fields), json)
             }
@@ -571,7 +598,7 @@ pub(crate) mod private_archive {
             Default::default(),
             crate::local::chat::Chat::new(tokenizer, path.join("model")),
             super::super::daemon::open_network(data)?,
-            Follow::open(data, path)?,
+            Follow::open(data, path, bundle.genesis.hash())?,
             crate::local::upgrades::Governance::open(data)?,
             crate::local::service_host::ServiceHost::open(data, None)?,
             crate::local::session::Sessions::open(data)?,

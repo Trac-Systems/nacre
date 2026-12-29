@@ -40,8 +40,8 @@ mod checked_landing {
 
     type FixtureNode = Coordinator<tiny_genesis::CatalogFixture, Fixture>;
 
-    fn active_fixture(
-        node: &FixtureNode,
+    pub(super) fn active_fixture(
+        catalog: &Catalog<Fixture>,
         registry: &Registry,
     ) -> (
         Arc<Rules>,
@@ -95,10 +95,9 @@ mod checked_landing {
             pool: definition.pool,
             guards: definition.guards,
         };
+        rules.documents = Some((definition, formats.clone()));
         let measurement =
-            Measurement::new(&rules.table, Some(&(definition, formats.clone())), registry).unwrap();
-        let tip = node.tip();
-        let catalog = tip.exams.active();
+            Measurement::new(&rules.table, rules.documents.as_ref(), registry).unwrap();
         let catalog = catalog
             .rebind_policy1(
                 nacre_exam::CatalogPins {
@@ -223,7 +222,7 @@ mod checked_landing {
     ) -> (BlockHistory, Snapshot<Fixture>) {
         let mut parent = (*node.tip()).clone();
         let mut order = node.prefix(parent.release.block_id).unwrap();
-        let (rules, active, catalog, measurement) = active_fixture(node, registry);
+        let (rules, active, catalog, measurement) = active_fixture(parent.exams.active(), registry);
         let journal = parent
             .ledger
             .begin_height(
@@ -276,7 +275,7 @@ mod checked_landing {
         )
         .unwrap();
         let mut ledger = settled.ledger().clone();
-        let mut account = Account::with_balance(50_000_000);
+        let mut account = Account::with_balance(150_000_000);
         account.auth = Some(AuthRule::Single(Box::new(key().public_key().unwrap())));
         ledger
             .insert(
@@ -350,7 +349,7 @@ mod checked_landing {
         core.extend([0, 0]);
         2u128.encode(&mut core);
         17u128.encode(&mut core);
-        500_000u64.encode(&mut core);
+        1_500_000u64.encode(&mut core);
         height.encode(&mut core);
         core.extend([0, 1]);
         core.extend(action);
@@ -415,7 +414,7 @@ mod checked_landing {
                 parent.rules.terms,
                 journal.height(),
                 0,
-                &tiny_genesis::mining_grant_action(3_000_000),
+                &tiny_genesis::mining_grant_action(2 * tiny_genesis::FIRST_SCORE_BOND),
             );
             execute(&mut journal, parent, &tx, true);
             body.extend(tx);
@@ -832,7 +831,7 @@ mod checked_landing {
         assert!(idle.receipts.is_empty());
         assert_eq!(
             idle.ledger.state().supply,
-            parent.ledger.state().supply + 100_000
+            parent.ledger.state().supply + nacre_rewards::BLOCK_PAY
         );
 
         let window = &parent.windows[&trial.heights.a];
@@ -1265,10 +1264,10 @@ mod checked_landing {
         );
         assert_eq!(
             checked.state.ledger.state().supply,
-            original_ledger.supply - checked.state.receipts[0].fee_burned + 100_000 + reward
+            original_ledger.supply - checked.state.receipts[0].fee_burned + nacre_rewards::BLOCK_PAY + reward
         );
         let author_award = reward - share;
-        let producer_award = 100_000 + share + tips;
+        let producer_award = nacre_rewards::BLOCK_PAY + share + tips;
         assert_eq!(
             final_ledger.immature_credits(SENDER).unwrap()[&maturity],
             author_award + if funded { producer_award } else { 0 }

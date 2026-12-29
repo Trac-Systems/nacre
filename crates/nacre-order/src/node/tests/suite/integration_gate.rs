@@ -4,14 +4,12 @@ mod integration_gate {
     //! They also verify that the normal build refuses an unapproved
     //! answer-credit activation.
     use super::super::*;
-    use crate::HeaderEnvelope;
     use crate::node::policy1::bridge::Selection;
-    use crate::proofs::Settlement;
-    use nacre_codec::{HashContext, Network, VarU64, h};
+    use nacre_codec::{HashContext, Network, h};
     use nacre_model::{Config, GrowthAxis};
     use nacre_rules::{
         DEFINITION_PATHS, DEFINITION_FILES, GenesisBundle, GenesisDocuments, PoolCommitments,
-        Proposal, RuleSet,
+        RuleSet,
     };
     use nacre_scorer::cost::{WorkCost, block_cost};
     use serde_json::{Value, json};
@@ -65,15 +63,6 @@ mod integration_gate {
             write!(result, "{byte:02x}").unwrap();
         }
         result
-    }
-
-    fn bytes(value: &Value) -> Vec<u8> {
-        let (pairs, extra) = value.as_str().unwrap().as_bytes().as_chunks::<2>();
-        assert!(extra.is_empty());
-        pairs
-            .iter()
-            .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
-            .collect()
     }
 
     /// FIPS 180-4 SHA-256, kept here so the checksums do not share a
@@ -697,10 +686,9 @@ mod integration_gate {
             python["refusal"]["isolated_definition"],
             "10 §2.1 unsupported predecessor definitions"
         );
-        let history = read_json(&vectors().join("transitions/history.json"));
         assert_eq!(
             python["refusal"]["default_genesis"],
-            history["default_genesis"]
+            hex(&traces().genesis().unwrap().hash())
         );
         assert_eq!(
             python["selectors"],
@@ -781,16 +769,10 @@ mod integration_gate {
         );
         let pinned = GenesisDocuments::pinned().unwrap();
         let catalog = tiny_genesis::objects();
-        let base = vectors();
-        let history = read_json(&base.join("transitions/history.json"));
+        let archived = traces().genesis().unwrap();
         let table = ParameterTable::private_tiny();
-        let order = OrderParameters::from_table(&table).unwrap();
-        let first = HeaderEnvelope::decode_bounded(&bytes(&history["first"]["header"]), &order)
-            .unwrap()
-            .fields()
-            .clone();
-        let pool = catalog.get("Pool", &first.pool).unwrap().wire();
-        let suites = catalog.get("Suites", &first.guards).unwrap().wire();
+        let pool = catalog.get("Pool", &archived.pool).unwrap().wire();
+        let suites = catalog.get("Suites", &archived.guards).unwrap().wire();
         let pools = PoolCommitments::from_raw(pool, suites).unwrap();
         let build = |network: u32, documents: &GenesisDocuments, table: &ParameterTable| {
             GenesisBundle::build(
@@ -803,56 +785,36 @@ mod integration_gate {
             )
         };
         let default = build(net().network_id(), &pinned, &table).unwrap();
-        assert_eq!(hex(&default.genesis.hash()), history["default_genesis"]);
+        assert_eq!(default.genesis.hash(), archived.hash());
         assert_eq!(default.rules.bridge, None);
         let error = build(net().network_id(), &pinned, &ParameterTable::active())
             .err()
             .unwrap();
         assert!(error.to_string().contains("answer credit at genesis"));
 
-        // The mined bridge posting with its authentic predecessor rules.
-        let spec = root().join("spec");
-        let mut definitions =
-            DEFINITION_PATHS.map(|path| std::fs::read(spec.join(path)).unwrap());
-        definitions[10] = bytes(&history["definition_10"]);
-        let documents = GenesisDocuments::from_raw(
-            &std::fs::read(spec.join("README.md")).unwrap(),
-            definitions.each_ref().map(Vec::as_slice),
-        )
-        .unwrap();
-        let isolated = build(first.network, &documents, &table).unwrap();
-        assert_eq!(hex(&isolated.genesis.hash()), history["genesis"]);
-        let post = &history["cases"]["prepared"]["post"];
-        let envelope = HeaderEnvelope::decode_bounded(&bytes(&post["header"]), &order).unwrap();
-        let settlement = Settlement::with_envelope_parameters(&envelope, &table).unwrap();
-        let tx_proof = bytes(&post["tx"]);
-        let id = nacre_replay::parse_hash(post["id"].as_str().unwrap()).unwrap();
-        let signed = settlement.verify_tx(&tx_proof, id, 0).unwrap();
-        assert_eq!(signed.tags(), &[50]);
-        let mut wire = nacre_codec::Reader::new(&signed.core[103..]);
-        assert_eq!(VarU64::decode(&mut wire).unwrap().0, 1);
-        assert_eq!(u8::decode(&mut wire).unwrap(), 50);
-        let proposal = Proposal::decode(&mut wire).unwrap();
-        let next = history["active_objects"]
-            .as_array()
+        let dir = Temp::new();
+        let (node, proposal, _) = super::transition_selection::bridge_fixture(&dir);
+        assert_ne!(node.cursors[&parent_id(&node)].genesis_id(), default.genesis.hash());
+        let definition = |id| {
+            RuleSet::decode_exact(
+                &node.env.upgrade_objects.read((41, id), |_| Ok(())).unwrap(),
+            )
             .unwrap()
-            .iter()
-            .filter(|row| row["kind"] == 41)
-            .map(|row| RuleSet::decode_exact(&bytes(&row["nbe"])).unwrap())
-            .find(|rules| rules.hash() == proposal.successor)
-            .unwrap();
+        };
+        let prior = definition(proposal.base);
+        let next = definition(proposal.successor);
         assert!(next.bridge.is_some());
-        assert_eq!(next.predecessor, isolated.rules.hash());
-        assert_eq!(proposal.base, isolated.rules.hash());
+        assert_eq!(next.predecessor, prior.hash());
+        assert_eq!(proposal.base, prior.hash());
         proposal.check_successor(&next).unwrap();
         assert!(matches!(
-            Selection::from_predecessor(None, None, &proposal, &isolated.rules, &next),
+            Selection::from_predecessor(None, None, &proposal, &prior, &next),
             Err(Failure::Invalid("no approved answer credit activation"))
         ));
         let mut ordinary = next.clone();
         ordinary.bridge = None;
         assert!(
-            Selection::from_predecessor(None, None, &proposal, &isolated.rules, &ordinary)
+            Selection::from_predecessor(None, None, &proposal, &prior, &ordinary)
                 .unwrap()
                 .registry()
                 .is_none()

@@ -3339,7 +3339,7 @@ mod founding_exchange {
                 &mainline.node,
                 6,
                 head + 80,
-                500_000,
+                1_500_000,
                 &[&transfer(reporter.id, REPORTER_FUNDS)],
             );
             self.advance(mainline, "fund-reporter", &[funding]);
@@ -3541,7 +3541,7 @@ mod founding_exchange {
                 &this.store.node,
                 0,
                 head + 80,
-                500_000,
+                1_500_000,
                 &[&transfer(recipient.id, 600_000)],
             );
             let record = Self::build(&this.store.node, miner.id, "main", "transfer", &[first]);

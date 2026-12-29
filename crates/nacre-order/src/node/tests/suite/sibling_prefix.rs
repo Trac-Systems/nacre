@@ -27,7 +27,7 @@ mod sibling_prefix {
     };
     const PRODUCER: Hash = [72; 32];
     const REPORTER: Hash = [71; 32];
-    const FREE: u128 = 1_000_000;
+    const FREE: u128 = tiny_genesis::FIRST_SCORE_BOND;
     const COMPARISONS: u64 = 23;
 
     struct Case {
@@ -314,7 +314,7 @@ mod sibling_prefix {
         };
         let author = SENDER;
         let mut ledger = Ledger::new();
-        let mut account = Account::with_balance(10_000_000);
+        let mut account = Account::with_balance(FREE + 10_000_000);
         account.auth = Some(AuthRule::Single(Box::new(key().public_key().unwrap())));
         ledger
             .insert(

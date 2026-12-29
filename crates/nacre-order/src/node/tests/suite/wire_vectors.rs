@@ -865,24 +865,40 @@ fn settlement_legacy_proof_versions_with_authenticated_block_id() {
         .map(|_| Hash::decode(&mut fixture).unwrap())
         .collect::<Vec<_>>();
     let n = VarU64::decode(&mut fixture).unwrap().0;
-    let _ = fixture.take(n as usize * 32).unwrap();
+    let witnesses = (0..n)
+        .map(|_| Hash::decode(&mut fixture).unwrap())
+        .collect::<Vec<_>>();
     let n = VarU64::decode(&mut fixture).unwrap().0;
-    let receipts = (0..n)
-        .map(|_| conformance::blob(&mut fixture))
+    let mut receipts = (0..n)
+        .map(|_| conformance::blob(&mut fixture).to_vec())
         .collect::<Vec<_>>();
     let tx = conformance::blob(&mut fixture);
     let full = conformance::blob(&mut fixture);
-    let verify = Settlement::new(&header).unwrap();
-    let id = ids[index as usize];
-    assert_eq!(verify.verify_tx(tx, id, index).unwrap().wire, signed);
-    assert_eq!(
-        verify
-            .verify_receipt(full, id, index)
-            .unwrap()
-            .encode_to_vec(),
-        receipts[index as usize]
-    );
+    let paths = Settlement::new(&header).unwrap();
+    let position = index as usize;
+    let id = ids[position];
+    assert_eq!(paths.verify_tx(tx, id, index).unwrap().wire, signed);
     assert_eq!(&tx[2..34], &header.id());
+    assert_eq!(header.receipt_root, merkle_root(&receipts));
+    assert_eq!(
+        paths.verify_receipt(full, id, index),
+        Err(Error::InvalidValue("receipt fee"))
+    );
+
+    let mut receipt = Receipt::decode_exact(&receipts[position]).unwrap();
+    receipt.fee_burned = nacre_rewards::base_fee(1, receipt.units).unwrap();
+    receipts[position] = receipt.encode_to_vec();
+    let header = BlockHeader {
+        receipt_root: merkle_root(&receipts),
+        ..header
+    };
+    let verify = Settlement::new(&header).unwrap();
+    let (tx, full) = verify
+        .build_settled(signed, &ids, &witnesses, &receipts, index)
+        .unwrap();
+    assert_eq!(&tx[2..34], &header.id());
+    assert_eq!(verify.verify_tx(&tx, id, index).unwrap().wire, signed);
+    assert_eq!(verify.verify_receipt(&full, id, index), Ok(receipt));
     for version in [1, 3] {
         let expected = Error::UnsupportedVersion {
             expected: 2,

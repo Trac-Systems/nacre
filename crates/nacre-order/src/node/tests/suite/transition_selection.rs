@@ -243,7 +243,7 @@ pub(super) fn active_transfer(
     core.extend([0, 0]);
     parent.ledger.state().base_rate.encode(&mut core);
     0u128.encode(&mut core);
-    500_000u64.encode(&mut core);
+    1_500_000u64.encode(&mut core);
     height.encode(&mut core);
     core.extend([0, 1, 0]);
     [44u8; 32].encode(&mut core);

@@ -598,12 +598,6 @@ fn mined_outcomes_select_their_body_and_proof_columns() {
 /// An ordinary active child with the checked policy-1 domains installed.
 /// A prospective read anchors there and needs no scored landing.
 fn prospective_child(dir: &Temp) -> (Node, Hash, Registry) {
-    let data = fixture();
-    let prior = ParameterTable::private_tiny();
-    let (_, documents) = genesis(&data, &prior, &header(&data["first"], &prior));
-    let active = header(&data["cases"]["prepared"]["active"], &prior);
-    let next = active.fields();
-
     let mut node = dir.current_node();
     let origin = parent_id(&node);
     let child = advance(&mut node, origin, 2, 1);
@@ -612,19 +606,10 @@ fn prospective_child(dir: &Temp) -> (Node, Hash, Registry) {
     let entry = node.nodes.get_mut(&child).unwrap();
     assert!(!entry.block.as_ref().unwrap().scheduled_transition());
     let state = Arc::make_mut(&mut entry.state);
-    state.rules = installed_rules(&data, &prior, &documents, next);
-    let catalog = state.exams.active();
-    let pins = nacre_exam::CatalogPins {
-        pool: next.pool,
-        ..catalog.pins()
-    };
-    let raw = object_bytes(&data, 30, next.pool);
-    let suites = tiny_genesis::objects().get("Suites", &next.guards).unwrap();
     let registry = launch_registry();
-    let policy = nacre_exam::Policy1::new(Arc::new(registry.clone()), Arc::default());
-    let catalog = catalog
-        .rebind_policy1(pins, &raw, suites.wire(), policy)
-        .unwrap();
+    let (rules, _, catalog, _) =
+        super::checked_landing::active_fixture(state.exams.active(), &registry);
+    state.rules = rules;
     state.exams = nacre_exam::ExamHistory::new(catalog);
     (node, child, registry)
 }

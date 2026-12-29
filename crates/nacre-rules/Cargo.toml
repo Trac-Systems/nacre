@@ -7,14 +7,14 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-nacre-host = { version = "0.0.6", path = "../nacre-host" }
-nacre-randomx = { version = "0.0.6", path = "../nacre-randomx" }
-nacre-codec = { version = "0.0.6", path = "../nacre-codec" }
-nacre-model = { version = "0.0.6", path = "../nacre-model" }
-nacre-rewards = { version = "0.0.6", path = "../nacre-rewards" }
-nacre-scorer = { version = "0.0.6", path = "../nacre-scorer" }
-nacre-store = { version = "0.0.6", path = "../nacre-store" }
-nacre-text = { version = "0.0.6", path = "../nacre-text" }
+nacre-host = { version = "0.0.7", path = "../nacre-host" }
+nacre-randomx = { version = "0.0.7", path = "../nacre-randomx" }
+nacre-codec = { version = "0.0.7", path = "../nacre-codec" }
+nacre-model = { version = "0.0.7", path = "../nacre-model" }
+nacre-rewards = { version = "0.0.7", path = "../nacre-rewards" }
+nacre-scorer = { version = "0.0.7", path = "../nacre-scorer" }
+nacre-store = { version = "0.0.7", path = "../nacre-store" }
+nacre-text = { version = "0.0.7", path = "../nacre-text" }
 sha2 = "0.11.3"
 
 [lints]

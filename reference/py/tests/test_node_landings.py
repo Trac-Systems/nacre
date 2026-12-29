@@ -126,7 +126,7 @@ class LandingsTest(TestCase):
     def test_funded_positive_scale_adjacent_and_omitted(self):
         checkpoint = self.scaled_checkpoint()
         run = self.run_suffix("funded", checkpoint)
-        _, tx = signed_action(checkpoint, self.author, transactions.MiningGrantAction(self.mining.public, 5_000_000))
+        _, tx = signed_action(checkpoint, self.author, transactions.MiningGrantAction(self.mining.public, 60_000_000))
         funded = run.block(checkpoint, transactions=(tx,))
         self.assertEqual([row["status"] for row in funded.transactions["bills"]], [0])
         p = funded.child
@@ -161,7 +161,7 @@ class LandingsTest(TestCase):
             self.assertEqual((x.child, x.after_ids), (y.baseline, y.before_ids))
             count_generated += x.kind == 25
         self.assertEqual(count_generated, 16)
-        self.assertEqual(both.child.header.bond, 1_000_000)
+        self.assertEqual(both.child.header.bond, 50_771_604)
         self.assertEqual(both.child.book.mining_grant(self.author.account).locked, both.child.header.bond)
         self.check_delay(p, terms, both)
         fresh = self.cold(run, self.scaled_checkpoint(), layout="simulated inherited score exponent and positive plan")

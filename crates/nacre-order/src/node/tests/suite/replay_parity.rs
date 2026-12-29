@@ -316,7 +316,7 @@ mod replay_parity {
         header.verify_body_id(&raw.body).unwrap();
         let state = nacre_rules::State::decode_exact(&bytes(&data["state"])).unwrap();
         assert_eq!(header.state, state.hash());
-        assert_eq!(header.bond, 1_000_000);
+        assert_eq!(header.bond, tiny_genesis::FIRST_SCORE_BOND);
         let limits = rules.order.capacity().wire_limits(
             nacre_rules::capacity::Exponents {
                 score: 1,

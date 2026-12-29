@@ -1,7 +1,7 @@
 {
   "ancestor_model": "9e757cede46685c8a001911521088b92a4fddf5a99317fe211e17372ff5fa17f",
-  "block": "5a2ee916536dccdcb54b3fa6559aed09f26e8af67306ff8030e405b10c524095",
-  "bond": 1000000,
+  "block": "8cb62ea49c259f22f8d4b0961d444b91c04d02be7f010d9537c467aeb0f9e039",
+  "bond": 50771604,
   "capacity": [
     1,
     0,
@@ -11,31 +11,31 @@
   "charged": 206661,
   "columns": [
     [
-      "50dd2fe92079e9ca1a1f1d857e00ce1e8d4fb2001eaaddde1d8265698e917aa8",
-      "40e5c782bb3b2339e3f89a69c327d4fc66beccd249dec83d64c5361a65153cee"
+      "983c886431b981836bd6fbfc65d7caf984ccf89fd37f8f3787232dc33f5869ff",
+      "b0f008facd3a0d995ef468dcff512a1acc5dc64b77948cfe5bb9025459449a6f"
     ],
     [
-      "40e5c782bb3b2339e3f89a69c327d4fc66beccd249dec83d64c5361a65153cee",
-      "d9f32b4b0934adf8e0de66d80afa1886344d82b2ac0c73872dbfc0f155ff3345"
+      "b0f008facd3a0d995ef468dcff512a1acc5dc64b77948cfe5bb9025459449a6f",
+      "b55fd0d24804a922e6bc7ef0b2c510195ea1c282dee1faa912c05a22e700fdeb"
     ]
   ],
   "delivery_mode": "backed",
-  "draw": "c97773197578f002a5cc90e189d0b2c86c54c1bdc14b7e75dfa85eacc5b0ca17",
+  "draw": "f43d9a53b3b77ce6c3badd9d31dab4b405c193cc8a70a345af65213916887626",
   "enabled": [
     0
   ],
-  "gain": 2143927313,
+  "gain": 2140841634,
   "height": 8084,
   "improvements": 1,
-  "item_root": "c2ec7cdb56e331bc3b3e4c01f45bc1b0d18eee03c4bfb4fe102aa5de06062304",
+  "item_root": "fe5cbdad837456f178c7043cedeed164a2cd3fb873ebb7ddf05cb8b551943e91",
   "minimum": 5020566,
-  "minted": 485802,
+  "minted": 25385802,
   "model": "f4253f77ccb8ec298e03d44041caee3b9e0f33e7e3bccce53df4e562ea31553b",
   "rows": 3120,
-  "rules": "d6f3319166157f4f3faa7a7642c3c2ecfa11d93bf00062aea3909d010771a04d",
+  "rules": "65e1125171fbf900910951fa61c303123748026b2f848c82a59b13e0cac4ecc3",
   "scale": 1,
-  "state": "ff2f2d0f60ce8b3ed6d3f40c9f5803745644f56e8bb50aa25904471d0424446a",
-  "supply": 50005764242,
+  "state": "46410fdacf674aed93db5f8b866368ab5caffffc5d676f3e9ffe31e9d68885ff",
+  "supply": 50504383200,
   "target": 8590,
   "work": 23363034056640
 }

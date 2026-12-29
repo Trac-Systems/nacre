@@ -24,7 +24,7 @@ const BEFORE: Hash = [78; 32];
 const AFTER: Hash = [79; 32];
 const ZERO: Hash = [0; 32];
 const HEIGHT: u64 = 101;
-const FREE: u128 = 4_000_000;
+const FREE: u128 = 100_000_000;
 
 fn schedule(scale: u32, level: u8) -> Schedule {
     let mut families = Registry::launch().families().to_vec();
@@ -217,7 +217,7 @@ fn mining_key() -> HybridSecretKey {
 fn parent(epoch: u64, free: u128) -> SettledLedger {
     let mut ledger = Ledger::new();
     for id in [SENDER, PRODUCER] {
-        let mut account = Account::with_balance(10_000_000);
+        let mut account = Account::with_balance(FREE + 10_000_000);
         account.auth = Some(AuthRule::Single(Box::new(key().public_key().unwrap())));
         ledger
             .insert(

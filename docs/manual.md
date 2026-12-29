@@ -783,8 +783,8 @@ its service. On Windows the configuration follows the account's profile, so
 use a separate local user account.
 
 Approve and provision the archive's empty data directory as for any node, then
-start it with `nacre node start --data PATH --kind archive --check all` and run
-`nacre node sync --data PATH` once. The saved sync job resumes after each
+start it with `nacre node start --data PATH --kind archive --check all`.
+The archive starts syncing automatically and the saved job resumes after each
 restart. The archive needs no wallet, payout or `mining.json`. Its CLI grant
 names `archive/check` besides the status, peer, log, sync and stop
 operations. A second writer on either data directory is refused with `busy`.
@@ -810,7 +810,7 @@ After archive data loss, stop the archive if it still runs and keep the miner
 and the other archives running. Create a new empty private data directory,
 approve it again, since the old approval pinned the removed directory, and
 provision it from the bundle with the trusted genesis ID. Start it with
-`--kind archive --check all` and run `node sync` once. It rebuilds from its
-peers and checks every block again from genesis. Wait until `verified` equals
+`--kind archive --check all`. It rebuilds from its peers and checks every
+block again from genesis. Wait until `verified` equals
 the network tip, then issue a new durable `archive/check` grant for
 the replacement data directory and update the sampler's handle.

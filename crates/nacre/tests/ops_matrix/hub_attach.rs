@@ -18,6 +18,7 @@ use super::{
     fixture::{copy_tokenizer, hash_text, write_node_definition},
     foreground::{self, Foreground},
     fresh_data::same_status,
+    fresh_install::hub_expression,
     mcp::Session,
 };
 
@@ -95,7 +96,8 @@ fn hub_attach() {
     let manifest: Value = serde_json::from_str(include_str!("../../../../agenthub.json")).unwrap();
     assert_eq!(manifest["run"]["start"]["mode"], "foreground");
     assert_eq!(manifest["run"]["status"]["running"], "ok");
-    assert_eq!(manifest["run"]["stopGuard"]["expect"], "!data.pending");
+    let guard = manifest["run"]["stopGuard"]["expect"].as_str().unwrap();
+    assert_eq!(guard, "!data.pending");
 
     let fixture = Fixture::new(binaries());
     let data = fixture.data();
@@ -127,7 +129,12 @@ fn hub_attach() {
     let deadline = json!({"anchor":hash_text(genesis.hash()),"start":"1","trial":"0","seal":"2",
         "draw_height":"5","first":"8","last":"18"});
     assert_eq!(read["data"]["pending"], deadline);
-    same_status(&cli_json(hub(GUARD), 0), &read, "stop guard");
+    let guarded = cli_json(hub(GUARD), 0);
+    assert_eq!(
+        guarded,
+        json!({"ok":true,"data":{"running":true,"pending":deadline}})
+    );
+    assert!(!hub_expression(guard, &guarded));
     // Both the exact manifest command and its JSON form reuse the writer.
     cli_output(hub(START), 0);
     same_status(&cli_json(hub_json(START), 0), &read, "start");
@@ -181,6 +188,7 @@ fn hub_attach() {
     fixture.grants(RESTRICTED, RESTRICTED);
     assert_eq!(cli_json(hub_json(START), 3), error("permission-denied"));
     assert_eq!(cli_json(hub(STATUS), 3), error("permission-denied"));
+    assert_eq!(cli_json(hub(GUARD), 3), error("permission-denied"));
     assert_eq!(cli_json(hub_json(STOP), 3), error("permission-denied"));
     for tool in ["nacre_node_status", "nacre_node_stop"] {
         assert_eq!(
@@ -219,9 +227,16 @@ fn hub_attach() {
             "Hub start produced no status"
         );
         writer.assert_running();
-        let status = cli_json(hub(GUARD), 0);
-        assert_eq!(status["data"]["head"], read["data"]["head"]);
-        assert!(status["data"]["pending"].is_null());
+        assert_eq!(
+            cli_json(hub(STATUS), 0)["data"]["head"],
+            read["data"]["head"]
+        );
+        let idle = cli_json(hub(GUARD), 0);
+        assert_eq!(
+            idle,
+            json!({"ok":true,"data":{"running":true,"pending":null}})
+        );
+        assert!(hub_expression(guard, &idle));
         // Each accepted stop consumes its writer, so restart for each client.
         let reply = match client {
             StopClient::Http(transport) => {
@@ -250,6 +265,12 @@ fn hub_attach() {
         writer.wait();
         Endpoints::assert_closed(&data);
         assert_eq!(cli_json(hub(STATUS), 2)["error"]["code"], "unavailable");
+        let stopped = cli_json(hub(GUARD), 0);
+        assert_eq!(
+            stopped,
+            json!({"ok":true,"data":{"running":false,"pending":null}})
+        );
+        assert!(hub_expression(guard, &stopped));
     }
     mcp.close();
 }

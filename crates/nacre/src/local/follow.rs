@@ -112,6 +112,9 @@ struct Record {
     principal: Hash,
     network: u32,
     fork: u32,
+    // Older records inherit the genesis of their data directory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    genesis: Option<Hash>,
     state: State,
     done: u64,
     total: u64,
@@ -132,13 +135,24 @@ impl Record {
         Ok(())
     }
 
-    fn owned(&self, principal: &str, net: Net, id: Hash) -> bool {
-        self.id == id && self.principal == principal_key(principal) && self.in_domain(net)
+    fn owned(&self, principal: &str, net: Net, genesis: Hash, id: Hash) -> bool {
+        self.id == id && self.principal == principal_key(principal) && self.in_domain(net, genesis)
     }
 
-    fn in_domain(&self, net: Net) -> bool {
-        (self.network, self.fork) == (net.network_id(), net.fork_id())
+    fn in_domain(&self, net: Net, genesis: Hash) -> bool {
+        self.domain(genesis) == (net.network_id(), net.fork_id(), genesis)
     }
+
+    fn domain(&self, genesis: Hash) -> (u32, u32, Hash) {
+        (self.network, self.fork, self.genesis.unwrap_or(genesis))
+    }
+}
+
+fn domain_file((network, fork, genesis): (u32, u32, Hash)) -> String {
+    format!(
+        "job-{network:08x}-{fork:08x}-{}.json",
+        network::hex(&genesis)
+    )
 }
 
 /// Live peer progress for checked status. Claims only describe scheduled
@@ -153,8 +167,23 @@ pub(super) struct Live {
     pub(super) rejected: u64,
     /// Copies whose digest failed and were requested again.
     pub(super) invalid_copies: u64,
-    /// Branches forking at an interior block of another checked branch.
+    /// Candidates the last complete round dropped because their first
+    /// block could not be assembled on its checked parent. A later round
+    /// without one clears it.
     pub(super) unassembled: u64,
+}
+
+impl Live {
+    /// Record a finished round. Claims, waiting and dropped forks describe
+    /// that round only, so a fork dropped once leaves no lasting warning.
+    /// Excluded branches and bad copies are counted for the whole job.
+    fn record(&mut self, outcome: &Outcome, claimed: Option<u64>) {
+        self.claimed = claimed;
+        self.waiting = outcome.waiting;
+        self.rejected = self.rejected.saturating_add(outcome.rejected);
+        self.invalid_copies = self.invalid_copies.saturating_add(outcome.invalid_copies);
+        self.unassembled = outcome.unassembled;
+    }
 }
 
 struct Signal {
@@ -196,6 +225,7 @@ pub(super) struct Follow {
     /// The data root. Its private `follow` directory is opened per use.
     data: Root,
     identity: (u64, u64),
+    genesis: Hash,
     job: Option<Record>,
     worker_state: Option<State>,
     live: Live,
@@ -216,10 +246,11 @@ pub(super) struct Current {
 impl Follow {
     /// `storage` is the path the coordinator's stores use: `.` in the
     /// foreground daemon, whose working directory pins the approved root.
-    pub(super) fn open(data: &Root, storage: &Path) -> Result<Self, Failure> {
+    pub(super) fn open(data: &Root, storage: &Path, genesis: Hash) -> Result<Self, Failure> {
         Ok(Self {
             data: data.clone(),
             identity: sync::directory_identity(storage).map_err(Failure::input_io)?,
+            genesis,
             job: None,
             worker_state: None,
             live: Live::default(),
@@ -241,23 +272,29 @@ impl Follow {
             .map_err(|error| Failure::startup_io(error, Failure::DataRootDenied))?;
         private::check_private_dir(&root)
             .map_err(|error| Failure::startup_io(error, Failure::DataRootDenied))?;
-        self.job = match private::read(&root, JOB_FILE, JOB_BYTES) {
-            Ok(raw) => {
-                let record: Record = serde_json::from_slice(&raw).map_err(|_| Code::Unverified)?;
-                record.check()?;
-                Some(record)
+        self.job = read_record(&root, JOB_FILE)?;
+        self.retire_other_domain(net)?;
+        // A checked head can return to an earlier fork. Recover its saved
+        // state before deciding whether startup needs to create a job.
+        if !self.has_job(net)
+            && let Some(record) = read_record(
+                &root,
+                &domain_file((net.network_id(), net.fork_id(), self.genesis)),
+            )?
+        {
+            if !record.in_domain(net, self.genesis) {
+                return Err(Code::Unverified.into());
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-            Err(error) => return Err(Failure::input_io(error)),
-        };
-        self.retire_other_domain(net).map_err(Failure::from)
+            self.save(record)?;
+        }
+        Ok(())
     }
 
     pub(super) fn retire_other_domain(&mut self, net: Net) -> Result<(), Code> {
         if let Some(record) = self
             .job
             .clone()
-            .filter(|job| job.state.active() && !job.in_domain(net))
+            .filter(|job| job.state.active() && !job.in_domain(net, self.genesis))
         {
             let failed = Record {
                 state: State::Failed,
@@ -273,13 +310,18 @@ impl Follow {
         Ok(())
     }
 
+    /// Any saved state in this domain, including an explicit cancellation.
+    pub(super) fn has_job(&self, net: Net) -> bool {
+        self.job
+            .as_ref()
+            .is_some_and(|job| job.in_domain(net, self.genesis))
+    }
+
     /// Start following for this principal, or return its running job. One
     /// follow job runs per daemon. Another principal's job makes this busy.
     pub(super) fn start(&mut self, principal: &str, net: Net, id: Hash) -> Result<Value, Code> {
         if let Some(job) = self.job.as_ref().filter(|job| job.state.active()) {
-            if job.principal != principal_key(principal)
-                || (job.network, job.fork) != (net.network_id(), net.fork_id())
-            {
+            if job.principal != principal_key(principal) || !job.in_domain(net, self.genesis) {
                 return Err(Code::Busy);
             }
             return Ok(job_reply(job.id));
@@ -290,6 +332,7 @@ impl Follow {
             principal: principal_key(principal),
             network: net.network_id(),
             fork: net.fork_id(),
+            genesis: Some(self.genesis),
             state: State::Queued,
             done: 0,
             total: 0,
@@ -306,7 +349,7 @@ impl Follow {
     pub(super) fn owns(&self, principal: &str, net: Net, id: Hash) -> bool {
         self.job
             .as_ref()
-            .is_some_and(|job| job.owned(principal, net, id))
+            .is_some_and(|job| job.owned(principal, net, self.genesis, id))
     }
 
     /// Progress for the owning principal's job, or None for another ID.
@@ -314,7 +357,7 @@ impl Follow {
         let job = self
             .job
             .as_ref()
-            .filter(|job| job.owned(principal, net, id))?;
+            .filter(|job| job.owned(principal, net, self.genesis, id))?;
         Some(object([
             ("job_id", Value::String(network::hex(&job.id))),
             ("operation", Value::String("node/sync".into())),
@@ -343,7 +386,7 @@ impl Follow {
         let job = self
             .job
             .clone()
-            .filter(|job| job.owned(principal, net, id))?;
+            .filter(|job| job.owned(principal, net, self.genesis, id))?;
         if !job.state.active() {
             return Some(Ok(false));
         }
@@ -438,14 +481,36 @@ impl Follow {
 
     fn save(&mut self, record: Record) -> Result<(), Code> {
         record.check()?;
-        let raw = serde_json::to_vec(&record).map_err(|_| Code::Internal)?;
-        self.data
-            .follow()
-            .and_then(|root| private::replace_durable(&root, JOB_FILE, &raw))
-            .map_err(|_| Code::Unavailable)?;
+        let root = self.data.follow().map_err(|_| Code::Unavailable)?;
+        if let Some(previous) = &self.job {
+            let domain = previous.domain(self.genesis);
+            if domain != record.domain(self.genesis) {
+                // Preserve the displaced job before replacing the current
+                // slot. A stop between writes leaves that slot authoritative.
+                write_record(&root, &domain_file(domain), previous)?;
+            }
+        }
+        write_record(&root, JOB_FILE, &record)?;
         self.job = Some(record);
         Ok(())
     }
+}
+
+fn read_record(root: &Root, name: &str) -> Result<Option<Record>, Failure> {
+    match private::read(root, name, JOB_BYTES) {
+        Ok(raw) => {
+            let record: Record = serde_json::from_slice(&raw).map_err(|_| Code::Unverified)?;
+            record.check()?;
+            Ok(Some(record))
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(Failure::input_io(error)),
+    }
+}
+
+fn write_record(root: &Root, name: &str, record: &Record) -> Result<(), Code> {
+    let raw = serde_json::to_vec(record).map_err(|_| Code::Internal)?;
+    private::replace_durable(root, name, &raw).map_err(|_| Code::Unavailable)
 }
 
 fn job_reply(id: Hash) -> Value {
@@ -852,12 +917,7 @@ fn run(
             .map(|(_, claimed)| claimed)
             .max();
         let stopped = admission.update(|_, node| {
-            let live = &mut node.17.live;
-            live.claimed = claimed;
-            live.waiting = outcome.waiting;
-            live.rejected = live.rejected.saturating_add(outcome.rejected);
-            live.invalid_copies = live.invalid_copies.saturating_add(outcome.invalid_copies);
-            live.unassembled = live.unassembled.saturating_add(outcome.unassembled);
+            node.17.live.record(&outcome, claimed);
             // The round's selection may have published the activation
             // parent: the worker then stops at once (spec 06 Activation and
             // migration).
@@ -1186,10 +1246,11 @@ fn round(
                     Err(Halt::Step(sync::Error::Archive(
                         nacre_order::node::Failure::StaleCursor,
                     ))) => {
-                        // The fork point is an interior block of another
-                        // checked branch. Assembling its child needs a
-                        // checked parent export, which this archive does not
-                        // keep. Drop the candidate so others can settle.
+                        // A child of any checked block, interior or leaf,
+                        // is assembled from its parent's prefix. Only a child
+                        // the staging cursor already passed is stale, and
+                        // checked blocks are skipped above. Drop such a
+                        // candidate so others can settle.
                         let _ = retry.abandon(job, &copies);
                         outcome.unassembled += 1;
                         settled = true;
@@ -1327,6 +1388,42 @@ fn failure_code(error: &sync::Error) -> Code {
 #[cfg(test)]
 mod backoff_tests {
     use super::*;
+
+    /// A round that dropped a fork shows it until the next round without
+    /// one. Excluded branches and bad copies stay counted for the job.
+    #[test]
+    fn dropped_forks_describe_the_last_round_only() {
+        let mut live = Live::default();
+        let dropped = Outcome {
+            rejected: 1,
+            invalid_copies: 2,
+            unassembled: 1,
+            waiting: true,
+            ..Outcome::default()
+        };
+        live.record(&dropped, Some(9));
+        assert_eq!(
+            live,
+            Live {
+                claimed: Some(9),
+                waiting: true,
+                rejected: 1,
+                invalid_copies: 2,
+                unassembled: 1,
+            }
+        );
+        live.record(&Outcome::default(), None);
+        assert_eq!(
+            live,
+            Live {
+                claimed: None,
+                waiting: false,
+                rejected: 1,
+                invalid_copies: 2,
+                unassembled: 0,
+            }
+        );
+    }
 
     /// Validated peers that keep failing are retried less and less often,
     /// up to the bound; progress or another peer set retries at once.

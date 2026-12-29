@@ -461,7 +461,7 @@ fn money_tools(inventory: &Value) -> Vec<String> {
 /// AgentHub's `run.status.running` selector and `run.stopGuard.expect`
 /// expression on a JSON reply: an optional `!`, then a dotted path, with
 /// JavaScript truthiness.
-fn hub_expression(expression: &str, reply: &Value) -> bool {
+pub(super) fn hub_expression(expression: &str, reply: &Value) -> bool {
     let (negate, path) = match expression.strip_prefix('!') {
         Some(path) => (true, path),
         None => (false, expression),
@@ -768,7 +768,11 @@ fn hub_lifecycle(install: &Install, manifest: &Value, declared: &[String]) -> Ve
         "draw_height":"5","first":"8","last":"18"});
     same(&read["data"]["pending"], &deadline, "the pending deadline");
     let guarded = install.json(install.hub(GUARD), 0, "run.stopGuard");
-    same_status(&guarded, &read, "run.stopGuard");
+    same(
+        &guarded,
+        &json!({"ok":true,"data":{"running":true,"pending":deadline}}),
+        "run.stopGuard",
+    );
     check(
         !hub_expression(guard, &guarded),
         "run.stopGuard.expect allows a stop during the pending duty",
@@ -942,11 +946,15 @@ fn hub_lifecycle(install: &Install, manifest: &Value, declared: &[String]) -> Ve
     secrets.push(install.bootstrap());
     let idle = install.json(install.hub(GUARD), 0, "the idle run.stopGuard");
     same(
-        &idle["data"]["head"],
+        &install.json(install.hub(STATUS), 0, "run.status after restart")["data"]["head"],
         &read["data"]["head"],
         "the restarted head",
     );
-    check(idle["data"]["pending"].is_null(), "a duty is still pending");
+    same(
+        &idle,
+        &json!({"ok":true,"data":{"running":true,"pending":null}}),
+        "the idle run.stopGuard",
+    );
     check(
         hub_expression(guard, &idle),
         "run.stopGuard.expect blocks the idle stop",
@@ -970,6 +978,16 @@ fn hub_lifecycle(install: &Install, manifest: &Value, declared: &[String]) -> Ve
     check(
         !hub_expression(running, &stopped),
         "run.status.running selects a stopped node",
+    );
+    let stopped_guard = install.json(install.hub(GUARD), 0, "run.stopGuard after the stop");
+    same(
+        &stopped_guard,
+        &json!({"ok":true,"data":{"running":false,"pending":null}}),
+        "run.stopGuard after the stop",
+    );
+    check(
+        hub_expression(guard, &stopped_guard),
+        "run.stopGuard.expect blocks an already stopped node",
     );
     check(
         cache.join(&entries[0]).join("sidecar/bare").is_file(),

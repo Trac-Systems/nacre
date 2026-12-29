@@ -332,7 +332,7 @@ class ProposalProducer(Producer):
         # unit short of its fee reservation, deposit and principal fails; with
         # that unit and the spent fee it posts.
         needed = base_fee(p.base, LIMIT) + self.posting_debit(p, later)
-        p = self.produce(p, SafetyBody(transactions=(transfer(p, FUNDER, 2, SHORT.account, needed - 1, reveal=False),)),
+        p = self.produce(p, SafetyBody(transactions=(transfer(p, FUNDER, 2, SHORT.account, needed - 1, reveal=False, limit=1_500_000),)),
                          case="fund-short")
         p = self.produce(p, SafetyBody(transactions=(posting(p, SHORT, 0, later),)), case="short-posting",
                          objects=later_objects)

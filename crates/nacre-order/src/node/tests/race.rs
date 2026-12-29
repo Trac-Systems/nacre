@@ -43,7 +43,7 @@ fn bonded_training_case(dir: &Temp) -> (Node, Hash, BlockInput, Vec<u8>, Scoring
             net(),
             grant_height,
             0,
-            &tiny_genesis::mining_grant_action(1_000_000),
+            &tiny_genesis::mining_grant_action(tiny_genesis::FIRST_SCORE_BOND),
         );
         ordinary(&node, prior, 1, &[tx]).unwrap()
     });
@@ -146,7 +146,8 @@ fn paid_filing_excludes_contested_suffix() {
     node.follow([]).unwrap();
     assert_eq!(parent_id(&node), id);
     assert_eq!(node.tip().receipts[0].outcome, Outcome::Success);
-    assert_eq!(node.tip().receipts[0].fee_burned, 212_272);
+    assert_eq!(node.tip().receipts[0].units, 212_272);
+    assert_eq!(node.tip().receipts[0].fee_burned, 1);
 }
 
 #[test]

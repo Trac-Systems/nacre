@@ -156,7 +156,8 @@ SCHEMAS = MappingProxyType({
     # A record prepared at the head for the isolated signer.
     "CommitPrepared": (
         '{at:At,prepared:H,deadline:Deadline,register_by:N,author:H,payer:H,payload:H,'
-        'payload_bytes:N,fee:A,stamp_bits:U,stamp:N,rebase:B,initial:B,core:bytes<9437184>}'
+        'payload_bytes:N,fee:A,stamp_bits:U,stamp:N,rebase:B,initial:B,core:bytes<9437184>,'
+        'commit:Ref<Commitment>|null,authority:bytes<131072>|null}'
     ),
     "Job": '{job_id:H}',
     "Progress": (
@@ -183,8 +184,10 @@ SCHEMAS = MappingProxyType({
         'claimed_work:A,verified_work:A|null,improvements:N,lag:N,skipped:[Label,16],'
         'pending:Deadline|null,warning:Text,work:WorkStatus,sources:[ArchiveSource,3],scoring:ScoringStatus|null,'
         'genesis?:H,finality_conflict?:FinalityConflict|null,following?:B,follow_reason?:Label|null,'
-        'installed_model?:H|null,installed_at?:At|null,resources?:LiveResources,training_profiles?:[Label,4],openai?:OpenAiStatus}'
+        'installed_model?:H|null,installed_at?:At|null,resources?:LiveResources,training_profiles?:[Label,4],'
+        'openai?:OpenAiStatus,relay?:RelayStatus}'
     ),
+    "RelayStatus": '{sent:N,included:N,relayed:N}',
     "FinalityConflict": '{kind:Label,selected:At,alternative:At,common_ancestor:At,fault:At|null}',
     "LiveResources": '{resident_bytes:N|null,disk_used_bytes:N|null,graphics_bytes:N|null}',
     "SessionSelector": '{account:H,key_id:U}',
@@ -247,6 +250,10 @@ SCHEMAS = MappingProxyType({
     "Budget": '{account:H,key_id:U,fee_cap:A,spend_cap:A,expiry:N,requests:U}',
     "Submit": (
         '{at:At,sender:H,lane:U,nonce:N,max_base_fee:A,tip:A,unit_limit:N,valid_until:N,'
+        'sponsor:Wire<Sponsor>|null,payer_proof:Wire<Proof>|null,memo:bytes<256>,budget:Budget}'
+    ),
+    "TransferSubmit": (
+        '{at:At,sender:H,lane:U,nonce:N,max_base_fee:A,tip:A,unit_limit?:N,valid_until:N,'
         'sponsor:Wire<Sponsor>|null,payer_proof:Wire<Proof>|null,memo:bytes<256>,budget:Budget}'
     ),
     "ExamPrepared": "{action:Wire<Action>,digest:H,length:N,deposit:A}",
@@ -436,9 +443,9 @@ R work/behavior-map source:Select -> Page<Metric>
 R work/regions source:Select -> Page<Ref<Region>>
 T work/build agent:Agent -> J(EditPayload)
 T work/check-local source:Select payload:Ref<EditPayload> proposed_tips?:A -> J(Verdict)
-L work/commit-prepare payload:Ref<EditPayload> repair_only?:B expected?:H -> CommitPrepared
+L work/commit-prepare payload:Ref<EditPayload> repair_only?:B expected?:H sign?:B -> CommitPrepared
 T work/commit commit:Ref<Commitment> budget:Budget prepared?:H authority?:bytes<131072> -> CommitReceipt
-T work/reveal opening:Ref<Reveal> payload:Ref<EditPayload> budget:Budget -> Id
+T work/reveal opening?:Ref<Reveal> payload?:Ref<EditPayload> commit?:H budget:Budget -> Id
 R work/mining-status payout:H -> MiningStatus
 R work/mining-templates payout:H -> MiningTemplates
 R work/mining-exposure payout:H source:Select -> Page<GrantRisk>
@@ -590,7 +597,8 @@ def _tagged_operations():
     for line in _TAGGED.strip().splitlines():
         role, name, tag_text = line.split()
         tag = int(tag_text)
-        fields = _fields("submit:Submit action:Wire<Action>")
+        submit = "TransferSubmit" if tag in (0, 1) else "Submit"
+        fields = _fields(f"submit:{submit} action:Wire<Action>")
         disclosure_tags = ()
         if 22 <= tag <= 24:
             # Spec 13 §2.1: without a sender proof the node signs with the approved
@@ -627,6 +635,8 @@ LOCAL_ENTRIES = (
     LocalEntry("nacre node start", "L", _fields("kind?:Label relay?:B home_router?:B check?:Label"),
                "foreground Status, eventual exit", "host-permitted",
                mcp_name="nacre_node_start", mcp_result="Job"),
+    LocalEntry("nacre node stop-check", "R", (), "{running:B,pending:Deadline|null}",
+               "local CLI with node/status access when running"),
     LocalEntry("nacre node provision", "L", _fields("bundle:Text genesis:H"),
                "{genesis:H}", "host with approved data and import directories"),
     LocalEntry("nacre mcp", None, (), "stdio session, eventual exit", "local launcher"),

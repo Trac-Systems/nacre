@@ -568,7 +568,7 @@ fn part_root_distinguishes_unavailable_copies_from_authenticated_id_conflicts() 
 
 fn funded_grant(rules: &Rules, height: u64) -> SettledLedger {
     let mut ledger = Ledger::new();
-    let mut account = Account::with_balance(10_000_000);
+    let mut account = Account::with_balance(100_000_000);
     account.auth = Some(AuthRule::Single(Box::new(key().public_key().unwrap())));
     ledger
         .insert(
@@ -608,7 +608,7 @@ fn funded_grant(rules: &Rules, height: u64) -> SettledLedger {
         height - 1,
         0,
         0,
-        &tiny_genesis::mining_grant_action(4_000_000),
+        &tiny_genesis::mining_grant_action(60_000_000),
     );
     let signed = SignedTx::read(&mut Reader::new(&signed), rules.terms.authority_policy()).unwrap();
     journal

@@ -816,6 +816,7 @@ impl<D> Catalog<D> {
         )?;
         let mut checked = self.completion();
         checked.pins = pins;
+        checked.policy = pool.policy();
         checked.policy1 = Some(policy1);
         checked.usage.objects -= 1;
         checked.usage.bytes -= self.pool_bytes;

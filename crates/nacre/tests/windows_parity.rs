@@ -277,6 +277,15 @@ fn observe(account: &Account, document: &Value) -> Routes {
             cli_reply(account, spelling, state),
         );
     }
+    let stop_check = rows(document, "/data/registries/cli/local_entries")
+        .iter()
+        .map(|row| text(row, "cli_name"))
+        .find(|&spelling| spelling == "nacre node stop-check")
+        .expect("stop-check CLI entry");
+    replies.insert(
+        format!("cli {stop_check}"),
+        cli_reply(account, stop_check, State::Local),
+    );
     for row in rows(document, "/data/registries/cli/aliases") {
         let spelling = text(row, "spelling");
         let state = operations[text(row, "operation")];

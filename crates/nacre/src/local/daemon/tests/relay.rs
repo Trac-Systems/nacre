@@ -46,7 +46,7 @@ fn bare() -> PathBuf {
     PathBuf::from(std::env::var_os("NACRE_TEST_BARE").expect("pinned Bare executable required"))
 }
 
-struct Helper(Child);
+pub(super) struct Helper(Child);
 
 impl Drop for Helper {
     fn drop(&mut self) {
@@ -57,7 +57,7 @@ impl Drop for Helper {
 }
 
 /// A private loopback HyperDHT bootstrap.
-fn testnet() -> (Helper, Vec<String>) {
+pub(super) fn testnet() -> (Helper, Vec<String>) {
     assert!(
         std::env::var_os("NACRE_TEST_OUTBOUND_SANDBOX").is_some(),
         "loopback sandbox required"
@@ -108,7 +108,7 @@ impl Drop for Store {
 
 /// One node's transport: its sidecar store, the serving owner and the
 /// relay owner, as the daemon starts them.
-struct Transport {
+pub(super) struct Transport {
     network: crate::local::network::Network,
     server: Option<serve::Worker>,
     relay: Option<relay::Worker>,
@@ -128,13 +128,13 @@ impl Drop for Transport {
 }
 
 /// The Hello the daemon offers for its checked head.
-fn domain(node: &Node) -> Hello {
+pub(super) fn domain(node: &Node) -> Hello {
     let pin = node.0.read_status().unwrap();
     let protocol = DataProtocol::for_parameters(pin.parameters());
     super::super::checked_domain(pin.snapshot().head, pin.genesis().hash(), protocol, &[]).unwrap()
 }
 
-fn attach(admission: &Arc<Admission<Node>>, bootstrap: &[String]) -> Transport {
+pub(super) fn attach(admission: &Arc<Admission<Node>>, bootstrap: &[String]) -> Transport {
     let store = Store::new();
     let (network, hello) = admission
         .update(|_, node| (node.16.clone(), domain(node)))

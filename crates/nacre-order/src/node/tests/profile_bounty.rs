@@ -176,7 +176,7 @@ fn native_tx(terms: SettlementParameters, action: &[u8], height: u64) -> Vec<u8>
 /// An active parent at `height` whose PRODUCER holds a funded mining grant.
 fn granted_parent(height: u64) -> SettledLedger {
     let mut ledger = Ledger::new();
-    let mut account = Account::with_balance(10_000_000);
+    let mut account = Account::with_balance(100_000_000);
     account.auth = Some(AuthRule::Single(Box::new(key().public_key().unwrap())));
     ledger
         .insert(
@@ -196,7 +196,11 @@ fn granted_parent(height: u64) -> SettledLedger {
     let terms = active_terms();
     let before = SettledLedger::from_state(height - 1, 1, state.clone(), ledger).unwrap();
     let mut setup = before.begin_height(&terms, context(height)).unwrap();
-    let tx = native_tx(terms, &tiny_genesis::mining_grant_action(4_000_000), height);
+    let tx = native_tx(
+        terms,
+        &tiny_genesis::mining_grant_action(tiny_genesis::FIRST_SCORE_BOND),
+        height,
+    );
     let tx = SignedTx::read(&mut Reader::new(&tx), terms.authority_policy()).unwrap();
     setup.include_transaction(&tx.request(net(), 1)).unwrap();
     setup.execute_mining_grant().unwrap();

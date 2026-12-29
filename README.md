@@ -142,18 +142,14 @@ nacre --data "$HOME/.nacre/data" wallet create
 
 `wallet create` shows your recovery phrase once: write it down and keep it offline. Then list which operations
 each client may use in `~/.nacre/grants.json`. [Grants](SKILL.md#grants) in `SKILL.md` has a ready grant for
-the command line, including `node/sync`. Start the node. It holds its terminal:
+the command line. Start the node. It holds its terminal:
 
 ```sh
 nacre node start --data "$HOME/.nacre/data"
 ```
 
-A fresh node does not follow the network until it has a sync job. From a second terminal, save it once. It
-resumes after every restart, also when the miner opens the same data directory:
-
-```sh
-nacre --json node sync --data "$HOME/.nacre/data"
-```
+A freshly provisioned node starts syncing automatically. The saved job resumes after a restart, including
+when the miner opens the same data directory. A cancelled job stays cancelled until you start syncing again.
 
 ## Mining in five steps
 
@@ -169,10 +165,9 @@ nacre --json node sync --data "$HOME/.nacre/data"
 4. **Start the miner.** Stop the node with `nacre node stop --data "$HOME/.nacre/data"`. If it answers `busy`, a
    deadline is pending: wait and try again. When the node has exited, run
    `nacre mining run --data "$HOME/.nacre/data" --payout ACCOUNT`. On a shared network, startup needs a running
-   transport. Mining waits for a usable peer, the saved sync job running and a completed round that confirms the
-   checked head is current. If you have not saved the sync job yet, run the `node sync` command above once from
-   a second terminal while the miner runs. `SKILL.md` has unattended service examples for macOS, Linux and
-   Windows.
+   transport. The miner starts the sync job if none is saved. Mining waits for a usable peer and a completed
+   sync round that confirms the checked head is current. `SKILL.md` has unattended service examples for
+   macOS, Linux and Windows.
 5. **Check it.** `nacre --json work mining-status --payout ACCOUNT` shows activity, hash rate and blocks won.
    With `active` false, `no-transport`, `no-peer`, `not-following`, `catching-up` and `resource-limit` mean the
    miner is waiting. Read `node status`, `node peers` and `node logs` and follow the warning table in
@@ -203,20 +198,15 @@ HOME="$ARCHIVE" nacre approve-dir --import "$ARCHIVE/import"
 ```
 
 Copy the bundle into `$ARCHIVE/import` and provision with its relative path and the genesis hash from
-[Network](#network), as for the miner. Save the archive's grant in `$ARCHIVE/.nacre/grants.json` (the
-archive grant in `SKILL.md`, which includes `node/sync`) before you start it:
+[Network](#network), as for the miner. Save the archive's grant from `SKILL.md` in
+`$ARCHIVE/.nacre/grants.json` before you start it:
 
 ```sh
 HOME="$ARCHIVE" nacre node provision --data "$ARCHIVE/data" --bundle BUNDLE --genesis GENESIS --json
 HOME="$ARCHIVE" nacre node start --data "$ARCHIVE/data" --kind archive --check all
 ```
 
-The start holds its terminal. From a second terminal, with the same archive home and data path, save its sync
-job once:
-
-```sh
-HOME="$ARCHIVE" nacre --json node sync --data "$ARCHIVE/data"
-```
+The archive holds its terminal and starts syncing automatically.
 
 Its data directory keeps every block from genesis and only grows. `node status` shows `kind` `archive`, `check`
 `all`, `sync` `genesis` and the `verified` height. [Run an archive next to your miner](SKILL.md#run-an-archive-next-to-your-miner)

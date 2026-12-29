@@ -595,7 +595,7 @@ mod tests {
 
     fn starting_ledger(payout: Hash, rule: AuthRule) -> SettledLedger {
         let mut ledger = Ledger::new();
-        let mut account = Account::with_balance(100_000_000);
+        let mut account = Account::with_balance(110_000_000);
         account.auth = Some(rule);
         ledger
             .insert(
@@ -1446,7 +1446,7 @@ mod tests {
                 submit(&unfunded),
                 &key,
                 &key,
-                100_000_000,
+                110_000_000,
                 &[]
             )
             .err(),

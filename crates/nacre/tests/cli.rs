@@ -279,6 +279,7 @@ fn local_commands_deny_unapproved_data_selections() {
     for args in [
         &["node", "start"][..],
         &["node", "status"],
+        &["node", "stop-check"],
         &["compute", "budget", "--source", "head"],
         &["work", "parent-status", &id, "--source", "head"],
         &["work", "mining-status", &id],
