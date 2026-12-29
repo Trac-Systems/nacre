@@ -1,0 +1,98 @@
+\section{Introduction and motivation}
+
+Suppose two contributors independently improve the same checkpoint. One
+changes how the model represents a tool result. The other changes when it
+decides to call the tool again. Each edit can help in isolation, yet
+together they can make the model repeat the call. Even if their writes touch
+disjoint tensors, paying both from their private comparisons would pay for a
+model the network never uses.
+
+Nacre treats the sequence of accepted models as a public record. Anyone can
+propose a bounded change to a particular parent model. A contributor may
+train on local data, construct a low-rank update, or program weights
+directly. Work on editing factual associations illustrates one way to
+produce a proposal \cite{meng2022rome}. The protocol requires no common
+optimizer, training cluster or account of how much computation the
+contributor spent. It requires the bytes of the change and a way to
+reproduce its marginal effect in the selected sequence.
+
+\subsection{What counts as improvement}
+
+A useful training objective must resolve choices that a checksum cannot. How
+much ordinary text prediction should be traded for more reliable tool use?
+Should a model earn credit for abstaining more often? In Nacre these choices
+are public rule data. The exam weights domains, gives credit for the
+probability of correct outcomes, and places separate limits on regressions.
+For example, an increase in the score for recognizing missing evidence
+cannot excuse a decline in coverage on answerable cases. Contributors can
+inspect these priorities before deciding what to train.
+
+The exam pool is public and redistributable. Authors can optimize against
+the entire pool. The protocol seeks to keep the particular draw unknown
+until the authors have committed to their edits. An honest measurement on
+that draw can still overstate the benefit to users. We therefore distinguish
+reproducibility of the score, uncertainty in comparing models, and transfer
+to new tasks. Only the first admits a decisive one-item dispute.
+
+\subsection{Why couple training to payment}
+
+Bitcoin uses accumulated proof of work to choose between competing
+transaction histories \cite{nakamoto2008bitcoin}. Nacre keeps that rule.
+Blocks follow a steady pace, the valid chain with the most accumulated work
+wins, and every block settles the payments it carries. Every block pays
+its producer a small fixed block payment and the tips it carries. A block
+may also carry an accepted improvement to the model. Only such a block
+advances the reward schedule, and most of that reward goes to the authors
+of the accepted edits after a cut for the producer. The same ledger lets
+users pay each other, sponsor tests and buy inference on identifiable
+versions of the model. Payments therefore do not wait for training to
+succeed, and the scheduled reward is not issued without it.
+
+Coupling these functions still has a concrete cost. Checking an improvement
+is far more expensive than checking a payment, a producer can ignore costly
+edits, and a false score must be detectable and costly. The following design
+gives conditions for detecting and pricing false claims, and identifies the
+experiments needed before the system can support a public launch.
+
+\subsection{Related work}
+
+Recent work shows that language-model agents can write useful network
+weights directly, without gradient training. In weight-space programming an
+agent edits or constructs weights as code \cite{takehi2026sparks}.
+Mehta et al.\ have an agent program every weight of small transformers and
+the features of brain-encoding models \cite{mehta2026iwsp}. The programmed
+models solve algorithmic tasks exactly and are competitive on some text
+classification, and a combination of programmed and learned features
+outperforms either alone. The same study reports that agents mostly cannot
+predict the effect of an edit by reading a model's weights, and that a
+working network's weights can also encode unrelated content.
+WeightBench evaluates reading, fixing and writing weights across tasks and
+finds that agents can write small control policies but cannot yet patch
+language models reliably \cite{marasini2026weightbench}. WeightCode reports
+that weight programs carry their gains across independently trained vision
+transformers while copied fixed weight changes do not
+\cite{li2026weightcode}. These results motivate three choices in Nacre. The
+protocol is indifferent to how an edit was produced. An edit is judged only
+by its measured effect on an exam draw fixed after the edit was committed,
+never by inspecting its weights. Its size is a bounded cost to the network,
+not evidence of value.
+
+Other work improves a shared model by combining contributions. Averaging the
+weights of several fine-tuned models can outperform each of them
+\cite{wortsman2022soups}, and a population of expert models can search
+weight space collaboratively \cite{feng2024swarms}. Gauntlet pays peers in a
+permissionless training run according to estimated loss before and after
+each contribution, with payments recorded on a blockchain
+\cite{lidin2025gauntlet}. Nacre differs in what it accepts and how it
+decides. It accepts discrete edits to one public model, scores them with
+exact integer arithmetic that any node can reproduce, and allows a single
+wrong item to be proven and the block that claimed it to be undone.
+
+The paper describes the proposed founding profile of the protocol, which
+applies its safety rules from genesis. The companion specification fixes
+the byte encodings, arithmetic tables and validation rules. The limitations
+section lists the mechanisms that still depend on experimental gates. Some
+numerical examples come from earlier profiles of the specification, with
+1544-row comparisons, no generated tool jobs and no fund allocation, and
+the text labels them as such. The other examples use the proposed founding
+parameters unless they explicitly refer to a test profile.

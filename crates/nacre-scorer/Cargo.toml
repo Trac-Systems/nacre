@@ -1,0 +1,20 @@
+[package]
+name = "nacre-scorer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+nacre-codec = { version = "0.0.1", path = "../nacre-codec" }
+nacre-model = { version = "0.0.1", path = "../nacre-model" }
+
+nacre-store = { version = "0.0.1", path = "../nacre-store" }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+num-bigint = "0.5.1"
+proptest = "1.12.0"

@@ -1,0 +1,218 @@
+{
+  "spec": 1,
+  "id": "nacre",
+  "name": "Nacre",
+  "version": "0.0.1",
+  "description": "Nacre node, wallet, mining, CLI, MCP server and local dashboard in one executable.",
+  "icon": "assets/icon.svg",
+  "toolPrefix": "nacre",
+  "publisher": {
+    "name": "Trac Systems"
+  },
+  "homepage": "https://github.com/Trac-Systems/nacre",
+  "license": "Apache-2.0",
+  "source": {
+    "type": "github",
+    "repo": "Trac-Systems/nacre",
+    "tag": "v0.0.1",
+    "sha256": "TO_BE_FILLED_BY_REGISTRY_BUILD"
+  },
+  "runtime": {
+    "type": "binary",
+    "attestation": "Trac-Systems/nacre",
+    "assets": {
+      "darwin-arm64": {
+        "file": "nacre-darwin-arm64"
+      },
+      "linux-arm64": {
+        "file": "nacre-linux-arm64"
+      },
+      "linux-x64": {
+        "file": "nacre-linux-x64"
+      },
+      "win32-arm64": {
+        "file": "nacre-win32-arm64.exe"
+      },
+      "win32-x64": {
+        "file": "nacre-win32-x64.exe"
+      }
+    }
+  },
+  "paths": {
+    "data": "{home}/.nacre/data"
+  },
+  "run": {
+    "start": {
+      "argv": [
+        "{binary}",
+        "node",
+        "start",
+        "--data",
+        "{data}"
+      ],
+      "mode": "foreground"
+    },
+    "stop": {
+      "argv": [
+        "{binary}",
+        "node",
+        "stop",
+        "--data",
+        "{data}"
+      ]
+    },
+    "status": {
+      "argv": [
+        "{binary}",
+        "node",
+        "status",
+        "--json",
+        "--data",
+        "{data}"
+      ],
+      "json": true,
+      "running": "ok"
+    },
+    "logs": {
+      "captured": true
+    },
+    "stopGuard": {
+      "argv": [
+        "{binary}",
+        "node",
+        "status",
+        "--json",
+        "--data",
+        "{data}"
+      ],
+      "expect": "!data.pending",
+      "label": "no pending deadline"
+    }
+  },
+  "mcp": {
+    "transport": "stdio",
+    "argv": [
+      "{binary}",
+      "mcp",
+      "--data",
+      "{data}"
+    ]
+  },
+  "skill": "SKILL.md",
+  "dashboard": {
+    "ticket": [
+      "{binary}",
+      "dashboard",
+      "--ticket",
+      "--json",
+      "--data",
+      "{data}"
+    ]
+  },
+  "permissions": {
+    "network": [
+      "p2p",
+      "localhost"
+    ],
+    "money": true,
+    "moneyTools": [
+      "nacre_bounty_open",
+      "nacre_bounty_reveal",
+      "nacre_bounty_settle",
+      "nacre_chain_dispute",
+      "nacre_exam_open",
+      "nacre_exam_post",
+      "nacre_safety_commit",
+      "nacre_safety_open",
+      "nacre_serve_dispute",
+      "nacre_serve_paid_check",
+      "nacre_serve_provider_register",
+      "nacre_serve_provider_update",
+      "nacre_serve_request",
+      "nacre_serve_set_price",
+      "nacre_serve_start",
+      "nacre_serve_tab_total",
+      "nacre_upgrade_propose",
+      "nacre_wallet_actions",
+      "nacre_wallet_asset_burn",
+      "nacre_wallet_asset_create",
+      "nacre_wallet_asset_mint",
+      "nacre_wallet_asset_set_authority",
+      "nacre_wallet_batch_send",
+      "nacre_wallet_claim",
+      "nacre_wallet_close_account",
+      "nacre_wallet_contract_call",
+      "nacre_wallet_contract_deploy",
+      "nacre_wallet_escrow_open",
+      "nacre_wallet_escrow_refund",
+      "nacre_wallet_escrow_release",
+      "nacre_wallet_hash_lock",
+      "nacre_wallet_mining_close",
+      "nacre_wallet_mining_grant",
+      "nacre_wallet_name_register",
+      "nacre_wallet_name_renew",
+      "nacre_wallet_name_set_target",
+      "nacre_wallet_name_transfer",
+      "nacre_wallet_recovery_cancel",
+      "nacre_wallet_recovery_finish",
+      "nacre_wallet_recovery_start",
+      "nacre_wallet_refund",
+      "nacre_wallet_relay_signed",
+      "nacre_wallet_schedule_cancel",
+      "nacre_wallet_schedule_claim",
+      "nacre_wallet_schedule_open",
+      "nacre_wallet_send",
+      "nacre_wallet_session_key_add",
+      "nacre_wallet_session_key_revoke",
+      "nacre_wallet_set_auth",
+      "nacre_wallet_sponsor_sign",
+      "nacre_wallet_stake",
+      "nacre_wallet_stream_cancel",
+      "nacre_wallet_stream_open",
+      "nacre_wallet_stream_withdraw",
+      "nacre_wallet_submit",
+      "nacre_wallet_tab_close",
+      "nacre_wallet_tab_open",
+      "nacre_wallet_tab_redeem",
+      "nacre_wallet_tab_top_up",
+      "nacre_wallet_time_lock",
+      "nacre_wallet_unstake",
+      "nacre_wallet_withdraw",
+      "nacre_work_agent_start",
+      "nacre_work_build",
+      "nacre_work_check_local",
+      "nacre_work_commit",
+      "nacre_work_pledge",
+      "nacre_work_repair_submit",
+      "nacre_work_reveal"
+    ],
+    "files": [],
+    "processes": [
+      "bare",
+      "curl"
+    ]
+  },
+  "install": {
+    "agentGuide": "SKILL.md#install-with-agenthub-recommended",
+    "checks": [
+      {
+        "label": "Executable runs on this platform",
+        "argv": [
+          "{binary}",
+          "--json",
+          "--version"
+        ],
+        "expect": "ok"
+      }
+    ]
+  },
+  "update": {
+    "agentGuide": "SKILL.md#update-with-agenthub",
+    "channel": "github-releases",
+    "keepPrevious": true,
+    "whenIdle": true
+  },
+  "compatibility": {
+    "agentHub": ">=0.2.49"
+  }
+}

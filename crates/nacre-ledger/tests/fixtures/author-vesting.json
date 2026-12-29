@@ -1,0 +1,1367 @@
+{
+ "rule": "cut = R div 8, d = bp(R, SafetyFundBps), authors = R - cut - d; each award is its own lot: q = p div 4, z = p - q, a = z div 6, parts [q,a,a,a,a,a,z-5a] due at O + W + 1 + i * VestStep with O the landing height and no extra Maturity; zero parts create no event; the landed pledge returns at H + W + 1",
+ "review": 2016,
+ "step": 4383,
+ "steps": 6,
+ "money_rows": [
+  {
+   "file": 7,
+   "name": "AuthorVesting",
+   "value": 1,
+   "low": 0,
+   "high": 1,
+   "unit": "flag"
+  },
+  {
+   "file": 7,
+   "name": "ReviewBlocks",
+   "value": 2016,
+   "low": 2016,
+   "high": 2016,
+   "unit": "blocks"
+  },
+  {
+   "file": 7,
+   "name": "VestStep",
+   "value": 4383,
+   "low": 4383,
+   "high": 4383,
+   "unit": "blocks"
+  },
+  {
+   "file": 7,
+   "name": "VestSteps",
+   "value": 6,
+   "low": 6,
+   "high": 6,
+   "unit": "entries"
+  },
+  {
+   "file": 7,
+   "name": "SafetyFundBps",
+   "value": 100,
+   "low": 100,
+   "high": 100,
+   "unit": "basis-points"
+  },
+  {
+   "file": 7,
+   "name": "SafetyFinderBps",
+   "value": 2500,
+   "low": 2500,
+   "high": 2500,
+   "unit": "basis-points"
+  },
+  {
+   "file": 7,
+   "name": "FinderMinimum",
+   "value": 1000000,
+   "low": 1000000,
+   "high": 1000000,
+   "unit": "units"
+  },
+  {
+   "file": 7,
+   "name": "RepairPayment",
+   "value": 2000000,
+   "low": 2000000,
+   "high": 2000000,
+   "unit": "units"
+  },
+  {
+   "file": 7,
+   "name": "AuthorPledge",
+   "value": 4000000,
+   "low": 4000000,
+   "high": 4000000,
+   "unit": "units"
+  },
+  {
+   "file": 7,
+   "name": "ReporterPrincipal",
+   "value": 1000000,
+   "low": 1000000,
+   "high": 1000000,
+   "unit": "units"
+  }
+ ],
+ "schedules": [
+  {
+   "origin": 200,
+   "amount": "333719",
+   "parts": [
+    [
+     2217,
+     "83429"
+    ],
+    [
+     6600,
+     "41715"
+    ],
+    [
+     10983,
+     "41715"
+    ],
+    [
+     15366,
+     "41715"
+    ],
+    [
+     19749,
+     "41715"
+    ],
+    [
+     24132,
+     "41715"
+    ],
+    [
+     28515,
+     "41715"
+    ]
+   ]
+  },
+  {
+   "origin": 18,
+   "amount": "337577",
+   "parts": [
+    [
+     2035,
+     "84394"
+    ],
+    [
+     6418,
+     "42197"
+    ],
+    [
+     10801,
+     "42197"
+    ],
+    [
+     15184,
+     "42197"
+    ],
+    [
+     19567,
+     "42197"
+    ],
+    [
+     23950,
+     "42197"
+    ],
+    [
+     28333,
+     "42198"
+    ]
+   ]
+  },
+  {
+   "origin": 18,
+   "amount": "485802",
+   "parts": [
+    [
+     2035,
+     "121450"
+    ],
+    [
+     6418,
+     "60725"
+    ],
+    [
+     10801,
+     "60725"
+    ],
+    [
+     15184,
+     "60725"
+    ],
+    [
+     19567,
+     "60725"
+    ],
+    [
+     23950,
+     "60725"
+    ],
+    [
+     28333,
+     "60727"
+    ]
+   ]
+  },
+  {
+   "origin": 200,
+   "amount": "0",
+   "parts": [
+    [
+     2217,
+     "0"
+    ],
+    [
+     6600,
+     "0"
+    ],
+    [
+     10983,
+     "0"
+    ],
+    [
+     15366,
+     "0"
+    ],
+    [
+     19749,
+     "0"
+    ],
+    [
+     24132,
+     "0"
+    ],
+    [
+     28515,
+     "0"
+    ]
+   ]
+  },
+  {
+   "origin": 200,
+   "amount": "1",
+   "parts": [
+    [
+     2217,
+     "0"
+    ],
+    [
+     6600,
+     "0"
+    ],
+    [
+     10983,
+     "0"
+    ],
+    [
+     15366,
+     "0"
+    ],
+    [
+     19749,
+     "0"
+    ],
+    [
+     24132,
+     "0"
+    ],
+    [
+     28515,
+     "1"
+    ]
+   ]
+  },
+  {
+   "origin": 200,
+   "amount": "4",
+   "parts": [
+    [
+     2217,
+     "1"
+    ],
+    [
+     6600,
+     "0"
+    ],
+    [
+     10983,
+     "0"
+    ],
+    [
+     15366,
+     "0"
+    ],
+    [
+     19749,
+     "0"
+    ],
+    [
+     24132,
+     "0"
+    ],
+    [
+     28515,
+     "3"
+    ]
+   ]
+  },
+  {
+   "origin": 200,
+   "amount": "11",
+   "parts": [
+    [
+     2217,
+     "2"
+    ],
+    [
+     6600,
+     "1"
+    ],
+    [
+     10983,
+     "1"
+    ],
+    [
+     15366,
+     "1"
+    ],
+    [
+     19749,
+     "1"
+    ],
+    [
+     24132,
+     "1"
+    ],
+    [
+     28515,
+     "4"
+    ]
+   ]
+  },
+  {
+   "origin": 18,
+   "amount": "3",
+   "parts": [
+    [
+     2035,
+     "0"
+    ],
+    [
+     6418,
+     "0"
+    ],
+    [
+     10801,
+     "0"
+    ],
+    [
+     15184,
+     "0"
+    ],
+    [
+     19567,
+     "0"
+    ],
+    [
+     23950,
+     "0"
+    ],
+    [
+     28333,
+     "3"
+    ]
+   ]
+  },
+  {
+   "origin": 18,
+   "amount": "7",
+   "parts": [
+    [
+     2035,
+     "1"
+    ],
+    [
+     6418,
+     "1"
+    ],
+    [
+     10801,
+     "1"
+    ],
+    [
+     15184,
+     "1"
+    ],
+    [
+     19567,
+     "1"
+    ],
+    [
+     23950,
+     "1"
+    ],
+    [
+     28333,
+     "1"
+    ]
+   ]
+  },
+  {
+   "origin": 18,
+   "amount": "23",
+   "parts": [
+    [
+     2035,
+     "5"
+    ],
+    [
+     6418,
+     "3"
+    ],
+    [
+     10801,
+     "3"
+    ],
+    [
+     15184,
+     "3"
+    ],
+    [
+     19567,
+     "3"
+    ],
+    [
+     23950,
+     "3"
+    ],
+    [
+     28333,
+     "3"
+    ]
+   ]
+  },
+  {
+   "origin": 5000,
+   "amount": "874932485",
+   "parts": [
+    [
+     7017,
+     "218733121"
+    ],
+    [
+     11400,
+     "109366560"
+    ],
+    [
+     15783,
+     "109366560"
+    ],
+    [
+     20166,
+     "109366560"
+    ],
+    [
+     24549,
+     "109366560"
+    ],
+    [
+     28932,
+     "109366560"
+    ],
+    [
+     33315,
+     "109366564"
+    ]
+   ]
+  },
+  {
+   "origin": 5000,
+   "amount": "4374662426",
+   "parts": [
+    [
+     7017,
+     "1093665606"
+    ],
+    [
+     11400,
+     "546832803"
+    ],
+    [
+     15783,
+     "546832803"
+    ],
+    [
+     20166,
+     "546832803"
+    ],
+    [
+     24549,
+     "546832803"
+    ],
+    [
+     28932,
+     "546832803"
+    ],
+    [
+     33315,
+     "546832805"
+    ]
+   ]
+  },
+  {
+   "origin": 200,
+   "amount": "340282366920938463463374607431768211455",
+   "parts": [
+    [
+     2217,
+     "85070591730234615865843651857942052863"
+    ],
+    [
+     6600,
+     "42535295865117307932921825928971026432"
+    ],
+    [
+     10983,
+     "42535295865117307932921825928971026432"
+    ],
+    [
+     15366,
+     "42535295865117307932921825928971026432"
+    ],
+    [
+     19749,
+     "42535295865117307932921825928971026432"
+    ],
+    [
+     24132,
+     "42535295865117307932921825928971026432"
+    ],
+    [
+     28515,
+     "42535295865117307932921825928971026432"
+    ]
+   ]
+  }
+ ],
+ "chains": {
+  "author": {
+   "author": "9999999999999999999999999999999999999999999999999999999999999999",
+   "producer": "7777777777777777777777777777777777777777777777777777777777777777",
+   "award_height": 18,
+   "gain": 17180,
+   "gross": "385802",
+   "producer_cut": "48225",
+   "fund_share": "3858",
+   "award": "333719",
+   "pledge": "4000000",
+   "pledge_registered": 1,
+   "blocks": "1..=130 and each due height",
+   "last": 28341,
+   "dues": [
+    2035,
+    6418,
+    10801,
+    15184,
+    19567,
+    23950,
+    28333
+   ],
+   "checkpoints": [
+    {
+     "height": 1,
+     "block": true,
+     "supply": "4100000",
+     "author_spendable": "0",
+     "author_unpaid": "0",
+     "author_pledge": "4000000",
+     "author_immature": "0",
+     "producer_spendable": "0",
+     "producer_immature": "100000",
+     "fund": "0"
+    },
+    {
+     "height": 17,
+     "block": true,
+     "supply": "5700000",
+     "author_spendable": "0",
+     "author_unpaid": "0",
+     "author_pledge": "4000000",
+     "author_immature": "0",
+     "producer_spendable": "0",
+     "producer_immature": "1700000",
+     "fund": "0"
+    },
+    {
+     "height": 18,
+     "block": true,
+     "supply": "6185802",
+     "author_spendable": "0",
+     "author_unpaid": "333719",
+     "author_pledge": "4000000",
+     "author_immature": "0",
+     "producer_spendable": "0",
+     "producer_immature": "1848225",
+     "fund": "3858"
+    },
+    {
+     "height": 117,
+     "block": true,
+     "supply": "16085802",
+     "author_spendable": "0",
+     "author_unpaid": "333719",
+     "author_pledge": "4000000",
+     "author_immature": "0",
+     "producer_spendable": "1700000",
+     "producer_immature": "10048225",
+     "fund": "3858"
+    },
+    {
+     "height": 118,
+     "block": true,
+     "supply": "16185802",
+     "author_spendable": "0",
+     "author_unpaid": "333719",
+     "author_pledge": "4000000",
+     "author_immature": "0",
+     "producer_spendable": "1848225",
+     "producer_immature": "10000000",
+     "fund": "3858"
+    },
+    {
+     "height": 130,
+     "block": true,
+     "supply": "17385802",
+     "author_spendable": "0",
+     "author_unpaid": "333719",
+     "author_pledge": "4000000",
+     "author_immature": "0",
+     "producer_spendable": "3048225",
+     "producer_immature": "10000000",
+     "fund": "3858"
+    },
+    {
+     "height": 2034,
+     "block": false,
+     "supply": "17385802",
+     "author_spendable": "0",
+     "author_unpaid": "333719",
+     "author_pledge": "4000000",
+     "author_immature": "0",
+     "producer_spendable": "13048225",
+     "producer_immature": "0",
+     "fund": "3858"
+    },
+    {
+     "height": 2035,
+     "block": true,
+     "supply": "17485802",
+     "author_spendable": "4083429",
+     "author_unpaid": "250290",
+     "author_pledge": "0",
+     "author_immature": "0",
+     "producer_spendable": "13048225",
+     "producer_immature": "100000",
+     "fund": "3858"
+    },
+    {
+     "height": 2036,
+     "block": false,
+     "supply": "17485802",
+     "author_spendable": "4083429",
+     "author_unpaid": "250290",
+     "author_pledge": "0",
+     "author_immature": "0",
+     "producer_spendable": "13048225",
+     "producer_immature": "100000",
+     "fund": "3858"
+    },
+    {
+     "height": 6417,
+     "block": false,
+     "supply": "17485802",
+     "author_spendable": "4083429",
+     "author_unpaid": "250290",
+     "author_pledge": "0",
+     "author_immature": "0",
+     "producer_spendable": "13148225",
+     "producer_immature": "0",
+     "fund": "3858"
+    },
+    {
+     "height": 6418,
+     "block": true,
+     "supply": "17585802",
+     "author_spendable": "4125144",
+     "author_unpaid": "208575",
+     "author_pledge": "0",
+     "author_immature": "0",
+     "producer_spendable": "13148225",
+     "producer_immature": "100000",
+     "fund": "3858"
+    },
+    {
+     "height": 6419,
+     "block": false,
+     "supply": "17585802",
+     "author_spendable": "4125144",
+     "author_unpaid": "208575",
+     "author_pledge": "0",
+     "author_immature": "0",
+     "producer_spendable": "13148225",
+     "producer_immature": "100000",
+     "fund": "3858"
+    },
+    {
+     "height": 10800,
+     "block": false,
+     "supply": "17585802",
+     "author_spendable": "4125144",
+     "author_unpaid": "208575",
+     "author_pledge": "0",
+     "author_immature": "0",
+     "producer_spendable": "13248225",
+     "producer_immature": "0",
+     "fund": "3858"
+    },
+    {
+     "height": 10801,
+     "block": true,
+     "supply": "17685802",
+     "author_spendable": "4166859",
+     "author_unpaid": "166860",
+     "author_pledge": "0",
+     "author_immature": "0",
+     "producer_spendable": "13248225",
+     "producer_immature": "100000",
+     "fund": "3858"
+    },
+    {
+     "height": 10802,
+     "block": false,
+     "supply": "17685802",
+     "author_spendable": "4166859",
+     "author_unpaid": "166860",
+     "author_pledge": "0",
+     "author_immature": "0",
+     "producer_spendable": "13248225",
+     "producer_immature": "100000",
+     "fund": "3858"
+    },
+    {
+     "height": 15183,
+     "block": false,
+     "supply": "17685802",
+     "author_spendable": "4166859",
+     "author_unpaid": "166860",
+     "author_pledge": "0",
+     "author_immature": "0",
+     "producer_spendable": "13348225",
+     "producer_immature": "0",
+     "fund": "3858"
+    },
+    {
+     "height": 15184,
+     "block": true,
+     "supply": "17785802",
+     "author_spendable": "4208574",
+     "author_unpaid": "125145",
+     "author_pledge": "0",
+     "author_immature": "0",
+     "producer_spendable": "13348225",
+     "producer_immature": "100000",
+     "fund": "3858"
+    },
+    {
+     "height": 15185,
+     "block": false,
+     "supply": "17785802",
+     "author_spendable": "4208574",
+     "author_unpaid": "125145",
+     "author_pledge": "0",
+     "author_immature": "0",
+     "producer_spendable": "13348225",
+     "producer_immature": "100000",
+     "fund": "3858"
+    },
+    {
+     "height": 19566,
+     "block": false,
+     "supply": "17785802",
+     "author_spendable": "4208574",
+     "author_unpaid": "125145",
+     "author_pledge": "0",
+     "author_immature": "0",
+     "producer_spendable": "13448225",
+     "producer_immature": "0",
+     "fund": "3858"
+    },
+    {
+     "height": 19567,
+     "block": true,
+     "supply": "17885802",
+     "author_spendable": "4250289",
+     "author_unpaid": "83430",
+     "author_pledge": "0",
+     "author_immature": "0",
+     "producer_spendable": "13448225",
+     "producer_immature": "100000",
+     "fund": "3858"
+    },
+    {
+     "height": 19568,
+     "block": false,
+     "supply": "17885802",
+     "author_spendable": "4250289",
+     "author_unpaid": "83430",
+     "author_pledge": "0",
+     "author_immature": "0",
+     "producer_spendable": "13448225",
+     "producer_immature": "100000",
+     "fund": "3858"
+    },
+    {
+     "height": 23949,
+     "block": false,
+     "supply": "17885802",
+     "author_spendable": "4250289",
+     "author_unpaid": "83430",
+     "author_pledge": "0",
+     "author_immature": "0",
+     "producer_spendable": "13548225",
+     "producer_immature": "0",
+     "fund": "3858"
+    },
+    {
+     "height": 23950,
+     "block": true,
+     "supply": "17985802",
+     "author_spendable": "4292004",
+     "author_unpaid": "41715",
+     "author_pledge": "0",
+     "author_immature": "0",
+     "producer_spendable": "13548225",
+     "producer_immature": "100000",
+     "fund": "3858"
+    },
+    {
+     "height": 23951,
+     "block": false,
+     "supply": "17985802",
+     "author_spendable": "4292004",
+     "author_unpaid": "41715",
+     "author_pledge": "0",
+     "author_immature": "0",
+     "producer_spendable": "13548225",
+     "producer_immature": "100000",
+     "fund": "3858"
+    },
+    {
+     "height": 28332,
+     "block": false,
+     "supply": "17985802",
+     "author_spendable": "4292004",
+     "author_unpaid": "41715",
+     "author_pledge": "0",
+     "author_immature": "0",
+     "producer_spendable": "13648225",
+     "producer_immature": "0",
+     "fund": "3858"
+    },
+    {
+     "height": 28333,
+     "block": true,
+     "supply": "18085802",
+     "author_spendable": "4333719",
+     "author_unpaid": "0",
+     "author_pledge": "0",
+     "author_immature": "0",
+     "producer_spendable": "13648225",
+     "producer_immature": "100000",
+     "fund": "3858"
+    },
+    {
+     "height": 28334,
+     "block": false,
+     "supply": "18085802",
+     "author_spendable": "4333719",
+     "author_unpaid": "0",
+     "author_pledge": "0",
+     "author_immature": "0",
+     "producer_spendable": "13648225",
+     "producer_immature": "100000",
+     "fund": "3858"
+    },
+    {
+     "height": 28341,
+     "block": false,
+     "supply": "18085802",
+     "author_spendable": "4333719",
+     "author_unpaid": "0",
+     "author_pledge": "0",
+     "author_immature": "0",
+     "producer_spendable": "13648225",
+     "producer_immature": "100000",
+     "fund": "3858"
+    }
+   ]
+  },
+  "author_is_producer": {
+   "author": "7777777777777777777777777777777777777777777777777777777777777777",
+   "producer": "7777777777777777777777777777777777777777777777777777777777777777",
+   "award_height": 18,
+   "gain": 17180,
+   "gross": "385802",
+   "producer_cut": "48225",
+   "fund_share": "3858",
+   "award": "333719",
+   "pledge": "4000000",
+   "pledge_registered": 1,
+   "blocks": "1..=130 and each due height",
+   "last": 28341,
+   "dues": [
+    2035,
+    6418,
+    10801,
+    15184,
+    19567,
+    23950,
+    28333
+   ],
+   "checkpoints": [
+    {
+     "height": 1,
+     "block": true,
+     "supply": "4100000",
+     "author_spendable": "0",
+     "author_unpaid": "0",
+     "author_pledge": "4000000",
+     "author_immature": "100000",
+     "producer_spendable": "0",
+     "producer_immature": "100000",
+     "fund": "0"
+    },
+    {
+     "height": 17,
+     "block": true,
+     "supply": "5700000",
+     "author_spendable": "0",
+     "author_unpaid": "0",
+     "author_pledge": "4000000",
+     "author_immature": "1700000",
+     "producer_spendable": "0",
+     "producer_immature": "1700000",
+     "fund": "0"
+    },
+    {
+     "height": 18,
+     "block": true,
+     "supply": "6185802",
+     "author_spendable": "0",
+     "author_unpaid": "333719",
+     "author_pledge": "4000000",
+     "author_immature": "1848225",
+     "producer_spendable": "0",
+     "producer_immature": "1848225",
+     "fund": "3858"
+    },
+    {
+     "height": 117,
+     "block": true,
+     "supply": "16085802",
+     "author_spendable": "1700000",
+     "author_unpaid": "333719",
+     "author_pledge": "4000000",
+     "author_immature": "10048225",
+     "producer_spendable": "1700000",
+     "producer_immature": "10048225",
+     "fund": "3858"
+    },
+    {
+     "height": 118,
+     "block": true,
+     "supply": "16185802",
+     "author_spendable": "1848225",
+     "author_unpaid": "333719",
+     "author_pledge": "4000000",
+     "author_immature": "10000000",
+     "producer_spendable": "1848225",
+     "producer_immature": "10000000",
+     "fund": "3858"
+    },
+    {
+     "height": 130,
+     "block": true,
+     "supply": "17385802",
+     "author_spendable": "3048225",
+     "author_unpaid": "333719",
+     "author_pledge": "4000000",
+     "author_immature": "10000000",
+     "producer_spendable": "3048225",
+     "producer_immature": "10000000",
+     "fund": "3858"
+    },
+    {
+     "height": 2034,
+     "block": false,
+     "supply": "17385802",
+     "author_spendable": "13048225",
+     "author_unpaid": "333719",
+     "author_pledge": "4000000",
+     "author_immature": "0",
+     "producer_spendable": "13048225",
+     "producer_immature": "0",
+     "fund": "3858"
+    },
+    {
+     "height": 2035,
+     "block": true,
+     "supply": "17485802",
+     "author_spendable": "17131654",
+     "author_unpaid": "250290",
+     "author_pledge": "0",
+     "author_immature": "100000",
+     "producer_spendable": "17131654",
+     "producer_immature": "100000",
+     "fund": "3858"
+    },
+    {
+     "height": 2036,
+     "block": false,
+     "supply": "17485802",
+     "author_spendable": "17131654",
+     "author_unpaid": "250290",
+     "author_pledge": "0",
+     "author_immature": "100000",
+     "producer_spendable": "17131654",
+     "producer_immature": "100000",
+     "fund": "3858"
+    },
+    {
+     "height": 6417,
+     "block": false,
+     "supply": "17485802",
+     "author_spendable": "17231654",
+     "author_unpaid": "250290",
+     "author_pledge": "0",
+     "author_immature": "0",
+     "producer_spendable": "17231654",
+     "producer_immature": "0",
+     "fund": "3858"
+    },
+    {
+     "height": 6418,
+     "block": true,
+     "supply": "17585802",
+     "author_spendable": "17273369",
+     "author_unpaid": "208575",
+     "author_pledge": "0",
+     "author_immature": "100000",
+     "producer_spendable": "17273369",
+     "producer_immature": "100000",
+     "fund": "3858"
+    },
+    {
+     "height": 6419,
+     "block": false,
+     "supply": "17585802",
+     "author_spendable": "17273369",
+     "author_unpaid": "208575",
+     "author_pledge": "0",
+     "author_immature": "100000",
+     "producer_spendable": "17273369",
+     "producer_immature": "100000",
+     "fund": "3858"
+    },
+    {
+     "height": 10800,
+     "block": false,
+     "supply": "17585802",
+     "author_spendable": "17373369",
+     "author_unpaid": "208575",
+     "author_pledge": "0",
+     "author_immature": "0",
+     "producer_spendable": "17373369",
+     "producer_immature": "0",
+     "fund": "3858"
+    },
+    {
+     "height": 10801,
+     "block": true,
+     "supply": "17685802",
+     "author_spendable": "17415084",
+     "author_unpaid": "166860",
+     "author_pledge": "0",
+     "author_immature": "100000",
+     "producer_spendable": "17415084",
+     "producer_immature": "100000",
+     "fund": "3858"
+    },
+    {
+     "height": 10802,
+     "block": false,
+     "supply": "17685802",
+     "author_spendable": "17415084",
+     "author_unpaid": "166860",
+     "author_pledge": "0",
+     "author_immature": "100000",
+     "producer_spendable": "17415084",
+     "producer_immature": "100000",
+     "fund": "3858"
+    },
+    {
+     "height": 15183,
+     "block": false,
+     "supply": "17685802",
+     "author_spendable": "17515084",
+     "author_unpaid": "166860",
+     "author_pledge": "0",
+     "author_immature": "0",
+     "producer_spendable": "17515084",
+     "producer_immature": "0",
+     "fund": "3858"
+    },
+    {
+     "height": 15184,
+     "block": true,
+     "supply": "17785802",
+     "author_spendable": "17556799",
+     "author_unpaid": "125145",
+     "author_pledge": "0",
+     "author_immature": "100000",
+     "producer_spendable": "17556799",
+     "producer_immature": "100000",
+     "fund": "3858"
+    },
+    {
+     "height": 15185,
+     "block": false,
+     "supply": "17785802",
+     "author_spendable": "17556799",
+     "author_unpaid": "125145",
+     "author_pledge": "0",
+     "author_immature": "100000",
+     "producer_spendable": "17556799",
+     "producer_immature": "100000",
+     "fund": "3858"
+    },
+    {
+     "height": 19566,
+     "block": false,
+     "supply": "17785802",
+     "author_spendable": "17656799",
+     "author_unpaid": "125145",
+     "author_pledge": "0",
+     "author_immature": "0",
+     "producer_spendable": "17656799",
+     "producer_immature": "0",
+     "fund": "3858"
+    },
+    {
+     "height": 19567,
+     "block": true,
+     "supply": "17885802",
+     "author_spendable": "17698514",
+     "author_unpaid": "83430",
+     "author_pledge": "0",
+     "author_immature": "100000",
+     "producer_spendable": "17698514",
+     "producer_immature": "100000",
+     "fund": "3858"
+    },
+    {
+     "height": 19568,
+     "block": false,
+     "supply": "17885802",
+     "author_spendable": "17698514",
+     "author_unpaid": "83430",
+     "author_pledge": "0",
+     "author_immature": "100000",
+     "producer_spendable": "17698514",
+     "producer_immature": "100000",
+     "fund": "3858"
+    },
+    {
+     "height": 23949,
+     "block": false,
+     "supply": "17885802",
+     "author_spendable": "17798514",
+     "author_unpaid": "83430",
+     "author_pledge": "0",
+     "author_immature": "0",
+     "producer_spendable": "17798514",
+     "producer_immature": "0",
+     "fund": "3858"
+    },
+    {
+     "height": 23950,
+     "block": true,
+     "supply": "17985802",
+     "author_spendable": "17840229",
+     "author_unpaid": "41715",
+     "author_pledge": "0",
+     "author_immature": "100000",
+     "producer_spendable": "17840229",
+     "producer_immature": "100000",
+     "fund": "3858"
+    },
+    {
+     "height": 23951,
+     "block": false,
+     "supply": "17985802",
+     "author_spendable": "17840229",
+     "author_unpaid": "41715",
+     "author_pledge": "0",
+     "author_immature": "100000",
+     "producer_spendable": "17840229",
+     "producer_immature": "100000",
+     "fund": "3858"
+    },
+    {
+     "height": 28332,
+     "block": false,
+     "supply": "17985802",
+     "author_spendable": "17940229",
+     "author_unpaid": "41715",
+     "author_pledge": "0",
+     "author_immature": "0",
+     "producer_spendable": "17940229",
+     "producer_immature": "0",
+     "fund": "3858"
+    },
+    {
+     "height": 28333,
+     "block": true,
+     "supply": "18085802",
+     "author_spendable": "17981944",
+     "author_unpaid": "0",
+     "author_pledge": "0",
+     "author_immature": "100000",
+     "producer_spendable": "17981944",
+     "producer_immature": "100000",
+     "fund": "3858"
+    },
+    {
+     "height": 28334,
+     "block": false,
+     "supply": "18085802",
+     "author_spendable": "17981944",
+     "author_unpaid": "0",
+     "author_pledge": "0",
+     "author_immature": "100000",
+     "producer_spendable": "17981944",
+     "producer_immature": "100000",
+     "fund": "3858"
+    },
+    {
+     "height": 28341,
+     "block": false,
+     "supply": "18085802",
+     "author_spendable": "17981944",
+     "author_unpaid": "0",
+     "author_pledge": "0",
+     "author_immature": "100000",
+     "producer_spendable": "17981944",
+     "producer_immature": "100000",
+     "fund": "3858"
+    }
+   ]
+  }
+ },
+ "two_edits": {
+  "height": 18,
+  "gross": "385802",
+  "fund_share": "3858",
+  "gains": [
+   1,
+   1
+  ],
+  "pay": [
+   "166860",
+   "166859"
+  ],
+  "author": "9999999999999999999999999999999999999999999999999999999999999999",
+  "producer": "7777777777777777777777777777777777777777777777777777777777777777",
+  "lots": [
+   [
+    [
+     2035,
+     "41715"
+    ],
+    [
+     6418,
+     "20857"
+    ],
+    [
+     10801,
+     "20857"
+    ],
+    [
+     15184,
+     "20857"
+    ],
+    [
+     19567,
+     "20857"
+    ],
+    [
+     23950,
+     "20857"
+    ],
+    [
+     28333,
+     "20860"
+    ]
+   ],
+   [
+    [
+     2035,
+     "41714"
+    ],
+    [
+     6418,
+     "20857"
+    ],
+    [
+     10801,
+     "20857"
+    ],
+    [
+     15184,
+     "20857"
+    ],
+    [
+     19567,
+     "20857"
+    ],
+    [
+     23950,
+     "20857"
+    ],
+    [
+     28333,
+     "20860"
+    ]
+   ]
+  ],
+  "summed_first": [
+   [
+    2035,
+    "83429"
+   ],
+   [
+    6418,
+    "41715"
+   ],
+   [
+    10801,
+    "41715"
+   ],
+   [
+    15184,
+    "41715"
+   ],
+   [
+    19567,
+    "41715"
+   ],
+   [
+    23950,
+    "41715"
+   ],
+   [
+    28333,
+    "41715"
+   ]
+  ]
+ },
+ "reorg": {
+  "note": "siblings at the first unlock height from the parent at unlock-1: one carries a block by the usual producer, the other by another producer; both unlock the first part at height start, the parent keeps it locked; a sibling at the award height without the edit has no parts",
+  "other_producer": "5555555555555555555555555555555555555555555555555555555555555555"
+ }
+}

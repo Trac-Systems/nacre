@@ -1,0 +1,7 @@
+Isolated nacre-tiny Rules successor for the transition fixture.
+The only parameter changes are 05.OutcomeEnabled and 06.Version.
+Pool 3 preserves the Pool 2 loss buckets and Suites and adds the
+full launch registry. The bridge binds the exact test report and
+keeps raw ticks 1:1. The underlying catalog is the existing synthetic
+nacre-tiny catalog. The generator and checker definitions are inherited
+from the prepared source, and this fixture adds no exam sources.

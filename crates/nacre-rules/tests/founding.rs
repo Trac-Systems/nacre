@@ -1,0 +1,594 @@
+//! Founding safety catalog, table and selectors, and the founding capacity
+//! arithmetic, on disposable inputs.
+
+use std::{fs, path::Path};
+
+use nacre_codec::{Decode, Encode, Error, Network};
+use nacre_model::Profile;
+use nacre_rules::{
+    DEFINITION_PATHS, FOUNDING_ADDITIONS, Format, Formats, FoundingPool, FoundingProfile,
+    GENESIS_BYTES, GenesisBundle, GenesisDocuments, MONEY_RANGES, ParameterRow, ParameterTable,
+    PoolCommitments, STATE_BYTES, SafetyMoney,
+    capacity::{
+        CapacityParameters, Exponents, Maxima, MigrationLimits, MigrationWork, SafetyPrice,
+        SwitchCeilings, ZeroBond, check_migration, check_safety_after_decay, safety_budget,
+        safety_envelope, safety_keep, safety_slot_bytes,
+    },
+    founding, verify_founding,
+};
+
+const POOL: &[u8] = include_bytes!("fixtures/pool.nbe");
+const SUITES: &[u8] = include_bytes!("fixtures/suites.nbe");
+
+fn sources() -> (Vec<u8>, [Vec<u8>; 16]) {
+    let spec = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec");
+    let document = fs::read(spec.join("16-safety.md")).unwrap();
+    let definitions = DEFINITION_PATHS.map(|name| fs::read(spec.join(name)).unwrap());
+    (document, definitions)
+}
+
+/// The Pool 4 form of the stored Pool 2 fixture: policy 2, generator 1, quota 8.
+fn pool4(policy: u16) -> Vec<u8> {
+    let mut raw = vec![4, 0, 0];
+    raw.extend(policy.to_le_bytes());
+    raw.extend_from_slice(&POOL[5..]);
+    raw.extend([1, 0, 8]);
+    raw
+}
+
+fn network() -> Network {
+    Network::from_id(u32::from_le_bytes(*b"NT1\0")).unwrap()
+}
+
+fn profile(model: Profile, pool: &[u8]) -> FoundingProfile<'_> {
+    FoundingProfile {
+        network: network(),
+        time_ms: 1_800_000_000_000,
+        model,
+        pool,
+        suites: SUITES,
+    }
+}
+
+fn encode_rows(rows: &[ParameterRow]) -> Vec<u8> {
+    let mut wire = 1u16.encode_to_vec();
+    nacre_codec::VarU64(rows.len() as u64).encode(&mut wire);
+    for row in rows {
+        row.encode(&mut wire);
+    }
+    wire
+}
+
+fn mutated(table: &ParameterTable, change: impl FnOnce(&mut Vec<ParameterRow>)) -> Vec<u8> {
+    let mut rows = table.rows().to_vec();
+    change(&mut rows);
+    rows.sort_by_cached_key(Encode::encode_to_vec);
+    encode_rows(&rows)
+}
+
+fn set(rows: &mut [ParameterRow], file: u8, name: &str, triple: (u128, u128, u128)) {
+    let row = rows
+        .iter_mut()
+        .find(|row| row.file == file && row.name.as_str() == name)
+        .unwrap();
+    (row.value, row.low, row.high) = triple;
+}
+
+#[test]
+fn reject_partial_founder() {
+    let table = ParameterTable::founding(SafetyMoney::default()).unwrap();
+    let wire = table.encode_to_vec();
+    assert_eq!(&wire[..4], &[1, 0, 0xbd, 1]);
+    assert_eq!(table.rows().len(), 189);
+    assert!(table.is_founding());
+    assert_eq!(ParameterTable::decode_founding(&wire).unwrap(), table);
+    // The prepared decoder never selects the founding schema from the bytes.
+    assert!(ParameterTable::decode_exact(&wire).is_err());
+    let version = table.row(6, "Version").unwrap();
+    assert_eq!((version.value, version.low, version.high), (8, 8, 8));
+    for def in FOUNDING_ADDITIONS {
+        let row = table.row(def.file, def.name).unwrap();
+        assert_eq!(
+            (row.low, row.high, row.unit.as_str()),
+            (row.value, row.value, def.unit)
+        );
+    }
+    for def in MONEY_RANGES {
+        assert_eq!(table.value(def.file, def.name), Some(def.value));
+    }
+
+    // Remove any one row.
+    for i in 0..table.rows().len() {
+        let mut rows = table.rows().to_vec();
+        rows.remove(i);
+        assert!(
+            ParameterTable::decode_founding(&encode_rows(&rows)).is_err(),
+            "row {i}"
+        );
+    }
+    let rejects = [
+        mutated(&table, |rows| set(rows, 7, "AuthorVesting", (1, 0, 1))),
+        mutated(&table, |rows| set(rows, 7, "AuthorVesting", (0, 0, 0))),
+        mutated(&table, |rows| set(rows, 5, "OutcomeEnabled", (1, 0, 1))),
+        mutated(&table, |rows| set(rows, 6, "SampleNumerator", (2, 1, 1024))),
+        mutated(&table, |rows| {
+            set(rows, 6, "SampleDenominator", (16, 1, 1024))
+        }),
+        mutated(&table, |rows| set(rows, 6, "SampleMin", (2, 1, 32))),
+        mutated(&table, |rows| set(rows, 6, "Version", (6, 6, 6))),
+        mutated(&table, |rows| set(rows, 6, "Version", (7, 7, 7))),
+        mutated(&table, |rows| set(rows, 6, "CoveragePage", (5, 5, 5))),
+        mutated(&table, |rows| set(rows, 7, "SafetyFundBps", (100, 25, 200))),
+        mutated(&table, |rows| {
+            set(rows, 7, "SafetyFundBps", (201, 201, 201))
+        }),
+        mutated(&table, |rows| {
+            set(rows, 7, "RepairPayment", (3_000_000, 3_000_000, 3_000_000))
+        }),
+        // Repeat Version with the prepared triple beside the founding one.
+        mutated(&table, |rows| {
+            let mut old = rows
+                .iter()
+                .find(|r| r.file == 6 && r.name.as_str() == "Version")
+                .unwrap()
+                .clone();
+            (old.value, old.low, old.high) = (6, 6, 6);
+            rows[0] = old;
+        }),
+    ];
+    for (i, raw) in rejects.iter().enumerate() {
+        assert!(ParameterTable::decode_founding(raw).is_err(), "case {i}");
+    }
+    // The earlier inventories never decode as a founding table.
+    assert!(ParameterTable::decode_founding(&ParameterTable::default().encode_to_vec()).is_err());
+    assert!(table.with_values(&[(5, "OutcomeEnabled", 1)]).is_err());
+    assert!(table.with_values(&[(7, "VestStep", 4384)]).is_err());
+
+    // Only the bound money values build a founding table; one unit on
+    // either side of any of them is refused. The bound values satisfy the
+    // self-report cycle bound max(1000000, 1000000) + 2000000 < 4000000.
+    let bound = SafetyMoney::default();
+    assert!(ParameterTable::founding(bound).is_ok());
+    for (index, def) in MONEY_RANGES.iter().enumerate() {
+        for value in [def.value - 1, def.value + 1] {
+            let mut money = bound;
+            *[
+                &mut money.fund_bps,
+                &mut money.finder_bps,
+                &mut money.finder_minimum,
+                &mut money.repair_payment,
+                &mut money.author_pledge,
+                &mut money.reporter_principal,
+            ][index] = value;
+            assert_eq!(
+                ParameterTable::founding(money),
+                Err(Error::InvalidValue("founding money terms")),
+                "{} = {value}",
+                def.name
+            );
+        }
+    }
+    assert_eq!(SafetyMoney::bp(385_802, 100), Some(3_858));
+    assert_eq!(SafetyMoney::bp(u128::MAX, 10_000), Some(u128::MAX));
+    assert_eq!(SafetyMoney::bp(u128::MAX, 10_001), None);
+
+    let (document, definitions) = sources();
+    let raw = definitions.each_ref().map(Vec::as_slice);
+    let pool = pool4(2);
+    let bundle = founding(&document, raw, &table, profile(Profile::Nacre, &pool)).unwrap();
+    let formats = bundle.formats();
+    assert_eq!(formats.catalog().len(), 16);
+    assert!(formats.catalog().iter().all(|format| format.version == 10));
+    assert_eq!((formats.vm, formats.retirement), (None, None));
+    assert_eq!(bundle.genesis.encode_to_vec().len(), GENESIS_BYTES);
+    assert_eq!(GENESIS_BYTES, 274);
+    assert_eq!(bundle.state.encode_to_vec().len(), STATE_BYTES);
+    assert_eq!(STATE_BYTES, 131);
+    assert_eq!(bundle.rules.predecessor, [0; 32]);
+    assert_eq!(bundle.rules.bridge, None);
+    assert_eq!(bundle.rules.parameters, table.hash());
+    assert_eq!(
+        bundle.rules.guards,
+        FoundingPool::from_raw(&pool, SUITES).unwrap().guards()
+    );
+    assert_eq!(bundle.upgrade.active, bundle.genesis.rules);
+    assert!(bundle.upgrade.proposals().is_empty());
+    assert_eq!(
+        (
+            bundle.state.ledger,
+            bundle.state.supply,
+            bundle.state.epoch_supply,
+            bundle.state.tail
+        ),
+        ([0; 32], 0, 0, false)
+    );
+    assert_eq!(bundle.state.minimum, bundle.zero_model.stats().parameters);
+    verify_founding(&bundle, &bundle.genesis, &bundle.rules, formats, &table).unwrap();
+    assert_eq!(
+        Formats::decode_exact(&formats.encode_to_vec()).unwrap(),
+        *formats
+    );
+
+    // Pool policy 0 or 1, a stored Pool 2 or a changed generator.
+    for bad in [pool4(0), pool4(1), POOL.to_vec(), {
+        let mut raw = pool4(2);
+        let at = raw.len() - 3;
+        raw[at] = 2;
+        raw
+    }] {
+        assert!(founding(&document, raw, &table, profile(Profile::Nacre, &bad)).is_err());
+    }
+    // A prepared table or the prepared genesis never yields founding roots.
+    assert!(
+        founding(
+            &document,
+            raw,
+            &ParameterTable::default(),
+            profile(Profile::Nacre, &pool)
+        )
+        .is_err()
+    );
+    let prepared = GenesisBundle::build(
+        network(),
+        1_800_000_000_000,
+        Profile::Nacre,
+        &GenesisDocuments::from_raw(&document, raw).unwrap(),
+        &ParameterTable::default(),
+        PoolCommitments::from_raw(POOL, SUITES).unwrap(),
+    )
+    .unwrap();
+    assert_ne!(prepared.genesis.rules, bundle.genesis.rules);
+    assert!(verify_founding(&bundle, &prepared.genesis, &prepared.rules, formats, &table).is_err());
+    let mut mainnet = profile(Profile::NacreTiny, &pool);
+    let tiny_table = ParameterTable::founding_tiny(SafetyMoney::default()).unwrap();
+    founding(&document, raw, &tiny_table, mainnet).unwrap();
+    mainnet.network = Network::Mainnet;
+    assert!(founding(&document, raw, &tiny_table, mainnet).is_err());
+
+    // A seventeenth Format entry.
+    let mut extra = formats.catalog().to_vec();
+    extra.push(Format {
+        file: 16,
+        version: 10,
+        definition: [0; 32],
+    });
+    assert!(Formats::new(extra, None, None).is_err());
+
+    // One extra final newline changes the source and document pins.
+    let mut longer = definitions.clone();
+    longer[6].push(b'\n');
+    let changed = founding(
+        &document,
+        longer.each_ref().map(Vec::as_slice),
+        &table,
+        profile(Profile::Nacre, &pool),
+    )
+    .unwrap();
+    assert_ne!(
+        changed.documents.source_revision(),
+        bundle.documents.source_revision()
+    );
+    assert_ne!(changed.rules.formats, bundle.rules.formats);
+    assert!(
+        changed
+            .documents
+            .verify_source_revision(bundle.documents.source_revision())
+            .is_err()
+    );
+    assert!(
+        verify_founding(
+            &bundle,
+            &changed.genesis,
+            &changed.rules,
+            changed.formats(),
+            &table
+        )
+        .is_err()
+    );
+    let mut doc = document.clone();
+    doc.push(b'\n');
+    let changed = founding(&doc, raw, &table, profile(Profile::Nacre, &pool)).unwrap();
+    assert_ne!(changed.rules.spec_hash, bundle.rules.spec_hash);
+    assert_ne!(changed.genesis.hash(), bundle.genesis.hash());
+
+    // Each network recomputes its own pins.
+    let tiny = founding(
+        &document,
+        raw,
+        &tiny_table,
+        profile(Profile::NacreTiny, &pool),
+    )
+    .unwrap();
+    assert_ne!(tiny.rules.scorer, bundle.rules.scorer);
+    assert_ne!(tiny.genesis.hash(), bundle.genesis.hash());
+    assert_eq!(tiny_table.value(6, "Steps"), Some(32));
+    assert_eq!(tiny_table.rows().len(), 189);
+}
+
+/// A founding genesis accepts only the starting inventory of its own model
+/// profile: the six tiny puzzle overrides exactly on tiny, with the table's
+/// own six money terms.
+#[test]
+fn founding_table_matches_its_profile() {
+    let (document, definitions) = sources();
+    let raw = definitions.each_ref().map(Vec::as_slice);
+    let pool = pool4(2);
+    let money = SafetyMoney::default();
+    let production = ParameterTable::founding(money).unwrap();
+    let tiny = ParameterTable::founding_tiny(money).unwrap();
+    assert_eq!(
+        (production.value(6, "Steps"), tiny.value(6, "Steps")),
+        (Some(16_777_216), Some(32))
+    );
+    assert_eq!((production.rows().len(), tiny.rows().len()), (189, 189));
+    for (table, model, accepted) in [
+        (&tiny, Profile::NacreTiny, true),
+        (&production, Profile::NacreTiny, false),
+        (&production, Profile::Nacre, true),
+        (&tiny, Profile::Nacre, false),
+    ] {
+        assert_eq!(
+            founding(&document, raw, table, profile(model, &pool)).is_ok(),
+            accepted
+        );
+    }
+    // One changed puzzle value alone, otherwise a valid founding table.
+    let steps = tiny.with_values(&[(6, "Steps", 64)]).unwrap();
+    assert!(steps.is_founding());
+    assert!(founding(&document, raw, &steps, profile(Profile::NacreTiny, &pool)).is_err());
+    // Other money terms build no founding table on either profile.
+    for fund_bps in [99, 101] {
+        let other = SafetyMoney { fund_bps, ..money };
+        assert!(ParameterTable::founding_tiny(other).is_err());
+        assert!(ParameterTable::founding(other).is_err());
+    }
+
+    // Genesis verification checks the same table against the zero model's
+    // profile and the RuleSet pin.
+    let bundle = founding(&document, raw, &tiny, profile(Profile::NacreTiny, &pool)).unwrap();
+    let verify = |table| {
+        verify_founding(
+            &bundle,
+            &bundle.genesis,
+            &bundle.rules,
+            bundle.formats(),
+            table,
+        )
+    };
+    verify(&tiny).unwrap();
+    for table in [&production, &steps] {
+        assert!(verify(table).is_err());
+    }
+}
+
+fn raw_price(panel: u128, job: u128, service: u128, single: u128) -> SafetyPrice {
+    SafetyPrice {
+        load: single - job,
+        job,
+        check: 0,
+        panel,
+        packed_load: 0,
+        service,
+    }
+}
+
+#[test]
+fn post_decay_and_one_over() {
+    let table = ParameterTable::founding(SafetyMoney::default()).unwrap();
+    let reveal = table.value(6, "RevealBytes").unwrap();
+    let unbonded = table.value(6, "UnbondedBudget").unwrap();
+    assert_eq!(safety_slot_bytes(reveal), Ok(150_264));
+
+    // Forward arithmetic in raw units: p=100, A=10, V=80, B=120, base=1.
+    let p = raw_price(100, 10, 80, 120);
+    let maxima = Maxima {
+        service: 80,
+        job: 120,
+    };
+    assert_eq!(safety_keep(&p, maxima), Ok(1_073_742_144));
+    assert_eq!(safety_budget(1, 0, &p, maxima, 0), Ok(1_073_742_144));
+    let one = Exponents::default();
+    let slots = safety_envelope(1, reveal, one, None, &p, maxima, 0)
+        .unwrap()
+        .slots;
+    let wide = Maxima {
+        service: 80,
+        job: 400_000_000,
+    };
+    assert_eq!(safety_budget(1, 0, &p, wide, 0), Ok(1_200_000_000));
+    let envelope = safety_envelope(1, reveal, one, None, &p, wide, 0).unwrap();
+    assert_eq!((envelope.live, envelope.slots), (1_200_000_000, slots));
+    // A promised bounty can only raise the floor, never slots.
+    let promised = safety_envelope(1, reveal, one, None, &p, wide, 1_300_000_000).unwrap();
+    assert_eq!((promised.live, promised.slots), (1_300_000_000, slots));
+
+    // Forward sums at equality and one over the landing budget.
+    let exact = safety_envelope(1, reveal, one, None, &p, maxima, 0).unwrap();
+    assert_eq!(exact.check_forward(&p), Ok(maxima));
+    let larger = raw_price(101, 10, 80, 120);
+    assert_eq!(
+        exact.check_forward(&larger),
+        Err(Error::InvalidValue("forward capacity"))
+    );
+    let more_service = raw_price(100, 10, 81, 120);
+    assert!(exact.check_forward(&more_service).is_err());
+    // A standalone 3B' under the landing budget, at equality and one over.
+    let job_at = raw_price(100, 10, 80, 357_914_048);
+    assert_eq!(exact.check_forward(&job_at).unwrap().job, 357_914_048);
+    let job_over = raw_price(100, 10, 80, 357_914_049);
+    assert!(exact.check_forward(&job_over).is_err());
+    // A previously reached larger B is retained.
+    let reached = Maxima {
+        service: 80,
+        job: 357_914_048,
+    };
+    let room = safety_envelope(1, reveal, one, None, &p, reached, 0).unwrap();
+    assert_eq!(room.landing, 1_073_742_144);
+    assert_eq!(room.check_forward(&p).unwrap().job, 357_914_048);
+    // Regular and total work at equality and one over, with a smaller switch ceiling.
+    assert!(exact.check_work(exact.landing, 0, None).is_ok());
+    assert!(exact.check_work(exact.landing + 1, 0, None).is_err());
+    assert!(
+        exact
+            .check_work(exact.landing, 0, Some(exact.landing))
+            .is_ok()
+    );
+    assert!(
+        exact
+            .check_work(exact.landing, 1, Some(exact.landing))
+            .is_err()
+    );
+
+    // Default production layout: two worst panels, four tails and 4096 positions.
+    let zero = nacre_store::Manifest::genesis(Profile::Nacre).unwrap();
+    let x = SafetyPrice::of(zero.config(), table.value(6, "CheckLoad").unwrap()).unwrap();
+    let m = MigrationWork::posting(&x, &x, 4096).unwrap();
+    assert_eq!(m.total(), Ok(285_706_273_789_952));
+    let genesis = Maxima::genesis(&x).unwrap();
+    let ceilings = SwitchCeilings {
+        predecessor: u128::MAX,
+        successor: u128::MAX,
+    };
+    let isolated = |extra: u128, unbonded| {
+        let mut work = m;
+        work.tail += extra;
+        let limits = MigrationLimits {
+            unbonded,
+            positions: 32_768,
+            ceilings,
+        };
+        check_migration(work, 1, limits, genesis, &x, &x)
+    };
+    let gap = unbonded - m.total().unwrap();
+    assert!(isolated(gap, unbonded).is_ok());
+    assert_eq!(
+        isolated(gap + 1, unbonded),
+        Err(Error::InvalidValue("migration unbonded budget"))
+    );
+
+    // After decay to one unit with that layout and enlarged maxima.
+    let parameters = CapacityParameters::from_table(&table);
+    let field = nacre_rules::capacity::shortest_editable_field(&zero).unwrap();
+    let decayed =
+        check_safety_after_decay(parameters, reveal, unbonded, &x, genesis, field, 256).unwrap();
+    assert_eq!(decayed.slots, 1);
+    assert_eq!(decayed.maxima, genesis);
+    assert!(check_safety_after_decay(parameters, reveal, unbonded, &x, genesis, field, 3).is_err());
+    let mut narrow = parameters;
+    narrow.payload_unit = 75;
+    assert!(check_safety_after_decay(narrow, reveal, unbonded, &x, genesis, field, 256).is_err());
+    let bytes = parameters.chunk_limits(Exponents::default()).bytes;
+    assert!(
+        check_safety_after_decay(parameters, reveal, unbonded, &x, genesis, bytes / 2, 256).is_ok()
+    );
+    assert!(
+        check_safety_after_decay(
+            parameters,
+            reveal,
+            unbonded,
+            &x,
+            genesis,
+            bytes / 2 + 1,
+            256
+        )
+        .is_err()
+    );
+    let minimal = 2 * x.panel + 4 * x.job + (1 << 30);
+    assert!(check_safety_after_decay(parameters, reveal, minimal, &x, genesis, field, 256).is_ok());
+    assert!(
+        check_safety_after_decay(parameters, reveal, minimal - 1, &x, genesis, field, 256).is_err()
+    );
+
+    // The zero-bond envelope: positions, raw bytes and production work.
+    let at = ZeroBond {
+        positions: 32_768,
+        raw_bytes: 17_179_869_184,
+        work: unbonded,
+    };
+    assert!(at.check(unbonded).is_ok());
+    for over in [
+        ZeroBond {
+            positions: 32_769,
+            ..at
+        },
+        ZeroBond {
+            raw_bytes: 17_179_869_185,
+            ..at
+        },
+        ZeroBond {
+            work: unbonded + 1,
+            ..at
+        },
+    ] {
+        assert_eq!(
+            over.check(unbonded),
+            Err(Error::InvalidValue("zero-bond envelope"))
+        );
+    }
+
+    // Migration: d = 32768 at one position unit fails d+1 even if M fits.
+    let small = MigrationWork {
+        positions: 1,
+        panels: [1, 1],
+        tail: 4,
+    };
+    let wide_open = SwitchCeilings {
+        predecessor: u128::MAX,
+        successor: u128::MAX,
+    };
+    let old = raw_price(100, 10, 80, 120);
+    let new = raw_price(200, 20, 90, 130);
+    let m = small.total().unwrap();
+    let open = |unbonded| MigrationLimits {
+        unbonded,
+        positions: 32_768,
+        ceilings: wide_open,
+    };
+    assert!(check_migration(small, 32_767, open(m), maxima, &old, &new).is_ok());
+    assert_eq!(
+        check_migration(small, 32_768, open(m), maxima, &old, &new),
+        Err(Error::InvalidValue("migration positions"))
+    );
+    assert_eq!(
+        check_migration(small, 1, open(m - 1), maxima, &old, &new),
+        Err(Error::InvalidValue("migration unbonded budget"))
+    );
+    // Separate forward sums with unequal predecessor and successor ceilings.
+    let failure = m + 2 * 100 + 4 * 10 + (1 << 30) + 80;
+    let success = m + 2 * 200 + 4 * 20 + (1 << 30) + 90;
+    let check = |predecessor, successor| {
+        let ceilings = SwitchCeilings {
+            predecessor,
+            successor,
+        };
+        let limits = MigrationLimits {
+            ceilings,
+            ..open(m)
+        };
+        check_migration(small, 1, limits, maxima, &old, &new)
+    };
+    assert!(check(success, success).is_ok());
+    assert!(check(success - 1, success).is_err());
+    assert!(check(success, success - 1).is_err());
+    // A cheaper success still needs the failure sum under the predecessor.
+    let cheap = raw_price(10, 1, 80, 120);
+    let at_failure = SwitchCeilings {
+        predecessor: failure,
+        successor: 0,
+    };
+    let cheap_success = m + 2 * 10 + 4 + (1 << 30) + 80;
+    let cheap_check = |predecessor, successor| {
+        let ceilings = SwitchCeilings {
+            predecessor,
+            successor,
+        };
+        let limits = MigrationLimits {
+            ceilings,
+            ..open(m)
+        };
+        check_migration(small, 1, limits, maxima, &old, &cheap)
+    };
+    assert!(cheap_check(at_failure.predecessor, cheap_success).is_ok());
+    assert!(cheap_check(failure - 1, cheap_success).is_err());
+    assert!(cheap_check(failure, cheap_success - 1).is_err());
+}

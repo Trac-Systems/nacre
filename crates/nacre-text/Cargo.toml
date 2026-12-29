@@ -1,0 +1,17 @@
+[package]
+name = "nacre-text"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+nacre-codec = { version = "0.0.1", path = "../nacre-codec" }
+onig = { version = "=6.5.3", default-features = false }
+serde_json = "1.0.157"
+sha2 = "0.11.3"
+tokenizers = { version = "=0.23.1", default-features = false, features = ["onig"] }
+
+[lints]
+workspace = true

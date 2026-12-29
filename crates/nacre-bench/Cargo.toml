@@ -1,0 +1,43 @@
+[package]
+name = "nacre-bench"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+nacre-host = { version = "0.0.1", path = "../nacre-host" }
+nacre-codec = { path = "../nacre-codec" }
+nacre-edit = { path = "../nacre-edit" }
+nacre-exam = { path = "../nacre-exam" }
+nacre-ledger = { path = "../nacre-ledger" }
+nacre-model = { path = "../nacre-model" }
+nacre-order = { path = "../nacre-order" }
+nacre-p2p = { path = "../nacre-p2p" }
+nacre-randomx = { path = "../nacre-randomx" }
+nacre-rules = { path = "../nacre-rules" }
+nacre-scorer = { path = "../nacre-scorer" }
+nacre-scorer-cuda = { path = "../nacre-scorer-cuda" }
+nacre-store = { path = "../nacre-store" }
+nacre-text = { path = "../nacre-text" }
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+nacre-scorer-metal = { path = "../nacre-scorer-metal" }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+nacre-crypto = { path = "../nacre-crypto" }
+nacre-host = { version = "0.0.1", path = "../nacre-host" }
+nacre-order = { path = "../nacre-order", features = ["fixture-replay"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.191"
+
+[target.'cfg(unix)'.dev-dependencies]
+getrandom = "=0.4.4"
+rustix = { version = "=1.1.6", features = ["fs"] }

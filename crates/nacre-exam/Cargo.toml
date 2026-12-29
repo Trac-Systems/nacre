@@ -1,0 +1,29 @@
+[package]
+name = "nacre-exam"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[features]
+fixture-replay = ["dep:nacre-model", "dep:nacre-store"]
+
+[dependencies]
+nacre-rules = { version = "0.0.1", path = "../nacre-rules" }
+nacre-codec = { version = "0.0.1", path = "../nacre-codec" }
+nacre-text = { version = "0.0.1", path = "../nacre-text" }
+nacre-model = { version = "0.0.1", path = "../nacre-model", optional = true }
+nacre-store = { version = "0.0.1", path = "../nacre-store", optional = true }
+
+[dev-dependencies]
+nacre-replay = { version = "0.0.1", path = "../nacre-replay" }
+nacre-order = { version = "0.0.1", path = "../nacre-order" }
+nacre-model = { version = "0.0.1", path = "../nacre-model" }
+nacre-store = { version = "0.0.1", path = "../nacre-store" }
+
+[lints]
+workspace = true
+
+[target.'cfg(windows)'.dependencies]
+nacre-host = { version = "0.0.1", path = "../nacre-host" }

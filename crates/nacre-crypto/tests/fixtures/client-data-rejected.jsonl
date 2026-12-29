@@ -1,0 +1,5 @@
+["webauthn.get","zUNf_8d1bXux9OvsTuy0ShHAJLhdyL2PaqqPsLz2zVg"]
+{"type":"webauthn.get","challenge":"zUNf_8d1bXux9OvsTuy0ShHAJLhdyL2PaqqPsLz2zVg","x":0,"x":1}
+{"type":"webauthn.get","challenge":"zUNf_8d1bXux9OvsTuy0ShHAJLhdyL2PaqqPsLz2zVg","n":{"a":1,"\u0061":2}}
+{"type":"webauthn.get","challenge":"zUNf_8d1bXux9OvsTuy0ShHAJLhdyL2PaqqPsLz2zVg","unused":"\ud800"}
+{"type":"webauthn.get","challenge":"zUNf_8d1bXux9OvsTuy0ShHAJLhdyL2PaqqPsLz2zVg","type":"webauthn.get"}

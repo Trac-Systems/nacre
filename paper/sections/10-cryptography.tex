@@ -1,0 +1,69 @@
+\section{Cryptography}
+
+\subsection{Committing to bytes}
+
+Nacre binary encoding fixes the order and width of fields. Integers use
+little-endian bytes. Variable counts use minimal unsigned LEB128. Sets have
+a unique sorted representation and sequences retain their prescribed order.
+A decoder rejects noncanonical encodings, unsupported variants and trailing
+bytes. These rules ensure that signers and verifiers refer to the same
+preimage.
+
+Protocol hashes use BLAKE3 in derive-key mode with the ASCII context prefix
+nacre/v1/ followed by a registered tag, yielding 32 bytes \cite{blake3}.
+Separate tags distinguish a model chunk from a manifest, an unsigned core
+from a signed record and a list leaf from an internal node. Ordered list
+trees hash pairs in order and promote an unpaired last node unchanged. A
+membership proof needs the authenticated count and index to determine those
+promotions. Ledger paths use the separate sparse-tree construction.
+
+An address encodes the raw account identifier in Bech32m \cite{bip350} with
+a prefix for the network class. Private networks share a prefix. The signing
+message resolves the actual domain. It contains the five ASCII bytes NACRE,
+a one-byte version, network and fork identifiers, a counted purpose and the
+object digest. The sender and a sponsor can sign the same transaction digest
+for different purposes. A proof for one role cannot fill the other.
+
+\subsection{Hybrid authorization}
+
+The default witness pairs pure ML-DSA-65 with Ed25519
+\cite{fips204,rfc8032}. A second key type pairs pure SLH-DSA-SHAKE-128s with
+Ed25519 \cite{fips205}. Both components must verify on the same message. The
+post-quantum component also uses the protocol prefix and purpose as its
+context. Ed25519 verification checks canonical encodings, excludes
+small-order points and uses the strict uncofactored equation. Failure of
+either component ends verification. The two default signatures occupy 3309
+and 64 bytes before framing. Their size enters transaction cost and limits
+the authority structures a node can accept.
+
+A WebAuthn passkey can supplement a threshold or session
+\cite{webauthn3,fips186-5}. Passkey weight alone must stay below threshold.
+A passkey session requires a hybrid co-signature. The assertion binds a
+challenge derived from the signing message. The wallet separately checks the
+enrolled relying party and origin and presents the operation for approval.
+User presence by itself cannot establish which transaction the user
+intended.
+
+\subsection{Wallet and transport boundaries}
+
+Wallet recovery uses a checksummed 24-word BIP-39 mnemonic with an optional
+passphrase \cite{bip39}. Distinct derivation contexts separate algorithms,
+with account and slot coordinates for signing keys. Recovery of threshold
+partners, rotations and external credentials also needs the relevant
+descriptors or independent recovery material. The encrypted wallet uses
+Argon2id with 262144 KiB, three passes and one lane to derive the key for
+XChaCha20-Poly1305. Each write uses a fresh salt and nonce
+\cite{rfc9106,xchacha}. The human command-line interface controls unlocking.
+Agents receive bounded authority.
+
+Public provider records carry X25519 and ML-KEM-768 public material
+\cite{rfc7748,fips203}. The enrollment checks can validate public encodings
+without proving key possession or a secure session. Private inference and
+tab traffic remain disabled until a reviewed transcript, key schedule and
+bidirectional interoperability vectors bind both roles, the advertised keys,
+epoch, session and authenticated stream completion. The protocol allows no
+plaintext fallback. Changes to signature algorithms require an upgrade.
+Retirement must preserve historical verification, specify the treatment of
+unmigrated accounts and permit rotation under the old rules for at least
+52560 blocks after notice. The current format reserves retirement until a
+prior upgrade defines that treatment.

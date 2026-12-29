@@ -1,0 +1,25 @@
+{
+  "source": "https://github.com/Trac-Systems/intercom-gator.git",
+  "commit": "3fa7471fbf4ec81a1979aa15f74d44a779eb3619",
+  "release": "intercom-gator 0.1.61",
+  "path": "packages/net/vendor/intercom-blind-relay",
+  "license": "MIT",
+  "licenseSource": "LICENSE.md at the repository root of this commit; the vendored path has no license file of its own, and package.json and packages/net/package.json declare MIT",
+  "files": {
+    "README.md": {
+      "vendoredSha256": "39351430c3cff0f46b58a8917f6a9963b4733df3b0f76093b7345ea746edef27"
+    },
+    "config.js": {
+      "vendoredSha256": "9e0a3a4d7165e4c78a1929d8837105ef33753381074ba645e996d7f7557e1920"
+    },
+    "feature.js": {
+      "vendoredSha256": "5f3b95a1bd345c4d8c422af4b088490345bd2bbe6331de817985a7f469453603"
+    },
+    "index.js": {
+      "vendoredSha256": "30776850b14748a56bc3b1f94b93f6a985f9dcd13779ea956d5804f580bdd678"
+    }
+  },
+  "supportFiles": {
+    "LICENSE.md": "9dc45b6f0c91a7b5ea79546ef8c496615406eafe44b675e31bf0cd7ac4c21e6b"
+  }
+}

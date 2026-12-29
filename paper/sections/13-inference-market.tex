@@ -1,0 +1,109 @@
+\section{Inference market}
+
+\subsection{A quote for a particular model}
+
+A provider registers a peer key, key-encapsulation material, a hybrid
+signing key and an exclusive provider stake of at least 100000000000 base
+units. Registration checks the public bytes and the owner's authority.
+Updates advance the provider epoch. A retired key component cannot return in
+a later epoch for that account. Prior signed evidence retains its original
+key and stake context.
+
+A signed quote lists one to four releases, prices per million input and
+output tokens, context and output limits, an advisory capacity estimate and
+a validity height. The client chooses a service anchor \(S\) on the selected
+history. At that anchor the provider must be active, the quote valid and the
+tab funded. For a protected quote every listed release \(R\) must be on that
+ancestry, with heights satisfying \(h_R\leq h_S<h_R+16\). It must have
+compatible model and storage formats and the same tokenizer and scorer
+commitments. The release's manifest identifies the actual weights and
+dimensions. A compatible older layout can remain eligible after growth. The
+maximum replay job must still fit beside the minimal regular scoring
+reserve.
+
+The following exchange specifies the obligations the market would support
+once the private transport gate is met. Public registration alone cannot
+enable network service.
+
+\subsection{Funding and acknowledging service}
+
+A client locks NACRE in a tab naming one provider, an expiry height and a
+hybrid key authorized solely for cumulative totals on that tab. A top-up
+changes funding alone. The total key retains this authority through account
+rotation and session revocation until the tab is consumed. Both endpoints
+check the branch, funding, outstanding total, expiry and worst-case bill
+before each request.
+
+The request binds the tab and sequence, provider epoch, anchor, release,
+quote, complete prompt identifiers, greedy or client-seeded mode, output
+limit and price ceilings. The provider signs a receipt covering the request
+and complete generation digests, counts, prices and cost. Given prices
+\(p_i,p_o\) in base units per million and counts \(n_i,n_o\), the bill is
+\begin{equation}
+ C=\left\lceil\frac{p_i n_i+p_o n_o}{1000000}\right\rceil .
+\end{equation}
+The calculation uses 256-bit products and sums and rounds up once. All
+thinking, tool and stop identifiers count before any display filtering. The
+worst-case bill uses the requested output limit in place of \(n_o\). A tool
+continuation is a new request under the client's control.
+
+After authenticating completion and checking the receipt, the client signs
+the previous total plus \(C\). Both endpoints persist this acknowledgment
+before another response. They serialize requests from sequence one and
+reconcile an ambiguous retry before proceeding. With durable state and
+confirmed funding, a missing acknowledgment exposes one outstanding
+response. Reorganizations and missed deadlines can expose more.
+
+Only the provider can redeem, once, before expiry plus 144 heights. It
+submits a positive signed total within the deposit. The chain sees only that
+total. The provider receives it and the client receives the remainder. From
+expiry plus 144 anyone can trigger a full refund on an unredeemed tab.
+Neither outcome erases independent evidence.
+
+\subsection{What a receipt can prove}
+
+For a protected request the prompt plus requested output must fit 32768
+identifiers. A client must also check that the planned filing fits the
+signed byte and work limits. A client must opt in explicitly to service
+without scoring protection for an older or incompatible release or a larger
+request. Disclosure requires separate consent. A public challenge reveals
+the entire prompt, tool context and output.
+
+A client can spot-check a token locally or, with explicit disclosure
+consent, send the evidence to another checker. A signed receipt can be
+challenged even if the client never acknowledged its cost. A filing at
+height \(h\) requires \(h_R\leq h_S<h\leq h_R+16\). For a release at 100 and
+service at 104, the last filing height is 116. The verifier authenticates
+the quote, receipt, exact request and complete output under the service
+epoch. For disputed output index \(j\) it evaluates the prompt followed by
+the supplied identifiers before \(j\), using the original sampling index.
+The earlier response is part of the evidence. Regenerating a different
+history would test a different conditional prediction.
+
+Both logit and cumulative probability tolerances are zero. A wrong pick at
+the claimed position, or an authenticated contradiction in billing, counts,
+stopping, reason or duplicated receipt fields, can prove a violation. This
+test establishes consistency of a signed claim. It cannot identify the
+serving engine. An approximate codec can produce a punishable difference
+even in good faith.
+
+The positional proof needs an authenticated in-range position. Empty
+outputs, invalid vocabulary identifiers, excessive actual lengths, missing
+material, expired evidence or a proof too large to file can prevent
+adjudication even with a short request. A changed preimage cannot establish
+a provider violation. These exclusions must be disclosed before purchase.
+
+\subsection{Disposition and exit}
+
+A challenge travels as a single-action transaction. Each claim names a
+position and binds the provider, original stake, request and output. An
+admitted filing with invalid evidence or insufficient transaction work for
+either verdict fails before taking escrow. An adjudicated claim requires
+1000000 base units in challenge escrow in addition to fees. If the receipt
+conforms, the provider receives the escrow. On violation the reporter
+recovers it and receives half the historical stake, rounded down. The
+remainder burns. The stake is consumed once and current service freezes for
+4032 blocks, even after key rotation. Reactivation needs fresh
+eligible collateral. Exit disables new service and delays release until both
+the unbonding delay and the dispute window have elapsed, preserving any
+longer outstanding liability. Tab redemption is independent of this penalty.

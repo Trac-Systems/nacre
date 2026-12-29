@@ -1,0 +1,32 @@
+{
+  "allocate": {
+    "declaration": "3d26c2ce126663bd5d2167c14acb9c93d3a5c05d6bdfcef3d7296b0241391fee",
+    "manifest": "8b1f907feecfa02ccbf2c24aac33105ba8f43a0bbbd004493abddfe95f6c706c",
+    "missing": "bd6979b09fb14390e11487e4d6c45c80d498a364bb0304bdfe9848ef2e9dab0e",
+    "patch": "315ff20935454f90c2e7d8a9ea62bc086dbef32ff4e1257104bdbc701c080097",
+    "payload": "475623dcc1b6706854515c7133d126f216a8e180c1b68338da999f1bd716baea",
+    "positions": 16,
+    "raw_bytes": 3186756,
+    "structural_cells": 788997
+  },
+  "before": {
+    "manifest": "07e67297074cb8f8f52246e3145d613b55fe68032e1a26da0fac004ef70cbeb1"
+  },
+  "grow": {
+    "declaration": "455ff0ae7b26a5557f9fa304628b27fb48958d062daa7951de68007d57b57d56",
+    "manifest": "cfdc55cace684e1296b820b8e76d32a44f9863458c782b65d392740bb092781d",
+    "missing": "cce31cdd2db3320816ad9efe5b7544cf59f1fbb3707bd39baf40d8e2e22f89cb",
+    "patch": "a46f115427dc7e6180dd7632aa4ef2cfc095107b937517dfc22173161819b536",
+    "payload": "eefdcc333e6b820d70b3d68320b53d6a642c3883882baffbfe1223632639d206",
+    "positions": 1212,
+    "raw_bytes": 317199360,
+    "structural_cells": 79298816
+  },
+  "scorer": "d31780313d50887a8d548025c54e073dcf69203149cab47113df7ce5322638cd",
+  "vectors": {
+    "before.loss.nbe": "bbd85abc2e04bfc77cfa0d0c0191a7e17e5b34e458239e47492b8d5de46da968",
+    "changed.generation.nbe": "22c8b823ad5f53bab183c124455f9ac57acc27a0bad4926beb741beb3d1cf1bc",
+    "changed.loss.nbe": "fca2810997aff9207c8d5adc8216c389e3a390b8b66d758df1ef502167df07a8",
+    "grown.choice.nbe": "4b8ab389cee9a22b6a2dcd469bb769f9d71ad9dafc19a6aa92a6669e552736d4"
+  }
+}

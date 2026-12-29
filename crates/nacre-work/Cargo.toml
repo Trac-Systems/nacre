@@ -1,0 +1,21 @@
+[package]
+name = "nacre-work"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+candle-core = { version = "=0.11.1", default-features = false }
+nacre-codec = { version = "0.0.1", path = "../nacre-codec" }
+nacre-edit = { version = "0.0.1", path = "../nacre-edit" }
+nacre-model = { version = "0.0.1", path = "../nacre-model" }
+nacre-scorer = { version = "0.0.1", path = "../nacre-scorer" }
+nacre-store = { version = "0.0.1", path = "../nacre-store" }
+
+[lints]
+workspace = true
+
+[target.'cfg(windows)'.dependencies]
+nacre-host = { version = "0.0.1", path = "../nacre-host" }

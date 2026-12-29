@@ -1,0 +1,567 @@
+# Nacre operator manual
+
+## Local interface
+
+Run `nacre mcp` as a local stdio server from your MCP client. The client should launch
+the executable directly and speak MCP on its stdin and stdout. Stdout carries
+newline-delimited JSON-RPC messages. To select a data directory explicitly, use
+`nacre --data /absolute/approved/path mcp`. With no selector, the launcher uses the
+approved data directory. `nacre approve-dir --data /absolute/path` records the
+directory after confirmation on a private terminal (on Windows, a real console).
+Restart the MCP session after changing the approved directory.
+
+Prepare a fresh data directory with `nacre node provision --data PATH --bundle
+MEMBER --genesis HASH --json`. First confirm the empty private data directory
+and the source directory with `approve-dir --data` and `approve-dir --import`,
+respectively. Renew older approvals before provisioning.
+Use a relative bundle member under the approved import directory and get the
+expected genesis hash from the trusted network definition. The bundle contains
+`genesis.nbe`, `parameters.nbe`, the catalog under `objects/` with filenames
+equal to their lowercase IDs, and the pinned artifacts under `tokenizer/`.
+A founding bundle (the 189-row founding table and Pool 4) also contains
+`definition/` with the founding document under its own name and definitions 00
+through 15 under their published filenames; typed `.nbe` inputs beside them are
+not installed. The node rebuilds the genesis from these sources at every start
+and refuses a founding table without them, a second founding document, the
+sources beside an earlier table, or any changed source.
+Start the node normally on the same approved directory after installation.
+
+The adapter can initialize and list tools, prompts and resources while detached. A call
+that needs the daemon returns `unavailable` if the approved daemon is absent.
+Tool discovery describes the interface, including operations whose daemon owners
+are still in development. Run `nacre interface inventory --json` to see the
+current manifest and its handler registration flags. Use an installed node build
+that implements the operation you need.
+
+The adapter uses the approved directory's private Unix socket or Windows
+named pipe. It attaches as the host's MCP principal and requests a 60-second
+handle for the exact operation. In the protected `grants.json`, the grant must
+name client `mcp`, the principal, network, fork and allowed operations. With
+several MCP subjects the host can select one in a mode-0600
+`~/.nacre/mcp.json` with `version` 1, `principal`, `network` and `fork`.
+The daemon also checks the trusted launcher identity and the live grant. The
+CLI and MCP use separate client identities. Keep the bootstrap token, scoped
+handles and any signing material out of client configuration, tool arguments
+and logs.
+
+When AgentHub hosts the node, the host also records its consent in a mode-0600
+`hub.json` beside `grants.json`, with `version` 1 and a `consents` list. Each row
+names the `principal`, `client`, `network` and `fork`, the host's `consent` ID,
+the approved `permissions` (`localhost`, `money`, `p2p`), the cumulative
+`requests`, `fees` and `spend`, optional `assets` and an exclusive work-height
+`expiry`. A hosted handle needs `money` for money tools, `p2p` for operations
+that reach peers and `localhost` on the loopback listener. Every money attempt,
+including a retry after a timeout, also counts against the host's caps for that
+consent ID, across reattachment and restart. After the host changes the consent
+ID, attach again. Missing approval returns `permission-denied`. Exhausted caps
+return `limit-exceeded`.
+
+### Review a sensitive request
+
+MCP and hosted bearer clients can use an allowlist of public reads unattended:
+`chain/head`, `model/info` and `model/versions`, and the reads you add in
+`agent-reads.json` (see [Allow agent reads](#allow-agent-reads)). Protected
+reads, local changes, jobs, disclosures, signing, spending and relay require
+one approval for the complete request. Each action in a batch is covered by
+that review and still needs its own standing authority.
+
+Save the proposed arguments as a JSON object in a private file. Review it on
+the host's private terminal with:
+
+```sh
+nacre --data PATH approval approve --client mcp --operation node/peers --request REQUEST.json
+```
+
+Check the principal, checked point, effect, arguments, recipients and any caps
+shown, then type `yes`. The console displays an opaque approval reference.
+Put it in MCP request metadata as `params._meta["nacre/decision"]` and send the
+same arguments. An authorized bearer on the local HTTP interface sends the
+reference in the `X-Nacre-Decision` header. The reference is valid for up to
+two minutes and is bound to the approved client, principal, data directory,
+network, fork, checked point, exact operation, arguments, effect and current
+host consent and limits. Model output, Boolean arguments and tool annotations
+supply no approval.
+
+The dashboard's Approvals screen lists the same refused requests for two minutes.
+Review one there and approve it once to get the same kind of reference, shown once
+on the page. Deny ends it, and the exact retry then answers `cancelled`. The page
+approves only requests whose role its own grant has; any other one carries a note
+and needs the console. Only the dashboard's own browser session can list or decide
+them, never MCP, the CLI, a bearer handle or a hosted caller.
+
+The node consumes the reference before signing, reserving or starting the
+effect. Reattachment preserves that one-use rule. A restart, a changed grant or
+host consent and a revocation end every waiting request and every unused
+reference. Changed terms, an advanced or replaced checked point, expired consent
+and replay require a fresh review. After a timeout, check the operation's status before requesting
+another approval. To withdraw a pending approval from the private terminal,
+run `nacre --data PATH approval cancel --id REFERENCE`. A third-party client
+can still use any other tools or access the host gives it. This review covers
+Nacre's local operations.
+
+MCP exposes three resources.
+
+- `nacre://manual` for this operator manual.
+- `nacre://contributor-manual` for the shared contributor procedure.
+- `nacre://status` for the JSON result of the scoped `node/status` read, including
+  its error envelope when the read fails.
+
+MCP also lists the four agent prompts of `SKILL.md`, the agent manual:
+`nacre_setup`, `nacre_check`, `nacre_start` and `nacre_archive`. They take no
+arguments and reach no daemon. AgentHub runs `nacre_start` as Nacre's agent loop.
+
+CLI output is human-readable by default. For local operations invoked through the
+CLI, `--json` requests the JSON envelope. Exit 0 means success, 1 means invalid
+command usage, 2 means the daemon was unavailable, and 3 means an operation
+failed. In MCP, read `structuredContent` for the envelope and use the short
+text content as a summary. For action decisions use the stable error code or
+the structured data.
+
+### Allow agent reads
+
+An agent that checks and cares for a miner reads node, peer, log, mining and
+pay status. To let it do so without an approval for each read, save
+`agent-reads.json` with mode 0600 in the configuration directory, beside
+`grants.json`. This file enables the mining care reads that the agent prompts
+use:
+
+```json
+{"version":1,"reads":["node/status","node/peers","node/logs","work/mining-status","work/mining-templates","wallet/earnings"]}
+```
+
+The `mcp` grant must still name each read. The node reads the file once at
+start, so restart the node or the miner service after a change. Its log then
+records `Agent reads without approval:` with the list in force, and
+`nacre_node_logs` shows it to the agent. Without the file the default three
+reads apply. Remove the file to return to them.
+
+The file accepts only these reads, each already checked local public data
+without a job, a network fetch, a change or private content: `chain/head`,
+`model/info`, `model/versions`, `node/status`, `node/peers`, `node/transport`,
+`node/logs`, `work/mining-status`, `work/mining-templates`,
+`work/mining-exposure`, `chain/blocks`, `chain/search`, `wallet/earnings`,
+`model/selection` and `model/skipped`. `chain/tx`, `chain/receipts`,
+`chain/block` and `wallet/balance` keep a copy of their reply object for the
+caller, `wallet/history` and `wallet/safety` include private wallet records,
+and `node/start-info` is another name for the status reply, so none of them can
+be listed. An unknown or other operation, a repeated name or a malformed file
+stops the start with `invalid-argument`.
+
+An entry covers only its own operation, for an authenticated MCP or hosted
+request whose grant names it. Aliases, batch members and follow-up requests
+have their own admission. Node status includes the checked genesis ID. MCP
+adds mining exposure to mining status only when the node also allowlists that
+read. The `approvalRequired` flag in the MCP tool list reflects the running
+node's allowlist and shows the default policy when the node is unavailable.
+An agent that gets `human-action-required` for a read should ask you once and
+wait for a decision.
+
+## Dashboard
+
+The node serves its own dashboard on its loopback address. Run `nacre dashboard`
+while the node runs and open the link it prints. A link works once and expires after
+2 minutes. The browser session lasts up to 8 hours and ends when the node stops. Run
+the command again for a new link.
+
+Approve the dashboard first. In the protected `grants.json`, add a grant with client
+`dashboard`, the principal, network, fork and the operations the page may use, sorted
+by name. This grant covers everything the page can use in this build:
+
+```json
+{"principal":"operator","client":"dashboard","network":4,"fork":0,"operations":[
+  "approval/approve","approval/deny","approval/list","approval/show",
+  "bounty/list","bounty/open","bounty/reveal","bounty/settle","bounty/show",
+  "bounty/tokenize","chain/block","chain/blocks","chain/head","chain/item-proof",
+  "chain/receipts","chain/relay-dispute","chain/search","chain/trials","chain/tx",
+  "chat/complete","compute/benchmark","compute/budget","compute/scorer-backends",
+  "exam/plan","exam/plan-view","exam/post-status","exam/posts","exam/view",
+  "jobs/cancel","jobs/import","jobs/list","jobs/page","jobs/read","jobs/status",
+  "model/diff","model/export","model/follow","model/patch","model/pull","model/release",
+  "model/selection","model/skipped","model/slices-preview","model/update","model/verify","node/logs","node/peer-add",
+  "node/peers","node/principal","node/relay-set","node/relay-status","node/status",
+  "node/stop","node/sync","safety/findings","safety/payments","safety/status","serve/check","serve/check-external","serve/earnings",
+  "serve/providers","serve/request","serve/set-price","serve/start","serve/status",
+  "serve/stop","serve/tab-key-create","serve/tab-keys","serve/tabs","upgrade/my-signals",
+  "upgrade/proposals","upgrade/set-signals","upgrade/signal-window","verify/ancestry",
+  "verify/block","verify/dispute","verify/edit","verify/export-file",
+  "verify/model-hash","verify/receipt","verify/state","verify/transaction",
+  "wallet/accounts","wallet/balance","wallet/batch-send","wallet/claim",
+  "wallet/earnings","wallet/escrow-open","wallet/estimate-fee","wallet/hash-lock",
+  "wallet/history","wallet/holdings","wallet/locks","wallet/payment-request",
+  "wallet/recovery","wallet/recurring-payments","wallet/refund","wallet/resolve",
+  "wallet/review-ownership","wallet/safety","wallet/schedule-claim","wallet/schedule-open",
+  "wallet/send","wallet/session-keys","wallet/session-status","wallet/storage-price",
+  "wallet/stream-open","wallet/stream-withdraw","wallet/swap-plan","wallet/tab-close",
+  "wallet/tab-open","wallet/tab-top-up","wallet/time-lock","wallet/watch-add",
+  "wallet/watch-remove","work/agent-profiles","work/agent-start","work/agent-status",
+  "work/agent-stop","work/behavior-map","work/build","work/check-local","work/loss-map",
+  "work/mining-exposure","work/mining-status","work/mining-templates","work/my-edits",
+  "work/parent-status","work/predicted-risk","work/release-status","work/results"]}
+```
+
+Leave out what the page should not do. Without the `wallet/send` line it shows balances
+and cannot pay. With several dashboard subjects, select one in a mode-0600
+`~/.nacre/dashboard.json` with `version` 1, `principal`, `network` and `fork`. The page
+never gains more than this grant, and it cannot use operations reserved for the human CLI.
+Removing the grant ends open sessions at their next request.
+
+The page calls shared operations. Settings, Operations lists their MCP and CLI
+names and shows whether this build runs them. Hosted and MCP requests to
+sensitive operations require a private terminal approval or one on the Approvals
+screen. Decisions that need
+the main key show the terminal command.
+
+The page asks before every request that can cost something. The node checks the request
+first and starts nothing. It then accepts exactly the request you approved, once and
+within 2 minutes. A changed recipient, amount, fee or chain needs a new approval, and
+closing the question costs nothing. To pay from the page, an account needs a session key,
+and the node needs that key and a limit for the dashboard's principal in its private
+`sessions` directory. With `wallet/session-status` the page reads which keys those are and
+what each may still spend. Each request it sends ends its own budget right after the
+payment, so another client that pays with the same approval in between asks for a new review.
+
+To check a proof, a score report or a paid answer you got as a file, copy it into the
+approved import directory and choose the same file on the page. The proof can be about
+any block this node has checked.
+To publish a model release or patch, name the dashboard's principal with client
+`dashboard` in the private `model-publishers.json`. Publishing saves the file under
+`model-publications` in the data directory and sends nothing.
+
+A payment over time or in installments starts from the page with a session key. The wallet
+lists the live ones for the account that pays and for the one that is paid, with what was
+collected. Cancelling needs the main key, so the page prepares the command
+`nacre wallet stream-cancel` or `nacre wallet schedule-cancel` for the terminal.
+
+Time locks, locks with a secret and escrow start from the page with a session key too. The
+wallet lists what an account locked itself. Everyone else in a lock opens it with the
+transaction ID of the person who made it. These lists, and the one of stakes, names and
+assets, need a session key of the account that is approved for the dashboard's principal.
+The page can make the secret of a lock. It
+shows the secret once and never sends it before you release the lock with it. Releasing or
+sending back an escrow needs the main key, so the page prepares the command
+`nacre wallet escrow-release` or `nacre wallet escrow-refund` for the terminal. To plan a
+swap, save `BTC.json`, `TAP.json`, `ETH.json` or `TNK.json` in a mode-0700
+`swap-endpoints` directory of the data directory, readable only by you, with `endpoint`,
+`contract`, `endpoint_unit` and `contract_unit`. Both units are `bitcoin-blocks` for BTC
+and TAP, `unix-seconds` for ETH and `trac-blocks` for TNK.
+
+Opening a tab needs a tab key. Leave its field empty and the page takes one the node made
+that no tab uses (`serve/tab-keys`), or has it make one with `serve/tab-key-create`. The
+node keeps the secret half and signs your running total with it.
+
+Under Serve, the page starts and stops a provider, changes its prices and sends a question
+to another one. All of this is closed on every network today: the node refuses it, and the
+page shows Closed on this node. Where it is open, the provider account, its prices and the
+dashboard's principal under `operators` have to be in `service/policy.json` first. The
+node takes only exactly those prices. A question goes out for a tab that `tabs` in the
+same file names for that principal. Its account needs no session key. The page can also show
+a paid answer to an outside checker that `checkers` names with `disclose`. A paid check stays
+with `serve/paid-check`, because its payment has to be signed somewhere else first.
+
+Under Contribute, Bounties, the page opens a bounty, shows its test and pays it out with a
+session key that lists these actions. The test is a JSON file with one list of token IDs for
+each text, 1 to 16 texts of more than 128 tokens and 4096 in all. The page can write that
+file from plain texts, which only your own node sees. It puts only the hash of the test on
+the chain. Keep the file, because only it can show the test later.
+
+An agent run needs an entry in `training/policy.json` and a profile that the operator lists
+in `training/profiles.json`, both for the dashboard's principal. The page shows which
+profiles those are, what one run may use and what is left. The page lists the exam posts of
+its principal with their dates. A post is opened in the terminal, and while its window is
+open the page shows the command.
+
+Model, Chat shows the address of the local Chat Completions endpoint when the node runs with
+`--openai-port`. Its key stays in the terminal: `nacre chat key`.
+
+Every chat runs on one release chosen the same way: in the dashboard, `nacre chat complete`,
+`chat/complete`, MCP chat and the Chat Completions endpoint. By default that is the stable
+release, the newest checked release at least the stable wait below the checked head that no
+safety finding excludes. The wait is 2016 blocks unless the node starts with
+`--stable-wait BLOCKS` (or `NACRE_STABLE_WAIT`), a whole number from 2016 to 4032. Leave out
+`source` or send `{"stable":true}` for it. Only `{"latest":true}` chats with the latest checked
+release, which may still carry a behavior a later finding excludes; every reply then warns.
+`{"head":true}` is refused for chat. `{"at":...}` and `{"height":"N"}` pick an exact earlier
+release, with a warning. Each completion reports the selection: the checked point, the exact
+release, the wait, its age, `stable`, `latest` or `historical`, the model hash and any warning.
+Until the chain is one wait long, or while findings exclude every candidate, a default chat
+fails with `unavailable` and nothing else is used instead. A running chat stays on its release
+while the chain grows, and stops if that release leaves the checked branch or a new finding
+excludes it; send a new request then. The Chat Completions endpoint names the stable release
+`nacre` and the latest `nacre-latest`. `GET /v1/models` lists both with the selection, or with
+the reason and the next possible height when none exists yet, and replies and the first stream
+chunk carry it under `nacre.selection`, with `system_fingerprint` set to the model hash.
+A reply is data only: no tool call in it is ever run by Nacre.
+
+Paid service stays off: no reviewed private session definition exists, so the node never
+negotiates `nacre-infer/1` and sends no private request, response, tab total or checker
+evidence. Request review already applies the protection rules. Earlier networks protect a
+request only within 16 blocks of each quoted release. Under the founding safety rules a
+default purchase also names exactly the stable release of the configured wait at the checked
+head, and a filing must land within 16 blocks after the service block. A recent release needs
+its own explicit choice, which `serve/request` does not take yet, so such a request is refused.
+A request without protection runs only with `unprotected: true`, and that never changes the
+release.
+
+If the network accepts an upgrade that this version does not know, Home says so from the
+lock on. The node then stops before its first block and stays read-only. The page keeps
+Stop node, turns off everything that writes to the chain and shows the
+`nacre upgrade reject` command for the stopped node.
+
+If two final histories disagree, Home shows both, the last block they share and the block
+this node recorded as final. The page cannot choose between them. It fills in one command for
+each history a person can choose, `nacre node finality-recover --history`. Stop the node and
+run it. The terminal asks for the full block ID. The next start follows only that history.
+
+Stakes, names, assets, session keys, a recovery and closing the account need the main key.
+The page fills in one command for each, such as `nacre wallet name-register`, with the most
+it may cost. Any account can finish a recovery whose time has come and pay for it, so the page
+asks which one signs. Stop the node and run it. The terminal shows every effect and fee, asks for
+the key and queues the transaction. Start the node again to send it. A command is good for
+the block the page made it at, so make it right before you stop the node.
+
+`nacre mining run` runs the node and mines. Stop a running node first, and save
+`{"version":1,"payout":"..."}` as `mining.json` in the `.nacre` folder of your home
+directory, readable only by you. The page shows both with your own values.
+This separately approved runner continues unattended across templates and
+blocks. The one-use MCP approval applies to an MCP launch.
+
+The miner works only while the node is connected and current. It needs a running
+transport, a usable peer, the saved `node sync` job running and a finished sync round in
+which no peer offered more history. It checks this before each search, after every start
+and after every reconnect. While it waits, `work mining-status` shows `active` false and
+the reason in `warning`: `no-transport`, `no-peer`, `not-following`, `catching-up` or
+`resource-limit`. `node logs` records each wait and each resume. A block found while the
+node is not ready is not published. `mining run` does not start without its transport.
+Mining ends if the transport stays down for two minutes, the mining thread fails or the
+node refuses work for about ten minutes in a row. The node then stops through the guarded
+stop, as `node stop` does, and the command exits with status 3. Only on a private network,
+ID 4 or above, does `"isolated":true` in `mining.json` let the node mine without peers.
+
+To cap the whole service, including the transport and other child processes, save
+`{"version":1,"threads":1,"memory_mib":8192,"gpu_headroom_mib":4096}` as `limits.json`
+beside `mining.json`, also readable only by you. Each cap is optional and applies to
+`node start` as well. `threads` limits every worker pool. While the service uses more
+CPU than that plus half a core, the miner holds new work; if the service stays above that
+bound for thirty seconds anyway, with or without a miner, the node stops and exits with
+status 3. `memory_mib` covers the node
+and its child processes together. At nine tenths of it the miner holds its work and
+frees its search memory. If the service stays at the ceiling for thirty seconds, the
+node stops and exits with status 3. `gpu_headroom_mib` keeps that much graphics memory
+free on every device the node scores on. Under systemd, `CPUQuota` and `MemoryMax` still
+apply, and the node sizes its work to the smaller bound. `node logs` shows the caps in
+force after each start. An unreadable or invalid file stops the start.
+
+AgentHub runs `nacre dashboard --ticket --json --data PATH`, which prints
+`{"url":"...","expiresIn":120}`. The node lets AgentHub show the page in a frame only
+when it starts with `AGENT_HUB_ORIGIN` set to one `http://127.0.0.1:PORT` origin.
+
+## Requests and authority
+
+Use the generated name for the operation, such as `nacre_node_status` for
+`node/status`. Each tool lists its input and output schemas and declares its
+permission class and money and job flags. Supply one closed JSON object with
+unique fields. Use exact JSON integers up to 32 bits for numeric fields and decimal
+strings for wide integers, including amounts in base units. Write hashes as
+64 lowercase hex characters. Use canonical unpadded base64url for byte and
+wire strings.
+
+A branch selection can use a checked block identity, a height, or head where
+the operation accepts it. Before authorizing a debit, resolve the exact branch
+and account bytes, and review the recipient, asset, maximum amount, fees,
+deposits and deadline. Check that the selected authority covers the action and
+its cumulative costs. A returned job ID or object reference remains scoped to
+its owner. Use the job status, page and read operations for results that arrive
+after the initial job acknowledgment.
+
+Bounty open, reveal and settle take an optional `sender_proof`. Without it the node
+signs the filing with the session key that `submit.budget` names, as it does for
+payments. The node must hold that key, and its private `sessions` directory must
+approve it for the calling principal and the sending account. The installed key must
+allow the action on its own lane, and opening a bounty also needs a key without a
+recipient list. Otherwise the request is refused before anything is signed, with
+`human-action-required` when no approval exists.
+
+The trusted CLI is the designated path for human signing and branch decisions.
+These commands run on the stopped node's private terminal. They show every
+effect and fee, ask for the key and queue the transaction, which the node sends
+after its next start. A guarded MCP call returns `human-action-required`. Enter recovery credentials or signing secrets only
+on the private terminal or credential device. Wallet setup, mining setup and
+dashboard ticket issuance are host or human entry points.
+
+`nacre wallet create` takes its network from the installed definition, the
+genesis that the pinned documents, its parameter table and its pool rebuild.
+It shows the new recovery phrase once on the private terminal. With `--json`
+the phrase is never shown and the reply carries only the public account,
+label, watch-only flag and address. `--recovery-file PATH` writes the phrase
+instead to a new owner-only file at that path under the approved backup
+directory. An existing file is never replaced, and a failed creation removes
+the file it wrote. Keep an encrypted copy with `nacre wallet backup --path
+PATH` and restore it on a data root without a wallet with `nacre wallet
+restore --backup PATH`. Signing with a wallet key stays unavailable on networks 1 to 3.
+
+The development commands `nacre agent contributor` and `nacre agent teacher` read their
+key from `openmayhem-api-key` or `openmayhem-api-key-teacher` in the folder
+`nacre-agent-private/credentials` of your home folder, on Windows your profile folder.
+Create both folders yourself so that only you can open them (mode 0700 on macOS and
+Linux). Neither may be inside an approved folder or `.nacre`, and no approved folder may
+be inside them. Otherwise the command refuses the job before it sends anything.
+
+Stop any running node before reviewing an MCP launch. The host grants standing
+permission for `nacre_node_start` with a private
+`mcp-launch.json` in the Nacre configuration directory. Set `version` to
+`1` and specify the approved absolute `data` path and configured MCP
+`principal`. Review each launch on the private terminal with
+`nacre --data PATH approval approve --operation node/start --request REQUEST.json`.
+Use the requested launch options as the JSON object. An empty object requests
+the defaults. Pass the approved reference in MCP metadata with those options.
+Use the same home router setting in the terminal and MCP environments, or
+specify it explicitly in the arguments. The returned Job tracks the launch process. The startup
+diagnostic in `sidecar/startup.log` inside the approved data directory reports
+the effective mode after the sidecar joins the checked branch topic, or
+reports that transport is unavailable. Foreground CLI startup also prints
+the diagnostic. With `--json`, it goes to stderr.
+
+Restart open MCP agent sessions after upgrading Nacre so the launcher can read
+the current job records.
+
+An older launcher can leave an unfinished version 1 record without a lease.
+If these records fill the active launch slots, the refusal reports their
+count. To free one slot, close the MCP sessions for that data directory and
+inspect a `launch-jobs/<job-id>.json` record for the affected principal. Confirm
+that it has `"version":1` and `"exit":null`. Check its recorded PID with
+`ps -p PID -o pid=,lstart=,command=`. Remove that one JSON file only after you
+have verified that the original launch process has ended. If the record has
+no PID or you cannot verify that the launch ended, leave it in place. The next
+launcher sweep removes the orphaned status file.
+
+Home router mode defaults to off. Use `nacre node start --home-router` to
+enable it or `--home-router=false` to turn it off for a run. In MCP pass the
+boolean `home_router`. An explicit boolean takes precedence over the first
+defined environment variable in this order, `NACRE_HOME_ROUTER` then
+`TRAC_HOME_ROUTER`. The variable enables the mode only when its value is
+exactly `1` or `true`. Embedded callers can set
+`nacre_p2p::SidecarConfig::home_router`, or pass `homeRouter` to the sidecar's
+`Transport` constructor.
+
+Read this node's transport identity with `nacre node transport` or MCP
+`nacre_node_transport`. `key` is the public swarm key that other hosts pass to
+`node peer-add`, `domain` the network, fork, genesis and split this node offers
+and `protocol` its data protocol. `nacre node peers` and `nacre node
+relay-status` list each remote key with `up`, `via_relay`, `usable`, `protocol`
+and `domain`. A peer is usable while it is connected with a Hello that the
+current transport child authenticated on the same domain and that advertises
+headers and bodies. After a transport restart or a redial, the domain and the
+usable flag return only with the peer's next Hello. To check a set of hosts,
+compare the `node transport` key of each host with the key the other hosts
+list as usable on the same domain.
+
+## Read node status
+
+Read the node's kind and score-check mode together with the synchronization
+state. Compare the head height and its improvement count with the verified and
+finalized blocks. Read claimed work at head separately from independently
+verified work. An imported checkpoint or skipped checks can change what the
+node has verified. For a sampler, inspect the reported archive sources,
+boundaries, checks, custody and availability.
+
+Start source checks with `nacre node start --kind sampler`. Under the approved
+data root, create a private `sampler/` directory and a mode-0600
+`sampler/profile.json`. Set `version` to 1, `genesis` to the local genesis ID,
+`split` to the candidate's split digest or null on the original fork, and `at`
+to the exact candidate (an At with network, fork, decimal-string height and
+block ID). Set `sources` to three entries, each with a distinct lowercase
+`operator` ID, a `minimum` of `sample` or `all`, and the absolute `directory`
+containing its private `api.sock`. Pin each operator independently. A remote
+operator must provide a separately authenticated and encrypted channel to
+its local read operation, terminating in a private socket on this host.
+
+Provision a scoped `archive/check` read handle for each endpoint in the
+corresponding private `sampler/archive-1.handle` through
+`sampler/archive-3.handle` file. Replace the profile and handles atomically
+when the candidate or provisioned sources change. Read all three results
+with `nacre node status` or MCP `nacre_node_status`. The process checks for
+replacements once per second and rechecks unchanged sources every 30 seconds.
+Archive agreement leaves the local verified and finalized boundary at genesis.
+
+Each archive's operator issues its handle on the archive host. Post
+`/v1/auth/attach` on the archive's private socket with its bootstrap token
+from `api.token` as the bearer, for the subject the archive's `grants.json`
+selects for `cli`, with `operations` set to `["archive/check"]` and `seconds`
+at most 28800. Use the `handle` field of the reply. A handle ends at its
+expiry and when that archive restarts. Issue a new one before then and after
+every restart. Never hand out the bootstrap token: it opens every operation,
+and a sampler refuses it beside a local archive's socket. A source reports
+`unavailable` when its archive is stopped or does not answer within 15
+seconds, `unauthenticated` for an expired handle or one issued before the
+archive's last restart, and `missing-data` when it answers without custody or
+availability.
+
+The work status describes the next child of the verified block. Its mode
+indicates a full dataset, light cache or skipped work check. Inspect readiness,
+the reported branch and any warning before using work status for operations.
+This is separate from the score-check setting. A pending deadline reports the
+nearest obligation. If stopping returns `busy`, check the reported deadline
+and live windows before trying again. After restart or branch replacement,
+recheck branch, deadlines and authority before resuming.
+
+If a checked status or mining read returns `missing-data` with “Retry the
+read,” retry after the transient gap clears. An ordinary `unverified` error
+means the node could not verify the required data. The “Finality conflict.
+Advancement is stopped pending explicit recovery.” hint means chain
+advancement has stopped. Preserve the conflict evidence for explicit recovery
+before resuming.
+
+On these failed reads, a historical hint may show the last checked At and
+warning for that operation. For mining reads, the payout must match the saved
+read. A successful read for the operation replaces the previous observation.
+The history is tied to the same live scoped grant and principal. A fresh grant,
+including one issued on reattachment after expiration, starts with no
+historical warning. Reusing an attached MCP session can retain the hint.
+A new CLI invocation or a daemon restart starts with a fresh grant.
+
+## Run an archive next to your miner
+
+A deployment needs three independently operated validating archives, each
+retaining and checking every original input from genesis, and recovery without
+the original producer before availability is claimed (spec 12, Publication and
+custody, and spec 16, retention). `mining run` opens its data directory as kind
+`full`. Reopening that directory with another command does not make it an
+archive. On each miner host, run a separate archive node beside the miner with
+its own home and `.nacre` configuration, its own approved data and import
+directories, its own service and its own `limits.json`. On macOS and Linux, set
+`HOME` to a private folder of the same account for every archive command and
+its service. On Windows the configuration follows the account's profile, so
+use a separate local user account.
+
+Approve and provision the archive's empty data directory as for any node, then
+start it with `nacre node start --data PATH --kind archive --check all` and run
+`nacre node sync --data PATH` once. The saved sync job resumes after each
+restart. The archive needs no wallet, payout or `mining.json`. Its CLI grant
+names `archive/check` besides the status, peer, log, sync and stop
+operations. A second writer on either data directory is refused with `busy`.
+Each node has its own private socket, loopback port, transport identity and
+sidecar store.
+
+`node status` shows `kind` `archive`, `check` `all`, `sync` `genesis`, no
+`checkpoint` and no `skipped` checks. `verified` is the height and block ID it
+has checked through and equals `head` when it is current. The archive retains
+every original from genesis and never prunes, so its data directory grows with
+the chain. `resources.disk_used_bytes` is the used space of its volume. Each
+`archive/check` replays the retained history from genesis into a scratch
+directory under the service's temporary directory, which must be outside the
+data directory. Block work is checked with the RandomX light cache of 268435456
+bytes. The archive builds no mining dataset. Its `threads` and `memory_mib`
+caps and the miner's apply separately, so size them together for the host. A
+service that stays at its memory ceiling, or above its thread cap plus half a
+core, for thirty seconds stops with status 3. `SKILL.md` has service
+definitions for launchd, systemd and Task Scheduler with the same bounded
+restart policy as the miner's.
+
+After archive data loss, stop the archive if it still runs and keep the miner
+and the other archives running. Create a new empty private data directory,
+approve it again, since the old approval pinned the removed directory, and
+provision it from the bundle with the trusted genesis ID. Start it with
+`--kind archive --check all` and run `node sync` once. It rebuilds from its
+peers and checks every block again from genesis. Wait until `verified` equals
+the network tip, then issue its sampler operator a new `archive/check`
+handle. The old handle ended with the old process.

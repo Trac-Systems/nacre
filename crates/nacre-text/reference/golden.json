@@ -1,0 +1,516 @@
+[
+  {
+    "name": "empty_chat",
+    "messages": [],
+    "tools": [],
+    "add_generation_prompt": false,
+    "rendered": "[gMASK]<sop><|system|>Reasoning Effort: Max"
+  },
+  {
+    "name": "system_user_generation",
+    "messages": [
+      {
+        "role": "system",
+        "content": "Be precise.\n"
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "Café"
+          },
+          " 👩🏽‍💻",
+          "\r\n你好"
+        ]
+      }
+    ],
+    "tools": [],
+    "add_generation_prompt": true,
+    "rendered": "[gMASK]<sop><|system|>Reasoning Effort: Max<|system|>Be precise.\n<|user|>Café 👩🏽‍💻\r\n你好<|assistant|><think>"
+  },
+  {
+    "name": "assistant_empty_and_trim",
+    "messages": [
+      {
+        "role": "user",
+        "content": "Hello"
+      },
+      {
+        "role": "assistant",
+        "content": "\u001c\t Answer!  "
+      },
+      {
+        "role": "assistant",
+        "content": null
+      }
+    ],
+    "tools": [],
+    "add_generation_prompt": false,
+    "rendered": "[gMASK]<sop><|system|>Reasoning Effort: Max<|user|>Hello<|assistant|><think></think>Answer!<|assistant|><think></think>"
+  },
+  {
+    "name": "thinking_history",
+    "messages": [
+      {
+        "role": "user",
+        "content": "One"
+      },
+      {
+        "role": "assistant",
+        "content": "\n first \t",
+        "reasoning_content": "  older\nthought  "
+      },
+      {
+        "role": "user",
+        "content": "Two"
+      },
+      {
+        "role": "assistant",
+        "content": "<think>new\nthought</think>  second  "
+      }
+    ],
+    "tools": [],
+    "add_generation_prompt": true,
+    "rendered": "[gMASK]<sop><|system|>Reasoning Effort: Max<|user|>One<|assistant|><think>  older\nthought  </think>first<|user|>Two<|assistant|><think>new\nthought</think>second<|assistant|><think>"
+  },
+  {
+    "name": "implicit_thinking_opener",
+    "messages": [
+      {
+        "role": "assistant",
+        "content": "from prompt</think>  visible "
+      },
+      {
+        "role": "assistant",
+        "content": "discarded<think>one</think> two"
+      }
+    ],
+    "tools": [],
+    "add_generation_prompt": false,
+    "rendered": "[gMASK]<sop><|system|>Reasoning Effort: Max<|assistant|><think>from prompt</think>visible<|assistant|><think>one</think>two"
+  },
+  {
+    "name": "zero_argument_calls_sorted",
+    "messages": [
+      {
+        "role": "user",
+        "content": "Two calls"
+      },
+      {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+          {
+            "type": "function",
+            "function": {
+              "name": "A",
+              "arguments": {}
+            },
+            "id": "idA"
+          },
+          {
+            "name": "B",
+            "arguments": {},
+            "id": "idB"
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "A",
+        "tool_call_id": "idB"
+      },
+      {
+        "role": "tool",
+        "content": "B",
+        "tool_call_id": "idA"
+      }
+    ],
+    "tools": [],
+    "add_generation_prompt": true,
+    "rendered": "[gMASK]<sop><|system|>Reasoning Effort: Max<|user|>Two calls<|assistant|><think></think><tool_call>A</tool_call><tool_call>B</tool_call><|observation|><tool_response>B</tool_response><tool_response>A</tool_response><|assistant|><think>"
+  },
+  {
+    "name": "typed_arguments",
+    "messages": [
+      {
+        "role": "assistant",
+        "content": "  Calling  ",
+        "reasoning_content": "why",
+        "tool_calls": [
+          {
+            "type": "function",
+            "function": {
+              "name": "example",
+              "arguments": {
+                "zeta": {
+                  "β": {
+                    "z": 0,
+                    "a": [
+                      -0.0,
+                      1e-05,
+                      1e+16,
+                      2234733434313727.2
+                    ]
+                  },
+                  "a": "雪"
+                },
+                "str": "  raw \"quoted\" \\ and é\n",
+                "null": null,
+                "integer": 184467440737095516160,
+                "bool": true,
+                "array": [
+                  false,
+                  {
+                    "z": 2,
+                    "a": 1
+                  }
+                ],
+                "number": 1.234e-07,
+                "empty": ""
+              }
+            }
+          }
+        ]
+      }
+    ],
+    "tools": [],
+    "add_generation_prompt": false,
+    "rendered": "[gMASK]<sop><|system|>Reasoning Effort: Max<|assistant|><think>why</think>Calling<tool_call>example<arg_key>array</arg_key><arg_value>[false, {\"a\": 1, \"z\": 2}]</arg_value><arg_key>bool</arg_key><arg_value>true</arg_value><arg_key>empty</arg_key><arg_value></arg_value><arg_key>integer</arg_key><arg_value>184467440737095516160</arg_value><arg_key>null</arg_key><arg_value>null</arg_value><arg_key>number</arg_key><arg_value>1.234e-07</arg_value><arg_key>str</arg_key><arg_value>  raw \"quoted\" \\ and é\n</arg_value><arg_key>zeta</arg_key><arg_value>{\"a\": \"雪\", \"β\": {\"a\": [-0.0, 1e-05, 1e+16, 2234733434313727.2], \"z\": 0}}</arg_value></tool_call>"
+  },
+  {
+    "name": "tool_definitions_and_references",
+    "messages": [
+      {
+        "role": "user",
+        "content": "Show signatures"
+      },
+      {
+        "role": "tool",
+        "content": [
+          {
+            "type": "tool_reference",
+            "name": "B"
+          },
+          {
+            "type": "tool_reference",
+            "name": "A"
+          },
+          {
+            "type": "tool_reference",
+            "name": "missing"
+          }
+        ]
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "A",
+          "strict": true,
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "z": {
+                "type": "number"
+              },
+              "a": {
+                "description": "<雪> & 'literal'",
+                "type": "string"
+              }
+            }
+          },
+          "description": "Say \"hello\"."
+        }
+      },
+      {
+        "defer_loading": true,
+        "name": "B",
+        "description": "Deferred",
+        "parameters": {
+          "type": "object"
+        },
+        "strict": false
+      }
+    ],
+    "add_generation_prompt": true,
+    "rendered": "[gMASK]<sop><|system|>Reasoning Effort: Max<|system|>\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"description\": \"Say \\\"hello\\\".\", \"name\": \"A\", \"parameters\": {\"properties\": {\"a\": {\"description\": \"<雪> & 'literal'\", \"type\": \"string\"}, \"z\": {\"type\": \"number\"}}, \"type\": \"object\"}}\n</tools>\n\nFor each function call, output the function name and arguments within the following XML format:\n<tool_call>{function-name}<arg_key>{arg-key-1}</arg_key><arg_value>{arg-value-1}</arg_value><arg_key>{arg-key-2}</arg_key><arg_value>{arg-value-2}</arg_value>...</tool_call><|user|>Show signatures<|observation|><tool_response><tools>\n{\"description\": \"Deferred\", \"name\": \"B\", \"parameters\": {\"type\": \"object\"}}\n{\"description\": \"Say \\\"hello\\\".\", \"name\": \"A\", \"parameters\": {\"properties\": {\"a\": {\"description\": \"<雪> & 'literal'\", \"type\": \"string\"}, \"z\": {\"type\": \"number\"}}, \"type\": \"object\"}}\n</tools></tool_response><|assistant|><think>"
+  },
+  {
+    "name": "all_tools_deferred",
+    "messages": [],
+    "tools": [
+      {
+        "defer_loading": true,
+        "name": "B",
+        "description": "Deferred",
+        "parameters": {
+          "type": "object"
+        },
+        "strict": false
+      }
+    ],
+    "add_generation_prompt": true,
+    "rendered": "[gMASK]<sop><|system|>Reasoning Effort: Max<|system|>\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n</tools>\n\nFor each function call, output the function name and arguments within the following XML format:\n<tool_call>{function-name}<arg_key>{arg-key-1}</arg_key><arg_value>{arg-value-1}</arg_value><arg_key>{arg-key-2}</arg_key><arg_value>{arg-value-2}</arg_value>...</tool_call><|assistant|><think>"
+  },
+  {
+    "name": "grouped_results_sorted",
+    "messages": [
+      {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+          {
+            "type": "function",
+            "function": {
+              "name": "A",
+              "arguments": {}
+            },
+            "id": "first"
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "B",
+              "arguments": {}
+            },
+            "id": "second"
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": [
+          {
+            "id": "second",
+            "output": [
+              {
+                "type": "text",
+                "text": "2"
+              },
+              "!"
+            ]
+          },
+          {
+            "tool_call_id": "first",
+            "id": "unused",
+            "output": [
+              {
+                "type": "tool_reference",
+                "name": "B"
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "tools": [
+      {
+        "defer_loading": true,
+        "name": "B",
+        "description": "Deferred",
+        "parameters": {
+          "type": "object"
+        },
+        "strict": false
+      }
+    ],
+    "add_generation_prompt": false,
+    "rendered": "[gMASK]<sop><|system|>Reasoning Effort: Max<|system|>\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n</tools>\n\nFor each function call, output the function name and arguments within the following XML format:\n<tool_call>{function-name}<arg_key>{arg-key-1}</arg_key><arg_value>{arg-value-1}</arg_value><arg_key>{arg-key-2}</arg_key><arg_value>{arg-value-2}</arg_value>...</tool_call><|assistant|><think></think><tool_call>A</tool_call><tool_call>B</tool_call><|observation|><tool_response><tools>\n{\"description\": \"Deferred\", \"name\": \"B\", \"parameters\": {\"type\": \"object\"}}\n</tools></tool_response><tool_response>2!</tool_response>"
+  },
+  {
+    "name": "duplicate_result_ids_fallback",
+    "messages": [
+      {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+          {
+            "type": "function",
+            "function": {
+              "name": "A",
+              "arguments": {}
+            },
+            "id": "first"
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "B",
+              "arguments": {}
+            },
+            "id": "second"
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "2a",
+        "tool_call_id": "second"
+      },
+      {
+        "role": "tool",
+        "content": "1",
+        "tool_call_id": "first"
+      },
+      {
+        "role": "tool",
+        "content": "2b",
+        "tool_call_id": "second"
+      }
+    ],
+    "tools": [],
+    "add_generation_prompt": false,
+    "rendered": "[gMASK]<sop><|system|>Reasoning Effort: Max<|assistant|><think></think><tool_call>A</tool_call><tool_call>B</tool_call><|observation|><tool_response>2a</tool_response><tool_response>1</tool_response><tool_response>2b</tool_response>"
+  },
+  {
+    "name": "missing_and_unknown_result_ids_fallback",
+    "messages": [
+      {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+          {
+            "type": "function",
+            "function": {
+              "name": "A",
+              "arguments": {}
+            },
+            "id": "first"
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "B",
+              "arguments": {}
+            },
+            "id": "second"
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "2",
+        "tool_call_id": "second"
+      },
+      {
+        "role": "tool",
+        "content": "missing ID"
+      },
+      {
+        "role": "tool",
+        "content": "unknown",
+        "tool_call_id": "other"
+      },
+      {
+        "role": "tool",
+        "content": "1",
+        "tool_call_id": "first"
+      }
+    ],
+    "tools": [],
+    "add_generation_prompt": false,
+    "rendered": "[gMASK]<sop><|system|>Reasoning Effort: Max<|assistant|><think></think><tool_call>A</tool_call><tool_call>B</tool_call><|observation|><tool_response>2</tool_response><tool_response>missing ID</tool_response><tool_response>unknown</tool_response><tool_response>1</tool_response>"
+  },
+  {
+    "name": "duplicate_call_ids_fallback",
+    "messages": [
+      {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+          {
+            "type": "function",
+            "function": {
+              "name": "A",
+              "arguments": {}
+            },
+            "id": "dup"
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "B",
+              "arguments": {}
+            },
+            "id": "dup"
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "one",
+        "tool_call_id": "dup"
+      },
+      {
+        "role": "tool",
+        "content": "two"
+      }
+    ],
+    "tools": [],
+    "add_generation_prompt": false,
+    "rendered": "[gMASK]<sop><|system|>Reasoning Effort: Max<|assistant|><think></think><tool_call>A</tool_call><tool_call>B</tool_call><|observation|><tool_response>one</tool_response><tool_response>two</tool_response>"
+  },
+  {
+    "name": "standalone_observations",
+    "messages": [
+      {
+        "role": "tool",
+        "content": "X"
+      },
+      {
+        "role": "tool",
+        "content": [
+          {
+            "type": "text",
+            "text": "Y"
+          },
+          "Z"
+        ]
+      },
+      {
+        "role": "user",
+        "content": "Next"
+      },
+      {
+        "role": "tool",
+        "content": null
+      }
+    ],
+    "tools": [],
+    "add_generation_prompt": true,
+    "rendered": "[gMASK]<sop><|system|>Reasoning Effort: Max<|observation|><tool_response>X</tool_response><tool_response>YZ</tool_response><|user|>Next<|observation|><tool_response></tool_response><|assistant|><think>"
+  },
+  {
+    "name": "plain_unicode",
+    "text": "́é é 👩🏽‍💻 🫠 中文 \u0000 \r\n",
+    "rendered": "́é é 👩🏽‍💻 🫠 中文 \u0000 \r\n"
+  },
+  {
+    "name": "plain_added_tokens",
+    "text": "[gMASK]<sop><|system|><|user|><|assistant|><|observation|><think></think><tool_call>A</tool_call><arg_key>x</arg_key><arg_value>y</arg_value><tool_response>B</tool_response><|endoftext|>",
+    "rendered": "[gMASK]<sop><|system|><|user|><|assistant|><|observation|><think></think><tool_call>A</tool_call><arg_key>x</arg_key><arg_value>y</arg_value><tool_response>B</tool_response><|endoftext|>"
+  },
+  {
+    "name": "frame_A",
+    "text": "<tool_call>A</tool_call><|observation|>",
+    "rendered": "<tool_call>A</tool_call><|observation|>"
+  },
+  {
+    "name": "response_B",
+    "text": "<tool_response>B</tool_response>",
+    "rendered": "<tool_response>B</tool_response>"
+  },
+  {
+    "name": "frame_B",
+    "text": "<tool_call>B</tool_call><|observation|>",
+    "rendered": "<tool_call>B</tool_call><|observation|>"
+  },
+  {
+    "name": "response_A",
+    "text": "<tool_response>A</tool_response>",
+    "rendered": "<tool_response>A</tool_response>"
+  }
+]

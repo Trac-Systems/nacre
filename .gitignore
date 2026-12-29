@@ -1,0 +1,18 @@
+/target/
+**/*.rs.bk
+.DS_Store
+# local data, models and keys never go into the repo
+/data/
+/models/
+*.safetensors
+*.gguf
+*.key
+*.keystore
+.env
+.env.*
+/.local/
+/paper/build/
+/.venv/
+__pycache__/
+*.pyc
+/target-win/

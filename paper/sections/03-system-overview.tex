@@ -1,0 +1,83 @@
+\section{System overview}
+
+\subsection{From a proposed edit to a settled payment}
+
+Genesis at height zero fixes the network, initial state, zero model and
+active rules. The rules identify the format catalog, parameters, tokenizer,
+scorer, pool, guards and reward table. The ledger starts empty, with no
+premine, founder allocation or privileged producer. A block at height \(h\)
+identifies its parent, the resulting model manifest and the state after
+settlement. A height is meaningful on a particular branch. Applications that
+need a reproducible version also name the block.
+
+Consider an author working on that version. The author declares the regions
+needed by an edit, locks an author pledge and signs a salted commitment.
+Blocks of the proof-of-work chain record competing commitments during the
+first two heights of a trial. The identifier of a later block supplies the
+input to a delayed draw. Once the draw is known, authors may open their
+commitments, and the producer of the trial's single landing block may
+include an ordered selection of the openings. For each chosen edit the
+producer publishes the new model identifier and paired exam results. A
+validator reconstructs the accepted models, checks the commitments,
+recomputes the decisions and tests the item results under the applicable
+verification rule. Contributors need neither an appointment as producer nor
+custody of a user's funds.
+
+Every block, with or without an improvement, settles its own ordered list
+of transactions. Its producer chooses which transactions to include, never
+their order, and receives a fixed block payment and all tips, plus a cut of
+the improvement reward when the block carries one. A provider selling
+inference can instead exchange signed cumulative claims with a client
+against an escrow and settle the tab in one transaction.
+
+\subsection{Clocks and units}
+
+Two counters advance at different rates. The work height advances with
+every block, with or without an improvement, at a target interval of 600
+seconds. Trials, transaction deadlines, maturity, the review window,
+vesting, finality, voting windows and activation all count work heights.
+The improvement count advances only on a block with an accepted regular
+improvement and selects the reward from the issuance schedule. During a
+drought heights continue to advance and payments continue to settle, while
+the model and the reward schedule stand still.
+
+A gain tick is a unit of utility, \(2^{-32}\) nat per scored target on the
+combined scale. It has no time dimension. Scoring work is accounted in units
+priced as multiply-accumulates. Transaction work has a separate meter.
+Amounts use integer base units, with \(10^8\) per NACRE. A gain determines a
+share of an improvement block's author pool and the weight of its author's
+proposal signals. It adds no weight to a branch and carries no fixed
+exchange rate into coins.
+
+\subsection{Changing the test}
+
+Changes to validity rules, rule data and architecture go through published
+proposals. Nodes check the referenced inventory before admission. A proposal
+must be expressible and checkable under the predecessor's staging rules. The
+issuance function and reward table are immutable in this process. A change
+of measurement scale would require an explicit comparison bridge, for which
+this version has no enabled format.
+
+Posting a proposal locks 10000000000 base units of principal in addition to
+fees and storage. Authors signal in signed openings. Each proposal has a
+signal bit. During a complete voting window of 2016 work blocks, each
+accepted edit adds its gain to every active vote's denominator. Setting a
+bit also adds that gain to the corresponding numerator. With positive total
+gain, support of at least \(10\%\) qualifies for a principal refund and at
+least \(90\%\) qualifies for lock-in. Among qualifiers the largest
+supporting gain wins, with the least proposal identifier breaking a tie.
+Superseded proposals receive refunds. A proposal that times out forfeits any
+unrefunded principal. One full window separates lock from activation. A
+group explicitly rejecting the change takes a distinct fork identifier and
+keeps the prior rules. New obligations require signatures for that branch.
+
+On the accepting branch, missing inputs leave validation pending and missing
+implementation support stops it at activation. A known failure of
+compatibility with the actual parent records a failed transition under the
+old rules. A migration that reaches scoring must compare the candidate with
+that parent on a common migration panel, pass every guard and show quality
+gain of at least eight standard errors. At zero uncertainty, equal quality
+suffices. Size credit plays no part. Success replaces the baseline,
+retaining the lesser of the previous size minimum and the candidate size.
+The comparison earns no gain, vote or subsidy. Ordinary edits must still
+qualify at that height.

@@ -1,0 +1,840 @@
+{
+ "version": 1,
+ "group": "integration_gate",
+ "spec": "03:777-845, 06:2026-2130, 10:556-618, 15:549-583,655-679",
+ "selectors": {
+  "test_only": true,
+  "approved": false,
+  "test_network": 4,
+  "test_genesis": "730b968ca6f40752b0a2c4026041cf0d7446d20d986b228637083c0e054e614f",
+  "default_genesis": "c6da0fabd3da154c117f650857bb1b2602a3c71ffbeea6402f1857d5b416b8e5",
+  "parameters": {
+   "prepared_default": "fbee5e0b421cf6084938f7f6423f3d480d9351a5afe00f68a3dfb5cfbee56c42",
+   "prepared_tiny": "c5cd867737183299828f89e71291620c2e6d77c7c7057ccdc24ce199a01a06b4",
+   "active_default": "a70a7438da211be1c41a654e83a447c998f51d2a9b0accb35431daa15f63f4fb",
+   "active_tiny": "8c283c58a9fcf35cb85badd88fb4b5f26ae8adea2ed0d062a68e05e3203c58b7"
+  },
+  "report": {
+   "sha256": "592e401ee31baa85d547ad5c5f266b9b081dee45cd5fc9278770ee4efb694073",
+   "upgrade_spec": "cf2120704a7405d05bb29cea11bf2e1041cd47913316116f6b3d628587132ea0"
+  },
+  "successor": {
+   "sha256": "4820900ecdedbbf83af713c83f1c5498313e4a0d8bb376907032dc4de0073dc2",
+   "upgrade_spec": "bae1c1c5953d468f26412869e0255c8e32fa083ec7065d305d480e6b31945c88"
+  },
+  "note": "Isolated tiny network 4 pins. The default network has a different genesis and no approval."
+ },
+ "cases": [
+  {
+   "name": "wire",
+   "groups": [
+    "wire_vectors"
+   ],
+   "kind": "wire recipe",
+   "source": "78ac284",
+   "recipe": "reference/traces-node/wire/recipe.py",
+   "files": [
+    "wire/README.md",
+    "wire/active-proof-inputs.json",
+    "wire/header-v7.nbe",
+    "wire/pins.json",
+    "wire/reader-vectors.txt",
+    "wire/recipe.py"
+   ],
+   "pinned": [],
+   "expected": [
+    [
+     "wire/pins.json",
+     "/parameters/prepared_default",
+     "fbee5e0b421cf6084938f7f6423f3d480d9351a5afe00f68a3dfb5cfbee56c42"
+    ],
+    [
+     "wire/pins.json",
+     "/parameters/prepared_tiny",
+     "c5cd867737183299828f89e71291620c2e6d77c7c7057ccdc24ce199a01a06b4"
+    ],
+    [
+     "wire/pins.json",
+     "/parameters/active_default",
+     "a70a7438da211be1c41a654e83a447c998f51d2a9b0accb35431daa15f63f4fb"
+    ],
+    [
+     "wire/pins.json",
+     "/parameters/active_tiny",
+     "8c283c58a9fcf35cb85badd88fb4b5f26ae8adea2ed0d062a68e05e3203c58b7"
+    ],
+    [
+     "wire/pins.json",
+     "/empty_body/legacy",
+     "06000000000000"
+    ],
+    [
+     "wire/pins.json",
+     "/empty_body/active",
+     "07000000000000"
+    ]
+   ],
+   "readers": [
+    "crates/nacre-order/src/log/header_framing.rs",
+    "crates/nacre-order/src/node/tests/suite/network_grammar.rs",
+    "crates/nacre-order/src/node/tests/suite/row_codec.rs",
+    "crates/nacre-order/src/node/tests/suite/rust_reader.rs",
+    "crates/nacre-order/src/node/tests/suite/settlement_proofs.rs",
+    "crates/nacre-order/src/node/tests/suite/wire_vectors.rs",
+    "crates/nacre-replay/src/blocks.rs",
+    "crates/nacre-replay/tests/node_vectors.rs",
+    "reference/py/tests/test_node_wire_vectors.py"
+   ]
+  },
+  {
+   "name": "arithmetic",
+   "groups": [
+    "arithmetic_vectors"
+   ],
+   "kind": "arithmetic only, simulated demand clock",
+   "source": "78ac284",
+   "recipe": "reference/py/tests/test_node_arithmetic_vectors.py",
+   "files": [
+    "arithmetic/README.md",
+    "arithmetic/settlement.json",
+    "arithmetic/statistics.jsonl"
+   ],
+   "pinned": [
+    "arithmetic/settlement.json",
+    "arithmetic/statistics.jsonl"
+   ],
+   "expected": [
+    [
+     "arithmetic/statistics.jsonl",
+     "/0/name",
+     "example-f0-r1-1-0"
+    ],
+    [
+     "arithmetic/statistics.jsonl",
+     "/0/expected/bands/0/9",
+     274877906944
+    ],
+    [
+     "arithmetic/settlement.json",
+     "/cells_per_tick",
+     1281
+    ],
+    [
+     "arithmetic/settlement.json",
+     "/peak_effects/height",
+     12960
+    ],
+    [
+     "arithmetic/settlement.json",
+     "/peak_effects/unlock",
+     13060
+    ]
+   ],
+   "readers": [
+    "crates/nacre-order/src/node/tests/suite/arithmetic_vectors.rs",
+    "crates/nacre-order/src/node/tests/suite/statistics.rs",
+    "reference/py/tests/test_node_arithmetic_vectors.py"
+   ]
+  },
+  {
+   "name": "prices",
+   "groups": [
+    "price_vectors"
+   ],
+   "kind": "arithmetic and measured reads",
+   "source": "inactive policy-1 draft",
+   "recipe": "reference/py/tests/test_node_price_vectors.py",
+   "files": [
+    "prices/README.md",
+    "prices/prices.json"
+   ],
+   "pinned": [],
+   "expected": [
+    [
+     "prices/prices.json",
+     "/launch_first/regular_work",
+     2574198603905024
+    ],
+    [
+     "prices/prices.json",
+     "/launch_first/build_work",
+     75161927680
+    ],
+    [
+     "prices/prices.json",
+     "/launch_first/check_work",
+     75161927680
+    ],
+    [
+     "prices/prices.json",
+     "/launch_first/retrieval_check_pair",
+     4259279603712
+    ],
+    [
+     "prices/prices.json",
+     "/upper/build_work",
+     39098633483714560
+    ],
+    [
+     "prices/prices.json",
+     "/upper/work_slots",
+     15981
+    ],
+    [
+     "prices/prices.json",
+     "/compact_filing/equality_units",
+     208800
+    ],
+    [
+     "prices/prices.json",
+     "/compact_filing/mismatch_units",
+     212768
+    ],
+    [
+     "prices/prices.json",
+     "/retained_digest",
+     "eba8dd215d57fc5447dfb920e45f400b9fe5545b70f54023ef1a719132275fb5"
+    ]
+   ],
+   "readers": [
+    "crates/nacre-order/src/node/tests/suite/price_vectors.rs",
+    "crates/nacre-rules/tests/node_deterministic_price.rs",
+    "crates/nacre-scorer/src/cost.rs",
+    "reference/py/tests/test_node_price_vectors.py"
+   ]
+  },
+  {
+   "name": "clock",
+   "groups": [
+    "clock_vectors"
+   ],
+   "kind": "simulated clock and controller",
+   "source": "dc521d2",
+   "recipe": "reference/py/tests/test_node_clock_vectors.py",
+   "files": [
+    "clock/README.md",
+    "clock/clock.json"
+   ],
+   "pinned": [
+    "clock/clock.json"
+   ],
+   "expected": [
+    [
+     "clock/clock.json",
+     "/test_only",
+     true
+    ],
+    [
+     "clock/clock.json",
+     "/switch/activation",
+     10081
+    ],
+    [
+     "clock/clock.json",
+     "/replacement/first_different_update",
+     744
+    ],
+    [
+     "clock/clock.json",
+     "/replacement/first_different_start",
+     745
+    ],
+    [
+     "clock/clock.json",
+     "/replacement/first_different_landing",
+     762
+    ]
+   ],
+   "readers": [
+    "crates/nacre-order/src/node/tests/suite/clock_vectors.rs",
+    "crates/nacre-order/src/node/tests/suite/window_close.rs",
+    "reference/py/tests/test_node_clock_vectors.py"
+   ]
+  },
+  {
+   "name": "columns",
+   "groups": [
+    "commitments"
+   ],
+   "kind": "synthetic column recipe",
+   "source": "recipe.py",
+   "recipe": "reference/traces-node/columns/recipe.py",
+   "files": [
+    "columns/README.md",
+    "columns/columns.txt",
+    "columns/recipe.py"
+   ],
+   "pinned": [],
+   "expected": [],
+   "readers": [
+    "crates/nacre-order/src/node/tests/suite/commitments.rs",
+    "reference/py/tests/test_node_commitments.py"
+   ]
+  },
+  {
+   "name": "transitions",
+   "groups": [
+    "transition_history"
+   ],
+   "kind": "mined and validated, fixture SHA-256 checkpoint funding",
+   "source": "e0b34f58dd591132b63cb159c1d3528b69bc9303ff51c9dee6647da7186e5f14",
+   "recipe": "reference/py/make_node_transitions.py",
+   "files": [
+    "transitions/README.md",
+    "transitions/SHA256SUMS",
+    "transitions/history.json",
+    "transitions/history.jsonl.gz",
+    "transitions/report.txt",
+    "transitions/successor.txt"
+   ],
+   "pinned": [
+    "transitions/history.json",
+    "transitions/history.jsonl.gz",
+    "transitions/report.txt",
+    "transitions/successor.txt"
+   ],
+   "expected": [
+    [
+     "transitions/history.json",
+     "/genesis",
+     "730b968ca6f40752b0a2c4026041cf0d7446d20d986b228637083c0e054e614f"
+    ],
+    [
+     "transitions/history.json",
+     "/default_genesis",
+     "c6da0fabd3da154c117f650857bb1b2602a3c71ffbeea6402f1857d5b416b8e5"
+    ],
+    [
+     "transitions/history.json",
+     "/first/block",
+     "4c0d4a2fa0d0e4b2e3b235f266ffe661818ca74959b1a5af3e667bf850b0f3e1"
+    ],
+    [
+     "transitions/history.json",
+     "/cases/prepared/post/block",
+     "fb18a1d620e81b45ff9e33b622bcbaa8730a50b5044b371e8fce79d5ef3f41e0"
+    ],
+    [
+     "transitions/history.json",
+     "/cases/prepared/review/checked_visits",
+     7341
+    ],
+    [
+     "transitions/history.json",
+     "/cases/prepared/lock/block",
+     "f7b8da54c230fefa0c4dbc189eebe017ac287cf01d49c5eb35b91bdc3ec04906"
+    ],
+    [
+     "transitions/history.json",
+     "/cases/prepared/active/block",
+     "39f81cf8e866f6cafb4ac9399dbb76d8ecc62b16bec6c62c350021f191d86ed1"
+    ],
+    [
+     "transitions/history.json",
+     "/cases/prepared/rejected/block",
+     "00f44dca7c2a43974f4a1c31eb6943f982234fc051b76bac37543b0f1761dab4"
+    ],
+    [
+     "transitions/history.json",
+     "/cases/prepared/zero_scale/block",
+     "61d8d90fd382407ccb0706d72d1d0ea33bdc6a78cec5936ea053d50fb51885cd"
+    ],
+    [
+     "transitions/history.json",
+     "/cases/drift/failed/block",
+     "38654fd795ce1163b8fa9f6aaad91f6029ff39cb363a17863b513550ea0f3c33"
+    ],
+    [
+     "transitions/history.json",
+     "/report_sha256",
+     "592e401ee31baa85d547ad5c5f266b9b081dee45cd5fc9278770ee4efb694073"
+    ]
+   ],
+   "readers": [
+    "crates/nacre-order/src/node/tests/suite/transition_history.rs",
+    "reference/py/make_node_transitions.py",
+    "reference/py/nacre_ref/trace_paths.py",
+    "reference/py/tests/test_node_transition_history.py"
+   ]
+  },
+  {
+   "name": "landings",
+   "groups": [
+    "landings"
+   ],
+   "kind": "mined and validated; simulated-retrieval is arithmetic only",
+   "source": "e5eaad86",
+   "recipe": "reference/py/node_landings.py",
+   "files": [
+    "landings/README.md",
+    "landings/SHA256SUMS",
+    "landings/funded/ancestry.nbe",
+    "landings/funded/commitments/7b542909b6c9e102c645e82068a8ebf10777690dd9feb49cc0982d04f1ccb99b.nbe",
+    "landings/funded/commitments/f1146299e399916e294bce8dd00bd9e9cd90ac424c1ce2e06003ab6c71691fdb.nbe",
+    "landings/funded/draw.nbe",
+    "landings/funded/expected.json",
+    "landings/funded/landing.body",
+    "landings/funded/landing.header",
+    "landings/funded/ordinals.nbe",
+    "landings/funded/payloads/036b876c207c1dcc53def7f8adaf9926a8cca171e884a2b7f91afdb37ea7de96.nbe",
+    "landings/funded/payloads/730d114665cb86d3f58ef20bbedecdb56c7c0982c22fa1b17d470a7a621b8716.nbe",
+    "landings/funded/work-key.nbe",
+    "landings/simulated-retrieval.json",
+    "landings/zero-bond/ancestry.nbe",
+    "landings/zero-bond/commitments/abce9a9aabf97b8ad0dc55e3f206c7fbf4f103f39522657f2431d81883db6ca1.nbe",
+    "landings/zero-bond/draw.nbe",
+    "landings/zero-bond/expected.json",
+    "landings/zero-bond/landing.body",
+    "landings/zero-bond/landing.header",
+    "landings/zero-bond/ordinals.nbe",
+    "landings/zero-bond/payloads/730d114665cb86d3f58ef20bbedecdb56c7c0982c22fa1b17d470a7a621b8716.nbe",
+    "landings/zero-bond/work-key.nbe"
+   ],
+   "pinned": [
+    "landings/funded/ancestry.nbe",
+    "landings/funded/commitments/7b542909b6c9e102c645e82068a8ebf10777690dd9feb49cc0982d04f1ccb99b.nbe",
+    "landings/funded/commitments/f1146299e399916e294bce8dd00bd9e9cd90ac424c1ce2e06003ab6c71691fdb.nbe",
+    "landings/funded/draw.nbe",
+    "landings/funded/expected.json",
+    "landings/funded/landing.body",
+    "landings/funded/landing.header",
+    "landings/funded/ordinals.nbe",
+    "landings/funded/payloads/036b876c207c1dcc53def7f8adaf9926a8cca171e884a2b7f91afdb37ea7de96.nbe",
+    "landings/funded/payloads/730d114665cb86d3f58ef20bbedecdb56c7c0982c22fa1b17d470a7a621b8716.nbe",
+    "landings/funded/work-key.nbe",
+    "landings/simulated-retrieval.json",
+    "landings/zero-bond/ancestry.nbe",
+    "landings/zero-bond/commitments/abce9a9aabf97b8ad0dc55e3f206c7fbf4f103f39522657f2431d81883db6ca1.nbe",
+    "landings/zero-bond/draw.nbe",
+    "landings/zero-bond/expected.json",
+    "landings/zero-bond/landing.body",
+    "landings/zero-bond/landing.header",
+    "landings/zero-bond/ordinals.nbe",
+    "landings/zero-bond/payloads/730d114665cb86d3f58ef20bbedecdb56c7c0982c22fa1b17d470a7a621b8716.nbe",
+    "landings/zero-bond/work-key.nbe"
+   ],
+   "expected": [
+    [
+     "landings/funded/expected.json",
+     "/block",
+     "5a2ee916536dccdcb54b3fa6559aed09f26e8af67306ff8030e405b10c524095"
+    ],
+    [
+     "landings/funded/expected.json",
+     "/draw",
+     "c97773197578f002a5cc90e189d0b2c86c54c1bdc14b7e75dfa85eacc5b0ca17"
+    ],
+    [
+     "landings/funded/expected.json",
+     "/item_root",
+     "c2ec7cdb56e331bc3b3e4c01f45bc1b0d18eee03c4bfb4fe102aa5de06062304"
+    ],
+    [
+     "landings/funded/expected.json",
+     "/state",
+     "ff2f2d0f60ce8b3ed6d3f40c9f5803745644f56e8bb50aa25904471d0424446a"
+    ],
+    [
+     "landings/funded/expected.json",
+     "/rows",
+     3120
+    ],
+    [
+     "landings/funded/expected.json",
+     "/delivery_mode",
+     "backed"
+    ],
+    [
+     "landings/funded/expected.json",
+     "/gain",
+     2143927313
+    ],
+    [
+     "landings/funded/expected.json",
+     "/work",
+     23363034056640
+    ],
+    [
+     "landings/zero-bond/expected.json",
+     "/block",
+     "50dbf2633400d063254761de1e1334f1fb26b6d5a8790a9ef77143374d3b62d7"
+    ],
+    [
+     "landings/zero-bond/expected.json",
+     "/draw",
+     "8aaa07e4ccbb2570dc9b24ccb56cd9d9daddde936f736700903f0034290096db"
+    ],
+    [
+     "landings/zero-bond/expected.json",
+     "/item_root",
+     "ad5feceab9bbfba54d75f687bad5e8d0d53264550038a4a2d00b0c903b46e35c"
+    ],
+    [
+     "landings/zero-bond/expected.json",
+     "/state",
+     "f766b17ca2a001c7db0792b826b521cfadd6c1e8152b4a0c5717518ad57270d9"
+    ],
+    [
+     "landings/zero-bond/expected.json",
+     "/rows",
+     1544
+    ],
+    [
+     "landings/zero-bond/expected.json",
+     "/delivery_mode",
+     "full"
+    ],
+    [
+     "landings/zero-bond/expected.json",
+     "/gain",
+     1104773251
+    ],
+    [
+     "landings/zero-bond/expected.json",
+     "/work",
+     12017850915456
+    ]
+   ],
+   "readers": [
+    "crates/nacre-order/src/node/tests/suite/landings.rs",
+    "crates/nacre-order/src/node/tests/suite/producer_columns.rs",
+    "crates/nacre-order/src/node/tests/suite/stage_measurements.rs",
+    "crates/nacre-order/src/node/tests/suite/templates.rs",
+    "reference/py/tests/test_node_landings.py"
+   ]
+  },
+  {
+   "name": "forks",
+   "groups": [
+    "faults"
+   ],
+   "kind": "re-signed alternatives on fixture SHA-256 work, simulated clock",
+   "source": "e5eaad86",
+   "recipe": "reference/py/node_forks.py",
+   "files": [
+    "forks/README.md",
+    "forks/forks.json",
+    "forks/honest-body.zre"
+   ],
+   "pinned": [],
+   "expected": [
+    [
+     "forks/forks.json",
+     "/blocks/honest/id",
+     "999e2fa10e14bd5c156f87e197f81db9ad103654fc3ed130fa2c64f4a1f7aee5"
+    ],
+    [
+     "forks/forks.json",
+     "/blocks/honest/item_root",
+     "e854272216e68d2b3bd38f9fb998107c3dc4f380cbf1f9689543de751f8ed295"
+    ],
+    [
+     "forks/forks.json",
+     "/blocks/thinking/id",
+     "41482cb769604700b3d1555f16ebacf64090db97684561b0f2a772424dbb517b"
+    ],
+    [
+     "forks/forks.json",
+     "/blocks/first-value/id",
+     "66be018522c8052e462ebc10d63e5634a6c11232d86e0a33ed12035eaea08cb1"
+    ],
+    [
+     "forks/forks.json",
+     "/sampled_detection/verdict/reason",
+     "item-mismatch"
+    ],
+    [
+     "forks/forks.json",
+     "/later_public_proof/verdict/reason",
+     "item-mismatch"
+    ],
+    [
+     "forks/forks.json",
+     "/missing_suffix/complete",
+     "item-mismatch"
+    ],
+    [
+     "forks/forks.json",
+     "/cut_raise/selected",
+     "aaf4f49eaccefd0d68f5e531791e9b72e2050751dbec3e294b1aa67beb0802f7"
+    ],
+    [
+     "forks/forks.json",
+     "/switch_rollback/pin_kept",
+     true
+    ],
+    [
+     "forks/forks.json",
+     "/work",
+     "fixture SHA-256 work (tests/checkpoints.py fake_work), not RandomX"
+    ]
+   ],
+   "readers": [
+    "crates/nacre-order/src/node/tests/suite/faults.rs",
+    "crates/nacre-order/src/node/tests/suite/indexed_proofs.rs",
+    "crates/nacre-order/src/node/tests/suite/pages.rs",
+    "crates/nacre-order/src/node/tests/suite/public_adjudication.rs",
+    "crates/nacre/tests/pilot_relay.rs",
+    "reference/py/node_forks.py",
+    "reference/py/tests/test_node_faults.py"
+   ]
+  }
+ ],
+ "inputs": [
+  {
+   "path": "arithmetic/README.md",
+   "bytes": 5883,
+   "sha256": "2aecd53e6e0470e95e0015b920fe19ca629fc474c1c6f6845aec2c7f5fbc9e79"
+  },
+  {
+   "path": "arithmetic/settlement.json",
+   "bytes": 5347,
+   "sha256": "7f79af7ecc84cd68bd14a5d1da14a6df826438b53a7395b8d070f3986ec03fa1"
+  },
+  {
+   "path": "arithmetic/statistics.jsonl",
+   "bytes": 121628,
+   "sha256": "44896ca6a1195d0a4364ce4ddff851f7d7c8db295ad7274b6ca4e294cd6b84b5"
+  },
+  {
+   "path": "clock/README.md",
+   "bytes": 2208,
+   "sha256": "41a25eaba778dcc9a7470cafadb44d07bc6654222d760703b53de21b9795cb72"
+  },
+  {
+   "path": "clock/clock.json",
+   "bytes": 5042,
+   "sha256": "83da6a608d44e21410efce1e2d46a7b4fcacdb7bcee7750b070991565721033a"
+  },
+  {
+   "path": "columns/README.md",
+   "bytes": 1523,
+   "sha256": "349408bf8253ab167ce5a3fe69f72dc9b091cc8786bd75b569c1e2153460bb91"
+  },
+  {
+   "path": "columns/columns.txt",
+   "bytes": 1945,
+   "sha256": "6bf4439791e6ef352291e6713876ab69445702d6ea6a70bd11cdbd7c30ab82f4"
+  },
+  {
+   "path": "columns/recipe.py",
+   "bytes": 2753,
+   "sha256": "b127e3dccc82a697d3602d085871adf7e60d918b435efc1e3ce1af3e087ec740"
+  },
+  {
+   "path": "forks/README.md",
+   "bytes": 5720,
+   "sha256": "937fa6f1ff57df1f49e3c10ba1ca086dc2ef67b405794c31994033f2d75be134"
+  },
+  {
+   "path": "forks/forks.json",
+   "bytes": 122494,
+   "sha256": "8c37c8b92ab2ee34fef6fa2868d43058180a7adbb6c0b386098541b1c8c66dbe"
+  },
+  {
+   "path": "forks/honest-body.zre",
+   "bytes": 90671,
+   "sha256": "9459a2b7b81b088a015dd0fff1bc306fdda79ce5cedbfc5aa86906afc0245a72"
+  },
+  {
+   "path": "landings/README.md",
+   "bytes": 2655,
+   "sha256": "c69a8ed0f6beea2195a497b197174409ec178c5047a0b5fd554799c6ed20a95f"
+  },
+  {
+   "path": "landings/SHA256SUMS",
+   "bytes": 2235,
+   "sha256": "0b7d35e025d5f3930b296fef890d34de8189aeba1ddfcfd7a9539e6936f0b448"
+  },
+  {
+   "path": "landings/funded/ancestry.nbe",
+   "bytes": 7683,
+   "sha256": "2f5518bef16dd8346e2d98b003fee85b090e1e6f8dda81d96cf558c2af335bf8"
+  },
+  {
+   "path": "landings/funded/commitments/7b542909b6c9e102c645e82068a8ebf10777690dd9feb49cc0982d04f1ccb99b.nbe",
+   "bytes": 3736,
+   "sha256": "91d864bcd125c639a5095e5e84eba1f28c7c808948fdcfeee46e927f11af6cbe"
+  },
+  {
+   "path": "landings/funded/commitments/f1146299e399916e294bce8dd00bd9e9cd90ac424c1ce2e06003ab6c71691fdb.nbe",
+   "bytes": 3736,
+   "sha256": "c4e0ad9c1177d85754ab11eca0b4e2b742b80287c066ced0eb5c4b012e8cb3c2"
+  },
+  {
+   "path": "landings/funded/draw.nbe",
+   "bytes": 112819,
+   "sha256": "d98a75b7afc11ca038ad58e8c8ae5f1519ef754cbe3055c75eebc1adc6c96252"
+  },
+  {
+   "path": "landings/funded/expected.json",
+   "bytes": 1252,
+   "sha256": "272cbbf1ecf48a48092c20c6d9fcde92647fd74c2ba26bedf74067fe35e9a9f8"
+  },
+  {
+   "path": "landings/funded/landing.body",
+   "bytes": 202330,
+   "sha256": "a432df7a45d605350ccbf60fdc56c50e9bbb7d9f3469d977a279b8a8442db413"
+  },
+  {
+   "path": "landings/funded/landing.header",
+   "bytes": 3997,
+   "sha256": "e1fe20cb2e94a446c7fc2e4a6860c91b05711c841d4588304913b372fd31be6b"
+  },
+  {
+   "path": "landings/funded/ordinals.nbe",
+   "bytes": 6176,
+   "sha256": "710047e06b4a5bd341b81495f8ccf998c34d9fc7fb369f1a42c2681994a656cd"
+  },
+  {
+   "path": "landings/funded/payloads/036b876c207c1dcc53def7f8adaf9926a8cca171e884a2b7f91afdb37ea7de96.nbe",
+   "bytes": 167,
+   "sha256": "8355022e197a6c2f7c27f9c05ac05417fcede5392bd30b25f8ba02a6044f3573"
+  },
+  {
+   "path": "landings/funded/payloads/730d114665cb86d3f58ef20bbedecdb56c7c0982c22fa1b17d470a7a621b8716.nbe",
+   "bytes": 167,
+   "sha256": "5d24c0b6162cf5c74204b38e075a279b9ab7c966173d4f6f6c148c467dc3d157"
+  },
+  {
+   "path": "landings/funded/work-key.nbe",
+   "bytes": 32,
+   "sha256": "c2ae9fdf35532bf7ed99d8b37f0868b06054ada2cbd929044f8e560cfa1889d9"
+  },
+  {
+   "path": "landings/simulated-retrieval.json",
+   "bytes": 114,
+   "sha256": "4bb4e9236748172f43ed03c9be05b68469696a99453d652323eb38c73902c5b7"
+  },
+  {
+   "path": "landings/zero-bond/ancestry.nbe",
+   "bytes": 7683,
+   "sha256": "f1057356237fba39bb15b663ff4f4da1730fe2a147e247c44e0aa36c992e8938"
+  },
+  {
+   "path": "landings/zero-bond/commitments/abce9a9aabf97b8ad0dc55e3f206c7fbf4f103f39522657f2431d81883db6ca1.nbe",
+   "bytes": 3736,
+   "sha256": "35517c0c40b238080d51c584204c56db39068ce5d3af1c621d98e34e54f4322b"
+  },
+  {
+   "path": "landings/zero-bond/draw.nbe",
+   "bytes": 112819,
+   "sha256": "0ada1d30f727c88d8f0910cb2e231aeaa2bde93adcf2fc1e808ed3bafc607c36"
+  },
+  {
+   "path": "landings/zero-bond/expected.json",
+   "bytes": 1083,
+   "sha256": "5ff81680dc77bb9e2cdbdfc5474a486a65b8342237eb27ca499bcc5f658888e9"
+  },
+  {
+   "path": "landings/zero-bond/landing.body",
+   "bytes": 84271,
+   "sha256": "4b9675416bbf5db95f6c272d4565897cc5035191e52fc8b57f217e40e68bccb4"
+  },
+  {
+   "path": "landings/zero-bond/landing.header",
+   "bytes": 591,
+   "sha256": "fed82c883499c22c6256c485b036837ea768085d4e1f8c55d1e13c929ce8ca77"
+  },
+  {
+   "path": "landings/zero-bond/ordinals.nbe",
+   "bytes": 6176,
+   "sha256": "bfcf3da0512eb6714941929266852f26753b4f559170eee9d3798121c92d43ad"
+  },
+  {
+   "path": "landings/zero-bond/payloads/730d114665cb86d3f58ef20bbedecdb56c7c0982c22fa1b17d470a7a621b8716.nbe",
+   "bytes": 167,
+   "sha256": "5d24c0b6162cf5c74204b38e075a279b9ab7c966173d4f6f6c148c467dc3d157"
+  },
+  {
+   "path": "landings/zero-bond/work-key.nbe",
+   "bytes": 32,
+   "sha256": "c2ae9fdf35532bf7ed99d8b37f0868b06054ada2cbd929044f8e560cfa1889d9"
+  },
+  {
+   "path": "prices/README.md",
+   "bytes": 3871,
+   "sha256": "5e0d239159d5f250f990d0f3f3543e152b33cc0dd2ac39a07b525eb9fc11f045"
+  },
+  {
+   "path": "prices/prices.json",
+   "bytes": 5946,
+   "sha256": "3f4f3acf6286defad9536798226facdaa56602aeb72d4979bd1feb79e0236dd0"
+  },
+  {
+   "path": "transitions/README.md",
+   "bytes": 3533,
+   "sha256": "c44615777bfd2fd723aa3a630b22b3bacb01c8c2ed64ea3c2f2546e1c74ef72e"
+  },
+  {
+   "path": "transitions/SHA256SUMS",
+   "bytes": 319,
+   "sha256": "ea9e1ceec719e0effec6cc42624cf704364ea4e9f7c096dc75b90fa2a490b1f3"
+  },
+  {
+   "path": "transitions/history.json",
+   "bytes": 1558355,
+   "sha256": "5d7ad6a90c87f81ffb2cf192af0e8a0e9c742ce54de944c172de4f69515db96c"
+  },
+  {
+   "path": "transitions/history.jsonl.gz",
+   "bytes": 2742131,
+   "sha256": "d05b44d02756c2e82a052abeea7b7da072e052af94088acc3aa8ce57c3fe23fd"
+  },
+  {
+   "path": "transitions/report.txt",
+   "bytes": 435,
+   "sha256": "592e401ee31baa85d547ad5c5f266b9b081dee45cd5fc9278770ee4efb694073"
+  },
+  {
+   "path": "transitions/successor.txt",
+   "bytes": 466,
+   "sha256": "4820900ecdedbbf83af713c83f1c5498313e4a0d8bb376907032dc4de0073dc2"
+  },
+  {
+   "path": "wire/README.md",
+   "bytes": 2556,
+   "sha256": "f73ef2ae9258b8452e7ff926ce7009439153fa905d4979e92587f3f36418e1a8"
+  },
+  {
+   "path": "wire/active-proof-inputs.json",
+   "bytes": 15970,
+   "sha256": "9430d9eec4b59521a067e83c83c116302d9700425d88278f656b42f99406d572"
+  },
+  {
+   "path": "wire/header-v7.nbe",
+   "bytes": 3997,
+   "sha256": "b9e4e2f1f0e1e56e9223a1f66696f6a826c7d3c53967ac31ce09b62527d5d280"
+  },
+  {
+   "path": "wire/pins.json",
+   "bytes": 2059,
+   "sha256": "3242ab0a35095981928857d19d7b027c16dc27913c0905b530fe9bf4d74c3816"
+  },
+  {
+   "path": "wire/reader-vectors.txt",
+   "bytes": 3823,
+   "sha256": "4e606230ba07702437a97cf31d5daa61782beb73da3447595d4408a3b8344834"
+  },
+  {
+   "path": "wire/recipe.py",
+   "bytes": 11233,
+   "sha256": "b0685f15b95c84b2ce9476cdf2d85ad131a99a2e287b789c0d6c281e6a5f3f3d"
+  }
+ ],
+ "immutable": [
+  {
+   "path": "spec/traces/SHA256SUMS",
+   "sha256": "0cce77309b47b9a993e89400667acef8a88796943e789c304d380331ba905d58"
+  },
+  {
+   "path": "spec/traces/SOURCE_REVISION",
+   "sha256": "5a42cf0deb262265d74c35ebbbffd819da770e3f1499cd8669b9bc3711161722"
+  }
+ ],
+ "rules": [
+  "Existing spec/traces manifests are pinned, never rewritten.",
+  "Arithmetic-only columns and simulated clocks are marked in each case kind.",
+  "No signing secret, private choice, generated prompt, checker key or scripted reply."
+ ]
+}

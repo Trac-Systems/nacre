@@ -1,0 +1,162 @@
+\section{Rewards and supply}
+
+\subsection{Issuance by height}
+
+Every checked block after genesis issues a fixed block payment to its
+producer, currently a test value of 100000 base units to be calibrated
+before freeze. Only a block with an accepted regular improvement also draws
+from the reward schedule. Let \(t\) be its improvement ordinal, the number
+of such blocks on the branch including this one, \(R_t\) the gross
+improvement reward in base units and \(P=5000000000\) the peak, or 50
+NACRE. Ordinal zero pays zero. For \(1\leq t\leq12960\),
+\begin{equation}
+ R_t=\left\lfloor Pt/12960\right\rfloor .
+\end{equation}
+Ordinal one pays 385802 units. The ramp issues 32402499993600 units before
+burns, in addition to the block payments. After the ramp, epoch
+\(e=\lfloor(t-12961)/2016\rfloor\) sets a common rate for 2016
+improvements. The decay half-life is 210000 improvements. Since
+\(2016/210000=6/625\), the rate is the integer part of
+\(P\,2^{-6e/625}\). The genesis table rounds once by choosing the largest
+nonnegative integer \(x\) satisfying the exact inequality
+\begin{equation}
+ A_e=\max\{x\mid x^{625}2^{6e}\leq P^{625}\}.
+\end{equation}
+The table has 3358 entries, ending in the first zero at \(e=3357\). Later
+decay entries are zero. Epoch zero pays the peak through ordinal 14976. The
+first reduced payment is 4966839386 units at ordinal 14977.
+
+At the beginning of each epoch take \(E\) from the parent supply before any
+new events, burns or block payment. Set the tail rate
+\begin{equation}
+ F_e=\left\lfloor E/(100\cdot52560)\right\rfloor .
+\end{equation}
+Use \(A_e\) until the first epoch with \(A_e<F_e\), then use \(F_e\) from
+that epoch onward. Equality alone leaves decay in force. Once in the tail,
+the chain recalculates the rate at each opening even if burns reduce it to
+zero. The divisor counts 52560 improvements, a nominal year at one
+improvement per 600-second block. The one percent annual parameter applies
+to successive opening supplies. The tail has no fixed supply cap. Block
+payments add a further 52.56 NACRE per 52560 work blocks before burns,
+whether or not the model improves. A longer calendar gap creates no
+catch-up issuance.
+
+The specification checks the schedule on a fixed path with one improvement
+every twelve work blocks and no burns or tips. On that path epoch 434 opens
+at ordinal 887905 with 1468699284441248 units. Its decay rate of 278457314
+is below its tail rate of 279432892, giving the first tail payment in that
+calculation. An actual branch's opening supplies, and therefore its number
+of blocks between improvements, determine its own switch.
+
+\subsection{Attribution and rounding}
+
+Let \(T\) be the block's total tips. A block with an improvement takes the
+producer cut \(c=\lfloor R_t/8\rfloor\) from the gross reward, and the
+founding profile also withholds a safety fund allocation
+\(d=\lfloor\rho R_t\rfloor\) for the fund share \(\rho\). The producer and
+the author pool receive
+\begin{equation}
+ \text{producer}=100000+c+T,\qquad A=R_t-c-d .
+\end{equation}
+A block without an improvement pays its producer \(100000+T\) and has no
+author pool. Earlier profiles use \(d=0\). The cut is taken once per block,
+and a producer who is also an author receives both components.
+
+For ordered gains \(G_i\) with sum \(G\), take the integer quotient and
+remainder of \(AG_i\) by \(G\). To avoid overflowing the product, write
+\(A=qG+r\) with \(0\leq r<G\). The initial payment \(a_i\) and residual
+numerator \(b_i\) are
+\begin{align}
+ a_i &= qG_i+\lfloor rG_i/G\rfloor,\\
+ b_i &= (rG_i)\bmod G .
+\end{align}
+Distribute the \(A-\sum_i a_i\) leftover units one each in descending order
+of \(b_i\), breaking ties by earlier admission. Credit the committed authors
+after apportionment. This exhausts the author pool exactly. A small positive
+gain can earn zero base units.
+
+In the illustrative first improvement of the consensus section,
+\(G=17600\), \(R_1=385802\) and there are no tips. The producer receives
+\(100000+48225=148225\). With \(d=0\), as in earlier profiles, the author
+pool of 337577 units gives floors 184132 and 153444 with residuals 16000
+and 1600, so the awards are 184133 and 153444. Under the founding profile
+with the disposable default fund share of one percent, \(d=3858\) and the
+pool of 333719 units gives floors 182028 and 151690 with residuals 9600 and
+8000, so the awards are 182029 and 151690. The founding fund share is bound
+before genesis between 0.25 and 2 percent, which changes these amounts. No
+award is spendable at the landing height.
+
+\subsection{Reservation costs and tips}
+
+For trials starting at heights through 100 or with trial index \(j\geq3\),
+commitments must use the additional stamp work and pay zero fee. Otherwise
+a declaration with \(n\) explicit uses costs \(1000+100n\) base units plus
+100000 if structural. At registration the network burns this amount once
+for every admitted reservation, including one that never opens. Skipped
+registrations consume stamp work without a ledger debit. A registered fee
+is not refunded on silence, omission or an empty trial, while the founding
+author pledge returns at the height after the landing unless the edit is
+accepted. The fee rule and the demand discount are independent. Beyond
+height 100, demand can already be at the floor on trial 2 while a fee is
+still required. Trial 3 restores a zero-fee route, although the founding
+profile still requires the pledge from spendable principal.
+
+Each block's producer receives all tips of the transactions it settles, on
+every block, and the base fees burn. Block payments, producer cuts, tips and
+score reporter credits posted at height \(h\) unlock at the start of
+\(h+100\), counting every work block. Thus the first block payment, at
+height 1, is spendable at 101. A stall delays these payments in calendar
+time.
+
+The founding author's award follows a different schedule. Each positive
+award from an edit accepted at height \(H\) becomes a separate revocable
+lot, never merged with other credits, paid in seven parts due at the starts
+of \(H+2017+4383i\) for \(0\leq i\leq6\), as described in the incentives
+section. A part needs no further maturity, and a proven behavior finding
+can seize the parts not yet due. The safety fund pays a repair payment only
+from its existing balance, and only in full. The payment then becomes its
+own seven-part lot anchored at the funding height \(O\) instead of \(H\).
+Until then a repair order, like a queued finder top-up, is only a promise.
+It holds no coin, issues no units and can wait indefinitely. Earlier
+profiles credited authors' awards at the ordinary maturity of \(h+100\).
+
+\subsection{Score bonds and conservation}
+
+The direct exposure \(X\) covers the block payment, the gross reward and the
+tips that a false block could pay out. The required score bond \(B_\ast\)
+is
+\begin{equation}
+ X=100000+R_t+T,\qquad B_\ast=\max(1000000,2X),
+\end{equation}
+with \(R_t=0\) for a migration or standalone repair. A block without
+scored rows carries no bond. To use sampling the producer must back a
+block with scored rows by exactly this bond from a
+separately funded mining grant whose key signs the header automatically.
+The grant's owner must be the producer, and it must hold \(B_\ast\) free in
+the parent and again after the block's transactions. The bond then moves
+into a lock that returns at the start of \(h+25\). No spendable debit,
+current award or other lock funds it. Without a backing grant the bond is zero,
+and every validator replays the block's single comparison in full. Even if
+one account earns all direct awards of the first improvement, their 485802
+units fall short of the minimum bond.
+
+The mining signature also authorizes collection for a proven false item
+after the invalid branch has been undone. A successful replacement filing
+debits the signed bond once from the restored grant, assigns
+\(\lfloor B_\ast/4\rfloor\) to the filing sender at the replacement's
+maturity and burns the rest. A zero bond yields zero recovery. Proof relay
+alone creates no award.
+
+Let \(S\) denote parent supply and \(D_b\) the units actually burned in the
+selected transition. These include base fees, admitted reservation fees,
+name charges and the destroyed portions of penalties and seizures. The
+closing supply is
+\begin{equation}
+ S'=(S-D_b)+100000+R_t .
+\end{equation}
+Count spendable balances, immature credits, the unpaid remainder of each
+author lot, the safety fund balance, locked pledges and reporter principal,
+mining grants, deposits and escrows once each. A queued finder or repair
+order is a promise and no holding. Reporter transfers, vesting payments and
+refunds move existing units. A rollback removes the losing branch's
+issuance, burns and locks before any replacement posts its own entries.

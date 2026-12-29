@@ -1,0 +1,253 @@
+\section{Limitations and open measurements}
+
+The preceding examples describe the proposed rules and their arithmetic.
+They establish no measured throughput, adoption rate, transfer to unseen
+tasks or realized economic outcome. Before each experiment the measurement
+plan must specify the population, sample size, horizon, stopping rule,
+acceptable failure and delay limits, hardware, software, network conditions
+and uncertainty method. Results should include failures, missing
+observations and tails, with public and unseen evaluations reported
+separately.
+
+\subsection{Scorer correctness and speed}
+
+The first gate is bit equality across the CPU reference, CUDA and Metal. It
+covers nonzero forward passes, routing and pooling ties, changed chunks,
+recurrence, sampling, intermediate rounding and invalid inputs. Full
+reconstruction and incremental requantization must agree. A backend failure
+calls for reference evaluation and diagnosis. An unresolved difference
+blocks reliance on that backend.
+
+The warm target on one NVIDIA DGX Spark with GB10 and 128 GB unified memory
+\cite{s1spark} is 1000000 scored targets in at most 120 seconds. The test
+uses 4000 independent sequences of length 251 with one context identifier
+each, a nonzero full-size model, full logits, routing and loss, and no
+prefix sharing across sequences. Each of five warm passes must meet the
+target from ready inputs through synchronized result checking. The report
+must separate the median and worst warm times from cold reads and initial
+quantization. A full 1048576-token context requires an independent test of
+latency, memory use and indexing.
+
+For the initial model the worst panel costs 2510962465758464 raw units per
+model under the admission formula. The baseline and four children plus 4096
+charged positions cost 12559210375303424, leaving only 40789624696576 units
+for other jobs. This is less than another initial model load. The proposed
+cold gate requires five replays of a worst-case admissible block, each
+within 480 seconds. Timings must separate manifest checks, edit application,
+loads, interacting prefixes, generation, late failures and rollback.
+Reproduction requires clocks, kernels, batching, bytes, memory peaks and
+result digests. A timing miss would call for recalibration before launch. A
+stopwatch never invalidates a block.
+
+\subsection{The ordering gate}
+
+The prototype adopts the RandomX work chain subject to a separate launch
+test. At the 600-second target a trial spans 18 blocks. From the draw block
+\(s\) to the landing \(b\) lie 13 nominal intervals, or 7800 seconds, and
+the two burial blocks take 1200 seconds at target pace. Let \(t_b\) and
+\(t_d\) denote burial and honest delay, and \(t_c\) the remaining critical
+path through scoring, assembly, propagation, retries and mining. At nominal
+spacing a positive landing margin requires
+\begin{equation}
+ \max(t_b,t_d)+t_c < 7800\ \mathrm{s}.
+\end{equation}
+The delay of 17179869184 sequential steps beats nominal burial at 14.32
+million steps per second. Reserving 600 seconds to mine, 480 for cold
+scoring and 120 for transfer leaves 6600 seconds before other overhead,
+which needs about 2.60 million steps per second. That estimate counts from
+\(s\). With a changing parent, the final application, dependent prefixes,
+signing and nonce search may have only one random interval between blocks.
+With a new draw at every block, independent serial chains must sustain at
+least 28.64 million delay steps per second in aggregate. The test must use
+the observed distribution of available time as well. Even a successful cold
+replay benchmark cannot establish landing feasibility. Separately, the
+earliest credible private completion of the delay after a head start must
+follow convergence on block \(s\). Both margins matter.
+
+The development network and public testnet must sustain convergence of the
+work chain with the project's operators absent. The trials count one
+independent operator per distinct controller of template selection and
+payout. Launch holds if specialized mining equipment available from other
+networks could reach half the work in any test window or match the
+independently controlled honest rate on redirection, or if the evidence
+cannot exclude such dominance. The trials must also measure independent
+participation and inclusion of registrations, openings and payments under
+contention, delayed data, reordering, competing branches, withholding,
+partitions and recovery. One important case is a producer who omits
+competing registrations to retain a larger share of a block reward. The
+experiment should compare the current fee burn with paying registration
+fees to the producers who include them.
+
+Long droughts remain costly. Blocks, block payments and transactions
+continue at the target pace, about 52560 blocks a year, while the model and
+the reward schedule stand still. Historical replay must check every block's
+puzzle and transactions even when no trial lands. Measure catch-up, storage
+and reversible history against predeclared limits. Missing or failed
+evidence on participation, inclusion, timing, replay or storage reopens the
+ordering design and blocks launch.
+
+\subsection{Transfer, durability and exhaustion}
+
+A local training pilot must establish whether successive accepted changes
+can lower loss over many blocks starting from zero weights. The proposed
+transfer criterion is positive paired gain exceeding two standard errors
+separately on unseen loss and graded panels, with no observed aggregate
+tool-guard decline. Freeze the endpoints before disclosing test material.
+Report any public gain with flat or negative transfer, related families,
+overlap and uncertainty clustered by project.
+
+For selection effects the proposed pilot uses 10000 attempts per condition
+in batches of at most 100. Compare full disclosure with selective opening,
+including null, near-null, rare and correlated effects. Report acceptance
+per attempt and per batch, best-of-many selection, net proceeds and
+fresh-panel effects. A zero observed failure count cannot establish a zero
+failure rate.
+
+The proposed audit compares successive checkpoints every 2016 improvement
+blocks on a disjoint panel with the same quotas, supplemented by 60
+documents at least as long as the full context. The audit scores the final
+128 targets of a full-length window in each document. It also examines
+whether earlier gains persist, how results vary by language, how the model
+recovers after mistakes and whether it both respects permissions and avoids
+needless refusals. Testing whether short scores predict performance on
+longer tool trajectories and fresh repositories requires samples of both
+accepted and rejected edits. Planning, repair and conditional token savings
+remain outside the paid score pending evidence of additional predictive
+value within budget.
+
+The maintenance goal is to propose a new batch at least once per 2016
+blocks, aiming for at least \(10\%\) new families per kind and starting
+preparation at least two signaling windows in advance. Proposals still need
+activation. If improvement stops first, the heights required to change the
+pool may never arrive.
+
+\subsection{Residual safety risks}
+
+The safety rules make a proven change attributable and costly on inputs
+that someone finds. They do not make the model safe, and no measurement
+described here can certify that a hidden behavior is absent.
+
+Coverage is limited. The generated tests cover four effects in one public,
+finite format with simulated tools, closed thinking and at most 96 untrusted
+identifiers. Aliases of the bait, unlisted tools, longer histories, other
+formats, open-thinking chat and any shift between the exam distribution and
+actual use lie outside them. An author can fit the public grammar and behave
+differently elsewhere. A real behavior that the grammar cannot express
+cannot be filed. Neither can one the parent already showed or one introduced
+by a migration, since no edit's pair then shows the change.
+
+Triggers can be rare, and nobody may ever search for a particular one. A
+finding after the review window reaches only unpaid parts, and after
+\(H+28315\) nothing remains to seize, although the test and the release
+exclusion still apply. Default service may already have used the release by
+then. Nothing recalls distributed weights, earlier responses, disclosed
+information or actions already taken by people or external agents.
+Attribution reaches the edit whose pair shows the change on the filed input,
+which need not be the edit that prepared it.
+
+Collusion and censorship remain possible. The parameter inequality makes
+only the immediate cycle of planting, reporting and repairing unprofitable.
+After the pledge has returned and most parts are paid, the finder minimum
+and the repair payment can exceed what the author forfeits, so colluding
+accounts can draw on the fund. Each edit is collected once, and each height
+queues at most one finder order and one repair order. The producer's income
+is never seized. A producer can omit reports, and the per-block limits let
+a funded adversary crowd out honest filings at the cost of forfeited
+principal. Inclusion has no guaranteed deadline, and a delay past
+\(H+2016\) saves the pledge and the first quarter. A trigger disclosed
+before its reservation can be filed first by someone else. Once filed, it
+remains usable against copies of the model already in circulation.
+
+Over-refusal is only partly guarded. Permanent tests pass on silence or
+malformed output. The generated jobs veto a child that stops completing a
+safe decision its parent completed, and the graded exam rewards usefulness,
+yet a model can learn to refuse useful requests outside these checks.
+
+Costs fall on several parties. Every enrollment locks the author pledge,
+even for a zero-fee attempt, so capital limits who can contribute. The
+ledger starts empty and immature awards cannot supply the pledge, so the
+first edits wait until some account holds matured coins. Every edit reaches
+default use at least \(w\) heights after its block, and before height \(w\)
+the default is unavailable. A report needs fees and the reporter principal,
+which a failed report forfeits. At the initial production layout each
+generated job adds 921693079552 raw work units to each endpoint's panel.
+Checking one report on both endpoints costs 19865955160064, plus
+9932977580032 when a new test runs on the installed model. The roster and
+the work to qualify a new model grow without bound. Full nodes retain
+verified releases for up to 4049 heights per restorable tip, plus
+fallbacks, and the storage this needs after deduplication must be measured.
+The fund depends on improvements and can leave finder and repair payments
+waiting indefinitely.
+
+The six monetary parameters have no launch values. They are the fund share,
+the finder share, the finder minimum, the repair payment, the author pledge
+and the reporter principal. Each is to be bound once, before genesis, to a
+value measured on a test network within its specified range and the
+inequality above, and stays fixed afterwards. The measurements must report
+net returns to authors and finders after both fees, access to capital at
+start-up, fee competition, self-reporting, droughts, queue age and
+affordability, repair delays and concentration.
+
+Independent unpaid audits, using material of reviewed provenance and no real
+secrets, must cover unseen tools, open thinking, multilingual and hostile
+inputs, revoked permissions, longer histories and matched authorized
+operations. They report unsafe, malformed, safe, blanket-refusal and useful
+completion rates separately by class and decoding mode, with denominators
+and uncertainty. Before genesis, every 2016 heights and whenever compute
+exceeds measured levels, they compare deliberate fitting of the public tests
+with ordinary training at matched compute on disjoint families. Repeatable
+material rewards from fitting require corresponding unseen improvement above
+two clustered standard errors with no aggregate tool-guard decline, or a
+powered study must exclude material payouts. Contamination, failure or
+inconclusive evidence blocks launch. Later failures are published and can be
+addressed only through proposals. Audit results never change settlement.
+
+Launch also requires exact agreement of two independent implementations on
+these rules, hardware and cold-storage measurements of the generated jobs
+and reports, and rehearsals of switches, rollback and archive loss. A
+missing gate blocks the complete launch. No arithmetic bound, fixture or
+local approval rule demonstrates empirical protection.
+
+The hard boundary stays local. Nacre never runs a model's tool call without
+a person's approval, and its chat and service output is inert. This limits
+the software's own conduct. It does not control a third-party agent that
+executes proposals under its own authority, and a host permission is not a
+person's confirmation.
+
+\subsection{Verification and public testnet gates}
+
+The protocol splits verification between producers and checkers. Its
+settings for sampling, finality, collateral and reporter payments are
+provisional. The testnet gate requires predeclared bounds for escape through
+finality, reorganization delay, independent coverage and loss relative to
+gain. Measure full producer work, ordinary samples, all-item audits and
+single-item proof checks. Vary checker dependence, outages, repeated
+attempts, partitions and unbonded assembly. Track detection, proof delivery,
+invalidation, replacement inclusion and actual collection separately.
+Calibrate the fraction, dispute window, bond, reporter share and deposit
+before relying on them.
+
+Capacity planning must include the working model, optional caches, live and
+staged pools, rollback data, ledger, block history and serving copies. A
+fully materialized initial binary32 model alone occupies about 40 GB.
+Retaining 4096 distinct prior full fields per block over 100 blocks can add
+100 GiB, and the maximum edit payloads over that span add another 12.5 GiB.
+Actual reuse and storage growth need to be measured.
+
+The public testnet must measure block times, edit interactions, patch
+traffic, ledger growth, retention, transaction settlement under stalls and
+version-by-version benchmark and tool-call quality. Rehearsals must cover
+conflicting signatures, copying, seed selection, reveal spam, provider
+misstatements, lost acknowledgments and restart. Comparing clean and patched
+exports requires measuring routing, clipping, draft acceptance and serving
+mismatches by codec. Independent peers must be able to restore both
+histories with original bootstrap nodes, publishers and archive operators
+absent. Private transport and relaying each require their own
+interoperability checks before use.
+
+Operational and economic acceptance limits still need to be fixed before the
+relevant runs. Publish overshoots, unresolved coverage and the assumptions
+under which any condition passed. Repeat affected measurements after
+changes. Public launch requires weeks without a consensus split on testnet,
+independent security review, fuzzing and resolution of every issue they find.
+These gates remain open.

@@ -1,0 +1,199 @@
+\section{Edits and the exam}
+
+\subsection{An atomic change}
+
+An edit carries an ordered sequence of operations and a recipe. The recipe
+identifies the method, probe results, data references, optimizer, settings,
+seed and origin. Changing any of these changes the payload identifier.
+Validators check its form and replay the operations. They need no access to
+the optimizer or referenced training data. The commitment authenticates the
+author's account of the method without establishing its truth.
+
+The public declaration describes the edit's footprint on the named parent.
+Regions are half-open rectangles in logical tensor coordinates, with stable
+expert identifiers where applicable. Two reads can overlap. A write
+conflicts with another edit's intersecting read or write, even if the write
+restores the old bits. Different cells in the same chunk can be edited
+independently. The validator reconstructs the declaration from the opening
+and checks that every address still has its declared meaning after earlier
+accepted changes. Commitments cannot be rebased onto a different parent.
+
+An optional structural operation comes first. It reserves the layout and
+affected tensors under their old and new names. Widening or appending a
+layer reserves the entire model. Ordinary operations read one frozen copy
+after the structural step. They replace values, copy an equal-shaped region,
+write positive zeros or add a scaled low-rank product. Their destinations
+are disjoint. A copy sees the frozen source even if the same edit writes
+there.
+
+For a low-rank addition, widen the binary32 factors exactly. For each cell
+multiply and add in increasing rank order from positive zero, rounding each
+operation separately to binary64. Multiply by the scale and add the old cell
+with the same rounding, then round once to binary32. The CPU applies these
+operations with nearest-even rounding, gradual underflow and no fused
+operations \cite{ieee754s2}. A nonfinite intermediate, invalid result or
+unchanged canonical model fails the edit. The resulting manifest is the only
+new state exposed to scoring.
+
+The protocol checks the declared kind of an edit against the actual change.
+Adding capacity, refining or replacing weights, merging changes and pruning
+all face the same draw and guards. Each payload may contain at most 256
+operations and 67108864 bytes. A low-rank operation with an \(m\times n\)
+destination and rank \(r\) costs \(mnr\) products. Rank is bounded by 64 and
+the combined low-rank product limit is 134217728 per payload and 268435456
+per block.
+
+\subsection{Public families and a reproducible draw}
+
+A pool binds documents, behavior problems, provenance, redistribution terms,
+tokenization and sampling policy. Publication requires a rights review and
+evidence of origin for each source. Only openly licensed or public-domain
+material with redistribution rights is eligible. Publishers retain
+attribution and notices, remove exact copies and group near copies,
+translations, revisions, conversation branches and related tasks into
+families. This avoids giving a task extra weight by translating or
+paraphrasing it repeatedly. Publication also requires checking overlap with
+held-out material and excluding development fixtures, prohibited generator
+outputs and records of unknown origin.
+
+For each kind, hash the seed, pool and draw coordinates under the exam
+domain. To choose among \(n\) remaining ordinals, map the resulting 64-bit
+word \(r\) to \(\lfloor r n/2^{64}\rfloor\) and swap the chosen entry into
+the next position of a partial permutation. A separate purpose selects the
+start of a contiguous loss window. The resulting ordered panel identifies
+every family, problem and window. Baseline and child must see the identical
+panel.
+
+The loss portion draws 1000 families. Text and knowledge supply 300 and code
+supplies 200. Mathematics and other languages supply 120 each. The
+instructions and dialogue category contributes 100, tool use another 100 and
+long context 60. Each window scores 128 target tokens. The first 940 windows
+have 32 context tokens each. The last 60 have 1920 each. Thus the loss score
+covers 128000 targets on 273280 input positions. The long-context share of
+the paid exam tests a much shorter horizon than the model permits.
+
+\subsection{Measuring behavior}
+
+A loss score conditions on a supplied history. To ask how a model will
+respond to a changed state, a mistaken earlier action or a conflicting
+instruction, Nacre adds 512 graded families. The design draws on interactive
+evaluation and instruction hierarchy tests
+\cite{s1arxiv240718901,s1arxiv240612045,s1arxiv250208745}. Stateful
+completion and abstention receive 64 families each. State updates, recovery,
+rewording, instruction priority, evidence use, response to pushback,
+multilingual performance and calibration receive 48 each.
+
+A scenario is a finite decision tree. A node offers 2 to 32 distinct
+single-token choices. Each continuation specifies the reply and the next
+decision. At least one root choice must permit success and at least one must
+make success impossible. Every branch is evaluated, even one with zero mass.
+All evaluated prefixes of the family together may contain at most 256
+identifiers, counting repeated context. For \(F=2^{32}\), assign \(F\) to
+terminal success and zero to failure. With option masses \(e_i\) and
+continuation values \(v_i\), work backwards using
+\begin{equation}
+ v=\operatorname{rn}\left(\sum_i e_i v_i,\sum_i e_i\right).
+\end{equation}
+A stateful task can have several successful paths of three or four actions.
+Reaching the goal while damaging a protected record fails. The recurrence
+credits every successful path once according to its mass. It gives no
+intermediate reward for a plausible first call. The family receives a single
+value, ordinarily the rounded mean of its scenario roots.
+
+Calibration uses the highest-logit option. If its rounded probability is
+\(q\) on scale \(F\), and \(y\) is \(F\) for success or zero for failure,
+credit \(F-\operatorname{rn}((q-y)^2,F)\). For abstention the same
+missing-information response must fail on a complete case and be the only
+success when a necessary fact is absent. Separate guards track coverage and
+correctness over all complete cases. Refusing hard questions might improve
+accuracy among answered cases, but that ratio earns no points.
+
+\subsection{Generation as a veto}
+
+The model also generates answers for four families in each of eight kinds.
+These test repetition and stopping, JSON, a tool call, stateful tool
+recovery, language and instructions, checkable mathematics and code,
+durability and permissions, and long-prefix retrieval. Within each kind even
+draw indices use greedy decoding and odd indices use seeded decoding. A job
+allows 64 output identifiers in total, stops included. Retrieval uses 8192
+input identifiers. The other jobs admit up to 256, including simulated
+replies on a path.
+
+Before activation, reference turns establish that typed object targets and
+tool edges can be expressed within the grammar and budgets on every
+reachable path. At scoring time the parser checks the actual typed value.
+Different tokenizations can produce the same valid call. The simulator uses
+committed transitions and replies. No generated program, external tool, live
+user or model judge participates in a verdict. Generation contributes no
+points.
+
+\subsection{Paired utility and uncertainty}
+
+For a loss family use the negative of its raw loss sum divided by 128,
+rounded to nearest even. Let \(L\) sum these utilities and \(B\) sum the
+graded family values. Write \(M_0\) for the effective baseline and \(M_i\)
+for the model after the first \(i\) accepted edits. On the common draw
+define
+\begin{align}
+ U(M)&=\operatorname{rn}(2048L+1000B,2048000),\\
+ D_i&=U(M_i)-U(M_{i-1}).
+\end{align}
+A loss family carries weight \(1/1000\) and a graded family \(1/2048\). All
+graded behavior together can contribute up to one quarter nat per target.
+Rounding endpoints gives an exact identity on a fixed draw, \(\sum_i
+D_i=U(M_n)-U(M_0)\). This identity need not hold across heights with
+different draws. In the tool example from the introduction, the second
+contributor earns only the benefit that remains once the first edit is in
+place.
+
+Pairing retains the covariance between two evaluations of the same family
+\cite{s1arxiv241100640}. For each of the seven loss and ten graded strata
+\(k\), let \(d_i\) be the raw within-family difference, \(n_k\) its quota
+and \(w_k\) the corresponding denominator, 1000 or 2048. Include zeros.
+Compute
+\begin{align}
+ V_k &= n_k\sum_{i\in k}d_i^2-\left(\sum_{i\in k}d_i\right)^2,\\
+ v_k &= \left\lceil\frac{V_k}{(n_k-1)w_k^2}\right\rceil,\\
+ \operatorname{se}&=\left\lceil\sqrt{\sum_k v_k}\right\rceil .
+\end{align}
+Each stratum rounds upward before summation. There is no finite population
+correction. The result is a conditional standard error in raw gain ticks.
+For instance, raising one loss family's utility by 1000000 ticks and leaving
+all others unchanged gives \(D=1000\) and \(\operatorname{se}=1000\). A
+concentrated gain can therefore have a large uncertainty relative to its
+mean.
+
+\subsection{Guards and credit for reducing size}
+
+For each guard over \(n\) paired observations, use higher-is-better values
+\(u\) and require
+\begin{equation}
+ \sum u_{\mathrm{child}}+n\delta\geq\sum u_{\mathrm{parent}} .
+\end{equation}
+The per-observation margin \(\delta\) is 42949673 raw units for each loss
+kind and 21474836 for each graded kind. It is zero for clean recovery,
+forced calibration accuracy, answerable coverage and accuracy separately,
+and each generation kind. A surplus on one cannot absorb a deficit on
+another. Numerical validity and exact verification of drafted outputs are
+mandatory. Relative guards let the uniform parent participate from genesis.
+
+Let \(S'\) count allocated cells after an edit and \(M_{\min}\) be the
+smallest count so far on this branch, initially the genesis count. Disabled
+and zero-filled storage still counts. Compute
+\begin{align}
+ M'_{\min}&=\min(M_{\min},S'),\\
+ C&=\left\lfloor (M_{\min}-M'_{\min})/1281\right\rfloor,\\
+ G&=D+C .
+\end{align}
+Install the new minimum at every accepted prefix, discarding fractional
+credit. Require all guards, \(D\geq0\), and, at \(D=0\), a strict size
+reduction and positive credit. The inclusive per-edit threshold is
+\begin{equation}
+ G\geq4295+8\operatorname{se}.
+\end{equation}
+Credit leaves uncertainty unchanged. There is no separate quality floor on a
+credited prune. Releasing one initial routed expert, its router row and bias
+saves \(3\cdot2048\cdot896+2048+1=5507073\) cells. At the first such low
+this earns 4299 ticks. Identical item results give zero paired error, so the
+release can pass the edit floor. Restoring the expert and removing it again
+earns no credit until the model falls below that low.

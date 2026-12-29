@@ -1,0 +1,390 @@
+--- a/seen.js
++++ b/seen.js
+@@ -5,0 +6 @@
++import process from 'bare-process';
+@@ -6,0 +8,2 @@
++import { NATIVE_SEEN_REQUIRED, seenResourceError } from '../../src/windows-seen.js';
++import { ensureWindowsDirectory, openPrivateRead, windowsLstat } from '../../src/private-file.js';
+@@ -62 +65,4 @@
+-  if (O_EXCL && O_NOFOLLOW && O_NONBLOCK) return { exclusive: O_EXCL, safe: O_NOFOLLOW | O_NONBLOCK };
++  if (platform === 'win32' && O_EXCL) return { exclusive: O_EXCL, safe: 0 };
++  if ((platform === 'darwin' || platform === 'linux') && O_EXCL && O_NOFOLLOW && O_NONBLOCK) {
++    return { exclusive: O_EXCL, safe: O_NOFOLLOW | O_NONBLOCK };
++  }
+@@ -74,0 +81,6 @@
++// The map retains a hex key, timestamp, map metadata and a pending file
++// record. Charge this estimate plus the actual read buffers before retaining
++// the records. The native job also applies its measured commit limit.
++const RECEIPT_MEMORY = 256;
++const SCAN_ENTRY_MEMORY = 256;
++const SCAN_SECONDS = 15;
+@@ -105,2 +117,5 @@
+-      if (!['directory', 'hours', 'maxFileBytes'].includes(key)) throw new TypeError(`Unknown seenPersistence option: ${key}`);
+-    }
++      if (!['directory', 'hours', 'maxFileBytes', 'native'].includes(key)) throw new TypeError(`Unknown seenPersistence option: ${key}`);
++    }
++    this.windows = os.platform() === 'win32';
++    this.native = config.native ?? null;
++    if (this.windows && !this.native) throw seenResourceError('ENOTSUP', NATIVE_SEEN_REQUIRED);
+@@ -112 +127 @@
+-    this.uid = globalThis.process?.geteuid?.() ?? os.userInfo().uid;
++    this.uid = this.windows ? null : globalThis.process?.geteuid?.() ?? os.userInfo().uid;
+@@ -114,0 +130,2 @@
++    this.generation = null;
++    this.buckets = new Map();
+@@ -122,0 +140,4 @@
++  lstat(file) { return this.windows ? windowsLstat(file) : fs.lstatSync(file); }
++  fstat(fd) { return fs.fstatSync(fd); }
++  owned(stat) { return this.windows || stat.uid === this.uid; }
++
+@@ -124,4 +145,9 @@
+-    const stat = fs.lstatSync(this.directory);
+-    if (!stat.isDirectory() || stat.uid !== this.uid || (stat.mode & 0o077) ||
+-        (this.directoryFd !== null && !sameFile(fs.fstatSync(this.directoryFd), stat))) throw new Error('Expected a private, owner-only seen directory');
+-    if (this.lock && !sameFile(this.lock, fs.lstatSync(this.lockPath))) throw new Error('Seen writer lock changed');
++    const stat = this.lstat(this.directory);
++    if (!stat.isDirectory() || (!this.windows && (stat.uid !== this.uid || (stat.mode & 0o077))) ||
++        (this.directoryFd !== null && !sameFile(this.fstat(this.directoryFd), stat))) throw new Error('Expected a private, owner-only seen directory');
++    if (this.lock) {
++      const current = this.windows
++        ? this.readLock(this.lockPath).owner?.token === this.lock.owner.token
++        : sameFile(this.lock.stat, this.lstat(this.lockPath));
++      if (!current) throw new Error('Seen writer lock changed');
++    }
+@@ -132 +158,7 @@
+-    fs.mkdirSync(this.directory, { recursive: true, mode: 0o700 });
++    if (this.native) {
++      this.generation = this.native.generation();
++      if (this.generation.pid !== processId()) throw new Error('Seen writer process differs from the launch');
++    }
++    if (this.windows) {
++      ensureWindowsDirectory(this.directory);
++    } else fs.mkdirSync(this.directory, { recursive: true, mode: 0o700 });
+@@ -134,3 +166,3 @@
+-    this.directoryFd = fs.openSync(this.directory, fs.constants.O_RDONLY | this.flags.safe);
+-    try {
+-      if (!sameFile(parent, this.checkDirectory())) throw new Error('Seen directory changed before locking');
++    if (!this.windows) this.directoryFd = fs.openSync(this.directory, fs.constants.O_RDONLY | this.flags.safe);
++    try {
++      if (!this.windows && !sameFile(parent, this.checkDirectory())) throw new Error('Seen directory changed before locking');
+@@ -140 +172 @@
+-      fs.closeSync(this.directoryFd);
++      if (this.directoryFd !== null) fs.closeSync(this.directoryFd);
+@@ -151 +183,2 @@
+-  // record names this host and a process that no longer exists.
++  // record proves it is stale. On Windows the supervisor reconciles
++  // locks from other processes under its native lease after reaping the job.
+@@ -154,2 +187,2 @@
+-      const token = randomHex();
+-      const owner = { version: 1, pid: processId(), host: os.hostname(), process: PROCESS_TOKEN, token };
++      const token = this.generation?.token ?? randomHex();
++      const owner = this.generation ?? { version: 1, pid: processId(), host: os.hostname(), process: PROCESS_TOKEN, token };
+@@ -159,0 +193,4 @@
++        if (this.windows) {
++          if (!this.lstat(temp).isDirectory()) throw new Error('Expected a seen lock directory');
++          this.checkDirectory();
++        }
+@@ -161 +198,3 @@
+-        const fd = fs.openSync(path.join(temp, 'owner'), fs.constants.O_WRONLY | fs.constants.O_CREAT | this.flags.exclusive | this.flags.safe, 0o600);
++        const file = path.join(temp, 'owner');
++        const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | this.flags.exclusive;
++        const fd = fs.openSync(file, flags | this.flags.safe, 0o600);
+@@ -162,0 +202,9 @@
++          if (this.windows) {
++            // Exclusive creation in the new lock directory, under the
++            // supervisor's lease. Reopening the lock verifies its token.
++            const opened = this.fstat(fd);
++            if (!opened.isFile() || opened.nlink !== 1 || opened.size !== this.regular(file).size) {
++              throw new Error('Expected a single-link regular seen lock record');
++            }
++            this.checkDirectory();
++          }
+@@ -163,0 +212 @@
++          if (this.native) fs.fsyncSync(fd);
+@@ -167 +216 @@
+-        created = fs.lstatSync(temp);
++        if (!this.windows) created = this.lstat(temp);
+@@ -186 +235 @@
+-      if (sameFile(held.stat, created)) return held.stat;
++      if (held.owner?.token === token && (this.windows || sameFile(held.stat, created))) return held;
+@@ -190 +239 @@
+-          : `seen directory has an unidentified writer lock; confirm the writer has stopped, then remove ${this.lockPath}`);
++          : 'seen directory has an unidentified writer lock');
+@@ -199 +248 @@
+-      fs.lstatSync(file);
++      this.lstat(file);
+@@ -208,2 +257,3 @@
+-    const stat = fs.lstatSync(dir);
+-    if (!stat.isDirectory() || stat.uid !== this.uid) return { stat, owner: null };
++    const stat = this.lstat(dir);
++    if (!stat.isDirectory() || !this.owned(stat)) return { stat, owner: null };
++    const file = path.join(dir, 'owner');
+@@ -212,10 +262,18 @@
+-      fd = fs.openSync(path.join(dir, 'owner'), fs.constants.O_RDONLY | this.flags.safe);
+-    } catch {
+-      return { stat, owner: null };
+-    }
+-    try {
+-      const info = fs.fstatSync(fd);
+-      if (!info.isFile() || info.nlink !== 1 || info.uid !== this.uid || info.size > 1024) return { stat, owner: null };
+-      const owner = JSON.parse(b4a.toString(readRange(fd, 0, info.size)));
+-      const valid = owner?.version === 1 && Number.isSafeInteger(owner.pid) && owner.pid > 0 &&
+-        typeof owner.host === 'string' && typeof owner.process === 'string' && typeof owner.token === 'string';
++      fd = this.windows ? openPrivateRead(file, 'win32') : fs.openSync(file, fs.constants.O_RDONLY | this.flags.safe);
++    } catch (error) {
++      if (error?.code === 'ENOENT') return { stat, owner: null };
++      throw error;
++    }
++    try {
++      const info = this.fstat(fd);
++      if (!info.isFile() || Number(info.nlink) !== 1 || !this.owned(info) || info.size > 1024) return { stat, owner: null };
++      const bytes = readRange(fd, 0, Number(info.size));
++      let owner;
++      try { owner = JSON.parse(b4a.toString(bytes)); }
++      catch (error) {
++        if (error instanceof SyntaxError) return { stat, owner: null };
++        throw error;
++      }
++      const valid = Number.isSafeInteger(owner?.pid) && owner.pid > 0 &&
++        (owner.version === 1 && typeof owner.host === 'string' && typeof owner.process === 'string' && typeof owner.token === 'string' ||
++         owner.version === 2 && /^[0-9a-f]{16}$/.test(owner.created) && /^[0-9a-f]{32}$/.test(owner.token));
+@@ -223,2 +280,0 @@
+-    } catch {
+-      return { stat, owner: null };
+@@ -231 +287 @@
+-    if (!owner || owner.host !== os.hostname()) return false;
++    if (!owner || this.native || owner.version !== 1 || owner.host !== os.hostname()) return false;
+@@ -232,0 +289 @@
++    if (this.windows) return false;
+@@ -247 +304 @@
+-    if (!sameFile(moved.stat, held.stat) || moved.owner?.token !== held.owner.token) {
++    if (moved.owner?.token !== held.owner.token || (!this.windows && !sameFile(moved.stat, held.stat))) {
+@@ -255,2 +312,2 @@
+-    const stat = fs.lstatSync(dir);
+-    if (!stat.isDirectory() || stat.uid !== this.uid) throw new Error('Expected an owned seen lock directory');
++    const stat = this.lstat(dir);
++    if (!stat.isDirectory() || !this.owned(stat)) throw new Error('Expected an owned seen lock directory');
+@@ -259 +316 @@
+-      if (!fs.lstatSync(owner).isFile()) throw new Error('Expected a regular seen lock record');
++      if (!this.lstat(owner).isFile()) throw new Error('Expected a regular seen lock record');
+@@ -271 +328 @@
+-        const trash = path.join(this.directory, `.writer.lock-${randomHex()}.stale`);
++        const trash = path.join(this.directory, `.writer.lock-${this.generation?.token ?? randomHex()}.stale`);
+@@ -278,0 +336 @@
++      this.buckets.clear();
+@@ -283,2 +341,2 @@
+-    const stat = fs.lstatSync(file);
+-    if (!stat.isFile() || stat.nlink !== 1 || stat.uid !== this.uid) throw new Error('Expected an owned regular seen file');
++    const stat = this.lstat(file);
++    if (!stat.isFile() || Number(stat.nlink) !== 1 || !this.owned(stat)) throw new Error('Expected an owned regular seen file');
+@@ -293 +351,3 @@
+-      if (!sameFile(stat, fs.fstatSync(fd)) || (expected && !sameFile(stat, expected))) {
++      const opened = this.fstat(fd);
++      if (!opened.isFile() || opened.nlink !== 1 || !this.owned(opened) ||
++          !sameFile(stat, opened) || (expected && !sameFile(stat, expected))) {
+@@ -303,0 +364,4 @@
++  matchesBucket(stat, expected) {
++    return Boolean(stat.identity && expected?.identity) && b4a.equals(stat.identity, expected.identity);
++  }
++
+@@ -305 +369 @@
+-    const temp = path.join(this.directory, 'seen-compact-' + b4a.toString(crypto.randomBytes(16), 'hex') + '.tmp');
++    const temp = path.join(this.directory, 'seen-compact-' + randomHex() + '.tmp');
+@@ -308 +372,3 @@
+-    try {
++    let identity;
++    try {
++      identity = this.fstat(fd);
+@@ -309,0 +376 @@
++      identity = this.fstat(fd);
+@@ -311 +378 @@
+-      // Without an expected identity the target must not exist yet.
++      if (!sameFile(this.regular(temp), identity)) throw new Error('Seen file changed before compaction');
+@@ -313,4 +380 @@
+-      if (!target || !sameFile(this.regular(temp), fs.fstatSync(fd))) {
+-        throw new Error('Seen file changed before compaction');
+-      }
+-      const identity = fs.fstatSync(fd);
++      if (!target) throw new Error('Seen file changed before compaction');
+@@ -321 +385 @@
+-      if (sameFile(this.regular(temp), fs.fstatSync(fd))) fs.unlinkSync(temp);
++      if (this.exists(temp) && sameFile(this.regular(temp), identity)) fs.unlinkSync(temp);
+@@ -332,0 +397 @@
++      if (this.native) return this.reloadNative(observed, ids);
+@@ -346 +411,2 @@
+-      let count = 0;
++      const allowance = Math.floor(os.freemem() / 4);
++      const deadline = process.uptime() + SCAN_SECONDS;
+@@ -348 +414,4 @@
+-        if (++count > 64) throw new Error('Use a dedicated seenPersistence directory');
++        if (process.uptime() >= deadline) throw seenResourceError('ETIMEDOUT', 'Seen directory scan deadline');
++        if ((files.length + cleanup.length + leftovers.length + 1) * SCAN_ENTRY_MEMORY > allowance) {
++          throw seenResourceError('ENOMEM', 'Seen directory scan memory allowance');
++        }
+@@ -378 +447,2 @@
+-      const aligned = item.stat.size - item.stat.size % HASH_BYTES;
++      const size = Number(item.stat.size);
++      const aligned = size - size % HASH_BYTES;
+@@ -392 +462 @@
+-      if (!sameFile(stat, this.regular(file))) throw new Error('Seen file changed before recovery');
++      if (!sameFile(this.regular(file), stat)) throw new Error('Seen file changed before recovery');
+@@ -400 +470,2 @@
+-    if (this.active && !sameFile(this.active, files.find(item => item.hour === this.highWater)?.stat)) {
++    const previous = files.find(item => item.hour === this.highWater)?.stat;
++    if (this.active && !sameFile(previous, this.active)) {
+@@ -421 +492,2 @@
+-      const aligned = stat.size - stat.size % HASH_BYTES;
++      const size = Number(stat.size);
++      const aligned = size - size % HASH_BYTES;
+@@ -425,4 +496,0 @@
+-        if (stat.size !== keep) {
+-          item.stat = this.replace(file, readRange(fd, aligned - keep, keep), stat);
+-          if (sameFile(stat, this.active)) this.active = item.stat;
+-        }
+@@ -431,0 +500,5 @@
++        if (size !== keep) {
++          const compact = readRange(fd, aligned - keep, keep);
++          item.stat = this.replace(file, compact, stat);
++          if (item.hour === this.highWater) this.active = item.stat;
++        }
+@@ -439 +512 @@
+-      if (!sameFile(stat, this.regular(file))) throw new Error('Seen file changed before cleanup');
++      if (!sameFile(this.regular(file), stat)) throw new Error('Seen file changed before cleanup');
+@@ -441 +514 @@
+-      if (sameFile(stat, this.active)) this.active = null;
++      if (file === this.file(this.highWater)) this.active = null;
+@@ -455,0 +529,94 @@
++  scanNative() {
++    const files = [];
++    const directory = fs.opendirSync(this.directory);
++    try {
++      const allowance = this.native.allowance();
++      const deadline = process.uptime() + SCAN_SECONDS;
++      for (let entry; (entry = directory.readSync());) {
++        if (process.uptime() >= deadline) throw seenResourceError('ETIMEDOUT', 'Seen directory scan deadline');
++        const match = /^seen-(0|[1-9]\d{0,11})\.bin$/.exec(entry.name);
++        if (!match) continue;
++        if ((files.length + 1) * SCAN_ENTRY_MEMORY > allowance) {
++          throw seenResourceError('ENOMEM', 'Seen directory scan memory allowance');
++        }
++        const file = path.join(this.directory, entry.name);
++        files.push({ hour: Number(match[1]), file, stat: this.native.stat(file) });
++      }
++    } finally { directory.closeSync(); }
++    return files.sort((a, b) => a.hour - b.hour);
++  }
++
++  reloadNative(observed, ids) {
++    this.checkDirectory();
++    let files = this.scanNative();
++    const newest = Math.max(this.highWater, files.at(-1)?.hour ?? 0);
++    const regressed = newest > observed + FUTURE_HOURS;
++    const hour = regressed ? observed : Math.max(observed, newest);
++    const found = new Map(files.map(item => [item.hour, item.stat]));
++    for (const [bucket, expected] of this.buckets) {
++      const actual = found.get(bucket);
++      if (!actual || !this.matchesBucket(actual, expected) || actual.size !== expected.size) {
++        throw seenResourceError('ESTALE', 'Live seen bucket changed');
++      }
++    }
++    // Retain the preceding hours as well as the current bucket. A receipt
++    // written near the end of its hour must survive the entire window.
++    const oldest = Math.min(observed, hour) - this.hours;
++    const recent = files.filter(item => item.hour >= oldest);
++    const required = recent.reduce((bytes, item) => bytes + Math.ceil(item.stat.size / HASH_BYTES)
++      * (RECEIPT_MEMORY + 3 * HASH_BYTES), ids.size * RECEIPT_MEMORY + files.length * SCAN_ENTRY_MEMORY);
++    if (required > this.native.allowance()) throw seenResourceError('ENOMEM', 'Seen receipt reload memory allowance');
++    for (const item of recent) {
++      const length = item.stat.size - item.stat.size % HASH_BYTES;
++      if (length !== item.stat.size) item.stat = this.native.truncate(item.file, item.stat, length);
++      item.data = this.native.read(item.file, item.stat, 0, length);
++    }
++    if (regressed) {
++      const future = recent.filter(item => item.hour >= observed);
++      const current = future.find(item => item.hour === observed);
++      const file = this.file(observed);
++      const seen = new Set();
++      const parts = [];
++      const collect = (data, adding) => {
++        for (let i = 0; i < data.length; i += HASH_BYTES) {
++          const receipt = data.subarray(i, i + HASH_BYTES);
++          const key = b4a.toString(receipt, 'hex');
++          if (adding && !seen.has(key)) parts.push(receipt);
++          seen.add(key);
++        }
++      };
++      if (current) collect(current.data, false);
++      for (const item of future) if (item !== current) collect(item.data, true);
++      seen.clear();
++      const added = b4a.concat(parts);
++      const stat = added.length ? this.native.append(file, current?.stat, added) : current?.stat;
++      if (stat) this.buckets.set(observed, stat);
++      for (const item of future) {
++        if (item.hour === observed) continue;
++        this.native.remove(item.file, item.stat);
++        this.buckets.delete(item.hour);
++      }
++      files = files.filter(item => item.hour < observed);
++      if (stat) files.push({ hour, file, stat, data: b4a.concat(current ? [current.data, added] : [added]) });
++    }
++    const next = new Map();
++    for (const item of files) {
++      if (item.hour < oldest) {
++        if (observed >= hour) {
++          this.native.remove(item.file, item.stat);
++          this.buckets.delete(item.hour);
++        }
++        continue;
++      }
++      for (let i = 0; i < item.data.length; i += HASH_BYTES) {
++        next.set(b4a.toString(item.data, 'hex', i, i + HASH_BYTES), item.hour * HOUR);
++      }
++    }
++    // A replacement or cleanup failure leaves the existing receipt set in
++    // memory. Publish the new in-memory view only after all checks succeed.
++    this.buckets = new Map(files.filter(item => item.hour >= oldest).map(item => [item.hour, item.stat]));
++    this.active = this.buckets.get(hour) ?? null;
++    this.hour = this.highWater = hour;
++    return next;
++  }
++
+@@ -458,0 +626,5 @@
++    if (this.native) {
++      this.active = this.native.append(file, this.active, hash);
++      this.buckets.set(this.hour, this.active);
++      return;
++    }
+@@ -462,3 +634,4 @@
+-      const stat = fs.fstatSync(fd);
+-      if (stat.size !== (this.active?.size ?? 0)) throw new Error('Seen file size changed');
+-      if (stat.size + HASH_BYTES > this.capacity) {
++      const stat = this.fstat(fd);
++      const size = Number(stat.size);
++      if (size !== Number(this.active?.size ?? 0)) throw new Error('Seen file size changed');
++      if (size + HASH_BYTES > this.capacity) {
+@@ -466 +639,2 @@
+-        this.active = this.replace(file, b4a.concat([readRange(fd, stat.size - keep, keep), hash]), stat);
++        const compact = b4a.concat([readRange(fd, size - keep, keep), hash]);
++        this.active = this.replace(file, compact, stat);
+@@ -468,2 +642,2 @@
+-        if (fs.writeSync(fd, hash, 0, HASH_BYTES, stat.size) !== HASH_BYTES) throw new Error('Incomplete seen record');
+-        this.active = fs.fstatSync(fd);
++        if (fs.writeSync(fd, hash, 0, HASH_BYTES, size) !== HASH_BYTES) throw new Error('Incomplete seen record');
++        this.active = this.fstat(fd);
+@@ -487 +661,2 @@
+-      this.files.rotate(Math.floor(now / HOUR), this.ids, this.limit);
++      const reloaded = this.files.rotate(Math.floor(now / HOUR), this.ids, this.limit);
++      if (reloaded) this.ids = reloaded;
+@@ -507 +682,4 @@
+-    if (!key || !this.limit || this.has(key, now)) return;
++    if (!key || (!this.files?.native && !this.limit) || this.has(key, now)) return;
++    if (this.files?.native && (this.ids.size + 1) * RECEIPT_MEMORY > this.files.native.allowance()) {
++      throw seenResourceError('ENOMEM', 'Seen receipt memory allowance');
++    }
+@@ -517,3 +695,3 @@
+-    if (this.ids.size > this.limit) this.ids.delete(this.ids.keys().next().value);
+-  }
+-}
++    if (!this.files?.native && this.ids.size > this.limit) this.ids.delete(this.ids.keys().next().value);
++  }
++}

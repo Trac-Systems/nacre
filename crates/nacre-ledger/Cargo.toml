@@ -1,0 +1,32 @@
+[package]
+name = "nacre-ledger"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[features]
+# Test fixture support, enabled by nacre-order's fixture-replay feature.
+fixture-replay = []
+
+[dependencies]
+nacre-codec = { version = "0.0.1", path = "../nacre-codec" }
+nacre-crypto = { version = "0.0.1", path = "../nacre-crypto" }
+nacre-rewards = { version = "0.0.1", path = "../nacre-rewards" }
+nacre-rules = { version = "0.0.1", path = "../nacre-rules" }
+nacre-scorer = { version = "0.0.1", path = "../nacre-scorer" }
+nacre-store = { version = "0.0.1", path = "../nacre-store" }
+nacre-state = { version = "0.0.1", path = "../nacre-state" }
+sha2 = "0.11.3"
+ed25519-dalek = "3.0.0"
+x25519-dalek = { version = "3.0.0", features = ["static_secrets"] }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+# Expose the fixture API to this package's integration tests.
+nacre-ledger = { version = "0.0.1", path = ".", features = ["fixture-replay"] }
+nacre-replay = { version = "0.0.1", path = "../nacre-replay" }
+serde_json = "1.0.157"

@@ -1,0 +1,16 @@
+[
+ {
+  "id": "s1",
+  "source": "repository test material, never audit evidence",
+  "license": "Apache-2.0",
+  "origin": "test-fixture",
+  "test_only": true
+ },
+ {
+  "id": "s2",
+  "source": "repository test material, never audit evidence",
+  "license": "Apache-2.0",
+  "origin": "test-fixture",
+  "test_only": true
+ }
+]

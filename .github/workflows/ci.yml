@@ -1,0 +1,474 @@
+name: ci
+# Manual dispatch only: the full suite runs on dedicated test hosts.
+# GitHub-hosted runners time out on it and bill for it, so pushes do not start it.
+on:
+  workflow_dispatch:
+    inputs:
+      all_targets:
+        description: Also run the isolated Unix release checks on Linux arm64 and macOS arm64
+        type: boolean
+        default: true
+      macos_cells:
+        description: Run the macOS Unix test and Windows cross-check cells
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.macos_cells && '["ubuntu-24.04","ubuntu-24.04-arm","macos-15"]' || '["ubuntu-24.04","ubuntu-24.04-arm"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env:
+      NACRE_TEST_ALLOW_BIND_SKIP: '0'
+      CARGO_TERM_COLOR: never
+      # Keep the full set of test executables within the hosted runner's disk budget.
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - name: Set Unix evidence path
+        run: |
+          mkdir -p "$RUNNER_TEMP/ci-results"
+          printf 'NACRE_CI_RESULTS=%s/ci-results\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+          printf 'CARGO_TARGET_DIR=%s/nacre-target\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+          {
+            printf 'revision=%s runner=%s arch=%s image=%s\n' "$GITHUB_SHA" "$RUNNER_OS" "$RUNNER_ARCH" "${ImageVersion:-unknown}"
+            df -h "$RUNNER_TEMP"
+          } > "$RUNNER_TEMP/ci-results/runner.log"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.13'
+      - name: Verify raw inputs and stage tokenizer 0
+        id: inputs
+        run: |
+          {
+            python -B ci/verify-windows.py --raw-pins
+            # Tests read the pinned tokenizer from the git-ignored input directory .local/inputs/.
+            tokenizer="$PWD/.local/inputs/tokenizer"
+            python -B ci/verify-windows.py --tokenizer-inputs "$tokenizer" --fetch
+            printf 'NACRE_TEXT_TOKENIZER_DIR=%s\nNACRE_TOKENIZER_JSON=%s/tokenizer.json\n' "$tokenizer" "$tokenizer" >> "$GITHUB_ENV"
+          } 2>&1 | tee "$NACRE_CI_RESULTS/inputs.log"
+      - name: Prepare Rust, Python and Bare dependencies
+        id: dependencies
+        run: |
+          {
+            rustup show
+            python -m venv .venv
+            test_python="$PWD/.venv/bin/python"
+            "$test_python" -m pip install --require-hashes --no-deps -r ci/requirements-ci.txt
+            "$test_python" -m pip check
+            npm --prefix sidecar ci --include=optional
+            runtime="$(node -p 'process.platform + "-" + process.arch')"
+            bare="$PWD/sidecar/node_modules/bare-runtime-$runtime/bin/bare"
+            # npm does not keep the executable bit of this platform binary (it is not a declared bin).
+            chmod +x "$bare"
+            "$bare" --version
+            cargo fetch --locked
+            printf 'NACRE_TEST_BARE=%s\nNACRE_TEST_PYTHON=%s\nCARGO_NET_OFFLINE=true\n' "$bare" "$test_python" >> "$GITHUB_ENV"
+            printf '%s/.venv/bin\n' "$PWD" >> "$GITHUB_PATH"
+          } 2>&1 | tee "$NACRE_CI_RESULTS/dependencies.log"
+      - name: Check formatting
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+        run: cargo fmt --all --check 2>&1 | tee "$NACRE_CI_RESULTS/format.log"
+      - name: Clippy
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings 2>&1 | tee "$NACRE_CI_RESULTS/clippy.log"
+      - name: Check nacre-order with its own features
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+        # A workspace build unifies features: nacre's dev-dependencies turn on
+        # fixture-replay, which hides library code that only builds with it.
+        run: |
+          {
+            cargo check --locked -p nacre-order
+            cargo check --locked -p nacre-order --no-default-features
+            cargo clippy --locked -p nacre-order --all-targets -- -D warnings
+          } 2>&1 | tee "$NACRE_CI_RESULTS/order-standalone.log"
+      - name: Build the RandomX library for Python parity tests
+        id: randomx
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+        run: |
+          cargo build --locked -p nacre-randomx-cdylib 2>&1 | tee "$NACRE_CI_RESULTS/randomx.log"
+          extension=so
+          if [[ "$RUNNER_OS" == macOS ]]; then extension=dylib; fi
+          printf 'NACRE_RANDOMX_LIB=%s/debug/libnacre_randomx.%s\n' "$CARGO_TARGET_DIR" "$extension" >> "$GITHUB_ENV"
+      - name: Collect Unix inventory and run the complete workspace suite
+        if: ${{ !cancelled() && steps.inputs.outcome == 'success' && steps.randomx.outcome == 'success' }}
+        env:
+          NACRE_CI_RUNNER: ${{ matrix.os }}
+        run: python -B ci/verify-windows.py --unix-suite "$NACRE_CI_RESULTS" --runner "$NACRE_CI_RUNNER"
+      - name: Require a clean Unix checkout
+        if: ${{ !cancelled() && steps.inputs.outcome == 'success' }}
+        run: |
+          git --no-optional-locks status --porcelain=v1 --untracked-files=all | tee "$NACRE_CI_RESULTS/tree.log"
+          test ! -s "$NACRE_CI_RESULTS/tree.log"
+      - name: Sanitize Unix evidence
+        id: sanitize
+        if: always()
+        run: |
+          df -h "$RUNNER_TEMP" >> "$RUNNER_TEMP/ci-results/runner.log" || true
+          python -B ci/verify-windows.py --sanitize "$RUNNER_TEMP/ci-results"
+      - name: Upload Unix evidence and listings
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ always() && steps.sanitize.outcome == 'success' }}
+        with:
+          name: evidence-unix-${{ strategy.job-index }}-${{ matrix.os }}
+          path: ${{ runner.temp }}/ci-results
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ always() && steps.sanitize.outcome != 'success' }}
+        with:
+          name: evidence-bootstrap-unix-${{ strategy.job-index }}-${{ matrix.os }}
+          path: ${{ runner.temp }}/ci-results/runner.log
+          if-no-files-found: error
+
+  windows-native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            arch: x64
+            target: x86_64-pc-windows-msvc
+          - os: windows-11-arm
+            arch: arm64
+            target: aarch64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env:
+      NACRE_CI_TARGET: ${{ matrix.target }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Set checkout byte and path options
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $env:NACRE_CI_RESULTS = Join-Path $env:RUNNER_TEMP 'ci-results'
+          "NACRE_CI_RESULTS=$env:NACRE_CI_RESULTS" >> $env:GITHUB_ENV
+          New-Item -ItemType Directory -Force $env:NACRE_CI_RESULTS | Out-Null
+          "revision=$env:GITHUB_SHA image=$env:ImageVersion target=$env:NACRE_CI_TARGET" |
+            Set-Content (Join-Path $env:NACRE_CI_RESULTS 'runner.log')
+          git config --global core.longpaths true
+          git config --global core.autocrlf false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        id: checkout
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.13.17'
+          architecture: ${{ matrix.arch }}
+      - name: Build and test the native MSVC target
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        run: pwsh -NoProfile -File ci/windows.ps1 -Target $env:NACRE_CI_TARGET
+      - name: Sanitize native evidence
+        id: sanitize
+        if: ${{ always() && steps.checkout.outcome == 'success' }}
+        run: python -B ci/verify-windows.py --sanitize (Join-Path $env:RUNNER_TEMP 'ci-results')
+      - name: Upload native Windows evidence and listings
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ always() && steps.sanitize.outcome == 'success' }}
+        with:
+          name: evidence-native-${{ strategy.job-index }}-${{ matrix.os }}-${{ matrix.target }}
+          path: ${{ runner.temp }}/ci-results
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ always() && steps.sanitize.outcome != 'success' }}
+        with:
+          name: evidence-bootstrap-native-${{ strategy.job-index }}-${{ matrix.target }}
+          path: ${{ runner.temp }}/ci-results/runner.log
+          if-no-files-found: error
+
+  windows-cross:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.macos_cells && '["ubuntu-24.04","macos-15"]' || '["ubuntu-24.04"]') }}
+        target: [x86_64-pc-windows-msvc, aarch64-pc-windows-msvc]
+    # Optional labels must select disposable runners with approved SDK files
+    # already mounted read-only and the matching Unix image and tools.
+    # Unconfigured GitHub-hosted cells publish a typed skip receipt.
+    runs-on: ${{ vars[format('NACRE_{0}_CROSS_RUNNER', matrix.os == 'ubuntu-24.04' && 'LINUX' || 'MACOS')] || matrix.os }}
+    timeout-minutes: 60
+    env:
+      NACRE_CI_TARGET: ${{ matrix.target }}
+      NACRE_CROSS_RUNNER: ${{ vars[format('NACRE_{0}_CROSS_RUNNER', matrix.os == 'ubuntu-24.04' && 'LINUX' || 'MACOS')] }}
+      MSVC_ROOT: ${{ vars[format('NACRE_{0}_MSVC_ROOT', matrix.os == 'ubuntu-24.04' && 'LINUX' || 'MACOS')] }}
+      WINSDK_ROOT: ${{ vars[format('NACRE_{0}_WINSDK_ROOT', matrix.os == 'ubuntu-24.04' && 'LINUX' || 'MACOS')] }}
+      WINSDK_VERSION: '10.0.26100.0'
+    steps:
+      - name: Set cross evidence path
+        run: |
+          mkdir -p "$RUNNER_TEMP/ci-results"
+          printf 'NACRE_CI_RESULTS=%s/ci-results\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+          printf 'revision=%s image=%s target=%s\n' "$GITHUB_SHA" "${ImageVersion:-unknown}" "$NACRE_CI_TARGET" > "$RUNNER_TEMP/ci-results/runner.log"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        id: checkout
+        with:
+          persist-credentials: false
+      - name: Cross-check the full workspace with MSVC
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        shell: bash
+        run: bash ci/check-msvc.sh "$NACRE_CI_TARGET"
+      - name: Sanitize cross evidence
+        id: sanitize
+        if: ${{ always() && steps.checkout.outcome == 'success' }}
+        run: python3 -B ci/verify-windows.py --sanitize "$RUNNER_TEMP/ci-results"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ always() && steps.sanitize.outcome == 'success' }}
+        with:
+          name: evidence-cross-${{ strategy.job-index }}-${{ matrix.os }}-${{ matrix.target }}
+          path: ${{ runner.temp }}/ci-results
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ always() && steps.sanitize.outcome != 'success' }}
+        with:
+          name: evidence-bootstrap-cross-${{ strategy.job-index }}-${{ matrix.target }}
+          path: ${{ runner.temp }}/ci-results/runner.log
+          if-no-files-found: error
+
+  windows-evidence:
+    if: always()
+    needs: [test, windows-native, windows-cross]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        id: checkout
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: evidence-*
+          path: ${{ runner.temp }}/ci-results
+      - name: Test the receipt verifier
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        run: |
+          python3 -B ci/verify-windows.py --self-test
+          python3 -B - <<'PY'
+          import unittest
+
+          suite = unittest.defaultTestLoader.discover("ci/tests", pattern="test_*.py")
+          if suite.countTestCases() <= 0:
+              raise SystemExit("No tests discovered in ci/tests (test_*.py)")
+          result = unittest.TextTestRunner().run(suite)
+          raise SystemExit(0 if result.wasSuccessful() else 1)
+          PY
+      - name: Require all matrix cells and compare inventories
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        env:
+          RUN_MACOS_CELLS: ${{ github.event_name == 'workflow_dispatch' && inputs.macos_cells }}
+          LINUX_CROSS_UNCONFIGURED: ${{ vars.NACRE_LINUX_CROSS_RUNNER == '' && vars.NACRE_LINUX_MSVC_ROOT == '' && vars.NACRE_LINUX_WINSDK_ROOT == '' }}
+          MACOS_CROSS_UNCONFIGURED: ${{ vars.NACRE_MACOS_CROSS_RUNNER == '' && vars.NACRE_MACOS_MSVC_ROOT == '' && vars.NACRE_MACOS_WINSDK_ROOT == '' }}
+        run: |
+          options=()
+          if [[ "$LINUX_CROSS_UNCONFIGURED" == true ]]; then options+=(--allow-cross-skip ubuntu-24.04); fi
+          if [[ "$RUN_MACOS_CELLS" != true ]]; then
+            options+=(
+              --external-cell unix:macos-15:aarch64-apple-darwin
+              --external-cell cross:macos-15:x86_64-pc-windows-msvc
+              --external-cell cross:macos-15:aarch64-pc-windows-msvc
+            )
+          elif [[ "$MACOS_CROSS_UNCONFIGURED" == true ]]; then
+            options+=(--allow-cross-skip macos-15)
+          fi
+          python3 -B ci/verify-windows.py --results "$RUNNER_TEMP/ci-results" --revision "$GITHUB_SHA" "${options[@]}"
+      - name: Require all producer jobs to succeed
+        if: always()
+        env:
+          UNIX_STATUS: ${{ needs.test.result }}
+          NATIVE_STATUS: ${{ needs.windows-native.result }}
+          CROSS_STATUS: ${{ needs.windows-cross.result }}
+        run: |
+          printf 'Unix=%s native=%s cross=%s\n' "$UNIX_STATUS" "$NATIVE_STATUS" "$CROSS_STATUS"
+          test "$UNIX_STATUS/$NATIVE_STATUS/$CROSS_STATUS" = success/success/success
+
+  unix-release:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.all_targets && '["ubuntu-24.04","ubuntu-24.04-arm","macos-15"]' || '["ubuntu-24.04"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    env:
+      NACRE_TEST_ALLOW_BIND_SKIP: '0'
+      CARGO_TERM_COLOR: never
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - name: Set release diagnostic path
+        run: |
+          mkdir -p "$RUNNER_TEMP/release-results"
+          printf 'NACRE_CI_RESULTS=%s/release-results\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+          printf 'CARGO_TARGET_DIR=%s/nacre-target\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+          printf 'revision=%s runner=%s arch=%s image=%s\n' "$GITHUB_SHA" "$RUNNER_OS" "$RUNNER_ARCH" "${ImageVersion:-unknown}" > "$RUNNER_TEMP/release-results/runner.log"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.13'
+      - name: Prepare the locked release inputs
+        id: setup
+        run: |
+          {
+            python -B ci/verify-windows.py --raw-pins
+            # Tests read the pinned tokenizer from the git-ignored input directory .local/inputs/.
+            tokenizer="$PWD/.local/inputs/tokenizer"
+            python -B ci/verify-windows.py --tokenizer-inputs "$tokenizer" --fetch
+            rustup show
+            python -m venv .venv
+            test_python="$PWD/.venv/bin/python"
+            "$test_python" -m pip install --require-hashes --no-deps -r ci/requirements-ci.txt
+            "$test_python" -m pip check
+            npm --prefix sidecar ci --include=optional
+            runtime="$(node -p 'process.platform + "-" + process.arch')"
+            bare="$PWD/sidecar/node_modules/bare-runtime-$runtime/bin/bare"
+            # npm does not keep the executable bit of this platform binary (it is not a declared bin).
+            chmod +x "$bare"
+            "$bare" --version
+            cargo fetch --locked
+            printf 'NACRE_TEXT_TOKENIZER_DIR=%s\nNACRE_TOKENIZER_JSON=%s/tokenizer.json\n' "$tokenizer" "$tokenizer" >> "$GITHUB_ENV"
+            printf 'NACRE_TEST_BARE=%s\nNACRE_TEST_PYTHON=%s\nCARGO_NET_OFFLINE=true\n' "$bare" "$test_python" >> "$GITHUB_ENV"
+            printf '%s/.venv/bin\n' "$PWD" >> "$GITHUB_PATH"
+          } 2>&1 | tee "$NACRE_CI_RESULTS/setup.log"
+      - name: Check standalone interface case formatting
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: |
+          cases=(crates/nacre/tests/cases/*.rs)
+          if [[ ! -f "${cases[0]}" ]]; then
+            echo 'Expected at least one Rust interface case' >&2
+            exit 1
+          fi
+          rustfmt --edition 2024 --check "${cases[@]}" 2>&1 | tee "$NACRE_CI_RESULTS/case-format.log"
+      - name: Build workspace test targets offline
+        id: build
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: |
+          {
+            cargo metadata --locked --format-version 1 > "$RUNNER_TEMP/cargo-metadata.json"
+            cargo build --locked -p nacre-randomx-cdylib
+            extension=so
+            if [[ "$RUNNER_OS" == macOS ]]; then extension=dylib; fi
+            printf 'NACRE_RANDOMX_LIB=%s/debug/libnacre_randomx.%s\n' "$CARGO_TARGET_DIR" "$extension" >> "$GITHUB_ENV"
+            cargo build --workspace --tests --locked
+          } 2>&1 | tee "$NACRE_CI_RESULTS/build.log"
+      - name: Test the Bare sidecar and check its named results
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: |
+          npm --prefix sidecar test 2>&1 | tee "$NACRE_CI_RESULTS/sidecar-output.log"
+          python -B ci/verify-windows.py --sidecar-tests "$NACRE_CI_RESULTS/sidecar-output.log"
+      - name: Test P2P vendor and recovery
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: cargo test --locked -p nacre-p2p --test vendor --test recovery 2>&1 | tee "$NACRE_CI_RESULTS/p2p-vendor-recovery.log"
+      - name: Run and verify the eleven ignored P2P integrations serially
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: |
+          cargo test --locked -p nacre-p2p --test integration -- --list 2>&1 | tee "$NACRE_CI_RESULTS/p2p-list.log"
+          cargo test --locked -p nacre-p2p --test integration -- --ignored --list 2>&1 | tee "$NACRE_CI_RESULTS/p2p-ignored-list.log"
+          # On Unix the integration harness contains only these eleven ignored cases.
+          diff -u <(sed -n 's/: test$//p' "$NACRE_CI_RESULTS/p2p-list.log") \
+                  <(sed -n 's/: test$//p' "$NACRE_CI_RESULTS/p2p-ignored-list.log")
+          test "$(grep -c ': test$' "$NACRE_CI_RESULTS/p2p-ignored-list.log")" -eq 11
+          cargo test --locked -p nacre-p2p --test integration -- --ignored --test-threads=1 --show-output 2>&1 |
+            tee "$NACRE_CI_RESULTS/integration-output.log"
+          python -B ci/verify-windows.py --integration "$NACRE_CI_RESULTS/integration-output.log"
+      - name: Test Unix supervisor generation rollover
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: |
+          case=supervisor::tests::capacity::unix_supervisor_final_request_restarts
+          log="$NACRE_CI_RESULTS/p2p-rollover.log"
+          cargo test --locked -p nacre-p2p --lib -- "$case" --exact --ignored --test-threads=1 --show-output 2>&1 | tee "$log"
+          test "$(grep -Fxc "test $case ... ok" "$log")" -eq 1
+      - name: Test the real binary with its private terminal and local transports
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: |
+          log="$NACRE_CI_RESULTS/nacre-tests.log"
+          RUST_TEST_NOCAPTURE=1 cargo test -p nacre --locked --no-fail-fast -- --test-threads=1 2>&1 | tee "$log"
+          for case in private_terminal_driver_keeps_input_and_transcript_separate \
+                      discovered_cases_cover_enabled_operations_and_aliases \
+                      shipping_binary_contains_no_fixture_controls; do
+            # Uncaptured test diagnostics can follow the name before libtest prints its outcome.
+            if [[ "$(grep -c "^test $case \.\.\. " "$log")" != 1 ]] || grep -q "^test $case \.\.\. ignored" "$log"; then
+              echo "Expected one execution of $case" >&2
+              exit 1
+            fi
+          done
+      - name: Test the other workspace crates offline
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: cargo test --workspace --exclude nacre --locked --no-fail-fast 2>&1 | tee "$NACRE_CI_RESULTS/workspace-tests.log"
+      - name: Build the isolated descriptor fixture CLI
+        id: descriptor-cli
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          fixture="$RUNNER_TEMP/descriptor-fixture"
+          CARGO_TARGET_DIR="$fixture" cargo rustc --locked -p nacre --bin nacre -- --cfg nacre_nt1_cli_test 2>&1 |
+            tee "$NACRE_CI_RESULTS/descriptor-build.log"
+          # The first-reader test requires the sidecar fixture and an inherited limit.
+          {
+            printf '#!/bin/bash\nset -e\nulimit -Sn 64\n'
+            printf 'export NACRE_TEST_BARE=%q\n' "$NACRE_TEST_BARE"
+            printf 'exec %q "$@"\n' "$fixture/debug/nacre"
+          } > "$fixture/sidecar-cli"
+          chmod +x "$fixture/sidecar-cli"
+          printf 'NACRE_TEST_STARTUP_CLI=%s/debug/nacre\nNACRE_TEST_SIDECAR_CLI=%s/sidecar-cli\n' "$fixture" "$fixture" >> "$GITHUB_ENV"
+      - name: Run daemon integration tests serially
+        if: ${{ !cancelled() && steps.descriptor-cli.outcome == 'success' }}
+        run: |
+          cases=(
+            cli_and_authorized_mcp_report_transport_startup
+            descriptor_exhaustion_is_reported_by_cli_and_settled_worker
+            descriptor_shortage::first_sidecar_reader_errors_reach_human_json_and_mcp
+            descriptor_shortage::startup_errors_reach_human_json_and_mcp
+            descriptor_shortage::mcp_admission_and_observer_keep_the_error_or_published_job
+          )
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            cases+=(warm_start_preserves_upgrade_staging_descriptor_errors mcp_launch_reports_descriptor_exhaustion_before_a_job)
+          fi
+          failed=0
+          for case in "${cases[@]}"; do
+            name="local::daemon::tests::$case"
+            log="$NACRE_CI_RESULTS/${case##*::}.log"
+            if ! cargo test --locked -p nacre --bin nacre -- "$name" --exact --ignored --test-threads=1 --show-output 2>&1 | tee "$log" ||
+               [[ "$(grep -Fxc "test $name ... ok" "$log")" != 1 ]]; then
+              echo "Expected one passing daemon test: $name" >&2
+              failed=1
+            fi
+          done
+          python -B ci/verify-windows.py --daemon-tests "$NACRE_CI_RESULTS" --runner '${{ matrix.os }}' || failed=1
+          exit "$failed"
+      - name: Require a clean Unix checkout
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: |
+          git --no-optional-locks status --porcelain=v1 --untracked-files=all | tee "$NACRE_CI_RESULTS/tree.log"
+          test ! -s "$NACRE_CI_RESULTS/tree.log"
+      - name: Sanitize release diagnostics
+        id: sanitize
+        if: always()
+        run: python -B ci/verify-windows.py --sanitize "$RUNNER_TEMP/release-results"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ always() && steps.sanitize.outcome == 'success' }}
+        with:
+          name: release-unix-${{ matrix.os }}
+          path: ${{ runner.temp }}/release-results
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ always() && steps.sanitize.outcome != 'success' }}
+        with:
+          name: release-bootstrap-unix-${{ matrix.os }}
+          path: ${{ runner.temp }}/release-results/runner.log
+          if-no-files-found: error

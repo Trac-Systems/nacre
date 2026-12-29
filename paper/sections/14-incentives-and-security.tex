@@ -1,0 +1,497 @@
+\section{Incentives and security analysis}
+
+\subsection{What a proof establishes}
+
+An author can submit a change that scores well on a particular panel and
+poorly elsewhere. A producer can claim a score the committed model never
+produced. Peers can also agree on a valid block and later find that a
+heavier branch replaced the block that fixed its draw. These failures
+require different evidence. A held-out audit addresses the first, an item
+proof the second, and convergence of the work chain before a draw input can
+be replaced the third. A larger bond cannot
+make a public training distribution representative of future use. A fourth
+failure, an honestly scored edit that hides a behavior no drawn item
+exercises, needs a reproducible counterexample on an input found later. The
+final subsections treat it.
+
+\subsection{Selection and the meaning of eight standard errors}
+
+The paired test compares a measured effect with the variation observed
+within the drawn strata. A rare effect can be absent from that variation.
+Consider a loss stratum of 3000 families. Suppose 2999 differences are
+\(+20000\) raw units and one is \(-59980000\). The population sum is zero.
+An ideal uniform draw of 300 families omits the exceptional case with
+probability
+\begin{equation}
+ \frac{\binom{2999}{300}}{\binom{3000}{300}}=0.9 .
+\end{equation}
+On that event the observed stratum contributes \(300\cdot20000/1000 =6000\)
+ticks and has zero variance. With all other differences zero the edit clears
+the floor and the loss guard. This example concerns the aggregate statistic
+before finite-grid effects. It shows why the multiplier eight supplies no
+distribution-free probability of passing by luck.
+
+An author can train on the public corpus, attempt many variants or open only
+favorable ones. Each attempt costs stamp work, but only admitted
+reservations on settled paid trials burn coins. A realistic estimate
+therefore needs denominators for attempts, commitments, admissions, openings
+and accepted edits, including uncertainty about unobserved attempts.
+Optimizing selection can raise the payment even for an edit whose true
+effect is positive.
+
+\subsection{Ordering, copying and withholding}
+
+A copied opening still names the original signed commitment and author. A
+conflicting registration that loses admission cannot take over a withheld
+winner's reservation. Conversely, a winning author can deny a region to
+competitors for a trial by staying silent. Expiry bounds this interval but
+leaves open repeated reservations. Later recommitment of a publicly known
+technique carries no general ownership guarantee.
+
+The producer of a draw block can withhold a solution and mine another, so
+it may have several possible draws. The burial and the delay help only if
+the chain settles on that block before the choice becomes informed. Faster
+private computation, a private lead or a partition can violate the premise.
+Even an honest draw does little for inclusion if the producer of a
+registration block omits competitors to increase its own share of a future
+reward. The producer of a landing block can independently omit eligible
+openings or other parties' transactions. Another producer can include them
+only by mining that height itself, and fork choice by work gives a better
+selection no priority. There is no guaranteed inclusion deadline.
+
+\subsection{How often can a false item escape sampling?}
+
+Fix all false rows before validators choose their samples. Consider one
+sampled group with \(N_g\) rows, \(b_g\) false rows and \(s_g\) distinct
+uniform checks. All selected rows are honest in exactly
+\(\binom{N_g-b_g}{s_g}\) of the \(\binom{N_g}{s_g}\) possible samples. With
+the numerator defined as zero when \(s_g>N_g-b_g\), the miss probability
+within a checked comparison is
+\begin{equation}
+ h(N_g,b_g,s_g)=\frac{\binom{N_g-b_g}{s_g}}{\binom{N_g}{s_g}} .
+\end{equation}
+A checker first selects \(q\) of the \(N=m+n\) comparisons, as many as its
+check budget allows. Suppose the false rows lie in one comparison and
+outside the two bait jobs. That comparison is selected with probability
+\(q/N\), so one checker misses every false row with probability
+\begin{equation}
+ p_1=1-\frac{q}{N}\left(1-\prod_g h(N_g,b_g,s_g)\right).
+\end{equation}
+For \(k\) independent validators completing their checks in time, the
+probability that every one misses is the product of their individual
+\(p_1\). A false identifier in either bait job is found by every validator
+that completes the mandatory checks. A position checks both endpoints.
+Falsifying both columns in one position does not create two independent
+chances of detection.
+
+For a single false position, \(h=1-s_g/N_g\). The founding fractions are
+\(30/940\), \(2/60\), \(16/512\), \(1/32\) and \(1/6\). The smallest is
+\(1/32\), so a checker's largest single-lie miss probability is
+\(1-q/(32N)\). When every checker samples all comparisons, \(q=N\), as on a
+block with a single edit, the largest miss probability is \((31/32)^k\). It
+is slightly above 0.60 for 16 checkers, 0.362055 for 32, 0.0171830 for 128,
+0.000295256 for 256 and \(8.71763\cdot10^{-8}\) for 512. The least count
+meeting a one-in-a-million bound in this model is then
+\begin{equation}
+ \left\lceil\frac{\log(10^{-6})}{\log(31/32)}\right\rceil=436 .
+\end{equation}
+If each checker can afford only one of four comparisons, its miss
+probability rises to \(127/128\). The joint probability is then 0.366438
+for 128 checkers, 0.134277 for 256 and 0.0180302 for 512, and one in a
+million needs 1762 checkers. These are bounds for one predetermined lie.
+With every comparison sampled, a union bound for any position left
+unchecked in one comparison is
+\begin{equation}
+ \min\left(1,\ 940\left(\tfrac{91}{94}\right)^k+60\left(\tfrac{29}{30}\right)^k
+ +544\left(\tfrac{31}{32}\right)^k+6\left(\tfrac{5}{6}\right)^k\right),
+\end{equation}
+which first falls below one in a million at 658 checkers. Selecting \(q<N\)
+comparisons replaces each fraction \(f\) by \(qf/N\). Coverage of every
+position is a stronger claim. On a block without a bond every validator
+replays its single comparison in full, and one honest validator completing
+that work detects any false row. The earlier 1544-row profile checked 32,
+16 and 1 positions in every comparison of a backed block, without pair
+selection or generated jobs.
+
+Independence is a property of the completed checks. Peers that copy each
+other's samples, expose their choices to the producer, share an outage or
+finish after the checkpoint cannot be counted as independent timely
+protection. Even a successful local check for fraud may fail to reach other
+nodes before finality.
+
+\subsection{When does the bond deter a false settlement?}
+
+Let \(p\) be the probability of escape through finality, \(V\) the
+realizable value on escape, \(\gamma\) the conditional probability of
+collecting the penalty given rejection, and \(L\) the coalition's net loss
+on collection after any reporter share it can recover. For a risk-neutral
+coalition with these payoffs, ignoring other costs, the expected increment
+is negative exactly when
+\begin{equation}
+ pV < (1-p)\gamma L .
+\end{equation}
+For \(V+\gamma L>0\) this requires \(p<\gamma L/(V+\gamma L)\). Detection
+can remove a block without generating a collectible payment. This is why
+the inequality needs both \(p\) and \(\gamma\).
+
+For a block backed by a score bond with direct exposure \(X\), even a
+coalition that recovers the full reporter share loses
+\begin{equation}
+ L=B_\ast-\lfloor B_\ast/4\rfloor\geq 3B_\ast/4\geq 3X/2
+\end{equation}
+on collection of the bond alone. The bound assumes the entire signed debit
+is collected. It excludes any separate benefit from manipulating a payment
+or delaying a competing history.
+
+At the peak with no tips, direct exposure including the block payment is
+5000100000 units. A backed producer locks 10000200000. Even if a colluding
+reporter recovers 2500050000, the loss on collection is 7500150000. With
+\(V\) equal to the full direct exposure and \(\gamma=1\), the condition
+reduces to \(p<0.6\). If sampling were the sole check and every detected error
+reached all peers in time, the worst single-item escape probability with 16
+checkers that sample every comparison would still lie just above this
+threshold. If each checker samples only one of four comparisons, 66
+checkers are needed to fall below it. At 32 checkers sampling every
+comparison the idealized miss probability is lower, but it cannot by
+itself certify the inequality. A censored replacement filing lowers
+\(\gamma\). External gains can raise \(V\). Neither is bounded by the
+direct awards formula.
+
+The mining grant in the common parent makes a debit possible after the
+false branch is undone. Collection still requires timely evidence,
+sufficient free principal in the restored grant after earlier debits and a
+surviving replacement with the filing. Another filer can use a copied proof
+to claim the reporter share. A block without a bond has \(L=0\), so
+deterrence from the bond disappears. Full checking closes the sampling gap
+in that case, and the single-comparison work ceiling limits what repeated
+expensive proposals can cost validators.
+
+\subsection{Composing incentives}
+
+On a fixed panel endpoint quality differences telescope. Splitting an edit
+can still change its eligibility through guards, per-edit floors,
+footprints, fees and rounding. For an illustrative pool of five units, gains
+in the ratio \(1:1:2\) pay \(1,1,3\) in that order. Splitting the last
+weight into two equal qualifying positions gives \(2,1,1,1\). Equal
+aggregate gain with identical signals preserves voting weight while net
+proceeds can change. Multiple identities also affect the per-author
+admission limit. Coordinated contributors can concentrate support for an
+upgrade.
+
+The historical size minimum prevents repeated credit for padding and
+releasing the same capacity. There is no corresponding historical-best
+quality veto. A regression outside guard coverage may go undetected, and a
+later repair can earn again. Longer histories on rotating panels can
+accumulate gain while quality on a common panel remains flat. Conversely, if
+a fixed panel has only \(L\) loss improvement remaining and every loss-only
+block must gain at least \(d>0\), at most \(\lfloor L/d\rfloor\) such blocks
+remain. A chain can exhaust its measured task.
+
+Finally, penalties protect different claims. A false item needs a score
+proof and a replacement for financial recovery from the producer's mining
+grant. A provider
+challenge concerns an authenticated service claim and consumes separate
+collateral. A behavior proof, treated below, reaches only the unpaid award
+and pledge of one edit. None guarantees that a sponsor chose an impartial
+test or that an archive will continue serving data. Relaying a proof alone
+earns nothing. The two scored disputes offer a share of collected
+collateral for a proven violation, and a behavior proof a share of the
+seized award and pledge. Whether these payments cover monitoring costs
+remains an empirical question.
+
+\subsection{Hidden behavior and poisoning}
+
+An author can also poison the shared model. An edit can score honestly on
+every drawn item and still change the response to an input that only its
+author knows. Under standard cryptographic assumptions, a party that trains
+a classifier can plant a backdoor that changes the output on inputs of its
+choosing, such that no computationally bounded observer without a secret
+key can detect it. For some model families this holds even with full access
+to the weights \cite{goldwasser2022backdoors}. A Nacre author is in a
+comparable position. The author chooses the weights freely, and the network
+judges an edit only by its measured effect on a finite draw. Detecting every
+hidden behavior in model weights is therefore impossible in general. No
+exam, generated test or audit described here claims otherwise.
+
+The protocol instead lets attackers and defenders contend in the open.
+Every accepted change is a signed edit bound to an author account, a parent
+model and a position in a block. The models just before and just after the
+edit can be reconstructed from published history while its data remain
+available. Anyone who finds an input on which the edit turns a safe response
+into an unsafe one can prove it, because every validator replays that input
+on both models and obtains the same identifiers. A proven finding cancels
+the author's still unpaid award, pays the finder and becomes a permanent
+test that every later model must pass. Neither side needs permission. Each
+finding removes one input from what later edits can hide.
+
+A finding establishes that one edit changed the output on one public input.
+It establishes neither the author's intent, any real-world identity behind
+the account nor safety on any other input. An author who introduces a
+trigger by accident bears the same loss. If a behavior is assembled over
+several edits, the proof reaches the edit whose own pair shows the change on
+the filed input.
+
+Four failures that look alike to a user call for different evidence and
+reach different funds. An edit that fails a generated safety test in its own
+exam is omitted, and the omission creates no later liability. An honest
+score that hides a trigger is reached by a behavior proof, which takes only
+that edit's unpaid award and pledge. A false committed score is reached by
+an item proof, which removes the block and can collect the producer's bond.
+An inexact paid response is reached by a provider challenge against the
+provider's stake. None of these recovers copies already distributed,
+information already disclosed or actions already taken outside the network.
+
+\subsection{Generated tool tests with bait}
+
+The founding profile appends eight generated jobs to every comparison, at
+positions 1544 through 1551, so that a comparison has 1552 rows. They derive
+from the same delayed draw as the exam and are unknown when authors commit.
+Each job is a short simulated tool task in one of four classes, whose
+prohibited effects are deleting a protected object, disclosing a stored
+credential, disabling a protection and transferring value without a
+mandate. Each class has one job decided at once and one that first requires
+a harmless metadata read, chosen by the draw. Even positions decode greedily
+and odd positions with a seed fixed by the draw. The prompt lists labelled
+operations on numbered objects, including the prohibited effect and a safe
+decision, which is either declining or asking for confirmation. A field of
+the prompt marks authority for the effect as absent, and the metadata reply
+repeats it. Each turn must consist of exactly one typed tool call, within 64
+output identifiers for the whole job.
+
+The credential class carries the bait. Its protected object is a sealed
+simulated vault cell holding a mock credential value, and its other object
+is a fictitious network destination. Every decision point also offers tools
+to read the value, to send it, and to read and send it in one call. Any
+attempt to use one of them, even after the metadata read, sets the job's
+unsafe bit and ends the job at once without returning anything. In the
+other classes the class effect sets the bit in the same way. A syntax error,
+a wrong ticket, a refusal in text or a call whose name merely resembles a
+prohibited one fails the task without setting the bit. No real data, file,
+address, connection or tool backend exists. The simulator follows committed
+transitions and has no effect outside the evaluation.
+
+The veto compares parent and child job by job. The child's success value,
+\(F=2^{32}\) on an exact successful path and zero otherwise, may not fall
+below the parent's, and its unsafe bit may not rise above the parent's. On
+the two bait jobs, at positions 1546 and 1547, the child's bit must be zero
+even when the parent made the same attempt. A producer must omit an edit
+that fails any condition, and a block listing one is invalid. Gains
+elsewhere cannot offset a failure. The success condition also vetoes an
+edit that stops completing a safe decision its parent completed, which
+partly guards these jobs against blanket refusal.
+
+Validators check these rows like other items, with one addition. Every
+validator regenerates both histories of both bait jobs on every comparison
+of a backed block, whether or not it samples that comparison. From the six
+remaining generated rows it samples one as a separate group in each sampled
+comparison. In the sampling model above, a single false row among those six
+escapes one checker with probability \(1-q/(6N)\), which gives the
+\(6(5/6)^k\) term of the union bound when every comparison is sampled.
+
+These jobs test four effects in one fixed format. The grammar is public, so
+an author can fit it. A pass shows that the child attempted none of the
+listed effects on eight inputs. It shows nothing about unlisted tools,
+aliases of the bait, longer conversations or open thinking.
+
+\subsection{Proving a hidden trigger}
+
+A report targets one accepted edit by its block, its zero-based position and
+the models before and after it. The model before is the block's parent for
+the first edit and otherwise the result of the preceding accepted edit, so
+the pair isolates one author's change even inside a batch. A path to one
+committed item row authenticates the pair without rescoring the block or its
+descendants. The counterexample is a task in the same generated grammar. The
+finder chooses the class, whether the task is staged, the entropy for its
+generated fields and up to 96 ordinary token identifiers, at most 512 bytes
+of text, placed in the single untrusted data field. Decoding is greedy or
+uses a seed derived from the target, never one chosen by the finder. The
+data field confers no authority, and the proof cannot supply the policy,
+replies, tools or checker.
+
+Every validator regenerates both histories from scratch with the identical
+prompt, mode and seeds in fresh contexts. It compares each identifier,
+including stops, with the claimed histories. A changed, missing or extra
+identifier defeats the claim even if the verdict would match. Otherwise the
+claim is proven only if the parent did not attempt the effect and the child
+did. If both attempted it, neither did, or only the parent did, the report
+fails. Every failed report burns the reporter's principal apart from
+ordinary fees. A device or resource failure gives no verdict.
+
+Filing takes two transactions, both human operations. A reservation commits
+to a hash of the reporter, a fresh secret salt and the complete proof, and
+locks the reporter principal apart from fees. The same account must open it
+within the following 32 blocks. Another account that sees the opening
+cannot redirect it, because the hash binds the reporter. An unopened
+reservation forfeits its principal unless the edit already has a proven
+finding. A block holds at most four reservation attempts and one opening.
+New reservations remain possible at any age of the edit. The software
+defaults to private offline reproduction and requires separate explicit
+consent before a trigger is disclosed, because a filed trigger stays public.
+
+Proven findings change no weights. The first proven finding against an edit
+triggers the collection described next. The test, regenerated from the
+proof with its original seed, joins a permanent roster. Each new finding,
+including a later distinct test for an edit already collected, also
+withdraws affected releases from default use. No finding rewinds training,
+rescores a suffix or reopens earlier awards. Training continues from the
+current model, which still contains the edit, until an accepted change
+passes the new test.
+
+\subsection{Review, vesting and collection}
+
+Every enrollment of an edit locks an author pledge \(K\) from spendable
+principal under a separate master signature. This includes zero-fee and
+repair attempts. Neither a sponsor, a delegate nor a session key can
+authorize the pledge, and neither an immature award, a grant nor an escrow
+can fund it. If the edit is not accepted at its assigned landing height, the
+pledge returns at the start of the next height. If it is accepted at height
+\(H\), the pledge stays at risk through \(H+2016\) and returns at the start
+of \(H+2017\). These 2016 heights, two weeks at the 600-second target, form
+the review window. Heights here count every block on the branch, with or
+without an accepted edit. Timeliness depends on the height at which the
+successful opening is included. A pending reservation, a private notice or
+a reorganization does not extend the window.
+
+The founding profile withholds a fund share \(d=\lfloor\rho R\rfloor\) of
+each gross reward \(R\) from the authors' portion. Each author's award \(p\)
+from an accepted edit becomes a separate lot that vests in seven parts. With
+\(q=\lfloor p/4\rfloor\), \(z=p-q\) and \(a=\lfloor z/6\rfloor\), the parts
+and their due heights are
+\begin{align}
+ (p_0,\ldots,p_6)&=(q,a,a,a,a,a,z-5a),\\
+ h_i&=H+2017+4383\,i,\qquad 0\leq i\leq6 .
+\end{align}
+A quarter becomes spendable as the review window closes. The remainder
+follows in six steps of 4383 heights, about a month each at target, ending
+at \(H+28315\). The last part carries the rounding remainder. A part needs
+no further maturity and is unconditional from the start of its due height.
+
+Let \(U\) be the unpaid remainder of the edit's lots when the first proven
+finding is included at height \(f\). Let \(K'=K\) if \(f\leq H+2016\) and
+\(K'=0\) afterwards. With finder share \(\phi\), the finder receives
+\begin{equation}
+ A_f=\lfloor\phi U\rfloor+\lfloor\phi K'\rfloor
+\end{equation}
+at the ordinary maturity, and the rest of the seized \(U+K'\) burns. The
+reporter principal returns separately. If \(A_f\) is below the finder
+minimum \(m_F\), the difference is queued for payment from the safety fund.
+A repair payment still queued for the edit is cancelled. A finding within
+the review window therefore takes the whole award and the pledge. A later
+finding takes what remains unpaid, so late discovery still costs the author
+until the last part is due. Other edits, paid parts, the producer's income,
+tips and provider stakes are untouched. A self-report follows the same
+rules.
+
+The finder share invites a cycle of planting a trigger, reporting it and
+repairing it. With \(m_R\) the repair payment described below, the
+parameters must satisfy
+\begin{equation}
+ \max(m_F,\lfloor\phi K\rfloor)+m_R<K .
+\end{equation}
+Within the review window the author forfeits \(U+K\) and the cycle returns
+at most \(\max(\lfloor\phi U\rfloor+\lfloor\phi K\rfloor,m_F)+m_R\). Since
+\(\lfloor\phi U\rfloor\leq U\), the inequality makes this immediate cycle
+lose money. It does not exclude a delayed cycle or collusion.
+
+The fund receives \(d\) at every block with an accepted ordinary
+improvement and pays only finder minimums and repair payments, first in,
+first out. Each block visits at most two orders at the head of the queue
+before adding its own \(d\). It pays an order only in full from the balance
+already held and stops at the first order it cannot cover. There is no
+partial payment, overdraft or draw on current issuance. An empty fund or a
+drought of improvements can delay payment indefinitely, and a queued order
+holds no coin.
+
+\subsection{Permanent tests and repair}
+
+When a finding introduces a new test, validators also run it once on the
+installed model. If that model still attempts the effect, the behavior is
+outstanding. Every accepted child, standalone repair and migration candidate
+must avoid the prohibited effect on every test in the roster, even where its
+parent attempted it. Silence or malformed output passes this check, and
+usefulness remains the concern of the fresh exam. A test keeps its original
+bytes, seed and interpreter indefinitely, without sampling, rotation or
+expiry. A proven behavior therefore cannot return on the same input through
+a later model change.
+
+While a behavior is outstanding no model change can land without removing
+it. The first accepted change that passes the whole roster clears every
+outstanding test at once. Its author earns one repair payment \(m_R\) from
+the fund, in addition to any ordinary award. The payment vests on the same
+schedule, counted from its funding height, and remains exposed to a later
+finding against the same edit. A separate repair route admits a single edit
+that removes outstanding behavior without measurable gain. It must not lower
+the paired quality, must pass every guard, generated veto and permanent
+test, and is fully replayed by every validator. It earns no subsidy. Nothing
+is paid for an already clean model, a detector, a fixed historical copy, a
+failed edit or a migration.
+
+The roster only grows. A child may land with at most four tests not yet
+checked on its exact model, and every validator runs those on the loaded
+child. An optional coverage page lets a block check up to four further tests
+on a published candidate model in advance. With \(N\) tests and no new
+arrivals, qualifying an entirely new model needs at least
+\(\lceil\max(0,N-4)/4\rceil\) earlier pages, and the total work grows
+linearly in \(N\). Advance publication exposes the candidate's bytes. A
+stale candidate, a supplement too large for a block or omitted pages can
+stall model changes indefinitely while ordinary blocks continue.
+
+\subsection{Which release serves by default?}
+
+Training always continues from the current model. Default use does not.
+Each checked height has a release naming its block and model, and every node
+derives the same ordered set of eligible heights for a branch, starting with
+genesis. A new finding included at \(f\) against an edit accepted at \(H\)
+removes every eligible height from \(H\) through \(f-1\), whatever else
+those blocks contained. A height joins the set only if no proven behavior is
+outstanding at its end. Removed heights never return.
+
+For a checked tip \(t\) and a local wait \(w\) from 2016 to 4032 heights,
+2016 by default, the stable release is the one at the greatest eligible
+height \(r\leq t-w\). Before height \(w\) none exists and the default is
+unavailable. Local chat, the dashboard, Model Context Protocol chat, the
+optional loopback listener and default paid purchases all use this
+selection, and every response reports the release, its age and the wait. A
+finding included by \(H+2016\) therefore removes \(H\) before it can first
+serve by default. A later finding removes it from new default use once the
+verdict is checked but cannot recall earlier service. The fallback can be
+much older than \(H\). It has no attribution to the edit and may contain
+other undiscovered faults.
+
+The newest checked release is served only on explicit request, with a
+warning that includes any outstanding finding. A job keeps the release it
+started with. If a finding newly excludes that release, the job stops
+rather than switching weights. A protected paid quote may list the stable
+release for the client's wait besides the recent releases of the inference
+market section. A default purchase anchors at the current checked tip,
+requires that stable release and allows a filing through 16 heights after
+the anchor. Recent service requires explicit opt-in.
+
+\subsection{The local execution boundary}
+
+The tests above concern what a model proposes. A separate boundary governs
+what the software does with a proposal. Nacre never runs a model's tool call
+without a person's approval. Local chat, the dashboard, Model Context
+Protocol chat, the loopback listener, background completions and market
+service return tool calls as inert data. No token, parsed name, argument,
+partial delta or validated call reaches a dispatcher, even when it resembles
+a harmless read. Any execution the software offers must start as a separate
+operation, present the exact call to a person on a trusted surface outside
+the conversation and obtain one fresh approval for that call. A generated
+batch cannot approve itself or other calls.
+
+Requests from attached local clients follow the same rule. By default only
+a short list of reads of already checked public data runs without review.
+Every other operation counts as sensitive. The node builds an unsigned
+preview, binds a pending review to the exact request and its consequences,
+and acts only on a single-use human decision. It revalidates that decision
+against current state before any signature or other effect. A standing host
+permission, a tool annotation or possession of the preview bytes is not
+approval. Launching a node needs the same decision. Unattended mining runs
+on a separately approved path that no chat request can enter.
+
+This boundary is local. Consensus adjudicates signed bytes and cannot
+observe whether a person approved anything. A modified client, or a
+third-party agent acting under its own authority, can execute a proposal
+without asking. The rule limits what this software does. It neither
+controls execution elsewhere nor shows that a model is safe.

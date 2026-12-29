@@ -1,0 +1,5 @@
+parent 9359df3584f2fc6e82e0b7f522d885adfe164dcdc9f85f0affa8f26bafc31326
+copy 9826d1cd737557cfe676aeb1902cb5fe61442ea0e72ecef60028cc10399177d9
+D lm_head.weight/0/262144/262144 lm_head.weight/1/262144/262144 lm_head.weight/605/262144/262144 lm_head.weight/606/262144/262144
+R embed_tokens.weight/0/262144 embed_tokens.weight/1/262144 embed_tokens.weight/605/262144 embed_tokens.weight/606/262144
+charge 4 4 0 3145728

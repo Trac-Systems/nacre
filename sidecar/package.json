@@ -1,0 +1,33 @@
+{
+  "name": "@nacre/sidecar",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "description": "Nacre P2P sidecar: vendored Intercom sidechannels, blind relay and bulk data on Hyperswarm, run by the bundled Bare runtime",
+  "license": "Apache-2.0",
+  "main": "main.js",
+  "scripts": {
+    "test": "node node_modules/bare/bin/bare test/runtime.test.js && node node_modules/bare/bin/bare test/nbe.test.js && node node_modules/bare/bin/bare test/routes.test.js && node node_modules/bare/bin/bare test/compat.test.js && node node_modules/bare/bin/bare test/transport.test.js && node node_modules/bare/bin/bare test/startup-transcript.test.js && node node_modules/bare/bin/bare test/seen-recovery.test.js && node test/nbe.test.js && node test/routes.test.js && node test/wallet-compat.test.js"
+  },
+  "dependencies": {
+    "b4a": "1.8.1",
+    "bare": "1.40.1",
+    "bare-crypto": "1.18.0",
+    "bare-events": "2.10.3",
+    "bare-fs": "4.10.0",
+    "bare-os": "3.9.4",
+    "bare-path": "3.1.3",
+    "bare-pipe": "4.4.2",
+    "bare-process": "4.5.1",
+    "blind-relay": "1.6.1",
+    "compact-encoding": "2.18.0",
+    "hyperdht": "6.29.6",
+    "hyperswarm": "4.14.2",
+    "protomux": "3.10.1",
+    "sodium-universal": "5.0.1",
+    "trac-wallet": "1.0.1"
+  },
+  "devDependencies": {
+    "bare-stream": "2.13.4"
+  }
+}

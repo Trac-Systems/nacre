@@ -1,0 +1,68 @@
+\section{Peer-to-peer layer}
+
+\subsection{Discovery and authority}
+
+The network design uses Intercom signed sidechannels over Hyperswarm and
+HyperDHT, with Hypercore for bulk data \cite{intercom,hypercore}. A Rust
+core owns consensus state, validation, the wallet and private endpoints. It
+supervises a bundled JavaScript transport process that holds only transport
+keys. Their local channel authenticates startup, frames bounded requests and
+correlates replies. Restarting the process cancels outstanding handles. The
+core can then resume verified downloads by identifier and offset.
+
+A node can start from several independent bootstrap entries, cached peers, a
+routing table or a manually supplied peer key. The branch topic derives from
+network, fork and genesis. Peers confirm the full split digest when
+applicable. A transport key identifies the responding peer. It cannot grant
+spending authority or establish that a history is correct.
+
+\subsection{Finding a missing block}
+
+A returning peer offers 1 to 128 candidate ancestors in decreasing height
+order. A responder identifies the first shared point and supplies a page of
+up to 128 consecutive successors. Pages and claimed work only schedule
+downloads. The node still fetches the actual headers, bodies, registrations
+and dependencies, checks each link and the expected difficulty before
+running RandomX with the key it derives for that branch, and replays every
+block. A peer's cache, dataset or claimed puzzle result is never a
+verification shortcut.
+
+For example, a peer that learns a block identifier through gossip can
+request the header and use its body digest to obtain the transactions,
+result rows and openings. The openings lead to payloads and the parent to
+the necessary model fields. A valid identifier or signature alone cannot
+establish work. Conversely, a valid header cannot supply withheld payload
+bytes. Until they arrive the block stays pending without work credit, and
+the peer can continue checking other candidates.
+
+\subsection{Moving large objects}
+
+An inventory gives a domain, kind, identifier and length. Small objects can
+accompany it. Larger ones travel in aligned parts with up to 1048576 content
+bytes each. A Hypercore range can supply these parts, or the node can
+request them directly over Protomux. The receiver checks offsets, lengths
+and repeated parts, stages the data within local quotas, then verifies the
+complete object under its owner's hash and decoding rules. A transport
+locator for a proof still requires verification against the relevant signed
+commitment.
+
+A bad copy can be retried at another peer. Local timeouts and rate limits do
+not decide validity. Nodes disseminate verified item disputes independently
+of financial filings and retain access to the target inputs even after
+rejection. This distinction matters when the peer serving the original block
+goes offline.
+
+\subsection{Deployment boundaries}
+
+The initial profile permits direct communication only. Relay discovery,
+advertising and forwarding remain reserved pending a pinned Intercom
+envelope, identity binding, resource limits and interoperability checks.
+Provider gossip also requires tested envelope, work and lifetime rules.
+Directly fetched announcements are advisory. A node checks current
+announcements against its fully validated improvement tip, including the
+stated last valid height. Two authenticated but different key-encapsulation
+announcements from one account at the same epoch suspend use of both keys
+until the conflict is resolved by a new epoch or a change of checked
+history. The availability test is whether new peers can discover one another
+and reconstruct history after the original publishers and bootstrap
+operators leave.

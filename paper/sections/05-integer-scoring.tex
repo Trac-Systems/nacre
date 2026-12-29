@@ -1,0 +1,121 @@
+\section{Exact integer scoring}
+
+A fraud proof can turn on a single integer. A one-unit discrepancy can
+change which expert wins a tie, which changes a later token and the rest of
+a generated trace. The scorer therefore defines a discrete function of model
+bytes, input identifiers and, for sampling, a seed. Exactness refers to that
+function. Quantization and polynomial approximation are part of its
+definition.
+
+\subsection{Representation and rounding}
+
+Write \(\operatorname{rn}(n,d)\) for the nearest integer to \(n/d\), with
+even ties and \(d>0\). Activations and logits use scale \(A=2^{16}\), weight
+maxima \(M=2^{24}\), probabilities and recurrent state \(P=2^{30}\),
+polynomial temporaries \(L=2^{40}\), and loss \(F=2^{32}\). The prescribed
+activation clamp \(\operatorname{sat}\) limits raw outputs to
+\([-256A,256A]\). Accumulators keep their full precision. An overflow
+outside an explicit clamp invalidates the computation. A device unable to
+represent a legal intermediate must fall back to a sufficient
+implementation.
+
+Decode each stored weight \(w_i\) directly from its binary32 fields. Reject
+magnitude above 16 before rounding, even in a disabled slot. Let \(x_i\) be
+\(Mw_i\) rounded to nearest even. In a logical row, group consecutive input
+columns in blocks of 64 or the shorter fixed row length. Down projections
+use 16 from genesis so widening preserves all earlier groups. A depthwise
+convolution groups its four taps. Vectors and compression offsets use scalar
+groups.
+
+\subsection{One rounding per projection output}
+
+For group \(g\) with raw input activations \(u_i\), use maxima
+\(s_g=\max_{i\in g}|x_i|\) and \(m_g=\max_{i\in g}|u_i|\). A zero maximum
+gives zero codes for that operand. Otherwise the signed eight-bit codes and
+inner product are
+\begin{align}
+ q_i &= \operatorname{rn}(127x_i,s_g), &
+ a_i &= \operatorname{rn}(127u_i,m_g),\\
+ d_g &= \sum_{i\in g}q_i a_i .
+\end{align}
+Both codes lie between \(-127\) and \(127\). For an embedding, gain, bias or
+other direct parameter read, the decoded activation is
+\(\operatorname{sat}(\operatorname{rn}(q_i s_g,127\cdot256))\). For a
+learned projection or convolution, widen before multiplying and accumulate
+the scaled products in a signed 128-bit integer,
+\begin{equation}
+ S=\sum_g d_g m_g s_g,\qquad
+ y=\operatorname{sat}\bigl(\operatorname{rn}(S,127^2 A\cdot256)\bigr).
+\end{equation}
+The divisor is 270599716864. Each group dot fits a signed 32-bit integer.
+The sum of absolute scaled terms for at most \(2^{20}\) columns is below
+\(2^{86}\), so exact partial sums can be reordered. Groupwise rounding would
+change the function. For two identical triples
+\((d_g,m_g,s_g)=(16129,1,4194305)\), the sum is 135299890690, just above
+half the divisor, and the result is one. Reducing both maxima \(s_g\) by one
+gives an exact tie and a result of zero.
+
+\subsection{Nonlinearities and state}
+
+The scorer identifier binds the coefficient and inverse-root tables and the
+arithmetic and cost versions. Exponential and logarithm use range reduction
+and fixed 13-coefficient polynomials evaluated by Horner's rule, rounding
+each scaled product. The exponential \(E\) takes and returns values in units
+of \(P\), with zero below \(-32P\). The logarithm \(\operatorname{Log}(s)\)
+represents the log of \(s/P\) in units of \(L\). The tables and their
+evaluation order replace host math library calls.
+
+For example, the root-mean-square normalization of a vector of raw
+activations \(u\) of length \(n\) with decoded gains \(w\) uses
+\begin{align}
+ D &= \left\lceil\sqrt{\operatorname{rn}\left(\sum_i u_i^2,n\right)+42950}\right\rceil,\\
+ y_i &= \operatorname{sat}\bigl(\operatorname{rn}(u_i w_i,D)\bigr).
+\end{align}
+The ceiling square root is computed by integer comparison. Runtime attention
+and state products operate on fixed-point values directly. Each recurrent
+update starts from the previous rounded state and reads the newly updated
+state. Reassociating rounded steps across time can change the answer. Cache
+reuse must preserve the exact model, prefix, geometry and scoring rules.
+
+\subsection{Loss, choices and generation}
+
+For raw logits \(z_i\) and maximum \(m\), let \(e_i=E(16384(z_i-m))\) and
+\(s=\sum_i e_i\). A target \(y\) has raw negative log likelihood
+\begin{equation}
+ \ell_y=(m-z_y)65536+\operatorname{rn}(\operatorname{Log}(s),256).
+\end{equation}
+Using the logit difference keeps this expression defined even when the
+target mass vanishes. The uniform genesis loss is 51326602525 per target. A
+loss job processes the unscored prefix for state, sums the scored suffix
+without averaging and resets state between sequences. A graded choice
+instead restricts the logits to the offered identifiers before computing the
+maximum and masses.
+
+Greedy generation chooses the largest raw logit, with the lowest token
+identifier winning a tie. For seeded generation let \(r\) be the
+little-endian integer in the first eight bytes of the sample hash of the
+seed concatenated with the 32-bit little-endian output position. Starting at
+position zero, choose
+\begin{equation}
+ b=\left\lfloor rs/2^{64}\right\rfloor,\qquad
+ i=\min\left\{k\mid\sum_{j=0}^{k}e_j>b\right\}.
+\end{equation}
+The finite grid and strict inequality are part of replay. A zero-mass token
+has an empty interval. Append the token before testing for a stop. A stop on
+the last allowed token wins over length exhaustion. The generation record
+preserves the stop, and rejected speculative guesses never advance the
+position.
+
+\subsection{Accounting for work}
+
+A position's charge includes active parameters, vocabulary reduction, layer
+operations, recurrent updates, pool ranking and attention over the selected
+positions. The number of complete pools scanned at visible length \(l\) is
+\(\lfloor l/4\rfloor\). The number of attended positions is
+\(4\min(512,\lfloor l/4\rfloor)+(l\bmod4)\). A bounded attention set can
+therefore coexist with quadratic total indexing work. Charges sum over
+causal positions, including unscored context and replayed branches.
+Generation reserves 64 times the position cost for each allowed output. Each
+model evaluation adds 16384 units per stored scalar and 4096 per manifest
+byte. These charges are reproducible before execution. Their relationship to
+elapsed time is an open measurement.

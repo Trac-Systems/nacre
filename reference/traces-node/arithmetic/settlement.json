@@ -1,0 +1,89 @@
+{
+  "cells_per_tick": 1281,
+  "credit": [
+    {"minimum": 5550000, "after": 5549215, "saved": 785, "ticks": 0, "remainder": 785},
+    {"minimum": 5550000, "after": 5548720, "saved": 1280, "ticks": 0, "remainder": 1280},
+    {"minimum": 5550000, "after": 5548719, "saved": 1281, "ticks": 1, "remainder": 0},
+    {"minimum": 5550000, "after": 5548718, "saved": 1282, "ticks": 1, "remainder": 1},
+    {"minimum": 5550000, "after": 4763055, "saved": 786945, "ticks": 614, "remainder": 411},
+    {"minimum": 5550000, "after": 41385, "saved": 5508615, "ticks": 4300, "remainder": 315},
+    {"minimum": 5550000, "after": 5550001, "saved": 0, "ticks": 0, "remainder": 0}
+  ],
+  "record_low": {
+    "initial_cells": 128100,
+    "steps": [
+      {"size": 153720, "minimum": 128100, "credit": 0, "gain": 4295},
+      {"size": 128100, "minimum": 128100, "credit": 0, "gain": 4295},
+      {"size": 124257, "minimum": 124257, "credit": 3, "gain": 4298},
+      {"size": 153720, "minimum": 124257, "credit": 0, "gain": 4295},
+      {"size": 124257, "minimum": 124257, "credit": 0, "gain": 4295}
+    ]
+  },
+  "edit": [
+    ["credit-quality-4310", 50000, 50000, 50000, 0, 4310, "quality"],
+    ["credit-quality-4311", 50000, 50000, 50000, 0, 4311, null],
+    ["credit-quality-4312", 50000, 50000, 50000, 0, 4312, null],
+    ["credit-quality-4300", 50000, 30000, 42810, 10, 4310, "quality"],
+    ["credit-quality-4300", 50000, 30000, 44091, 11, 4311, null],
+    ["credit-quality-4300", 50000, 30000, 45372, 12, 4312, null],
+    ["credit-quality-negative", 10000000, 30000, 6435000, 5000, 4999, "quality gain"],
+    ["credit-quality-negative-se2", 10000000, 30000, 6435000, 5000, 4999, "quality gain"],
+    ["credit-quality-0", 29999, 30000, 5552391, 4311, 4311, "quality gain"],
+    ["credit-quality-0", 30000, 30000, 5552391, 4311, 4311, "quality gain"],
+    ["credit-quality-0", 30001, 30000, 5552391, 4311, 4311, null],
+    ["credit-quality-0", 6000000, 30000, 30000, 0, 0, "quality gain"],
+    ["credit-quality-0", 6000000, 30000, 31281, 1, 1, "quality"],
+    ["credit-quality-0", 6000000, 30000, 5551110, 4310, 4310, "quality"],
+    ["credit-quality-0", 6000000, 30000, 5552391, 4311, 4311, null],
+    ["credit-quality-0", 6000000, 30000, 5553672, 4312, 4312, null]
+  ],
+  "aggregate": [
+    [17179, "demand"],
+    [17180, null],
+    [17181, null]
+  ],
+  "clock": [
+    {"height": 17, "anchor": 0, "parent": 16, "reset": 0, "previous": 17180, "successes": [0], "retries": 0, "demand": 17180},
+    {"height": 18, "anchor": 0, "parent": 17, "reset": 0, "previous": 17180, "successes": [0], "retries": 0, "demand": 17180},
+    {"height": 19, "anchor": 0, "parent": 18, "reset": 0, "previous": 17180, "successes": [0], "retries": 1, "demand": 8590},
+    {"height": 35, "anchor": 18, "parent": 34, "reset": 0, "previous": 17180, "successes": [0], "retries": 1, "demand": 8590},
+    {"height": 36, "anchor": 18, "parent": 35, "reset": 0, "previous": 17180, "successes": [0], "retries": 1, "demand": 8590},
+    {"height": 37, "anchor": 18, "parent": 36, "reset": 0, "previous": 17180, "successes": [0], "retries": 2, "demand": 4295},
+    {"height": 53, "anchor": 36, "parent": 52, "reset": 0, "previous": 17180, "successes": [0], "retries": 2, "demand": 4295},
+    {"height": 54, "anchor": 36, "parent": 53, "reset": 0, "previous": 17180, "successes": [0], "retries": 2, "demand": 4295},
+    {"height": 55, "anchor": 36, "parent": 54, "reset": 0, "previous": 17180, "successes": [0], "retries": 3, "demand": 4295},
+    {"height": 71, "anchor": 54, "parent": 70, "reset": 0, "previous": 17180, "successes": [0], "retries": 3, "demand": 4295},
+    {"height": 72, "anchor": 54, "parent": 71, "reset": 0, "previous": 17180, "successes": [0], "retries": 3, "demand": 4295},
+    {"height": 73, "anchor": 54, "parent": 72, "reset": 0, "previous": 17180, "successes": [0], "retries": 4, "demand": 4295},
+    {"height": 36, "anchor": 18, "parent": 35, "reset": 30, "previous": 17180, "successes": [0, 30], "retries": 0, "demand": 17180},
+    {"height": 36, "anchor": 18, "parent": 35, "reset": 30, "previous": 8590, "successes": [0, 30], "retries": 0, "demand": 8590}
+  ],
+  "awards": {
+    "peak": {
+      "gross": 5000000000, "issuance_ordinal": 12960, "gains": [4325376, 2162688],
+      "producer": 625100000, "author_pool": 4375000000, "mint": 5000100000,
+      "split": {"total_gain": 6488064, "q": 674, "r": 2044864, "floors": [2916666666, 1458333333], "remainders": [4325376, 2162688], "extra": 1, "pay": [2916666667, 1458333333]}
+    },
+    "illustrative": {
+      "gross": 385802, "gains": [9600, 8000], "producer": 148225, "author_pool": 337577, "mint": 485802,
+      "split": {"total_gain": 17600, "q": 19, "r": 3177, "floors": [184132, 153444], "remainders": [16000, 1600], "extra": 1, "pay": [184133, 153444]}
+    }
+  },
+  "tied_remainders": {
+    "amount": 1,
+    "gains": [4295, 4295],
+    "expected": {"total_gain": 8590, "q": 0, "r": 1, "floors": [0, 0], "remainders": [4295, 4295], "extra": 1, "pay": [1, 0]}
+  },
+  "peak_effects": {
+    "height": 12960,
+    "unlock": 13060,
+    "opening_supply": 20000000000,
+    "bounty_amount": 400000,
+    "bounty_work": 200000000000000,
+    "anchor": [[0, 8], [1, 9]],
+    "landing": [[0, 8], [1, 10]],
+    "signals": [1, 0],
+    "invalid_signals": [1, 2],
+    "tallies": [[8, 4325376, 6488064], [10, 0, 6488064]]
+  }
+}

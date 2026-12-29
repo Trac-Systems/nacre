@@ -1,0 +1,260 @@
+"""06. Assemble the prepared and active owner tables and verify their complete encoding."""
+from functools import cache
+from pathlib import Path
+from types import MappingProxyType
+from .nbe import H, Reader, V1, require, seq, string, u8, u128, varint
+from .trace_paths import definition_document as document
+
+SPEC = Path(__file__).resolve().parents[3] / "spec"
+PUZZLE = dict(InitialWork=8, WorkMin=1, Segments=4, Steps=32, StampBits=8, FreeBits=1)
+COUNTS = {4: 18, 5: 18, 6: 56, 7: 29, 8: 29, 9: 3, 10: 11, 14: 10}
+WORK_FIELDS = ("Median", "BlockDrift", "BlockMillis", "WorkWindow", "InitialWork", "WorkMin", "WorkMax")
+
+
+def rows(text, header="Name"):
+    """Read just the contiguous table with this first column."""
+    lines = iter(text.splitlines())
+    require(any(line.startswith(f"| {header} |") for line in lines), f"missing {header} table")
+    require(next(lines, "").startswith("|---"), "table separator")
+    for line in lines:
+        if not line.startswith("|"):
+            break
+        require(line.endswith("|"))
+        yield [x.strip() for x in line[1:-1].split("|")]
+
+
+def inventory(*, active=False):
+    owner = document(6).decode().split("### Shared parameter table\n", 1)[1]
+    result = {}
+    for i, count in COUNTS.items():
+        units = {}
+        if i in (4, 7):
+            index = owner.split(f"### {i:02} index\n", 1)[1]
+            for unit, groups in rows(index, "Unit"):
+                for group in groups.split(", "):
+                    name, value = group.split()
+                    require(name not in units)
+                    units[name] = unit, int(value)
+            require(len(units) == count)
+        if i == 5:
+            records = list(rows(owner, "File | Name")) + list(rows(owner.split("### Policy 1 registry delta", 1)[1], "File"))
+        elif i == 6:
+            records = rows(owner.split("### 06 parameters\n", 1)[1])
+        else:
+            records = rows(document(i).decode().rsplit("Parameters\n", 1)[1])
+        for fields in records:
+            if i == 5:
+                file, name, value, low, high, unit = fields[:6]
+                if name == "OutcomeEnabled":
+                    require(value == "0 prepared, 1 active")
+                    value = int(active)
+                require(file == "05")
+                lo, hi = int(low), int(high)
+            else:
+                name, value, bounds, unit = fields[:4]
+                if units:
+                    unit, expected = units[name]
+                    require(int(value) == expected)
+                if "–" in bounds:
+                    lo, hi = map(int, bounds.split("–"))
+                else:
+                    require(bounds in ("fixed", value))
+                    lo = hi = int(value)
+            if (i, name) == (6, "Version") and active:
+                value = lo = hi = 7
+            require((i, name) not in result and lo <= int(value) <= hi)
+            require(name.isascii() and unit.isascii() and name and unit)
+            result[i, name] = (int(value), lo, hi, unit)
+        require(sum(f == i for f, _ in result) == count, f"owner rows {i}")
+    validate(result)
+    return result
+
+
+@cache
+def defaults():
+    return MappingProxyType(inventory())
+
+
+OUTCOME_FLAG = (5, "OutcomeEnabled")
+BLOCK_VERSION = (6, "Version")
+ENABLEMENT_ROWS = frozenset((OUTCOME_FLAG, BLOCK_VERSION))
+# The 07 AuthorVesting flag exists only as a fixed row of the 16 founding
+# profile; no legacy or plain table carries it.
+VESTING_FLAG = (7, "AuthorVesting")
+
+
+@cache
+def schema(active=False, legacy=False):
+    rows = inventory(active=active)
+    if legacy:
+        rows = {key: value for key, value in rows.items()
+                if key[0] != 5 or not key[1].startswith("Outcome")}
+    return MappingProxyType(rows)
+
+
+def author_vesting(settings):
+    """Only the founding profile vests edit-author awards in lots."""
+    return settings.get(VESTING_FLAG, (0,))[0] == 1
+
+
+def decode(data, *, legacy=False, founding=False):
+    """Validate a table under the schema selected by its authenticated origin.
+
+    legacy: the 160-row schema without answer rows. founding: the 189-row
+    16 founding profile. Otherwise the 174-row prepared or active table."""
+    r = Reader(data, 2097152)
+    r.version()
+    require(not (legacy and founding), "parameter selector")
+    count = 189 if founding else 160 if legacy else 174
+    require(founding or len(data) == (10888 if legacy else 11911), "parameter table shape")
+    require(r.count(count, 53) == count, "parameter row count")
+    result = {}
+    previous = b""
+    for _ in range(count):
+        start = r.pos
+        key = r.uint(1), r.string(64)
+        raw = r.data[start:r.pos]
+        require(previous < raw and key not in result, "parameter row order")
+        previous = raw
+        result[key] = r.uint(16), r.uint(16), r.uint(16), r.string(64)
+    r.finish()
+    active = result.get(OUTCOME_FLAG, (0,))[0] == 1
+    if founding:
+        terms = {key: result.get((7, key), (None,))[0] for key in MONEY_BOUNDS}
+        expected = founding_settings(money=terms)
+    else:
+        expected = schema(active, legacy)
+    require(result.keys() == expected.keys()
+            and all(v[1:] == expected[k][1:] for k, v in result.items()), "parameter schema")
+    validate(result)
+    return result
+
+
+DEFAULT_ID = "fbee5e0b421cf6084938f7f6423f3d480d9351a5afe00f68a3dfb5cfbee56c42"
+TINY_ID = "c5cd867737183299828f89e71291620c2e6d77c7c7057ccdc24ce199a01a06b4"
+
+
+def validate(settings):
+    for (file, name), (value, low, high, unit) in settings.items():
+        require(0 <= low <= value <= high < 2**128 and 0 < len(name) <= 64
+                and 0 < len(unit) <= 64, "parameter range")
+    def owner(i):
+        return {key: v[0] for (f, key), v in settings.items() if f == i}
+
+    edit, exam, c, r, tx = map(owner, range(4, 9))
+    enabled = exam.get("OutcomeEnabled", 0)
+    require((c["Version"], enabled) in ((6, 0), (7, 1), (8, 0)), "mixed outcome profile")
+    if enabled or c["Version"] == 8:
+        require((c["SampleNumerator"], c["SampleDenominator"], c["SampleMin"]) == (1, 32, 1),
+                "outcome sample settings")
+    require(c["WorkMin"] <= c["InitialWork"] <= c["WorkMax"]
+            and c["Median"] % 2 and c["WorkWindow"] >= c["Median"]
+            and c["BlockDrift"] >= (c["Median"] // 2 + 1) * c["BlockMillis"], "work bounds")
+    require(c["RegisterBlocks"] + exam["ExamDelay"] + c["K"] + 2 <= c["TrialBlocks"]
+            and c["RegisterBlocks"] * c["Registrations"] >= c["Winners"] >= 1
+            and c["Floor"] <= c["InitialTarget"] <= c["TargetMax"], "trial bounds")
+    require(0 < c["DeliveryDown"] < c["DeliveryUp"] <= c["DeliveryWindow"]
+            and c["UnbondedBudget"] <= c["ScoreUnit"], "delivery bounds")
+    require(c["SampleNumerator"] <= c["SampleDenominator"] and c["Finality"] < r["Maturity"]
+            and c["Retain"] >= max(r["Maturity"], c["Finality"] + 1, c["TrialBlocks"] + c["Finality"]),
+            "verification bounds")
+    require(tx["ExamPosts"] <= 8 and tx["ExamPostBytes"] <= tx["SignedTxBytes"]
+            and c["MessageLimit"] >= 1048646 and tx["TxUnits"] == 8000000
+            and owner(10)["lock_in_threshold"] == 90 and owner(14)["dispute_window"] == 16,
+            "cross-file bounds")
+    require(r["BaseMin"] <= r["BaseInitial"] <= r["BaseMax"] and r["FeeLimit"] == 2*r["FeeTarget"])
+    a, d = r["ReporterNumerator"], r["ReporterDenominator"]
+    require(0 < a < d <= r["ScoreBond"] and r["BondFactor"] * (d - a) > d, "bond coverage")
+    # First-use Single(Hybrid) commitment and opening, one write and one pair.
+    authority = 2 + 1 + 1 + 1986 + 1 + 3374
+    commit = 244 + 40 + 2 + authority + 1
+    reveal = 230 + 2 + authority
+    body = 7 + 216 + 2 + len(varint(c["Segments"])) + 32*c["Segments"] + 1 + reveal + 56 + 70984
+    if c["Version"] == 8:
+        commit += 33 + authority
+        body += 2 + 84672 - 70984
+    require(authority <= c["AuthorityBytes"] and 3997 <= c["HeaderBytes"]
+            and commit <= c["CommitBytes"] and commit+1 <= c["RegistrationBytes"]
+            and reveal <= c["RevealBytes"]
+            and body <= c["BodyBase"] + 1048576 + c["RegistrationBytes"]
+            and edit["TextBytes"] >= 4 and 76 <= c["PayloadUnit"], "minimum improvement")
+
+
+def encoded_rows(settings):
+    return sorted(u8(i) + string(key, 64) + u128(value) + u128(low) + u128(high) + string(unit, 64)
+                  for (i, key), (value, low, high, unit) in settings.items())
+
+
+FOUNDING_FIXED = {
+    (6, "CoveragePage"): (4, "entries"),
+    (7, "AuthorVesting"): (1, "flag"),
+    (7, "ReviewBlocks"): (2016, "blocks"),
+    (7, "VestStep"): (4383, "blocks"),
+    (7, "VestSteps"): (6, "entries"),
+    (8, "SafetyCommits"): (4, "transactions"),
+    (8, "SafetyOpens"): (1, "transactions"),
+    (8, "SafetyLifetime"): (32, "blocks"),
+    (14, "StableMax"): (4032, "blocks"),
+}
+# The six founding money values (16 Founding amounts), each bound once with
+# low = high = value. A founding table accepts no other money.
+FOUNDING_MONEY = dict(SafetyFundBps=100, SafetyFinderBps=2500, FinderMinimum=1000000,
+                      RepairPayment=2000000, AuthorPledge=4000000, ReporterPrincipal=1000000)
+MONEY_BOUNDS = {key: (value, value) for key, value in FOUNDING_MONEY.items()}
+FOUNDING_TERMS = frozenset(FOUNDING_FIXED) | {(7, key) for key in MONEY_BOUNDS}
+
+
+def self_report_bound(money):
+    """The joint constraint alone: max(FinderMinimum, bp(AuthorPledge,
+    SafetyFinderBps)) + RepairPayment < AuthorPledge. founding_settings also
+    requires every bound value."""
+    pledge = money["AuthorPledge"]
+    finder = max(money["FinderMinimum"], pledge * money["SafetyFinderBps"] // 10000)
+    return finder + money["RepairPayment"] < pledge
+
+
+def founding_settings(*, tiny=False, money):
+    require(money.keys() == MONEY_BOUNDS.keys(), "founding money terms")
+    settings = inventory()
+    _, _, _, unit = settings[BLOCK_VERSION]
+    settings[BLOCK_VERSION] = (8, 8, 8, unit)
+    for key, value in (PUZZLE.items() if tiny else ()):
+        _, low, high, unit = settings[6, key]
+        settings[6, key] = (value, low, high, unit)
+    additions = FOUNDING_FIXED.copy()
+    for key, value in money.items():
+        low, high = MONEY_BOUNDS[key]
+        require(type(value) is int and low <= value <= high, "founding money value")
+        additions[7, key] = value, "basis-points" if key.endswith("Bps") else "units"
+    require(self_report_bound(money), "founding self-report bounds")
+    require(settings[6, "Finality"][0] < additions[7, "ReviewBlocks"][0], "review finality")
+    for key, (value, unit) in additions.items():
+        settings[key] = (value, value, value, unit)
+    require(len(settings) == 189, "founding parameter count")
+    validate(settings)
+    return settings
+
+
+def founding_table(*, tiny=False, money):
+    return V1 + seq(encoded_rows(founding_settings(tiny=tiny, money=money)), 8192)
+
+
+def table(*, puzzle=None, active=False):
+    settings = inventory(active=active)
+    records = encoded_rows(settings)
+    default = V1 + seq(records, 8192)
+    require(len(default) == 11911 and default[:4] == bytes.fromhex("0100ae01"), "06 parameter table shape")
+    if not active:
+        require(H("parameters", default).hex() == DEFAULT_ID, "06 parameter fixture mismatch")
+    if puzzle:
+        require(puzzle.keys() <= PUZZLE.keys(), "unknown puzzle setting")
+        for key, value in puzzle.items():
+            _, low, high, unit = settings[6, key]
+            require(low <= value <= high)
+            settings[6, key] = value, low, high, unit
+        validate(settings)
+        records = encoded_rows(settings)
+    raw = V1 + seq(records, 8192)
+    if puzzle == PUZZLE and not active:
+        require(H("parameters", raw).hex() == TINY_ID, "tiny ID")
+    return raw

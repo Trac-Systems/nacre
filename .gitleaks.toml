@@ -1,0 +1,20 @@
+# Default gitleaks rules plus a path allowlist for generated public test vectors.
+# Add a path here only for generated fixtures whose values are public test data
+# (hashes, ledger keys, proof bytes of the disposable tiny network), never keys.
+title = "nacre"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Generated public test vectors from the disposable tiny-network traces"
+paths = [
+  '''^crates/nacre-state/tests/fixtures/balance\.rs$''',
+  '''^crates/nacre-crypto/tests/fixtures/client-data-(accepted|rejected)\.jsonl$''',
+  # Disposable nacre-tiny traces: public fixture-seed test keys and hex records (spec/traces/README.md).
+  '''^spec/traces/[0-9a-z-]+\.json$''',
+  # Generated node conformance traces (reference/py/make_node_transitions.py): work_key is a public block id from the fixture chain.
+  '''^reference/traces-node/[0-9a-z_/-]+\.json$''',
+  # Upstream RandomX v2.0.1 test suite, vendored byte-identical (third_party/randomx/SHA256SUMS): public hash vectors.
+  '''^third_party/randomx/src/tests/tests\.cpp$''',
+]

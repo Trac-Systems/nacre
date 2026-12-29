@@ -1,0 +1,10 @@
+* text=auto eol=lf
+
+# These inputs are compared byte for byte with their Git objects.
+spec/** -text
+**/fixtures/** -text
+**/reference/** -text
+sidecar/test/unicode16-vectors.tsv -text
+sidecar/vendor/** -text
+sidecar/scripts/patches/** -text
+third_party/randomx/** -text

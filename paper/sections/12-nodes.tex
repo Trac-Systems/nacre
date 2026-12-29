@@ -1,0 +1,92 @@
+\section{Nodes, synchronization and exports}
+
+\subsection{Which history has a node verified?}
+
+A light node checks links, available signatures, arithmetic on claimed gain
+and selected proof paths. It needs an independently authenticated branch or
+checkpoint for history and fork choice. It performs no item scoring. A
+full node maintains the live ledger, a canonical model and enough history to
+validate and undo recent transitions. A serving node adds pinned derivatives
+for inference. An archive retains the signed history and replay dependencies
+from genesis.
+
+Retention and verification depth are independent choices. Full, serving and
+archive nodes default to sampling bonded candidates and checking all
+unbonded candidates. An archive can hold every item without having
+independently evaluated every item. A complete historical audit requires
+genesis replay with all-item checking. The node reports its kind, check
+mode, trusted boundary, skipped checks, verified height, selected tip and
+local finality together.
+
+\subsection{Replay and snapshots}
+
+Genesis replay compares the complete available histories from genesis
+through the sync tip, including every puzzle, before initially pinning
+finality. A trusted checkpoint instead names the genesis, domain, height,
+block, accumulated work and a lookback commitment to the preceding block
+identifiers. The operator accepts the earlier history's validity,
+availability, work and score honesty. Replay with assumed
+validity can skip historical signature checks and rescoring through that
+point while still needing original signed bytes for lengths and commitments.
+It checks all item lists, statistics, guards, fees, structural edits and
+roots even in the trusted portion.
+
+A snapshot can import state at an explicitly trusted finalized checkpoint or
+one reached by replay. Its three streams carry ordered ledger leaves,
+upgrade state and the model manifest. The importer checks part proofs,
+rebuilds the sparse tree, reconciles holdings and supply, and verifies the
+state and model against the authenticated header. It fetches required
+nonzero fields and historical dependencies separately. The header
+authenticates the resulting state. Matching snapshot file hashes alone say
+nothing about earlier scoring.
+
+The node must reconstruct the lookback needed for retargets, puzzle keys,
+gain demand, live trials, live claims, provider history and rollback before
+validating a child. Every transition beyond the trust boundary receives the
+ordinary checks, including the reversible suffix. The initial minimum
+retention is \(\max(100,24+1,18+24)=100\) blocks, counting every block
+with or without an improvement. Outstanding claims, older rules, active
+readers and timing history can require more. Persistent model facts and
+provider key history also grow over time.
+
+\subsection{Releases and patches}
+
+A release names the network, fork, block, height and model hash. Given
+verified source and target manifests with digest sets \(X\) and \(Y\), a
+patch carries the entire target manifest and the sorted distinct members of
+\(Y\setminus X\) excluding synthesizable zero fields. The receiver verifies
+both releases, checks ancestry for a forward update, recomputes the
+difference and assembles the target by position. A branch switch requires
+explicit selection and authentication of its endpoints. Reusing content
+across forks confers no trust in either history.
+
+The tiny reachability example changes three positions. The embedding and
+output positions share the same new field. Together with the short
+normalization field the patch needs 262208 raw bytes in all. Reversing the
+patch needs no new field bytes. This illustrates why transfer volume,
+charged positions and changes to the model identifier must be tracked
+separately. A node journals data, undo information and verified roots before
+switching the head so a crash exposes a complete version.
+
+\subsection{Export and use}
+
+The version 1 export index enables only F32 safetensors
+\cite{s1safetensors}. It records the release, conversion settings, layer and
+slot mapping, enabled masks, bypass flags and file digests. A lossless round
+trip must recover the canonical binary32 data and manifest. An incremental
+conversion must match a clean conversion by the same writer and version at
+the same settings. Cross-reader parity is a separate test. FP8 and GGUF
+\cite{s1gguf} remain reserved pending pinned conversions and runtime tests.
+
+A local derivative can retain a subset of experts based on observed routing,
+keeping at least eight enabled per mixture and recording the mapping. Such a
+slice cannot stand in for a full paid release. A serving process pins the
+model, tokenizer, export and caches through each request and changes
+versions between requests.
+
+The daemon exposes one local operation set to the command line, dashboard
+and Model Context Protocol clients. Each local client requires its own
+scoped handle after attachment. Master signing, recovery and grant creation
+remain human operations. An agent job carries cumulative budget limits
+across retries and restarts. A local permission cannot expand an on-chain
+spending grant.

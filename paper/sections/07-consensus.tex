@@ -1,0 +1,297 @@
+\section{Proof-of-improvement consensus}
+
+Two producers can see the same openings in opposite orders. If each could
+also choose its own draw, neither a reservation nor the measured advantage
+of one proposal over the other would have a common reference. Nacre records
+registrations, draw inputs, openings and payments on one proof-of-work
+chain. The chain with the most accumulated work is selected. Gain decides
+whether a block may carry an improvement and how its reward is divided,
+never which history wins.
+
+\subsection{The work chain}
+
+One work solution makes one block, and every block settles its own list of
+transactions, possibly empty. Every checked block after genesis pays a fixed
+block payment to its producer. Only a block carrying an accepted regular
+improvement advances the improvement reward schedule. Neither training, an
+opening, coins nor a score bond is a prerequisite for extending the chain.
+
+The puzzle is RandomX version 2 \cite{randomx}, pinned to one release with
+a separate salt and 2304 iterations per program. The input is the encoded
+header from its version through the nonce. If \(W\) is the required integer
+difficulty, the first eight bytes of the output, read as a little-endian
+integer, must be below \(\lfloor 2^{64}/W\rfloor\). Computing the puzzle
+needs neither weights nor a scorer. The block identifier remains the hash
+of the header and serves for links, ties, draws and keys. The puzzle key is
+fixed for epochs of 2048 blocks and taken from the block 64 heights before
+each epoch boundary, so the next key can be prepared in advance. A search
+worker normally holds the full dataset of about 2~GiB. A validator can
+instead use the 256~MiB cache at greater cost, and this light mode is still
+full puzzle verification.
+
+The timestamp must exceed the median of the last 11 block timestamps and
+lie at most 14400000 milliseconds above it. Difficulty tracks a 600-second
+target. After two complete intervals of 120 blocks it adjusts every 120
+blocks, scaling by the ratio of target span to observed median span. The
+observed span is clamped to between half and twice the target before
+division, and the result to fixed bounds. Only these work rules use
+timestamps. Trials, maturity, finality, delivery windows and voting count
+blocks. The initial difficulty and its bounds are test settings to be
+calibrated before launch.
+
+\subsection{A trial from registration to landing}
+
+A separate trial starts at every height \(a\) that carries no scheduled
+rule transition. Its registration terms are frozen on the checked ancestor
+\(A\) at height \(a-1\). Let \(r(A)\) be the latest improvement or
+scheduled activation height through \(A\), zero at genesis. With the
+proposed parameters the trial index \(j\), last registration height \(c\),
+draw input height \(s\), earliest height \(f\) for openings and sole landing
+height \(b\) are
+\begin{equation}
+ j=\left\lfloor\frac{a-1-r(A)}{18}\right\rfloor,\qquad c=a+1,\qquad s=a+4,
+ \qquad f=a+7,\qquad b=a+17 .
+\end{equation}
+Registrations enter blocks \(a\) and \(c\). The identifier of block \(s\)
+fixes the input to a sequential hash computation. Once two checked
+descendants bury \(s\) and the delay is computed, the draw is released, at
+the earliest for block \(f\). Openings land only in block \(b\). At height
+\(h\) only the trial with \(b=h\) may land, and the trial expires after
+\(b\) whether successful or empty. No later retry uses the same commitment.
+
+For the first trial, registration runs at heights 1 and 2, the draw uses
+block 5, blocks 6 and 7 bury it, the release is earliest for block 8 and
+the trial lands at 18. The next trial starts at 2 and lands at 19, so after
+the first 17 blocks every block can carry an improvement. A success leaves
+the other running trials intact, subject to the rules on stale writes. A
+scheduled activation cancels all outstanding trials, and fresh trials start
+on its child.
+
+Write \(H_t\) for the hash with domain tag \(t\), \(v\) for the version,
+\(N\) for the network and fork pair, and \(I_s\) for the identifier of
+block \(s\). The delay follows the randomness-beacon principle of B\"unz,
+Goldfeder and Bonneau \cite{bgb2017delay}. Using canonical tuple encodings,
+the recurrence is
+\begin{align}
+ x_0 &= H_{\text{draw-input}}(v,N,s,I_s),\\
+ x_{i+1} &= H_{\text{draw-step}}(v,x_i),\\
+ \sigma &= H_{\text{seed}}(v,N,s,x_{17179869184}).
+\end{align}
+The block supplies 1024 segment ends, one every 16777216 steps. Validators
+can check segments in parallel but must verify the whole trajectory. Every
+regular edit in the trial uses the same draw from \(\sigma\) and the
+trial's frozen pool view. The draw takes the block identifier, never the
+puzzle output, and no author, prefix, clock or private choice enters it. A
+producer can still withhold a solution at \(s\). The burial and the delay
+protect the draw only if the chain converges on block \(s\) before a
+producer can evaluate alternatives and still replace it.
+
+\subsection{Commitments and admission}
+
+A commitment core comprises the signed fields before the authorization
+proofs. It names the network, anchor, start, trial, rules, pool, author and
+payer. It includes a hidden edit digest, optional bounty, optional expected
+parent model, declaration, fee, author pledge, repair flag and work stamp.
+The hidden digest binds a fresh secret salt and the precise payload
+identifier to the version, network, anchor, start, trial and author. A
+distinct payer must authorize sponsorship. The author also signs the
+pledge with a separate master signature, which no sponsor, delegate,
+session or mining key can supply. At opening the author signs the
+registered commitment identifier, context, draw identifier, salt, payload
+identifier, encoded length and proposal signals. Any peer can forward the
+opening without acquiring its reward rights.
+
+Each attempt needs a hash stamp with 20 leading zero bits, plus four for a
+structural operation and four for work-only admission when applicable. The
+registrations in a block form one strictly increasing list. At one unit of
+capacity a block holds at most four registrations for each running start.
+A validator visits them in body order before the block's transactions and
+checks each against the start's snapshot and again at the visit. It skips a
+failing candidate or one whose author is already registered in any live
+trial. On success it registers the commitment, locks the pledge and burns
+the fee. A skip has no effect, and identical hidden fields or payloads
+under different authors reserve nothing. Every registration is for one
+assigned exam. The author must land the exact authorized opening at \(b\)
+or forfeit the attempt with its stamp, fee and priority.
+
+For the landing trial the registered records are ordered by registration
+height, then by the ascending hash of the version, network, anchor, trial,
+seed and core identifier, with the core identifier breaking ties. The
+accepted list must be a strictly increasing subsequence of that order, with
+unique authors, pairwise compatible regions and at most eight commitments
+at one unit of capacity. A signed expected parent applies only at the first
+accepted position and must equal the parent model. The header commits to
+the ordered identifiers of the accepted commitments, and the body commits
+to every registration, including skipped bytes.
+
+\subsection{Choosing and checking a sequence}
+
+The producer of block \(b\) may list an ordered subsequence of the
+registered openings, up to the number of slots its scoring capacity allows.
+It may omit a harmful or unavailable edit or the entire batch. Every listed
+edit must pass. Settlement first applies due events and the block's
+registrations, then executes its transactions, then applies the listed
+edits to the actual parent in order. The block binds the transaction
+receipts, successive model identifiers, gains, final state and the
+producer's score bond and its authorization. Validators check the entire
+transition privately before installing any of it.
+
+Consider an illustrative first improvement with no size credit and all
+guards passing. In units worth 1600 gain ticks each, the first edit reduces
+loss from 100 to 94. A second would reduce the original loss by five, yet
+raises 94 to 96. The producer omits it. A third takes 94 to 89. At standard
+errors 640 and 450, the two selected gains 9600 and 8000 exceed their
+thresholds of 9415 and 7895. Together they reach 17600, above the initial
+target of 17180. The first edit alone would fail to make an improvement.
+This calculation illustrates the dependence of payment on the selected
+prefix. The rewards section divides the resulting reward.
+
+A separate budget prices the full panel on the baseline and on every
+selected child, including loads, hashing and worst-case generations. Storage
+charges cover declared destinations and all positions affected by a change
+of layout, plus distinct copy sources and changes to layer configurations.
+Charges add across edits even if changes cancel. Each charged position adds
+\(2^{30}\) units. Migration, bounty and dispute jobs add their prescribed
+costs even when a scored action reverts. The total must fit
+12600000000000000 raw work units. Other limits include 4096 charged
+positions, 4294967296 charged chunk bytes and 134217728 payload bytes per
+block. A growing model must leave room for two worst-case panel evaluations
+and a minimal change, with additional headroom for protected historical
+claims. Neither cached execution nor private sampling reduces consensus
+charges.
+
+\subsection{Demand and retries}
+
+Demand is tested only on a regular improvement. Let \(I\) be the parent's
+improvement count, \(Q\) its last demand and \(M(i)\) the upper median of
+the heights of up to 11 improvement blocks ending with the \(i\)-th. Set
+\(T=17180\) while \(I=0\) and \(T=Q\) while \(0<I<144+11\). Thereafter let
+\(g=144\), \(\delta=M(I)-M(I-144)\) and
+\begin{equation}
+ T=\max\left(\left\lfloor Qg/\min(\delta,2g)\right\rfloor,\
+ 4295,\ Q-\lfloor Q/8\rfloor\right).
+\end{equation}
+Since 144 improvements span at least 144 heights, \(T\) can only stay level
+or fall under unchanged settings. Later trials after a drought receive a
+discount. Let \(d=\lfloor(H-r(P))/18\rfloor\) count the complete trial
+lengths between the last improvement or activation and the parent height
+\(H\). The block must satisfy
+\begin{equation}
+ \sum_i G_i \geq
+ \max\left(4295,\left\lfloor T/2^{\min(d,63)}\right\rfloor\right).
+\end{equation}
+Without an earlier success, landings at 18, 36, 54 and 72 face demands of
+17180, 8590, 4295 and 4295. An intervening success removes the discount.
+The discount changes neither the per-edit threshold nor the height. At the
+floor a landing still needs at least 4295 gain ticks, and a block without an
+improvement pays no improvement reward.
+
+\subsection{Split verification}
+
+The producer scores all items, including guards, and reproduces every row
+on both endpoints before mining. Under the founding profile each comparison
+has 1552 rows, the 1544 positions of the drawn exam followed by eight
+generated tool jobs at positions 1544 through 1551. Each committed result
+contains a comparison number, position, kind, ordinal and both score rows
+with their component checks, and for generated jobs both complete
+histories. Its digest binds the draw and both manifest identifiers. A
+Merkle root authenticates the ordered list of digests. With \(n\) accepted
+edits and \(m\in\{0,1\}\) measured migration comparisons there are
+\(1552(n+m)\) rows. Comparison zero, when present, is the migration, even on
+a measured failure. Regular comparisons start at one. A validator checks
+all domains, counts and indices and requires each intermediate child column
+to equal the following baseline byte for byte. It derives every statistic
+and decision from all rows.
+
+What varies is how many rows the validator independently regenerates.
+Producers, full audits, blocks without a score bond and standalone repairs
+replay every row on both sides. A block without a bond may carry only one
+comparison, within a smaller work ceiling. On every comparison of a backed
+block, including a measured migration failure, every validator checks each
+causal identifier of the two bait jobs at positions 1546 and 1547 on both
+sides. It reserves this mandatory work for all comparisons together with
+all auxiliary jobs, then prices each comparison as two sampled sides,
+without sharing an endpoint. It takes the largest \(q\leq\min(m+n,4)\) for
+which the \(q\) costliest comparisons plus the mandatory work fit its check
+budget. With any comparison present it must check at least one, reserving
+more capacity or waiting if necessary.
+
+After fixing the mined block and inputs and recording its intent, the
+validator draws \(q\) comparisons uniformly without replacement. Within each
+it samples every group of size \(N_g\) separately without replacement,
+taking
+\begin{equation}
+ s_g=\min(N_g,\max(1,\lceil N_g/32\rceil))
+\end{equation}
+positions. The 940 short loss, 60 long loss, 512 graded and 32 generation
+positions and the six remaining generated jobs thus receive 30, 2, 16, 1
+and 1 checks, or 50 positions per sampled comparison besides the two bait
+jobs. Randomness must be fresh and private, independent across candidates,
+comparisons and groups. Using a public seed would let the producer predict
+the checks. The validator stores its choices privately by mined block and
+reuses them after a restart. It cannot reroll a detected failure. If private
+randomness or its stored choice is unavailable it checks all rows or waits.
+Any validator can check more comparisons or every item. Sampling applies
+only to panel evaluation. Bounties, disputes, permanent tests, coverage
+pages and other auxiliary jobs retain their full checks.
+
+\subsection{One-item fraud proofs}
+
+A mismatch is grounds for immediate rejection and relay. Anyone can supply
+the mined block identifier, the disputed result and its Merkle path. For
+comparison \(i\) and zero-based position \(p\), the index is
+\(1552(i+m-1)+p\). The verifier authenticates the mined ancestry, trial or
+migration, delay, pool view, draw, two models, list count, position and
+exact result bytes. With those inputs it runs one item on each side under
+the historical rules. Any difference, even a component that leaves the
+rounded gain unchanged or a different identifier in a generated history
+with the same verdict, disproves the claim. An objective arithmetic
+invalidity also disproves it. A local device failure proves nothing. The
+founding proof is at most 2654 bytes with at most 64 path siblings. Up to
+2648 bytes it travels inline, a larger one in bulk. This bound excludes the
+authenticated inputs needed to evaluate it.
+
+The disposable tiny-network trace, which uses an earlier 1544-row profile,
+illustrates the distinction between a wrong item and a wrong decision. A
+sibling block changes the child loss at position zero by one raw unit.
+Division by 128 hides the change in the rounded family utility. Both
+aggregate decisions can therefore agree. The verifier compares the raw rows
+before that division, so the proof still succeeds. The example uses an
+unbonded block and yields no reporter payment.
+
+A timely proven mismatch removes the block and its entire suffix, even on a
+node whose private sample passed. Rejection needs no balance, transaction
+inclusion or producer consent. Financial collection is a separate action on
+a replacement at the same height, parent and network. A funded external
+account using master authority can submit a compact filing as the first
+transaction, with zero tip and valid through that height only. The
+replacement has room for at most one such filing. The target must be a
+sibling whose positive bond is backed by a mining grant in the common
+parent. A verifier authenticates that sibling's header, work, grant and
+committed row through the disputed comparison without executing its
+transactions. The filer must cover a 100000-unit deposit in addition to the
+fee reserve. A completed check that finds equality burns the deposit. A
+mismatch returns it and triggers forfeiture against the restored grant.
+Payment requires inclusion on the surviving history and is possible at most
+once per target there.
+
+\subsection{Fork choice and local finality}
+
+Missing required inputs leave a candidate pending, and neither pending nor
+invalid blocks contribute work. Among fully available checked tips
+extending the local checkpoint, choose the greatest accumulated work,
+summing only verified difficulty, and break ties by least tip identifier. A
+shorter but heavier chain can win. Gain is a local statistic with no fork
+weight, and money spent adds nothing. Reorganization restores the common
+ancestor's model, size minimum, financial state, rules, votes and evidence
+before replaying the new suffix.
+
+A block at \(h\) stays reversible while the selected tip lies between \(h\)
+and \(h+23\), and its score dispute window covers that span. Process
+admitted evidence before moving the checkpoint. After 24 checked
+descendants the block, its payments and edits become locally final, in
+ancestor order. A superior history contradicting the checkpoint or a proven
+error at or below it stops advancement for explicit recovery. The node
+preserves the evidence and does no automatic deep reversal or late debit.
+This rule assumes timely propagation. It cannot resolve an arbitrarily long
+partition by itself.

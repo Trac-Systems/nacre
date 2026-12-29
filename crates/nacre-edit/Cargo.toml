@@ -1,0 +1,17 @@
+[package]
+name = "nacre-edit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+nacre-codec = { version = "0.0.1", path = "../nacre-codec" }
+nacre-store = { version = "0.0.1", path = "../nacre-store" }
+
+[dev-dependencies]
+nacre-model = { version = "0.0.1", path = "../nacre-model" }
+
+[lints]
+workspace = true

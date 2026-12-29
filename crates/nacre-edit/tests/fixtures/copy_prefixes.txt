@@ -1,0 +1,9 @@
+parent ffd9de2295da395b46e0bd3a5d3e76edc2545a4ace45a1976ed1118f2e1b8fac
+first df533e055b4b9687cd540754e75231430e3821b768d165372590503b8be31d73
+D embed_tokens.weight/0/262144/262144 embed_tokens.weight/1/262144/262144 embed_tokens.weight/37/212992/212992 norm.weight/0/64/64
+R embed_tokens.weight/0/262144 embed_tokens.weight/1/262144 norm.weight/0/64
+charge 4 3 0 1999040
+second 4a2699a9d8b09750f5bb2d968a453a89559a5e8d4f901449b6ee9e2558bb518f
+D embed_tokens.weight/0/262144/262144 embed_tokens.weight/1/262144/262144 embed_tokens.weight/37/212992/212992 norm.weight/0/64/64
+R embed_tokens.weight/0/262144 embed_tokens.weight/1/262144 norm.weight/0/64
+charge 4 3 0 1999040

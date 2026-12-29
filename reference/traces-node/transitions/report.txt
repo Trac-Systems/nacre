@@ -1,0 +1,6 @@
+Isolated nacre-tiny transition fixture. This report is test data.
+The candidate retains the prepared loss buckets, Suites and stored guards.
+It exercises outcome profile 2 and the full launch roster, with all shares
+enabled, 1:1 raw ticks, initial scale zero and all initial levels zero.
+The fixture measures governance, framing and settlement only. It supplies
+no pilot measurements, external review, production evidence or approval.

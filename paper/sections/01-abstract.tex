@@ -1,0 +1,26 @@
+\section{Abstract}
+
+We propose Nacre, an open-source peer-to-peer network for training a shared
+language model and settling payments. Its proof of improvement measures each
+edit against the model left by earlier accepted edits. Authors commit to
+changes before a draw from a public exam pool. A RandomX proof-of-work chain
+records commitments, fixes the input to the draw and settles transactions
+in every block, and the chain with the most accumulated work wins. The
+producer of a trial's landing block applies selected edits in order. Each
+must pass regression and generated safety checks and meet a gain threshold
+that rises with the uncertainty of the paired comparison. Reducing the model
+below its previous minimum size can also earn credit if measured quality
+holds. Every block pays its producer a fixed amount and its tips. A block
+with accepted improvements also issues a scheduled reward, divided among
+its authors after a producer cut and a safety fund allocation.
+
+A deterministic integer evaluator makes a single disputed result
+reproducible. Producers score every item. Validators recompute the decision
+from all committed results and independently recheck either every row or,
+on a block backed by a score bond, mandatory generated checks and a private
+sample of comparisons limited by their own checking capacity. A timely
+proof of one error invalidates the block and its descendants. We derive the
+probability of missing a false item and the conditions under which bond
+forfeiture deters a false settlement. Independent participation, timely
+scoring and evidence delivery, and transfer from the public exam to unseen
+tasks remain open experimental questions.

@@ -1,0 +1,259 @@
+{
+  "320B": {
+    "forward": 36016135873782466,
+    "full_replace_minimum_exponents": {
+      "data": 9,
+      "positions": 8,
+      "registration": 0
+    },
+    "full_replace_work": 35432006607805952,
+    "panel": 15088062602465024,
+    "service": 5840009595110594
+  },
+  "activation_observation": {
+    "addresses": [],
+    "bytes": 0,
+    "entries": 0,
+    "positions": 0,
+    "productive_destinations": 0,
+    "words": 0
+  },
+  "admission": {
+    "both_at_one": "selected cells",
+    "both_with_data_exponent_1": {
+      "cells": 1207959552,
+      "declaration_bytes": 5642,
+      "operations": 144,
+      "payload_bytes": 0,
+      "positions": 18432,
+      "products": 0,
+      "rank": 0,
+      "raw_bytes": 9663676416,
+      "source_cells": 0,
+      "structural_cells": 0,
+      "uses": 144,
+      "values": 0
+    },
+    "each": {
+      "cells": 603979776,
+      "declaration_bytes": 2821,
+      "operations": 72,
+      "payload_bytes": 0,
+      "positions": 9216,
+      "products": 0,
+      "rank": 0,
+      "raw_bytes": 4831838208,
+      "source_cells": 0,
+      "structural_cells": 0,
+      "uses": 72,
+      "values": 0
+    }
+  },
+  "after_second_scale": {
+    "addresses": [
+      [
+        "lm_head.weight",
+        0
+      ]
+    ],
+    "bytes": 4,
+    "entries": 1,
+    "positions": 1,
+    "productive_destinations": 1,
+    "words": 1
+  },
+  "before_second_scale": {
+    "addresses": [
+      [
+        "lm_head.weight",
+        0
+      ]
+    ],
+    "bytes": 4,
+    "entries": 1,
+    "positions": 1,
+    "productive_destinations": 1,
+    "words": 1
+  },
+  "dormant_observation": {
+    "addresses": [],
+    "bytes": 0,
+    "entries": 0,
+    "positions": 0,
+    "productive_destinations": 0,
+    "words": 0
+  },
+  "first_scale": {
+    "Cfg": 0,
+    "cells": 1,
+    "declaration_bytes": 48,
+    "model": "3eb31fd19bdf587a687e5fea95528f0bab6b04bb03d2a6450cc8cf2588081ff1",
+    "operations": 1,
+    "payload_bytes": 109,
+    "payload_id": "944e318f9f57daf817d34c963be42935d400c456891aa7269d79c263679efd0a",
+    "positions": 1,
+    "products": 0,
+    "rank": 0,
+    "raw_bytes": 524288,
+    "source_cells": 0,
+    "structural_cells": 0,
+    "uses": 1,
+    "values": 1
+  },
+  "flag_counts": [
+    8,
+    8,
+    10
+  ],
+  "height101": {
+    "Cfg": 0,
+    "cells": 4,
+    "declaration_bytes": 87,
+    "model": "f9f5baf3a08d3d823748b0f2f6ddc15eb463355c4da9f5f9dd200cc7457acd72",
+    "operations": 2,
+    "payload_bytes": 153,
+    "payload_id": "bdfeabf0f3997a820f7ae0f5ad5a642e2a51e7a5c94ade9e697583fb4b5e4dd4",
+    "positions": 2,
+    "products": 0,
+    "rank": 0,
+    "raw_bytes": 557056,
+    "source_cells": 0,
+    "structural_cells": 0,
+    "uses": 2,
+    "values": 4
+  },
+  "height117": {
+    "Cfg": 0,
+    "cells": 1,
+    "declaration_bytes": 48,
+    "model": "e6756db8a3aeae12259802040833e9d67a495914043263f5916efbaa7386f9cf",
+    "operations": 1,
+    "payload_bytes": 109,
+    "payload_id": "0d7c85f15939c1a14779eaabace17b0e6d3722b8c86d4c82a1c83439c8ff1515",
+    "positions": 1,
+    "products": 0,
+    "rank": 0,
+    "raw_bytes": 524288,
+    "source_cells": 0,
+    "structural_cells": 0,
+    "uses": 1,
+    "values": 1
+  },
+  "measurement_fields": {
+    "memory": "peak_python_bytes",
+    "timing": "elapsed_ns"
+  },
+  "neutral": {
+    "Cfg": 4,
+    "cells": 3,
+    "declaration_bytes": 148,
+    "model": "fa56e260e7b0f32bcc0775294e86fd5e3f1a968277d55201ad95c327bb9c12c7",
+    "operations": 7,
+    "payload_bytes": 216,
+    "payload_id": "398184962b6d1a9ddbfd4059aeffe7cda45072335d8cf3e781809241465d4c13",
+    "positions": 1914,
+    "products": 1,
+    "rank": 1,
+    "raw_bytes": 499071420,
+    "source_cells": 0,
+    "structural_cells": 124299747,
+    "uses": 3,
+    "values": 5
+  },
+  "neutral_counts": [
+    5,
+    8
+  ],
+  "neutral_observation": {
+    "addresses": [
+      [
+        "layers.0.self_attn.q_proj.weight",
+        0
+      ],
+      [
+        "lm_head.weight",
+        0
+      ],
+      [
+        "lm_head.weight",
+        1210
+      ]
+    ],
+    "bytes": 12,
+    "entries": 1,
+    "positions": 3,
+    "productive_destinations": 3,
+    "words": 3
+  },
+  "padded": {
+    "Cfg": 0,
+    "cells": 65,
+    "declaration_bytes": 83,
+    "model": "9d556a2bc6a82a6fe5d7d8beea4e4553f0455b5418fb4380fe42adcbd9ec333e",
+    "operations": 2,
+    "payload_bytes": 406,
+    "payload_id": "17fd14f0ccf392edb6f47601aa28ca47b52cfa87d41cb8c3bec1e01ea474cb5f",
+    "positions": 2,
+    "products": 64,
+    "rank": 1,
+    "raw_bytes": 1048576,
+    "source_cells": 0,
+    "structural_cells": 0,
+    "uses": 2,
+    "values": 67
+  },
+  "padding_observation": {
+    "addresses": [
+      [
+        "lm_head.weight",
+        0
+      ]
+    ],
+    "bytes": 4,
+    "entries": 1,
+    "positions": 1,
+    "productive_destinations": 1,
+    "words": 1
+  },
+  "scoring_observation": 336,
+  "second_scale": {
+    "Cfg": 0,
+    "cells": 1,
+    "declaration_bytes": 48,
+    "model": "9d556a2bc6a82a6fe5d7d8beea4e4553f0455b5418fb4380fe42adcbd9ec333e",
+    "operations": 1,
+    "payload_bytes": 109,
+    "payload_id": "493a99e44db2a24c1ae9cd02da7957326f1c740e301015b2ecebd1e4a1d0ec2a",
+    "positions": 1,
+    "products": 0,
+    "rank": 0,
+    "raw_bytes": 524288,
+    "source_cells": 0,
+    "structural_cells": 0,
+    "uses": 1,
+    "values": 1
+  },
+  "selectors": {
+    "edits": 5,
+    "manifest": 5,
+    "scorer": 5,
+    "shape": 3
+  },
+  "strict": {
+    "Cfg": 4,
+    "cells": 3,
+    "declaration_bytes": 148,
+    "model": "2b156054e35742a33f7bf753a282aac89cf53582ec9795b90c30db3b1ec22374",
+    "operations": 7,
+    "payload_bytes": 216,
+    "payload_id": "21972d4da6299b0b62fdca47275282edf39f872d178447a6ea354e9606fb8b0f",
+    "positions": 1914,
+    "products": 1,
+    "rank": 1,
+    "raw_bytes": 499071420,
+    "source_cells": 0,
+    "structural_cells": 124299747,
+    "uses": 3,
+    "values": 5
+  }
+}

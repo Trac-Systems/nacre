@@ -1,0 +1,2587 @@
+{
+ "version": 1,
+ "group": "integration_gate",
+ "spec": "03:777-845, 06:2026-2130, 10:556-618, 15:549-583,655-679",
+ "groups": [
+  {
+   "group": "transport_framing",
+   "title": "transport framing",
+   "files": [
+    {
+     "path": "crates/nacre-order/src/node/tests/suite/transport_framing.rs",
+     "tests": [
+      "mined_registrations_survive_transport_and_owner_replay",
+      "active_sibling_uses_bulk_evidence_and_selected_owner_grammar",
+      "scaled_registration_uses_and_minimum_commitment"
+     ],
+     "compiled": [
+      "crates/nacre-order/src/node/tests/suite.rs"
+     ]
+    },
+    {
+     "path": "reference/py/tests/test_node_transport_framing.py",
+     "tests": [
+      "RegistrationFraming.test_mined_bodies_preserve_enrollment_decisions",
+      "RegistrationFraming.test_declaration_framing_and_eligibility"
+     ]
+    },
+    {
+     "path": "sidecar/test/node-transport-framing.test.js",
+     "tests": [
+      "script"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "proof_advertisements",
+   "title": "proof advertisements",
+   "files": [
+    {
+     "path": "crates/nacre-order/src/node/tests/suite/proof_advertisements.rs",
+     "tests": [
+      "inventory_feed_found_data_and_download_agree",
+      "proof_floors_from_authenticated_paths"
+     ],
+     "compiled": [
+      "crates/nacre-order/src/node/tests/suite.rs"
+     ]
+    },
+    {
+     "path": "reference/py/tests/test_node_proof_advertisements.py",
+     "tests": [
+      "ProofAdvertisements.test_transport_registry_and_proof_floors",
+      "ProofAdvertisements.test_selected_policy_before_download_and_independent_echo_and_digest"
+     ]
+    },
+    {
+     "path": "sidecar/test/node-proof-advertisements.test.js",
+     "tests": [
+      "script"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "resumable_input",
+   "title": "resumable input",
+   "files": [
+    {
+     "path": "crates/nacre-order/src/node/tests/suite/resumable_input.rs",
+     "tests": [
+      "last_aligned_offset_and_unknown_length_probe",
+      "in_memory_assembly_counts_overlapping_output",
+      "disk_reservation_and_authenticated_ranges_survive_restart"
+     ],
+     "compiled": [
+      "crates/nacre-order/src/node/tests/suite.rs"
+     ]
+    },
+    {
+     "path": "reference/py/tests/test_node_resumable_input.py",
+     "tests": [
+      "ResumableDownload.test_linear_cursor_visits",
+      "ResumableDownload.test_sparse_eviction_and_source_change",
+      "ResumableDownload.test_last_aligned_offset_and_unknown_probe",
+      "ResumableDownload.test_streamed_assembly_caps_transient_memory_and_handles_short_writes"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "reservations",
+   "title": "reservation interface",
+   "files": [
+    {
+     "path": "crates/nacre-order/src/node/tests/suite/reservations.rs",
+     "tests": [
+      "admission_cancelled_during_probe_keeps_ledger_empty",
+      "every_memory_table_row_has_staged_uses_and_an_exact_peak",
+      "phase_hold_and_range_bounds",
+      "phases_hold_each_buffer_only_through_its_last_use",
+      "overflow_unknown_and_short_hosts_wait_without_state",
+      "contended_operations_wait_cancel_and_retry_identically",
+      "nested_reservations_debit_the_operation_and_release_at_last_use",
+      "nested_helpers_see_the_phase_remainder",
+      "dispute_waits_for_a_concurrent_reader_reservation",
+      "retained_sibling_scores_with_the_reserved_allowance"
+     ],
+     "compiled": [
+      "crates/nacre-order/src/node/tests/suite.rs"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "profile_resolver",
+   "title": "profile resolver",
+   "files": [
+    {
+     "path": "crates/nacre-order/src/node/tests/suite/profile_resolver.rs",
+     "tests": [
+      "prepared_and_active_columns_follow_installed_rules",
+      "definition_identity_and_every_selector_are_checked"
+     ],
+     "compiled": [
+      "crates/nacre-order/src/node/policy1/profile.rs"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "proposal_closure",
+   "title": "proposal closure",
+   "files": [
+    {
+     "path": "crates/nacre-order/src/node/tests/suite/proposal_closure.rs",
+     "tests": [
+      "closure_matches_reference_and_rechecks_custody",
+      "charges_invalid_bridge_roles_and_checks_only_direct_roots",
+      "report_length_encoding_and_repeated_typed_edge",
+      "attempted_union_and_ordinary_ruledata",
+      "active_registry_continuity_and_no_downgrade"
+     ],
+     "compiled": [
+      "crates/nacre-order/src/node/upgrade.rs"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "catalog",
+   "title": "catalog",
+   "files": [
+    {
+     "path": "crates/nacre-order/src/node/tests/suite/catalog.rs",
+     "tests": [
+      "draw_preserves_stored_selection_under_the_selected_commitment",
+      "catalog_rejects_missing_registry_members_and_stored_paid_material",
+      "view_rejects_counterpart_posts_and_checks_active_opening_version",
+      "staging_retains_pool3_through_activation_catalog_reopen_and_ruledata"
+     ],
+     "compiled": [
+      "crates/nacre-order/src/node/upgrade.rs"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "training",
+   "title": "training",
+   "files": [
+    {
+     "path": "crates/nacre-ledger/tests/node_training.rs",
+     "tests": [
+      "signed_round_trip_and_live_master_proofs_in_both_columns",
+      "delegation_grant_version_is_an_eligibility_check",
+      "active_admission_uses_selected_stamp_and_order_and_keeps_skips_private"
+     ],
+     "compiled": "integration test"
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "transaction_grammar",
+   "title": "transaction grammar",
+   "files": [
+    {
+     "path": "crates/nacre-ledger/tests/journal/blocks.rs",
+     "tests": [
+      "policy_one_transaction_versions_signing_and_receipt",
+      "policy_one_compact_filing_frames_only_and_requires_first_master"
+     ],
+     "compiled": [
+      "crates/nacre-ledger/src/lib.rs"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "header_framing",
+   "title": "header framing",
+   "files": [
+    {
+     "path": "crates/nacre-order/src/log/header_framing.rs",
+     "tests": [
+      "python_bonded_v7_landing_uses_the_exact_randomx_input",
+      "v7_envelope_retains_exact_bytes_without_deriving_row_shape",
+      "comparison_shape_checks_counts_and_flat_indices_without_allocating_rows",
+      "activation_selects_the_wire_version_and_only_checked_blocks_earn_weight"
+     ],
+     "compiled": [
+      "crates/nacre-order/src/log.rs"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "training_window",
+   "title": "training window",
+   "files": [
+    {
+     "path": "crates/nacre-order/src/node/tests/suite/training_window.rs",
+     "tests": [
+      "open_freezes_deadlines_profile_plan_and_fee_class",
+      "adjacent_starts_across_an_update_keep_their_frozen_terms",
+      "view_rebuild_empty_and_opening_order",
+      "active_openings_bind_draw_two_even_at_zero_scale",
+      "delay_release_burial_and_changed_net",
+      "mismatched_reveal_and_idle_landing",
+      "every_band_edge_by_random_access"
+     ],
+     "compiled": [
+      "crates/nacre-order/src/node/policy1/trial.rs"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "deterministic_price",
+   "title": "deterministic price",
+   "files": [
+    {
+     "path": "crates/nacre-order/src/node/tests/suite/deterministic_price.rs",
+     "tests": [
+      "migration_forward_prices_match_the_frozen_policy_one_schedule",
+      "prepared_and_active_tables_share_the_price_terms",
+      "launch_manifest_prices_by_layout",
+      "genesis_roster_prices_exactly_the_policy_zero_panel"
+     ],
+     "compiled": [
+      "crates/nacre-order/src/node/policy1/price.rs"
+     ]
+    },
+    {
+     "path": "crates/nacre-rules/tests/node_deterministic_price.rs",
+     "tests": [
+      "packing_matrix_slots_scale_and_floors_at_p0",
+      "slot_boundaries_with_signed_subtraction_and_zero_byte_slots",
+      "huge_exponents_saturate_without_shifting_limits",
+      "launch_and_maximum_allowances_by_band",
+      "actual_stored_prefixes_and_three_regular_endpoints",
+      "zero_slots_frozen_registration_exponents_and_promised_floor",
+      "private_samples_and_single_jobs_charge_one_load",
+      "scale_search_checks_the_u64_comparison_stream",
+      "scale_reserves_each_resource_and_saturates",
+      "historical_service_exact_window_and_pending"
+     ],
+     "compiled": "integration test"
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "enrollment_growth",
+   "title": "enrollment and growth",
+   "files": [
+    {
+     "path": "crates/nacre-order/src/node/tests/suite/enrollment_growth.rs",
+     "tests": [
+      "slots_on_anchor_cut_and_restored_parent",
+      "enrollment_uses_the_active_start_frozen_on_its_anchor",
+      "byte_slots_are_inclusive_and_floor_uses_the_small_panel",
+      "checks_every_growing_intermediate_and_exact_forward_reserve",
+      "post_decay_shortest_field_and_minimum_text",
+      "framed_skip_leaves_no_registration_or_burn",
+      "stale_conflict_and_bad_listed_geometry_leave_no_staged_manifest"
+     ],
+     "compiled": [
+      "crates/nacre-order/src/node/tests/suite.rs"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "transition_selection",
+   "title": "transition selection",
+   "files": [
+    {
+     "path": "crates/nacre-order/src/node/tests/suite/transition_selection.rs",
+     "tests": [
+      "each_migration_work_ceiling_is_inclusive",
+      "a_supported_bridge_replays_v7_transactions_and_cancels_the_old_starts"
+     ],
+     "compiled": [
+      "crates/nacre-order/src/node/tests/suite.rs"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "package_ranges",
+   "title": "package ranges",
+   "files": [
+    {
+     "path": "crates/nacre-order/src/node/tests/suite/package_ranges.rs",
+     "tests": [
+      "counts_and_spans_fail_before_detached_demand",
+      "authenticated_occurrences_reread_exactly_across_joins"
+     ],
+     "compiled": [
+      "crates/nacre-order/src/node/tests/suite.rs"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "row_codec",
+   "title": "row codec",
+   "files": [
+    {
+     "path": "crates/nacre-order/src/node/tests/suite/row_codec.rs",
+     "tests": [
+      "shared_wire_vectors_and_positions_across_u16",
+      "every_kind_and_both_score_domains",
+      "exact_history_width_caps_tokens_and_varints_on_both_sides",
+      "stream_counts_spans_order_and_local_band_overflow",
+      "body_context_checks_both_versions_and_executed_comparison_zero",
+      "active_regular_opening_selects_rows_from_accepted_and_frozen_schedule",
+      "counted_writer_requires_complete_output_and_disallows_retry_after_io_error"
+     ],
+     "compiled": [
+      "crates/nacre-order/src/node/policy1/row.rs"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "commitments",
+   "title": "commitments",
+   "files": [
+    {
+     "path": "crates/nacre-order/src/node/tests/suite/commitments.rs",
+     "tests": [
+      "frontier_matches_direct_roots_on_small_lists",
+      "streams_scores_results_and_roots_like_direct_encodings",
+      "narrow_scan_reproduces_the_policy0_panel_ids",
+      "empty_and_absent_comparisons",
+      "rejects_wrong_ordinals_kinds_and_order",
+      "rejects_tails_counts_and_lengths",
+      "rejects_one_changed_intermediate_check_or_history_id",
+      "rejects_wrong_models_versions_and_double_hashing",
+      "scores_receipt_framing",
+      "history_and_check_bounds_by_band",
+      "comparison_sizes_at_their_inclusive_bounds",
+      "positions_above_u16_and_every_band_edge",
+      "contextual_shape_and_comparison_order",
+      "visitor_errors_stop_the_scan_without_publication",
+      "python_reference_vectors"
+     ],
+     "compiled": [
+      "crates/nacre-order/src/node/tests.rs"
+     ]
+    },
+    {
+     "path": "reference/py/tests/test_node_commitments.py",
+     "tests": [
+      "ColumnVectors.test_pinned_vectors_match_the_reference_scanner",
+      "ColumnVectors.test_shared_endpoint_and_root_mutations"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "history_verification",
+   "title": "history verification",
+   "files": [
+    {
+     "path": "crates/nacre-order/src/node/tests/suite/history_verification.rs",
+     "tests": [
+      "checks_every_position_and_shared_endpoint_with_no_sample",
+      "complete_invalid_turns_and_last_allowed_stop_are_distinct",
+      "scripted_continuation_rejects_replies_in_output_and_consumes_bad_last_call",
+      "zero_scale_migration_idle_pending_and_unsupported_are_distinct"
+     ],
+     "compiled": [
+      "crates/nacre-order/src/node/tests/suite.rs"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "causal_replay",
+   "title": "causal replay",
+   "files": [
+    {
+     "path": "crates/nacre-order/src/node/tests/suite/causal_replay.rs",
+     "tests": [
+      "pinned_tiny_full_logits_match_both_paths_and_preserve_unused_ids",
+      "genuine_generated_success_matches_its_score_and_exact_thinking",
+      "mismatches_and_faults_finish_the_other_endpoint",
+      "forced_call_preserves_observation_and_reply_positions"
+     ],
+     "compiled": [
+      "crates/nacre-order/src/node/tests/suite.rs"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "statistics",
+   "title": "statistics",
+   "files": [
+    {
+     "path": "crates/nacre-order/src/node/tests/suite/statistics.rs",
+     "tests": [
+      "shared_recipes_from_wide_rows",
+      "seven_examples_and_retrieval_equivalents",
+      "each_old_veto_alone_at_its_limit",
+      "nondefault_margins_move_each_limit",
+      "all_vetoes_together_keep_quality_and_diagnostics",
+      "half_even_endpoints_and_telescope",
+      "zero_variance_and_nonzero_se",
+      "guard_failure_with_quality_true",
+      "repeated_band_is_rejected",
+      "streamed_comparisons_errors_and_clean_retry"
+     ],
+     "compiled": [
+      "crates/nacre-order/src/node/tests/suite.rs"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "credited_decision",
+   "title": "credited decision",
+   "files": [
+    {
+     "path": "crates/nacre-order/src/node/tests/suite/credited_decision.rs",
+     "tests": [
+      "python_reference_b11_and_v2_prefix_agree_on_every_vector",
+      "policy0_oracle_is_kept_on_real_rows",
+      "strict_shrink_both_zero_credit_cases_and_negative_quality",
+      "quality_only_failure_is_saved_by_credit_with_exact_gain",
+      "low_water_mark_holds_across_growth",
+      "provisional_omission_and_the_actual_preceding_record",
+      "live_aggregate_demand",
+      "policy1_landing_joins_prices_statistics_and_claims",
+      "real_landing_prices_at_application_and_decides_after_scoring",
+      "producer_claims_through_the_one_decision",
+      "explanation_is_the_decisions_own_values_and_order"
+     ],
+     "compiled": [
+      "crates/nacre-order/src/node/tests/suite.rs"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "migration",
+   "title": "migration",
+   "files": [
+    {
+     "path": "crates/nacre-order/src/node/tests/suite/migration.rs",
+     "tests": [
+      "active_migration_uses_the_base_and_retains_each_measured_outcome",
+      "launch_and_widened_migration_position_and_work_vectors"
+     ],
+     "compiled": [
+      "crates/nacre-order/src/node/tests/suite.rs"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "funding",
+   "title": "funding",
+   "files": [
+    {
+     "path": "crates/nacre-ledger/tests/journal/node_funding.rs",
+     "tests": [
+      "active_terms_select_v7_and_the_v6_adapters_refuse_them",
+      "backed_migration_signs_the_selected_version_with_r_1544",
+      "wide_landing_binds_trusted_r_and_pairs_and_only_the_nonce_reuses_a_proof",
+      "principal_owner_epoch_and_grant_are_checked_at_p_and_after_tx",
+      "bond_uses_actual_tips_and_the_grant_never_the_wallet"
+     ],
+     "compiled": [
+      "crates/nacre-ledger/src/settlement.rs"
+     ]
+    },
+    {
+     "path": "crates/nacre-rules/tests/node_funding.rs",
+     "tests": [
+      "trusted_rows_bind_the_header_count_in_both_columns",
+      "no_rows_skips_liability_and_rows_check_exposure_even_at_zero",
+      "keyless_route_needs_one_pair_within_one_unit_on_the_frozen_schedule",
+      "one_unit_slot_bytes_use_the_actual_frozen_schedule",
+      "backing_checks_owner_epoch_grant_key_and_principal_at_p_and_after_tx",
+      "bond_follows_actual_tips_and_a_proven_loss_is_never_restored"
+     ],
+     "compiled": "integration test"
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "budgets",
+   "title": "budgets",
+   "files": [
+    {
+     "path": "crates/nacre-order/src/node/tests/suite/budgets.rs",
+     "tests": [
+      "adjacent_prefixes_bill_each_production_endpoint_once",
+      "auxiliary_work_uses_live_room_and_keeps_prior_charges",
+      "attempted_migration_keeps_both_passes_and_positions_on_loss",
+      "arithmetic_limits_are_checked_before_publishing_a_statement",
+      "service_prices_include_genesis_and_expire_after_sixteen_heights",
+      "bounty_rejects_live_budget_and_missing_memory_before_endpoint_entry"
+     ],
+     "compiled": [
+      "crates/nacre-order/src/node/tests/suite.rs"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "private_sample",
+   "title": "private sample",
+   "files": [
+    {
+     "path": "crates/nacre-order/src/node/tests/suite/private_sample.rs",
+     "tests": [
+      "strata_give_49_82_115_with_separate_band_draws",
+      "sample_rate_bounds_and_the_fixed_policy_one_fraction",
+      "sparse_partial_fisher_yates_matches_the_dense_oracle",
+      "rejection_sampling_with_controlled_entropy_and_error",
+      "q_prices_the_costliest_pairs_at_every_boundary",
+      "uneven_layouts_price_the_costliest_pairs_and_draw_from_all",
+      "a_mandatory_pair_beyond_check_budget_needs_a_reservation_or_waits",
+      "draws_use_checked_flat_indices_on_every_shape",
+      "reload_rejects_counts_order_and_strata_like_python",
+      "python_draws_the_same_rows_from_the_same_bounded_draws",
+      "a_measured_migration_samples_the_stored_panel_at_comparison_zero",
+      "full_mode_and_zero_bond_check_every_row_without_entropy",
+      "the_draw_reserves_its_indices_before_any_entropy",
+      "private_sample_allocation_waits_without_drawing",
+      "sparse_draw_charges_the_live_stratum_allocation",
+      "policy_zero_panels_share_the_sampler_and_wait_without_a_reservation"
+     ],
+     "compiled": [
+      "crates/nacre-order/src/node/policy1/sample.rs"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "private_persistence",
+   "title": "private persistence",
+   "files": [
+    {
+     "path": "crates/nacre-order/src/node/tests/suite/private_persistence.rs",
+     "tests": [
+      "shapes_follow_the_frozen_schedule",
+      "record_bytes_are_hand_framed_and_fixed_width",
+      "persists_before_scoring_and_reuses_after_restart",
+      "detach_and_return_keep_the_choice_for_the_mined_id",
+      "rejects_damaged_or_foreign_records_and_checks_all",
+      "policy_records_never_cross",
+      "falls_back_to_all_or_waits",
+      "interrupted_first_write_never_redraws",
+      "no_observable_per_choice_requests"
+     ],
+     "compiled": [
+      "crates/nacre-order/src/node/policy1/journal.rs"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "checked_landing",
+   "title": "checked landing",
+   "files": [
+    {
+     "path": "crates/nacre-order/src/node/tests/suite/checked_landing.rs",
+     "tests": [
+      "active_none_and_mixed_landing_are_atomic",
+      "active_funded_outcome_landing_checks_wide_rows_and_locks",
+      "openings_decode_under_the_frozen_training_version",
+      "active_checks_count_rows_and_refuse_a_named_device"
+     ],
+     "compiled": [
+      "crates/nacre-order/src/node/tests/suite.rs"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "indexed_proofs",
+   "title": "indexed proofs",
+   "files": [
+    {
+     "path": "crates/nacre-order/src/node/tests/suite/indexed_proofs.rs",
+     "tests": [
+      "retained_proof_matches_python_and_binds_the_original_branch",
+      "migration_zero_and_consecutive_model_pairs_use_exact_coordinates"
+     ],
+     "compiled": [
+      "crates/nacre-order/src/node/tests/suite.rs"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "public_adjudication",
+   "title": "public adjudication",
+   "files": [
+    {
+     "path": "crates/nacre-order/src/node/tests/suite/public_adjudication.rs",
+     "tests": [
+      "coordinates_fit_at_each_limit",
+      "item_dispute_3_bounds_precede_target_lookup",
+      "public_evidence_and_sampled_faults_share_the_two_job_verifier"
+     ],
+     "compiled": [
+      "crates/nacre-order/src/node/tests/suite.rs"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "compact_preflight",
+   "title": "compact preflight",
+   "files": [
+    {
+     "path": "crates/nacre-order/src/node/tests/suite/compact_preflight.rs",
+     "tests": [
+      "compact_preflight_checks_count_index_and_exact_promoted_depth",
+      "compact_preflight_migration_is_exactly_one_stored_comparison",
+      "compact_backing_uses_parent_grant_and_migration_exposure",
+      "compact_preflight_binds_a_long_actual_row",
+      "compact_dispatch_preflights_both_bills_and_preserves_a_pending_inclusion"
+     ],
+     "compiled": [
+      "crates/nacre-order/src/node/tests/suite.rs"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "sibling_stream",
+   "title": "sibling stream",
+   "files": [
+    {
+     "path": "crates/nacre-order/src/node/tests/suite/sibling_stream.rs",
+     "tests": [
+      "entire_suffix_is_authenticated_without_verdicts_or_eligibility",
+      "rebound_malformed_suffix_fails_framing",
+      "nested_filing_and_execution_only_nonce_are_opaque_to_sibling_intake",
+      "part_root_distinguishes_unavailable_copies_from_authenticated_id_conflicts",
+      "exact_tip_liability_and_filing_path_precede_detached_lookup",
+      "executed_migration_uses_one_wide_comparison_at_zero",
+      "sibling_byte_envelope_is_inclusive",
+      "nested_filings_are_bounded_typed_bytes_never_targets",
+      "missing_suffix_stays_pending_until_mined_then_fails_framing",
+      "unrelated_row_semantics_are_skipped_but_the_claimed_row_is_checked",
+      "registration_and_transaction_roots_are_authenticated",
+      "long_generated_row_streams_through_the_compact_route",
+      "tip_sum_overflow_fails_before_any_detached_read"
+     ],
+     "compiled": [
+      "crates/nacre-order/src/node/tests/suite.rs"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "sibling_prefix",
+   "title": "sibling prefix and charge",
+   "files": [
+    {
+     "path": "crates/nacre-order/src/node/tests/suite/sibling_prefix.rs",
+     "tests": [
+      "active_scored_sibling_uses_frozen_envelope",
+      "active_filing_binds_and_scores_only_the_named_prefix",
+      "policy_one_filing_passes_review_with_the_full_proof",
+      "preflights_both_bills_and_retries_nested_capacity",
+      "compact_route_recovers_a_row_over_65536_bytes",
+      "migration_binds_the_candidate_at_comparison_zero",
+      "conditional_first_opening_and_pre_tx_authority",
+      "compact_guard_row_checks_history_and_verdict",
+      "generated_claim_loads_both_endpoints_first"
+     ],
+     "compiled": [
+      "crates/nacre-order/src/node/tests/suite.rs"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "observations",
+   "title": "observations",
+   "files": [
+    {
+     "path": "crates/nacre-order/src/node/tests/suite/observations.rs",
+     "tests": [
+      "first_baseline_keeps_failures_and_the_frozen_tested_level",
+      "every_enabled_family_is_recorded_even_with_sixteen_failures",
+      "idle_zero_scale_and_migration_have_empty_records",
+      "retrieval_positions_and_live_points_match_both_examples",
+      "retrieval_work_applies_the_endpoint_masks_and_excludes_credit_only_edits"
+     ],
+     "compiled": [
+      "crates/nacre-order/src/node/tests/suite.rs"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "window_close",
+   "title": "close",
+   "files": [
+    {
+     "path": "crates/nacre-order/src/node/tests/suite/window_close.rs",
+     "tests": [
+      "shadow_clock_matches_v4_windows_and_freezes_every_start",
+      "each_window_needs_96_qualifying_heights_at_the_current_level",
+      "rotation_competes_for_capacity_and_cuts_keep_levels",
+      "membership_only_change_keeps_the_plan_and_the_evidence",
+      "skipped_repeated_and_missing_heights",
+      "boundary_transitions_at_x_minus_one_x_and_x_plus_one",
+      "new_semantics_reset_and_measurement_breaks",
+      "outcome_clock_keeps_its_plan_after_the_final_update",
+      "disabled_families_carry_their_levels",
+      "replay_records_each_height_and_closes_on_installed_terms"
+     ],
+     "compiled": [
+      "crates/nacre-order/src/node/tests/suite.rs"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "fork_repair",
+   "title": "fork repair",
+   "files": [
+    {
+     "path": "crates/nacre-order/src/node/tests/suite/fork_repair.rs",
+     "tests": [
+      "losing_filing_reverses_collection_and_keeps_proof",
+      "queue_drains_through_the_last_descendant_even_when_proof_sync_waits",
+      "proven_error_recovery_keeps_only_the_verified_prefix",
+      "read_only_review_of_a_proven_error_matches_the_writable_start",
+      "only_the_best_eligible_history_can_conflict_with_the_pin",
+      "decisive_observation_rolls_back_raise_cut_and_registry_switch"
+     ],
+     "compiled": [
+      "crates/nacre-order/src/node/tests/suite.rs"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "recovery",
+   "title": "recovery",
+   "files": [
+    {
+     "path": "crates/nacre-order/src/node/tests/suite/recovery.rs",
+     "tests": [
+      "cold_restart_and_boundary_copies_rebuild_the_branch",
+      "withheld_journal_slots_hold_the_head_until_exact_repair",
+      "retention_baseline_takes_the_largest_term",
+      "extent_tracks_undo_windows_measurement_and_anchors",
+      "a_short_suffix_never_yields_a_level",
+      "first_hole_walks_the_branch_in_height_order",
+      "withheld_rule_catalog_waits_and_outputs_rebuild",
+      "corrupted_head_metadata_waits_for_the_exact_record",
+      "a_false_prior_verdict_is_rechecked_and_refused",
+      "a_retained_pass_never_hides_a_policy1_mismatch"
+     ],
+     "compiled": [
+      "crates/nacre-order/src/node/tests/suite.rs"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "producer_columns",
+   "title": "producer columns",
+   "files": [
+    {
+     "path": "crates/nacre-order/src/node/tests/suite/producer_columns.rs",
+     "tests": [
+      "funded_columns_match_python_and_rebuild_an_omission",
+      "dirty_cancellation_and_budget_preflight_expose_no_item_range",
+      "producer_admits_all_three_prefix_metadata_vectors",
+      "honest_zero_scale_still_writes_full_wide_rows"
+     ],
+     "compiled": [
+      "crates/nacre-order/src/node/tests/suite.rs"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "templates",
+   "title": "templates",
+   "files": [
+    {
+     "path": "crates/nacre-order/src/node/tests/suite/templates.rs",
+     "tests": [
+      "active_mined_work_keeps_the_exact_package_in_both_modes",
+      "active_slot_charges_only_the_comparison_bytes",
+      "checked_work_rejects_stale_parent_key_and_selection",
+      "active_attestation_rejects_a_changed_prefix_or_post_tx_grant"
+     ],
+     "compiled": [
+      "crates/nacre-order/src/node/tests/suite.rs"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "settlement_proofs",
+   "title": "settlement proofs",
+   "files": [
+    {
+     "path": "crates/nacre-order/src/node/tests/suite/settlement_proofs.rs",
+     "tests": [
+      "active_wire_matches_python",
+      "framing_and_paths_authenticate_each_column_independently",
+      "published_pin_serves_legacy_paths_and_historical_state",
+      "mixed_ancestry_ends_at_activation_and_uses_original_work_bytes"
+     ],
+     "compiled": [
+      "crates/nacre-order/src/node/tests/suite.rs"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "network_grammar",
+   "title": "network grammar",
+   "files": [
+    {
+     "path": "crates/nacre-order/src/node/tests/suite/network_grammar.rs",
+     "tests": [
+      "active_wire_matches_node_and_bare_corpus",
+      "bounds_apply_to_inv_feed_found_get_and_ipc"
+     ],
+     "compiled": [
+      "crates/nacre-order/src/node/tests.rs"
+     ]
+    },
+    {
+     "path": "sidecar/test/node-network-grammar.test.js",
+     "tests": [
+      "script"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "pages",
+   "title": "pages",
+   "files": [
+    {
+     "path": "crates/nacre-order/src/node/tests/suite/pages.rs",
+     "tests": [
+      "retained_rows_reassemble_in_68_pages_with_exact_python_paths",
+      "active_selectors_and_later_reply_failures_preserve_first_gap",
+      "migration_page_binds_comparison_zero_and_promoted_tail",
+      "prepared_offsets_and_active_indices_select_distinct_ranges"
+     ],
+     "compiled": [
+      "crates/nacre-order/src/node/tests/suite.rs"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "partial_verification",
+   "title": "partial verification",
+   "files": [
+    {
+     "path": "crates/nacre-order/src/node/tests/suite/partial_verification.rs",
+     "tests": [
+      "budget_boundaries_and_path_only_reports",
+      "byte_refusal_precedes_history_admission_and_parts_stay_independent",
+      "later_pages_are_bound_and_retry_keeps_the_same_comparison",
+      "zero_bond_checks_every_row_and_backed_retry_reuses_forward_positions",
+      "failed_forward_draw_keeps_the_sample_pending_without_a_reroll",
+      "byte_quota_is_aggregate_and_failed_charge_has_no_effect",
+      "unknown_memory_waits_and_rowless_checks_only_the_package",
+      "contextless_leaf_binds_requested_path_and_checks_rebound_row_framing"
+     ],
+     "compiled": [
+      "crates/nacre-order/src/node/policy1/partial.rs"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "node_reads",
+   "title": "node reads",
+   "files": [
+    {
+     "path": "crates/nacre-order/src/node/tests/suite/node_reads.rs",
+     "tests": [
+      "scheduled_split_cancels_the_old_trial_without_a_draw",
+      "checked_release_and_proof_survive_append_and_missing_retained_copy",
+      "wide_row_membership_keeps_positions_and_histories_above_u16"
+     ],
+     "compiled": [
+      "crates/nacre-order/src/node/read.rs"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "interface_owners",
+   "title": "interface owners",
+   "files": [
+    {
+     "path": "crates/nacre-order/src/node/tests/suite/interface_owners.rs",
+     "tests": [
+      "old_trace_objects_keep_their_policy_zero_owners",
+      "headers_and_ancestry_follow_each_checked_block_id",
+      "tx_2_and_proof_3_follow_the_blocks_own_transaction_rules",
+      "item_dispute_3_uses_the_bulk_envelope_and_checked_target",
+      "compact_filing_dry_run_derives_the_action_from_the_public_proof",
+      "commitment_and_reveal_follow_the_frozen_trial_version",
+      "read_limits_precede_any_read_on_both_profiles",
+      "a_real_pin_answers_history_only_for_its_own_block"
+     ],
+     "compiled": [
+      "crates/nacre/src/local/owners.rs"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "interface_inventory",
+   "title": "interface inventory",
+   "files": [
+    {
+     "path": "crates/nacre-order/src/node/tests/suite/interface_inventory.rs",
+     "tests": [
+      "policy_zero_plan_is_disabled_null_with_1544_rows",
+      "active_plan_keeps_levels_at_zero_scale_and_reports_r",
+      "draw_only_after_release_and_never_for_a_cancelled_start",
+      "errors_not_found_unverified_missing_and_wrong_branch",
+      "item_proof_index_above_u32_on_the_largest_roster",
+      "plan_fields_list_every_family_in_registry_order",
+      "outcome_fields_show_the_checked_stored_guard_veto",
+      "workload_and_outcome_fields_follow_the_band_order",
+      "operator_rows_match_the_python_reference"
+     ],
+     "compiled": [
+      "crates/nacre-order/src/node/policy1/exam_plan.rs"
+     ]
+    },
+    {
+     "path": "crates/nacre/src/local/schema/wire/interface_inventory.rs",
+     "tests": [
+      "exam_plan_request_is_select_and_u64_start",
+      "policy_zero_plan_is_disabled_null_and_1544_rows",
+      "active_plan_carries_levels_even_at_zero_scale",
+      "item_proof_positions_are_u64_strings",
+      "compact_filing_frames_both_versions_and_bounds_siblings",
+      "every_binding_exports_exam_plan_and_n_positions",
+      "plan_owner_reads_the_actual_rules_encoding"
+     ],
+     "compiled": [
+      "crates/nacre/src/local/schema/wire.rs"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "stage_measurements",
+   "title": "stage and score measurements",
+   "files": [
+    {
+     "path": "crates/nacre-order/src/node/tests/suite/stage_measurements.rs",
+     "tests": [
+      "active_stage_and_branch_switch_use_the_mined_private_journal",
+      "scored_stage_and_pinned_checks_fit_measured_headroom",
+      "wide_column_scan_measures_a_mined_two_comparison_range",
+      "generated_job_workspace_precedes_causal_execution"
+     ],
+     "compiled": [
+      "crates/nacre-order/src/node/tests/suite.rs"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "alternate_winners",
+   "title": "nested and alternate winners",
+   "files": [
+    {
+     "path": "crates/nacre-order/src/node/tests/suite/alternate_winners.rs",
+     "tests": [
+      "sibling_intake_keeps_one_full_copy_live",
+      "filing_capacity_waits_then_retries_with_a_pinned_reader"
+     ],
+     "compiled": [
+      "crates/nacre-order/src/node/tests/suite.rs"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "startup_reads",
+   "title": "startup and reads",
+   "files": [
+    {
+     "path": "crates/nacre-order/src/node/tests/suite/startup_reads.rs",
+     "tests": [
+      "retained_range_streams_across_eight_gib_under_bounded_memory",
+      "journal_writes_and_reopens_sixty_five_distinct_payloads",
+      "a_retained_range_rejects_damage_outside_the_requested_bytes",
+      "bulk_verdict_frames_survive_archive_restart",
+      "wide_rows_stream_through_short_reads",
+      "destination_quota_counts_empty_files_alongside_transcript_bytes"
+     ],
+     "compiled": [
+      "crates/nacre-order/src/node/tests/suite.rs"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "isolated_profile",
+   "title": "profile",
+   "files": [
+    {
+     "path": "reference/py/tests/test_node_isolated_profile.py",
+     "tests": [
+      "ProfileStaging.test_exact_profiles_and_genesis",
+      "ProfileStaging.test_parameter_shape_and_profile_neighbors",
+      "ProfileStaging.test_enablement_keeps_exact_parameter_and_definition_pins",
+      "ProfileStaging.test_staged_bridge_closure_and_signed_rollback",
+      "ProfileStaging.test_paid_counterpart_pins_at_staging_and_reopen",
+      "ProfileStaging.test_no_approval_and_predecessor_only",
+      "ProfileStaging.test_rebound_bridge_field_neighbors_and_missing_report",
+      "ProfileStaging.test_report_encoding_and_document_limit_at_charged_visit",
+      "ProfileStaging.test_scheduled_profile_boundary_and_active_registry",
+      "ProfileStaging.test_staged_caps_and_attempted_union",
+      "ProfileStaging.test_bridge_wire_and_direct_roots",
+      "ProfileStaging.test_capacity_wait_with_a_pinned_predecessor_reader"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "pool_draw",
+   "title": "Pool and Draw",
+   "files": [
+    {
+     "path": "reference/py/tests/test_node_pool_draw.py",
+     "tests": [
+      "CatalogAndDraw.test_catalog_load_reopen_policy_zero_and_migration_bytes",
+      "CatalogAndDraw.test_pool_roster_equality_and_authenticated_stored_kind",
+      "CatalogAndDraw.test_counterpart_exclusion_and_membership_successor_with_pinned_reader",
+      "CatalogAndDraw.test_retired_openings_and_novelty_survive_branch_deltas",
+      "CatalogAndDraw.test_regular_draw_from_openings_and_adjacent_frozen_starts",
+      "CatalogAndDraw.test_view_insertion_edges_and_counts",
+      "CatalogAndDraw.test_draw_framing_edges_with_rebound_ids",
+      "CatalogAndDraw.test_trial_deadline_and_delay_setting_edges",
+      "PlanBounds.test_scale_level_bands_and_local_ordinals",
+      "PlanBounds.test_registry_counts_widths_and_maximum_pool",
+      "PlanBounds.test_pick_multiply_and_generation_widths"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "signing",
+   "title": "signing",
+   "files": [
+    {
+     "path": "reference/py/tests/test_node_signing.py",
+     "tests": [
+      "SigningHistory.test_master_records_and_independent_preimages",
+      "SigningHistory.test_stale_sponsor_and_bad_hide",
+      "SigningHistory.test_signed_landing_binds_the_frozen_draw",
+      "SigningHistory.test_historical_versions_and_lexicographic_order",
+      "SigningHistory.test_stamp_high_bits",
+      "SigningHistory.test_session_and_delegation",
+      "SigningHistory.test_training_byte_limits_and_unsigned_widths",
+      "SigningHistory.test_registration_count_window_and_fee_boundaries",
+      "SigningHistory.test_settlement_uses_installed_policy",
+      "SigningHistory.test_transactions_and_receipts_on_mixed_history",
+      "SigningHistory.test_transaction_sponsor_wrong_purpose_and_stale_rule",
+      "SigningHistory.test_initial_master_and_session_transaction",
+      "SigningHistory.test_transaction_count_size_and_inclusion_boundaries",
+      "SigningHistory.test_score_attestation_signing_domain",
+      "SigningHistory.test_compact_filing_versions_routes_and_path_bounds"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "framing",
+   "title": "framing",
+   "files": [
+    {
+     "path": "reference/py/tests/test_node_framing.py",
+     "tests": [
+      "FramingTests.test_mixed_version_history_with_real_work_and_attestation",
+      "FramingTests.test_header_width_tags_pins_and_counts",
+      "FramingTests.test_real_work_preconditions_and_threshold",
+      "FramingTests.test_package_repetition_and_cross_join_part",
+      "FramingTests.test_copy_identity_signed_length_and_retry",
+      "FramingTests.test_retained_copy_is_verified_before_framing",
+      "FramingTests.test_impossible_count_and_outer_limits_before_row_scan_or_fetch",
+      "FramingTests.test_migration_shape_and_duplicate_row",
+      "FramingTests.test_row_kinds_positions_and_each_history_bound",
+      "FramingTests.test_tx_count_precedes_reader_and_body_tags",
+      "FramingTests.test_registration_count_gate_and_transition_exclusion",
+      "FramingTests.test_nonempty_signed_transaction_and_registration_callbacks",
+      "FramingTests.test_registration_order_and_preimages_across_pages",
+      "FramingTests.test_large_transaction_preimages_across_pages",
+      "FramingTests.test_registration_framing_memory_grant",
+      "FramingTests.test_retry_reuses_transaction_grammar_and_payload_sources",
+      "FramingTests.test_retained_body_releases_unused_input",
+      "FramingTests.test_seekable_body_releases_both_wrapper_types_after_copy",
+      "FramingTests.test_exam_open_action_cap_and_reader_end",
+      "FramingTests.test_local_waits_and_a_pinned_reader",
+      "FramingTests.test_measured_memory_and_no_row_allocation_under_shortage",
+      "FramingTests.test_many_file_pins_cover_measured_heap",
+      "FramingTests.test_fragment_proof_ranges_and_wrong_part_root",
+      "FramingTests.test_legacy_rows_match_eager_decode",
+      "FramingTests.test_landing_caps_neighbors_with_signed_extremes",
+      "FramingTests.test_one_unit_slot_partitions_prefixes_and_delay",
+      "FramingTests.test_rounded_disk_and_file_reservations_release",
+      "StreamArithmeticTests.test_large_schedule_bounds_without_expanding_rows",
+      "StreamArithmeticTests.test_row_and_package_arithmetic_widths",
+      "StreamArithmeticTests.test_sparse_spans_at_high_offsets_and_nearest_bounds",
+      "StreamArithmeticTests.test_varint_width_changes_and_hash_sink_counts",
+      "StreamArithmeticTests.test_part_widths_and_odd_promotion_against_direct_encoding"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "selection",
+   "title": "selection",
+   "files": [
+    {
+     "path": "reference/py/tests/test_node_selection.py",
+     "tests": [
+      "CheckedSelection.test_isolated_bridge_columns_and_unapproved_codec_stop",
+      "CheckedSelection.test_installed_private_pins_and_registration_grammar",
+      "CheckedSelection.test_catalog_cache_context_preserves_verdicts_and_visits",
+      "CheckedSelection.test_legacy_activation_bounds_and_late_drift",
+      "CheckedSelection.test_missing_and_unknown_staging_preserve_reader_and_clean_retry",
+      "CheckedSelection.test_frozen_trials_and_active_draw_release",
+      "CheckedSelection.test_membership_preserves_plan_and_registry_change_restarts_scale",
+      "CheckedSelection.test_regular_uses_frozen_opening_policy",
+      "CheckedSelection.test_replay_hands_installed_policy_to_settlement",
+      "CheckedSelection.test_family_support_at_lock_and_activation",
+      "CheckedSelection.test_predecessor_support_includes_held_off_families",
+      "CheckedSelection.test_migration_post_preflight_in_first_enabling_block",
+      "CheckedSelection.test_scheduled_active_migration_frames_both_outcomes",
+      "CheckedSelection.test_active_migration_review_bound_neighbors",
+      "CheckedSelection.test_active_migration_changed_layout_and_both_attempted_outcomes"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "row_wire",
+   "title": "row codec",
+   "files": [
+    {
+     "path": "reference/py/tests/test_node_row_wire.py",
+     "tests": [
+      "RowCodec.test_all_kinds_widths_and_direct_preimages",
+      "RowCodec.test_scores_lengths_and_projection",
+      "RowCodec.test_pair_bounds_and_counts_before_row_reads",
+      "RowCodec.test_order_and_both_shared_boundaries",
+      "RowCodec.test_rebound_bad_rows_and_root",
+      "RowCodec.test_high_positions_and_ordinals",
+      "RowCodec.test_score_domains_and_diagnostics_on_each_side",
+      "RowCodec.test_history_boundaries_and_varint_widths_on_each_side",
+      "RowCodec.test_pinned_input_and_independent_retry"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "ordered_commitments",
+   "title": "commitments",
+   "files": [
+    {
+     "path": "reference/py/tests/test_node_ordered_commitments.py",
+     "tests": [
+      "OrderedPaths.test_direct_encodings_and_promotion",
+      "OrderedPaths.test_location_stream_count_and_depth_bounds",
+      "OrderedPaths.test_large_last_leaf_uses_bounded_scratch",
+      "PackageCommitments.test_mixed_history_streamed_scores_and_bound_branches",
+      "PackageCommitments.test_bound_proof_rejects_location_path_and_context_changes",
+      "PackageCommitments.test_sibling_suffix_is_committed_before_semantic_replay",
+      "PackageCommitments.test_repeated_payload_length_and_missing_retained_range",
+      "PackageCommitments.test_unknown_capacity_and_overlapping_pinned_reader",
+      "PackageCommitments.test_measured_staging_panel_and_both_scorers_share_the_live_pins",
+      "PackageCommitments.test_comparison_zero_and_empty_panel",
+      "PackageCommitments.test_maximum_encoded_row_across_retained_pages"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "job_execution",
+   "title": "job execution",
+   "files": [
+    {
+     "path": "reference/py/tests/test_node_job_execution.py",
+     "tests": [
+      "JobExecutionTests.test_live_panel_allocation_and_planner_boundaries",
+      "JobExecutionTests.test_complete_panel_and_private_comparisons",
+      "JobExecutionTests.test_history_widths_and_final_stop",
+      "JobExecutionTests.test_ten_calls_and_maximum_retrieval",
+      "JobExecutionTests.test_full_logits_and_incremental_prefix",
+      "JobExecutionTests.test_attention_cache_updates_on_forced_continuation",
+      "JobExecutionTests.test_pending_inputs_and_reservation_retry",
+      "JobExecutionTests.test_arithmetic_fault_finishes_other_endpoint"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "arithmetic",
+   "title": "arithmetic",
+   "files": [
+    {
+     "path": "reference/py/tests/test_node_arithmetic.py",
+     "tests": [
+      "Arithmetic.test_examples_retrieval_and_roster_weights",
+      "Arithmetic.test_rounding_telescope_and_stratum_ceiling",
+      "Arithmetic.test_each_stored_veto_and_band_veto_independent_of_quality",
+      "Arithmetic.test_row_count_coordinates_and_score_boundaries",
+      "Arithmetic.test_checked_intermediates_and_tally_boundaries",
+      "Arithmetic.test_credit_widths_and_historical_low_water_mark",
+      "Arithmetic.test_credited_decision_and_live_aggregate",
+      "Arithmetic.test_retrieval_then_loss_separate_thresholds_and_peak_award",
+      "Arithmetic.test_real_release_mixed_history_and_atomic_pinned_retry"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "costs",
+   "title": "costs",
+   "files": [
+    {
+     "path": "reference/py/tests/test_node_costs.py",
+     "tests": [
+      "ProductionPrices.test_exact_context_sums_and_warm_cache_width_checks",
+      "ProductionPrices.test_allocated_router_rows_and_bypassed_layers_keep_their_price",
+      "ProductionPrices.test_packing_matrix_and_scale_search_without_jobs",
+      "ProductionPrices.test_launch_and_maximum_allowances",
+      "ProductionPrices.test_actual_stored_prefixes_and_three_regular_endpoints",
+      "ProductionPrices.test_samples_and_single_disputes_charge_one_load",
+      "ProductionPrices.test_zero_slots_frozen_registration_exponents_and_promised_floor",
+      "ProductionPrices.test_duplicate_band_cannot_replace_an_equal_quota",
+      "Limits.test_high_exponents_and_overflow_neighbors",
+      "Limits.test_per_edit_and_sum_limits_including_structural_and_source",
+      "Limits.test_historical_service_exact_window_and_pending_retry",
+      "Limits.test_each_growing_prefix_and_small_panel_after_decay",
+      "Limits.test_minimal_forward_intake_edges",
+      "MigrationPrices.test_posting_migration_at_first_enablement",
+      "MigrationPrices.test_posting_migration_with_existing_plan",
+      "MigrationPrices.test_predecessor_small_passes_and_separate_outcome_reserves",
+      "MigrationPrices.test_both_comparison_byte_ceilings_before_evaluating_migration",
+      "MigrationPrices.test_stage_footprint_and_mandatory_work_limits"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "regular_funding",
+   "title": "regular and funding",
+   "files": [
+    {
+     "path": "reference/py/tests/test_node_regular_funding.py",
+     "tests": [
+      "AdmissionAndRegular.test_paid_registration_group_keeps_old_units_through_cut_and_skips_empty",
+      "AdmissionAndRegular.test_rank_65_uses_live_data_units_and_fails_keyless",
+      "AdmissionAndRegular.test_session_fee_is_burned_once_and_revocation_in_landing_tx_is_later",
+      "AdmissionAndRegular.test_sponsor_must_authorize_at_start_and_at_actual_enrollment",
+      "AdmissionAndRegular.test_growing_prefix_forward_exact_and_shortest_field_recovery",
+      "AdmissionAndRegular.test_stale_write_fails_after_an_earlier_registered_edit_lands",
+      "AdmissionAndRegular.test_credit_and_demand_follow_the_actual_prefix_and_omissions",
+      "ScoreBacking.test_wide_header_requires_context_and_binds_the_full_signed_prefix",
+      "ScoreBacking.test_backing_uses_real_tips_post_transaction_grant_and_restored_principal",
+      "FrozenSchedule.test_isolated_wide_registration_cut_restore_and_actual_prefix"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "forward_sampling",
+   "title": "forward sampling",
+   "files": [
+    {
+     "path": "reference/py/tests/test_node_forward_sampling.py",
+     "tests": [
+      "SamplingArithmetic.test_allocator_refusal_waits_instead_of_checking_rows",
+      "SamplingArithmetic.test_expanded_roster_draws_each_stratum_in_order",
+      "SamplingArithmetic.test_quota_range_and_ceilings",
+      "SamplingArithmetic.test_sparse_shuffle_matches_dense_oracle_and_rejects_bad_entropy",
+      "SamplingArithmetic.test_launch_raised_and_320b_price_vectors",
+      "SamplingArithmetic.test_costliest_budget_and_unsigned_boundaries",
+      "SamplingArithmetic.test_checked_price_and_selection_widths",
+      "SamplingArithmetic.test_zero_bond_uses_production_cost_and_all_rows",
+      "HistoricalJournal.test_retry_after_interrupted_durable_choice_and_new_block_after_restart",
+      "HistoricalJournal.test_interrupted_first_plan_requires_verified_full_recovery",
+      "HistoricalJournal.test_corrupt_prior_journal_fallback_detects_late_evidence",
+      "HistoricalJournal.test_unusable_private_record_is_repaired_only_after_full_check",
+      "HistoricalJournal.test_snapshot_without_matching_marker_and_version",
+      "Policy1Sampling.test_forward_gate_prices_before_draw_and_checks_both_shared_endpoints",
+      "Policy1Sampling.test_active_fraction_is_fixed_before_opening_scorers",
+      "Policy1Sampling.test_bad_selected_history_binds_real_evidence_and_full_mode_recovers",
+      "Policy1Sampling.test_unknown_capacity_and_pinned_reader_wait_before_draw",
+      "Policy1Sampling.test_policy1_comparison_zero_and_full_mode_after_entropy_failure"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "settlement",
+   "title": "settlement",
+   "files": [
+    {
+     "path": "reference/py/tests/test_node_settlement.py",
+     "tests": [
+      "CheckedSettlement.test_none_mixed_transactions_direct_roots_and_due_credit",
+      "CheckedSettlement.test_checked_landing_payments_lock_and_late_failure_retry",
+      "CheckedSettlement.test_auxiliary_bounty_work_survives_transaction_revert",
+      "CheckedSettlement.test_scored_migration_loss_and_zero_margin_success",
+      "SettlementBounds.test_migration_reserves_and_inclusive_measurement_limits",
+      "SettlementBounds.test_checked_return_height_and_closing_supply_widths"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "proof",
+   "title": "proof",
+   "files": [
+    {
+     "path": "reference/py/tests/test_node_proof.py",
+     "tests": [
+      "CheckedHistory.test_settlement_at_both_sides_of_activation",
+      "CheckedHistory.test_active_paths_reject_each_independent_mutation",
+      "CheckedHistory.test_compact_filing_inclusion_has_only_settlement_meaning",
+      "CheckedHistory.test_ancestry_page_ending_at_activation_and_checked_suffix",
+      "CheckedHistory.test_ancestry_page_count_object_cap_and_clean_retry",
+      "DisputeHistory.test_exact_row_path_version_and_bad_copy_before_good",
+      "DisputeHistory.test_private_and_public_same_verdict_for_wrong_thinking",
+      "DisputeHistory.test_one_wrong_stored_check_is_a_mismatch",
+      "DisputeHistory.test_finality_boundary_and_retained_fault_after_restart",
+      "DisputeHistory.test_migration_comparison_zero_uses_its_original_draw",
+      "DisputeHistory.test_dispute_budget_capacity_and_objective_failure",
+      "LogicalPaths.test_wide_proof_envelope_and_history_boundaries",
+      "LogicalPaths.test_list_depths_promoted_tail_and_maximum_width"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "collection_input",
+   "title": "collection input",
+   "files": [
+    {
+     "path": "reference/py/tests/test_node_collection_input.py",
+     "tests": [
+      "CompactCollection.test_collection_for_real_2104_row_sibling_and_exact_billing",
+      "CompactCollection.test_both_bills_and_both_credit_leaves_are_preflighted",
+      "CompactCollection.test_generated_collection_waits_on_missing_input_and_nested_capacity",
+      "CompactCollection.test_collection_spends_full_debit_before_new_lock_and_survives_reorg",
+      "CompactCollection.test_prefix_authority_and_bindings_precede_either_score",
+      "CompactCollection.test_dispatch_geometry_bond_and_work_before_detached_lookups",
+      "CompactCollection.test_native_work_checks_the_complete_v7_sibling",
+      "CompactCollection.test_exact_package_length_and_proof_hash_before_payload_lookup",
+      "CompactCollection.test_suffix_transport_fault_requires_a_commitment",
+      "CompactCollection.test_nested_target_is_never_loaded_and_order_and_tips_are_bound",
+      "CompactCollection.test_first_of_23_checks_the_suffix_framing_without_applying_it",
+      "CompactCollection.test_sibling_tx_limits_are_framing_checks",
+      "CompactCollection.test_only_the_named_prefix_consumes_the_position_budget",
+      "CompactCollection.test_payload_budget_and_concurrent_read_admission",
+      "CompactCollection.test_wide_named_row_over_65536_is_read_in_bounded_chunks",
+      "CompactCollection.test_scheduled_migration_counts_one_small_pair_and_uses_zero_reward",
+      "CompactCollection.test_dispatch_stages_retry_cleanly_after_missing_and_invalid_input",
+      "CompactCollection.test_conditional_opening_uses_common_parent_and_only_the_named_prefix"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "collection_result",
+   "title": "collection result",
+   "files": [
+    {
+     "path": "reference/py/tests/test_node_collection_input.py",
+     "tests": [
+      "CompactCollection.test_both_bills_and_both_credit_leaves_are_preflighted",
+      "CompactCollection.test_generated_collection_waits_on_missing_input_and_nested_capacity",
+      "CompactCollection.test_collection_spends_full_debit_before_new_lock_and_survives_reorg",
+      "CompactCollection.test_prefix_authority_and_bindings_precede_either_score"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "history",
+   "title": "history",
+   "files": [
+    {
+     "path": "reference/py/tests/test_node_history.py",
+     "tests": [
+      "CheckedProbes.test_only_first_regular_comparison_and_tested_band",
+      "CheckedProbes.test_retrieval_inputs_use_frozen_job_lengths",
+      "BranchClock.test_shadow_clock_uses_checked_branch_and_frozen_trials",
+      "BranchClock.test_scoring_limit_break_in_lag_and_same_boundary",
+      "BranchClock.test_registry_switch_at_shifted_close_carries_disabled_level",
+      "BranchClock.test_isolated_switch_at_10081_uses_existing_windows_and_frozen_starts"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "rollback",
+   "title": "rollback",
+   "files": [
+    {
+     "path": "reference/py/tests/test_node_rollback.py",
+     "tests": [
+      "BranchRecovery.test_decisive_observation_reverses_windows_and_real_grant",
+      "BranchRecovery.test_finality_neighbors_and_superior_ineligible_history",
+      "BranchRecovery.test_archive_rechecks_proof_and_requires_known_side_input",
+      "BranchRecovery.test_scorer_admission_uses_live_stage_and_keeps_retry_choice",
+      "RetainedRecovery.test_256_kib_field_restore_during_a_pinned_read",
+      "RetainedRecovery.test_retained_reader_crosses_8_gib_with_bounded_reads",
+      "FilingRecovery.test_restored_sibling_loses_payment_and_keeps_proof",
+      "SwitchRecovery.test_selected_fork_spans_the_v6_to_v7_switch",
+      "SwitchRecovery.test_missing_old_rules_and_snapshot_boundaries",
+      "SwitchRecovery.test_archive_covers_63_64_65_objects_and_retries_after_a_gap",
+      "SwitchRecovery.test_snapshot_capacity_and_single_pass_reader"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "serving",
+   "title": "serving",
+   "files": [
+    {
+     "path": "reference/py/tests/test_node_serving.py",
+     "tests": [
+      "Transport.test_signed_block_and_training_owners_in_both_columns",
+      "Transport.test_inline_bulk_and_mandatory_length",
+      "Transport.test_contextless_absolute_membership_and_independent_echo_and_locator",
+      "RetainedServing.test_2104_rows_in_68_pages_and_one_body_scan",
+      "RetainedServing.test_later_page_failure_and_clean_retry_keep_the_same_selection",
+      "RetainedServing.test_partial_fallback_budget_context_and_no_reroll",
+      "RetainedServing.test_model_replay_starts_after_complete_pages_and_zero_bond_replays_all",
+      "RetainedServing.test_byte_refusal_precedes_comparison_request",
+      "RetainedServing.test_part_digest_and_location_from_retained_body",
+      "RetainedServing.test_part_split_over_body_and_detached_payload",
+      "RetainedServing.test_part_draws_are_distinct_and_independent_of_comparison_availability",
+      "RetainedServing.test_retained_public_evidence_through_bulk_and_historical_owner",
+      "RetainedServing.test_index_admission_with_pinned_reader",
+      "RetainedServing.test_policy_zero_reader_and_active_migration"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "production",
+   "title": "production",
+   "files": [
+    {
+     "path": "reference/py/tests/test_node_production.py",
+     "tests": [
+      "ActiveProduction.test_generated_landing_zero_and_backed_match_clean_follower",
+      "ActiveProduction.test_two_columns_omission_rebuild_and_independent_serial_jobs",
+      "ActiveProduction.test_dirty_spool_and_capacity_cancel_leave_identical_retry",
+      "ActiveProduction.test_stale_template_changed_work_key_and_nonce_limits",
+      "ActiveProduction.test_preflight_time_and_transaction_count",
+      "ActiveProduction.test_native_nonce_and_active_followers",
+      "ActiveProduction.test_scored_migration_uses_predecessor_and_measured_outcome"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "wire_vectors",
+   "title": "wire vectors",
+   "files": [
+    {
+     "path": "crates/nacre-order/src/node/tests/suite/wire_vectors.rs",
+     "tests": [
+      "parameter_table_pins_and_counts",
+      "roster_extensions_at_leb_edges_and_pool_maximum",
+      "draw_receipts_and_frozen_band_boundaries",
+      "generated_coordinates_and_words_match_independent_recipe",
+      "raw_header_prefix_body_and_legacy_version_gates",
+      "canonical_counts_and_impossible_legacy_body_sizes",
+      "legacy_panel_order_and_history_framing_with_rebound_commitments",
+      "raw_roots_and_promoted_tail_paths",
+      "package_parts_across_repeated_payloads_and_short_tail",
+      "settlement_legacy_proof_versions_with_authenticated_block_id",
+      "logical_lists_cross_the_signed_host_offset",
+      "legacy_rows_bind_the_selected_ordinal_and_both_score_domains"
+     ],
+     "compiled": [
+      "crates/nacre-order/src/node/tests.rs"
+     ]
+    },
+    {
+     "path": "reference/py/tests/test_node_wire_vectors.py",
+     "tests": [
+      "Selectors.test_four_parameter_tables_and_profile_matrix",
+      "Selectors.test_each_authenticated_format_selector",
+      "Selectors.test_known_rule_selectors_and_transition",
+      "Selectors.test_training_and_hello_version_selectors",
+      "PoolAndDraw.test_each_roster_member_weight_and_level",
+      "PoolAndDraw.test_stored_object_versions_for_both_pool_formats",
+      "PoolAndDraw.test_draw_bytes_binding_and_frozen_schedule",
+      "PoolAndDraw.test_exact_roster_bytes_and_remaining_pool_space",
+      "PoolAndDraw.test_registry_member_and_plan_neighbors",
+      "ItemWire.test_exact_rows_scores_results_and_flat_proof_order",
+      "ItemWire.test_rebound_order_quota_and_shared_endpoints",
+      "ItemWire.test_each_endpoint_value_check_and_history_bound",
+      "ItemWire.test_maximum_generated_row_by_band_and_shortest_active_proof",
+      "ItemWire.test_count_failures_precede_row_work_and_preserve_retry",
+      "BlockWire.test_raw_block_prefix_and_mixed_work_history",
+      "BlockWire.test_bonded_raw_prefix_and_real_signature",
+      "BlockWire.test_part_root_counts_order_and_genuine_short_tail",
+      "BlockWire.test_unknown_capacity_and_reader_pin_then_same_bytes_retry",
+      "CountsAndRoots.test_literal_leb_transitions_and_impossible_counts",
+      "CountsAndRoots.test_logical_row_range_above_signed_host_offset",
+      "CountsAndRoots.test_raw_registration_and_transaction_paths",
+      "Transactions.test_signed_versions_action_and_witness_preimages",
+      "Transactions.test_legacy_proofs_bind_raw_signed_tx_witness_and_receipt",
+      "Transactions.test_active_proof_recipes",
+      "GeneratedHistory.test_seed_matrix_and_independent_band_ordinals",
+      "GeneratedHistory.test_real_history_replay_under_each_seed_and_refusals",
+      "SharedReaderVectors.test_literal_reader_vectors"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "arithmetic_vectors",
+   "title": "arithmetic vectors",
+   "files": [
+    {
+     "path": "crates/nacre-order/src/node/tests/suite/arithmetic_vectors.rs",
+     "tests": [
+      "literal_statistics_matrix",
+      "credited_edits_and_record_low",
+      "live_parent_demand_and_checked_sum",
+      "reject_before_sum_and_apportion_admitted_gains",
+      "telescope_with_bound_models_and_draw",
+      "complete_row_domains_and_retry",
+      "credited_width_failures_leave_the_prefix_retriable",
+      "peak_prefix_tags_signals_and_private_reversal"
+     ],
+     "compiled": [
+      "crates/nacre-order/src/node/tests.rs"
+     ]
+    },
+    {
+     "path": "reference/py/tests/test_node_arithmetic_vectors.py",
+     "tests": [
+      "ArithmeticVectors.test_literal_statistics_matrix",
+      "ArithmeticVectors.test_individual_stored_ceilings_use_paired_differences",
+      "ArithmeticVectors.test_telescope_and_changed_draw_binding",
+      "ArithmeticVectors.test_credit_record_and_edit_boundary",
+      "ArithmeticVectors.test_live_demand_and_aggregate_boundaries",
+      "ArithmeticVectors.test_peak_prefix_rejects_before_reading_second_pair_and_apportions",
+      "ArithmeticVectors.test_numeric_domains_and_checked_widths",
+      "ArithmeticVectors.test_row_neighbor_domains_and_retry",
+      "ArithmeticVectors.test_tag_signal_facts_and_awards_on_private_prefix",
+      "ArithmeticVectors.test_checked_credit_only_panel_with_pinned_reader_and_historical_roundtrip",
+      "ArithmeticVectors.test_credit_and_prefix_narrowing_and_tally_quota",
+      "ArithmeticVectors.test_credit_only_probes_and_useful_work_are_separate"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "price_vectors",
+   "title": "price vectors",
+   "files": [
+    {
+     "path": "crates/nacre-order/src/node/tests/suite/price_vectors.rs",
+     "tests": [
+      "exact_prefix_sums_and_context_limit",
+      "capacity_matrix_and_slot_boundaries",
+      "endpoints_samples_and_partial_route",
+      "launch_and_maximum_counters",
+      "scale_limits_forward_reserve_and_delivery_points",
+      "logical_row_stream_checks_limits_before_reading_rows",
+      "measured_retained_read_uses_bounded_buffers",
+      "compact_filing_path_and_proof_envelopes"
+     ],
+     "compiled": [
+      "crates/nacre-order/src/node/tests.rs"
+     ]
+    },
+    {
+     "path": "reference/py/tests/test_node_price_vectors.py",
+     "tests": [
+      "Prices.test_exact_position_sums",
+      "Prices.test_capacity_matrix_and_work_dominant_slots",
+      "Prices.test_slot_work_and_byte_boundaries",
+      "Prices.test_launch_job_counters_and_dense_envelope",
+      "Prices.test_upper_job_counters_by_band_and_widest_history",
+      "Prices.test_production_and_local_replay_are_priced_separately",
+      "Prices.test_private_sample_price_vectors",
+      "Prices.test_partial_comparison_total_allowance_and_delivery_positions",
+      "Prices.test_scale_and_level_edges_before_job_expansion",
+      "Prices.test_scale_reserves_each_resource_and_saturates",
+      "Prices.test_widened_comparison_row_counts_and_scale",
+      "Enclosures.test_logical_row_stream_and_count_preflight",
+      "Enclosures.test_counter_widths_and_migration_distinction",
+      "Enclosures.test_work_and_byte_limits_apply_independently",
+      "Enclosures.test_one_unit_limits_and_decay_floor",
+      "Enclosures.test_migration_job_and_both_alternative_outcomes",
+      "Enclosures.test_one_unit_enclosure_at_exact_scheduled_byte_reserve",
+      "BoundedReads.test_measured_allocation_uses_remaining_disk_allowance",
+      "BoundedReads.test_retained_reads_and_concurrent_pin_with_exact_local_limits",
+      "BoundedReads.test_mixed_history_package_scan_with_repeated_payload_and_long_row",
+      "BoundedReads.test_page_rounded_native_meter_detects_an_omitted_live_buffer",
+      "ProofAndBilling.test_real_path_and_compact_filing_billing_components",
+      "ProofAndBilling.test_active_filing_can_read_the_bonded_header_prefix",
+      "ProofAndBilling.test_long_row_path_and_canonical_bounds_before_scoring",
+      "ProofAndBilling.test_claimed_job_replay_on_shared_endpoint_and_rebound_false_histories",
+      "ProofAndBilling.test_partial_route_minima_from_real_paths",
+      "ProofAndBilling.test_public_bulk_inventory_accepts_first_byte_above_inline",
+      "ProofAndBilling.test_partial_find_can_request_one_absolute_leaf",
+      "ProofAndBilling.test_proof_commits_to_suffix_of_twenty_three_comparisons",
+      "ProofAndBilling.test_large_pair_and_auxiliary_allowance_in_isolated_q_arithmetic",
+      "ProofAndBilling.test_history_width_and_id_bound_each_side_of_bound_row"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "clock_vectors",
+   "title": "clock vectors",
+   "files": [
+    {
+     "path": "crates/nacre-order/src/node/tests/suite/clock_vectors.rs",
+     "tests": [
+      "shadow_windows_and_every_frozen_start",
+      "independent_probe_thresholds_late_evidence_and_clean_retry",
+      "tested_band_uses_only_ordinals_zero_through_fifteen",
+      "replacement_undo_matches_clean_replay_at_each_height",
+      "switch_keeps_the_origin_clock_and_cancels_pre_switch_starts",
+      "coincident_switches_use_installed_terms_and_keep_the_delivery_close",
+      "measurement_breaks_and_registry_changes_in_the_finality_lag",
+      "rotation_continues_after_capacity_miss_and_respects_saturation",
+      "comparison_stream_and_work_reserve_boundaries",
+      "retrieval_delivery_points_and_no_credit_only_work",
+      "independent_delivery_meters_at_cut_hold_and_raise_thresholds",
+      "clock_and_trial_deadline_neighbors",
+      "checked_history_processes_admitted_faults_through_descendant_24"
+     ],
+     "compiled": [
+      "crates/nacre-order/src/node/tests.rs"
+     ]
+    },
+    {
+     "path": "reference/py/tests/test_node_clock_vectors.py",
+     "tests": [
+      "ShadowClock.test_plan_carries_past_the_last_representable_update",
+      "ShadowClock.test_complete_branch_window_and_frozen_start_terms",
+      "ShadowClock.test_passes_and_distinct_height_thresholds_each_window",
+      "ShadowClock.test_missing_and_invalid_records_leave_clean_retry_identical",
+      "ShadowClock.test_replay_replacement_rebuilds_every_surviving_plan_and_start",
+      "SwitchClock.test_policy_zero_then_10081_activation_keeps_origin_and_lag",
+      "SwitchClock.test_boundary_switches_membership_and_installed_migration_layout",
+      "SwitchClock.test_measurement_boundary_and_wrong_levels_through_lag",
+      "SwitchClock.test_registry_change_in_lag_carries_levels_by_id_and_appends",
+      "PlanLimits.test_rotating_order_continues_after_long_family_exceeds_reserve",
+      "PlanLimits.test_saturation_zero_recovery_and_disabled_band",
+      "PlanLimits.test_byte_and_slot_reserve_neighbors",
+      "PlanLimits.test_plan_levels_scale_holes_and_prospective_scale_ceiling",
+      "PlanLimits.test_live_cut_can_leave_zero_slots_on_unchanged_frozen_start",
+      "PlanLimits.test_work_reserve_u128_edge_and_input_widths",
+      "PlanLimits.test_static_comparison_stream_exceeding_u64",
+      "PlanLimits.test_static_comparison_stream_u64_byte_neighbors",
+      "DeliveryClock.test_spec_retrieval_positions_numerators_and_delivery_windows",
+      "DeliveryClock.test_useful_counts_endpoint_indices_and_positive_quality_only",
+      "DeliveryClock.test_each_meter_applies_distinct_exact_cut_hold_and_raise_points",
+      "DeliveryClock.test_clock_width_and_trial_deadline_neighbors",
+      "CheckedJobs.test_tested_band_first_sixteen_and_late_work_reservation",
+      "Finality.test_admitted_fault_before_pin_and_late_fault_stop",
+      "BlockReplayHandoff.test_policy_zero_reader_rejects_isolated_switch_pins",
+      "BlockReplayHandoff.test_isolated_switch_installs_the_initial_plan_only_after_settlement"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "transition_history",
+   "title": "test history",
+   "files": [
+    {
+     "path": "crates/nacre-order/src/node/tests/suite/transition_history.rs",
+     "tests": [
+      "prepared_definition_and_posted_bridge_match_the_mined_fixture",
+      "mined_outcomes_select_their_body_and_proof_columns",
+      "prospective_plan_survives_an_ordinary_active_child",
+      "plan_rows_follow_the_terms_of_exam_plan",
+      "prospective_plan_reads_the_anchor_outcome_clock"
+     ],
+     "compiled": [
+      "crates/nacre-order/src/node/tests/suite.rs"
+     ]
+    },
+    {
+     "path": "reference/py/make_node_transitions.py",
+     "tests": []
+    },
+    {
+     "path": "reference/py/tests/test_node_transition_history.py",
+     "tests": [
+      "TransitionHistory.test_archive_links_work_keys_and_preserves_every_mined_package",
+      "TransitionHistory.test_proof_versions_match_the_scheduled_outcomes",
+      "TransitionHistory.test_default_history_rejects_isolated_origin_before_work"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "landings",
+   "title": "landings",
+   "files": [
+    {
+     "path": "crates/nacre-order/src/node/tests/suite/landings.rs",
+     "tests": [
+      "mined_landing_archives_match_python_commitments",
+      "simulated_retrieval_answer_credit_crosses_admission_threshold"
+     ],
+     "compiled": [
+      "crates/nacre-order/src/node/tests/suite.rs"
+     ]
+    },
+    {
+     "path": "reference/py/node_landings.py",
+     "tests": []
+    },
+    {
+     "path": "reference/py/tests/test_node_landings.py",
+     "tests": [
+      "LandingsTest.test_zero_bond_empty_and_live_demand",
+      "LandingsTest.test_funded_positive_scale_adjacent_and_omitted",
+      "LandingsTest.test_view_change_from_mined_open",
+      "LandingsTest.test_migration_success_and_measured_loss",
+      "SimulatedLandings.test_retrieval_answer_credit_threshold"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "faults",
+   "title": "faults",
+   "files": [
+    {
+     "path": "crates/nacre-order/src/node/tests/suite/faults.rs",
+     "tests": [
+      "alternatives_bind_bodies_rows_and_roots",
+      "invented_thinking_id_is_parsable_with_the_same_verdict",
+      "public_proofs_bind_exact_rows_and_paths",
+      "compact_filings_locate_rows_before_fetch_and_bind_them_after",
+      "page_and_single_row_exchanges_verify_against_retained_context",
+      "missing_suffix_leaves_the_sibling_unauthenticated",
+      "fork_decisions_are_consistent_across_scenes"
+     ],
+     "compiled": [
+      "crates/nacre-order/src/node/tests/suite.rs"
+     ]
+    },
+    {
+     "path": "reference/py/node_forks.py",
+     "tests": []
+    },
+    {
+     "path": "reference/py/tests/test_node_faults.py",
+     "tests": [
+      "SavedVectors.test_manifest_and_body_recipe_are_reproduced",
+      "SavedVectors.test_alternatives_are_resigned_and_remined_on_one_parent",
+      "Faults.test_invented_thinking_id_is_parsable_and_outside_the_first_sample",
+      "Faults.test_sampled_detection_and_later_public_proof",
+      "Faults.test_public_proof_binding_failures_are_rejected_before_scoring",
+      "Collection.test_equal_and_unequal_collection_with_exact_billing",
+      "Collection.test_wrong_binding_fails_at_dispatch_and_missing_suffix_waits",
+      "Forks.test_pin_boundary_for_23_24_and_25_descendants",
+      "Forks.test_losing_filing_keeps_proof_and_undoes_payment",
+      "Forks.test_cut_and_raise_are_undone_with_the_decisive_landing",
+      "Forks.test_switch_rollback_spans_the_activation",
+      "Exchanges.test_pages_and_single_rows_from_retained_tables"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "rust_reader",
+   "title": "Rust reader",
+   "files": [
+    {
+     "path": "crates/nacre-order/src/node/tests/suite/rust_reader.rs",
+     "tests": [
+      "python_header_vector_uses_the_mixed_envelope_only"
+     ],
+     "compiled": [
+      "crates/nacre-order/src/node/tests/suite.rs"
+     ]
+    },
+    {
+     "path": "crates/nacre-replay/tests/node_vectors.rs",
+     "tests": [
+      "isolated_origin_occurrences_and_rehashed_corruption",
+      "rehashed_active_history_checks_each_side_and_count"
+     ],
+     "compiled": "integration test"
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "independent_reader",
+   "title": "independent reader",
+   "files": [
+    {
+     "path": "crates/nacre-order/src/node/tests/suite/independent_reader.rs",
+     "tests": [
+      "rust_produced_blocks_replay_in_a_fresh_python_history"
+     ],
+     "compiled": [
+      "crates/nacre-order/src/node/tests/suite.rs"
+     ]
+    },
+    {
+     "path": "reference/py/check_node_trace.py",
+     "tests": []
+    },
+    {
+     "path": "reference/py/tests/test_node_independent_reader.py",
+     "tests": [
+      "IndependentTrace.test_prepared_to_active_replay_with_mixed_ancestry_and_settlement",
+      "IndependentTrace.test_positive_scale_preserves_scores_and_credited_gain",
+      "IndependentTrace.test_scored_migration_replays_comparison_zero_on_both_outcomes",
+      "IndependentTrace.test_mutated_intermediate_score_with_valid_checksum",
+      "IndependentTrace.test_checksum_origin_and_duplicate_fields",
+      "PreparedTrace.test_pinned_prepared_scored_history_from_genesis"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "job_families",
+   "title": "family to node",
+   "files": [
+    {
+     "path": "crates/nacre-order/src/node/tests/suite/job_families.rs",
+     "tests": [
+      "sweep_zero_seed",
+      "sweep_ff_seed_in_reverse",
+      "sweep_counting_seed_interleaved",
+      "worked_positives_and_negatives_on_both_checkers",
+      "causal_choices_on_pinned_models_and_backends",
+      "mixed_scales_last_ordinals_mined_delay_and_substitutions"
+     ],
+     "compiled": [
+      "crates/nacre-order/src/node/tests/suite.rs"
+     ]
+    },
+    {
+     "path": "reference/py/cross_node_jobs.py",
+     "tests": []
+    },
+    {
+     "path": "reference/py/tests/test_node_job_families.py",
+     "tests": [
+      "RecordedDraws.test_tape_matches_plain_streams_and_the_indexed_words",
+      "RecordedDraws.test_substituted_key_is_rejected_before_any_draw",
+      "RecordedDraws.test_classify_names_each_rejecting_layer",
+      "WorkedCases.test_every_case_reaches_its_prescribed_verdict_on_p_i",
+      "WorkedCases.test_call_consumption_includes_every_scripted_reply",
+      "NodeRowsAndChannel.test_rows_reencode_and_reject_bad_ids_on_either_side",
+      "NodeRowsAndChannel.test_channel_round_trip_without_disk",
+      "NodeRowsAndChannel.test_registry_mask_and_plan_bytes"
+     ]
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "replay_parity",
+   "title": "two-way replay",
+   "files": [
+    {
+     "path": "crates/nacre-order/src/node/tests/suite/replay_parity.rs",
+     "tests": [
+      "mined_blocks_cross_producers_and_fresh_stores",
+      "active_funded_columns_and_causal_checks",
+      "rust_policy_one_landing_replays_in_fresh_stores_and_python"
+     ],
+     "compiled": [
+      "crates/nacre-order/src/node/tests/suite.rs"
+     ]
+    },
+    {
+     "path": "reference/py/cross_node_blocks.py",
+     "tests": []
+    }
+   ],
+   "status": "tests present"
+  },
+  {
+   "group": "integration_gate",
+   "title": "integration gate",
+   "files": [
+    {
+     "path": "crates/nacre-order/src/node/tests/suite/integration_gate.rs",
+     "tests": [
+      "sha256_matches_fips_examples",
+      "manifest_pins_every_vector_input_and_expected_value",
+      "coverage_accounts_for_every_group_test_and_discrepancy",
+      "benchmark_inputs_and_checksums_agree_with_python",
+      "normal_build_refuses_unapproved_activation"
+     ],
+     "compiled": [
+      "crates/nacre-order/src/node/tests/suite.rs"
+     ]
+    },
+    {
+     "path": "reference/py/check_node_suite.py",
+     "tests": []
+    },
+    {
+     "path": "reference/py/tests/test_node_integration_gate.py",
+     "tests": [
+      "IntegrationGate.test_manifest_matches_the_vectors_exactly",
+      "IntegrationGate.test_every_listed_test_still_exists_and_group_files_compile",
+      "IntegrationGate.test_benchmark_inputs_reproduce_the_spec_literals",
+      "IntegrationGate.test_default_network_refuses_unapproved_activation",
+      "IntegrationGate.test_gates_stay_open_and_discrepancies_are_accounted"
+     ]
+    }
+   ],
+   "status": "tests present"
+  }
+ ],
+ "extra": [
+  {
+   "path": "crates/nacre-order/src/node/tests/suite/active_freeze.rs",
+   "tests": [
+    "ordinary_active_starts_freeze_the_installed_plan"
+   ],
+   "compiled": [
+    "crates/nacre-order/src/node/tests/suite.rs"
+   ]
+  },
+  {
+   "path": "crates/nacre-order/src/node/tests/suite/detached_activation.rs",
+   "tests": [
+    "detached_activation_returns_its_v7_transactions",
+    "snapshot_stages_a_v7_lookback",
+    "damaged_final_head_keeps_the_earlier_publication",
+    "cached_verdict_waits_for_the_shared_record_phase",
+    "retained_sibling_waits_for_the_ledger_before_loading",
+    "reservation_grows_in_place"
+   ],
+   "compiled": [
+    "crates/nacre-order/src/node/tests/suite.rs"
+   ]
+  },
+  {
+   "path": "crates/nacre-order/src/node/tests/suite/migration_preflight.rs",
+   "tests": [
+    "outcome_schedules_follow_the_checked_parent_plan",
+    "active_parent_migration_prices_its_checked_scale",
+    "versioned_replay_observation_is_stale_after_detach_and_return"
+   ],
+   "compiled": [
+    "crates/nacre-order/src/node/tests/suite.rs"
+   ]
+  },
+  {
+   "path": "crates/nacre-order/src/node/tests/suite/sample_reload.rs",
+   "tests": [
+    "sample_reload_quota_check_allocates_nothing"
+   ],
+   "compiled": [
+    "crates/nacre-order/src/node/tests/suite.rs"
+   ]
+  },
+  {
+   "path": "crates/nacre-order/src/node/tests/suite/sampled_fault.rs",
+   "tests": [
+    "sampled_active_fault_is_recorded_relayed_and_judged_on_a_second_node"
+   ],
+   "compiled": [
+    "crates/nacre-order/src/node/tests/suite.rs"
+   ]
+  },
+  {
+   "path": "reference/py/tests/test_node_framing_regressions.py",
+   "tests": [
+    "ReplayRegressions.test_baseline_difficulty",
+    "ReplayRegressions.test_retrieval_delivery",
+    "ReplayRegressions.test_timely_sibling_disputes",
+    "ReplayRegressions.test_restore_proofs_in_new_pool",
+    "FilingRegressions.test_inconsistent_endpoint_history",
+    "FilingRegressions.test_authenticated_body_id_disagreement",
+    "PayloadRegression.test_unsplit_detached_payload"
+   ]
+  },
+  {
+   "path": "reference/py/tests/test_node_retained_inputs.py",
+   "tests": [
+    "RetainedInputs.test_requested_header_copy_and_signed_length",
+    "RetainedInputs.test_authenticate_body_before_rejecting_package_length",
+    "RetainedInputs.test_missing_schedule_releases_resources_and_retries",
+    "RetainedInputs.test_authenticated_body_bytes_ceiling",
+    "RetainedInputs.test_maximum_history_scan_and_reader_reservation",
+    "RetainedInputs.test_receipt_verification_on_retained_span",
+    "DecoderHandoff.test_isolated_replay_registration_uses_checked_cursor",
+    "DecoderHandoff.test_checked_isolated_successor_decodes_before_settlement"
+   ]
+  }
+ ],
+ "ignored": [],
+ "cases": [
+  {
+   "case": "wire",
+   "groups": [
+    "wire_vectors"
+   ],
+   "kind": "wire recipe",
+   "readers": [
+    "crates/nacre-order/src/log/header_framing.rs",
+    "crates/nacre-order/src/node/tests/suite/network_grammar.rs",
+    "crates/nacre-order/src/node/tests/suite/row_codec.rs",
+    "crates/nacre-order/src/node/tests/suite/rust_reader.rs",
+    "crates/nacre-order/src/node/tests/suite/settlement_proofs.rs",
+    "crates/nacre-order/src/node/tests/suite/wire_vectors.rs",
+    "crates/nacre-replay/src/blocks.rs",
+    "crates/nacre-replay/tests/node_vectors.rs",
+    "reference/py/tests/test_node_wire_vectors.py"
+   ],
+   "rust": [
+    "crates/nacre-order/src/log/header_framing.rs",
+    "crates/nacre-order/src/node/tests/suite/network_grammar.rs",
+    "crates/nacre-order/src/node/tests/suite/row_codec.rs",
+    "crates/nacre-order/src/node/tests/suite/rust_reader.rs",
+    "crates/nacre-order/src/node/tests/suite/settlement_proofs.rs",
+    "crates/nacre-order/src/node/tests/suite/wire_vectors.rs",
+    "crates/nacre-replay/src/blocks.rs",
+    "crates/nacre-replay/tests/node_vectors.rs"
+   ],
+   "python": [
+    "reference/py/tests/test_node_wire_vectors.py"
+   ],
+   "status": "read by both implementations"
+  },
+  {
+   "case": "arithmetic",
+   "groups": [
+    "arithmetic_vectors"
+   ],
+   "kind": "arithmetic only, simulated demand clock",
+   "readers": [
+    "crates/nacre-order/src/node/tests/suite/arithmetic_vectors.rs",
+    "crates/nacre-order/src/node/tests/suite/statistics.rs",
+    "reference/py/tests/test_node_arithmetic_vectors.py"
+   ],
+   "rust": [
+    "crates/nacre-order/src/node/tests/suite/arithmetic_vectors.rs",
+    "crates/nacre-order/src/node/tests/suite/statistics.rs"
+   ],
+   "python": [
+    "reference/py/tests/test_node_arithmetic_vectors.py"
+   ],
+   "status": "read by both implementations"
+  },
+  {
+   "case": "prices",
+   "groups": [
+    "price_vectors"
+   ],
+   "kind": "arithmetic and measured reads",
+   "readers": [
+    "crates/nacre-order/src/node/tests/suite/price_vectors.rs",
+    "crates/nacre-rules/tests/node_deterministic_price.rs",
+    "crates/nacre-scorer/src/cost.rs",
+    "reference/py/tests/test_node_price_vectors.py"
+   ],
+   "rust": [
+    "crates/nacre-order/src/node/tests/suite/price_vectors.rs",
+    "crates/nacre-rules/tests/node_deterministic_price.rs",
+    "crates/nacre-scorer/src/cost.rs"
+   ],
+   "python": [
+    "reference/py/tests/test_node_price_vectors.py"
+   ],
+   "status": "read by both implementations"
+  },
+  {
+   "case": "clock",
+   "groups": [
+    "clock_vectors"
+   ],
+   "kind": "simulated clock and controller",
+   "readers": [
+    "crates/nacre-order/src/node/tests/suite/clock_vectors.rs",
+    "crates/nacre-order/src/node/tests/suite/window_close.rs",
+    "reference/py/tests/test_node_clock_vectors.py"
+   ],
+   "rust": [
+    "crates/nacre-order/src/node/tests/suite/clock_vectors.rs",
+    "crates/nacre-order/src/node/tests/suite/window_close.rs"
+   ],
+   "python": [
+    "reference/py/tests/test_node_clock_vectors.py"
+   ],
+   "status": "read by both implementations"
+  },
+  {
+   "case": "columns",
+   "groups": [
+    "commitments"
+   ],
+   "kind": "synthetic column recipe",
+   "readers": [
+    "crates/nacre-order/src/node/tests/suite/commitments.rs",
+    "reference/py/tests/test_node_commitments.py"
+   ],
+   "rust": [
+    "crates/nacre-order/src/node/tests/suite/commitments.rs"
+   ],
+   "python": [
+    "reference/py/tests/test_node_commitments.py"
+   ],
+   "status": "read by both implementations"
+  },
+  {
+   "case": "transitions",
+   "groups": [
+    "transition_history"
+   ],
+   "kind": "mined and validated, fixture SHA-256 checkpoint funding",
+   "readers": [
+    "crates/nacre-order/src/node/tests/suite/transition_history.rs",
+    "reference/py/make_node_transitions.py",
+    "reference/py/nacre_ref/trace_paths.py",
+    "reference/py/tests/test_node_transition_history.py"
+   ],
+   "rust": [
+    "crates/nacre-order/src/node/tests/suite/transition_history.rs"
+   ],
+   "python": [
+    "reference/py/make_node_transitions.py",
+    "reference/py/nacre_ref/trace_paths.py",
+    "reference/py/tests/test_node_transition_history.py"
+   ],
+   "status": "read by both implementations"
+  },
+  {
+   "case": "landings",
+   "groups": [
+    "landings"
+   ],
+   "kind": "mined and validated; simulated-retrieval is arithmetic only",
+   "readers": [
+    "crates/nacre-order/src/node/tests/suite/landings.rs",
+    "crates/nacre-order/src/node/tests/suite/producer_columns.rs",
+    "crates/nacre-order/src/node/tests/suite/stage_measurements.rs",
+    "crates/nacre-order/src/node/tests/suite/templates.rs",
+    "reference/py/tests/test_node_landings.py"
+   ],
+   "rust": [
+    "crates/nacre-order/src/node/tests/suite/landings.rs",
+    "crates/nacre-order/src/node/tests/suite/producer_columns.rs",
+    "crates/nacre-order/src/node/tests/suite/stage_measurements.rs",
+    "crates/nacre-order/src/node/tests/suite/templates.rs"
+   ],
+   "python": [
+    "reference/py/tests/test_node_landings.py"
+   ],
+   "status": "read by both implementations"
+  },
+  {
+   "case": "forks",
+   "groups": [
+    "faults"
+   ],
+   "kind": "re-signed alternatives on fixture SHA-256 work, simulated clock",
+   "readers": [
+    "crates/nacre-order/src/node/tests/suite/faults.rs",
+    "crates/nacre-order/src/node/tests/suite/indexed_proofs.rs",
+    "crates/nacre-order/src/node/tests/suite/pages.rs",
+    "crates/nacre-order/src/node/tests/suite/public_adjudication.rs",
+    "crates/nacre/tests/pilot_relay.rs",
+    "reference/py/node_forks.py",
+    "reference/py/tests/test_node_faults.py"
+   ],
+   "rust": [
+    "crates/nacre-order/src/node/tests/suite/faults.rs",
+    "crates/nacre-order/src/node/tests/suite/indexed_proofs.rs",
+    "crates/nacre-order/src/node/tests/suite/pages.rs",
+    "crates/nacre-order/src/node/tests/suite/public_adjudication.rs",
+    "crates/nacre/tests/pilot_relay.rs"
+   ],
+   "python": [
+    "reference/py/node_forks.py",
+    "reference/py/tests/test_node_faults.py"
+   ],
+   "status": "read by both implementations"
+  }
+ ],
+ "suites": [
+  {
+   "name": "network sweep",
+   "groups": [
+    "transport_framing",
+    "proof_advertisements",
+    "resumable_input",
+    "network_grammar",
+    "pages",
+    "partial_verification",
+    "serving"
+   ],
+   "commands": [
+    "cargo test --locked --offline -p nacre-order --lib suite::transport_framing",
+    "cargo test --locked --offline -p nacre-order --lib suite::proof_advertisements",
+    "cargo test --locked --offline -p nacre-order --lib suite::resumable_input",
+    "cargo test --locked --offline -p nacre-order --lib network_grammar",
+    "python -B -m unittest tests.test_node_transport_framing tests.test_node_proof_advertisements tests.test_node_resumable_input tests.test_node_serving",
+    "NACRE_PROOF_ADVERTISEMENT_VECTORS=<dir> NACRE_NETWORK_GRAMMAR_VECTORS=<file> cargo test --locked --offline -p nacre-order --lib -- --exact node::coordinator::tests::suite::f2::proof_floors_from_authenticated_paths node::coordinator::tests::network_grammar::active_wire_matches_node_and_bare_corpus",
+    "node test/node-transport-framing.test.js; node test/node-proof-advertisements.test.js <dir>; node test/node-network-grammar.test.js <file>; the same three under node_modules/bare/bin/bare"
+   ]
+  },
+  {
+   "name": "measured storage",
+   "groups": [
+    "reservations",
+    "stage_measurements",
+    "alternate_winners",
+    "startup_reads",
+    "price_vectors",
+    "private_persistence",
+    "recovery"
+   ],
+   "commands": [
+    "cargo test --locked --offline -p nacre-order --lib suite::startup_reads",
+    "cargo test --locked --offline -p nacre-order --lib tests::price_vectors",
+    "python -B -m unittest tests.test_node_price_vectors"
+   ]
+  },
+  {
+   "name": "historical suites",
+   "groups": [
+    "rust_reader",
+    "proposal_closure",
+    "isolated_profile"
+   ],
+   "commands": [
+    "python -B make_traces.py --check",
+    "python -B check_traces.py",
+    "cargo test --locked --offline -p nacre-replay --test node_vectors",
+    "python -B make_node_transitions.py --check"
+   ]
+  },
+  {
+   "name": "cross-checks",
+   "groups": [
+    "job_families",
+    "replay_parity",
+    "independent_reader",
+    "commitments",
+    "wire_vectors",
+    "private_sample"
+   ],
+   "commands": [
+    "cargo test --locked --offline -p nacre-order --lib suite::replay_parity",
+    "cargo test --locked --offline -p nacre-order --lib suite::independent_reader",
+    "python -B -m unittest tests.test_node_commitments tests.test_node_wire_vectors tests.test_node_independent_reader"
+   ]
+  },
+  {
+   "name": "activation refusal",
+   "groups": [
+    "integration_gate",
+    "profile_resolver",
+    "proposal_closure",
+    "transition_history"
+   ],
+   "commands": [
+    "cargo test --locked --offline -p nacre-order --lib suite::integration_gate",
+    "python -B check_node_suite.py"
+   ]
+  }
+ ],
+ "benchmarks": {
+  "units": "raw work units unless named bytes",
+  "launch": {
+   "position_1": 210436448,
+   "load_and_manifest": 9011284500480,
+   "worst_panel": 131437182843904,
+   "service_32767": 16339945549728,
+   "warm_charge_4000x251": 211859367552000,
+   "two_panels_4095_positions": 267271338457088,
+   "four_panels_4096_positions": 530146777886720,
+   "five_panels_4096_positions": 661583960730624,
+   "five_pass_headroom": 58416039269376
+  },
+  "wider_residual": {
+   "worst_panel": 156006672432128,
+   "service_32767": 18964578127264,
+   "launch_and_child_1212_positions": 288745230366720,
+   "forward_reserve": 330978996733344
+  },
+  "all_768": {
+   "parameters": 824008064,
+   "worst_panel": 192232104852480
+  },
+  "migration_boundary": {
+   "positions": 16983,
+   "attempt": 290040050087936,
+   "loss_forward": 569255435067296,
+   "success_forward": 596046416076704,
+   "arithmetic_only": true
+  },
+  "policy1_launch": {
+   "source": "prices/prices.json /launch_first",
+   "regular_work": 2574198603905024,
+   "build_work": 75161927680,
+   "check_work": 75161927680,
+   "row_bytes": 677768,
+   "package_bytes": 2200553259
+  },
+  "timing": {
+   "cold_replay": {
+    "machines": [
+     "16 GB laptop with 8 GB consumer GPU",
+     "16 GB Apple silicon",
+     "GB10"
+    ],
+    "cold_replays": 5,
+    "limit_s": 480,
+    "measured": null
+   },
+   "warm_scoring": {
+    "targets": 1000000,
+    "sequences": 4000,
+    "length": 251,
+    "limit_s": 120,
+    "warm_passes": 5,
+    "machine": "GB10",
+    "measured": null
+   }
+  }
+ },
+ "discrepancies": [],
+ "qualification": [
+  {
+   "id": "approved-report",
+   "spec": "10:584-592, plan Q10",
+   "needed": "No approved measurement report or evidence ID exists; the test report and its pins are isolated.",
+   "status": "open",
+   "evidence": null
+  },
+  {
+   "id": "confirmed-roster",
+   "spec": "10:569-581",
+   "needed": "Intersection of passing family IDs and fresh confirmation of the exact set with repriced weights.",
+   "status": "open",
+   "evidence": null
+  },
+  {
+   "id": "private-pilot",
+   "spec": "15:549-583",
+   "needed": "15 private pilot in shadow with every family jointly, no payment or ledger effect.",
+   "status": "open",
+   "evidence": null
+  },
+  {
+   "id": "independent-testnet",
+   "spec": "10:569-581, 15:549-583",
+   "needed": "Independent testnet runs under load.",
+   "status": "open",
+   "evidence": null
+  },
+  {
+   "id": "unseen-and-transfer-review",
+   "spec": "15:655-679",
+   "needed": "Independent origin, provenance, exclusion and transfer review on sealed unseen panels.",
+   "status": "open",
+   "evidence": null
+  },
+  {
+   "id": "power-and-selection",
+   "spec": "15:657-666",
+   "needed": "At least 10000 attempts per condition with preregistered limits.",
+   "status": "open",
+   "evidence": null
+  },
+  {
+   "id": "cold-replay-480s",
+   "spec": "03:866-880",
+   "needed": "Five cold worst-admissible full replays per machine within 480 s.",
+   "status": "open",
+   "evidence": null
+  },
+  {
+   "id": "warm-scoring-120s",
+   "spec": "03:847-865",
+   "needed": "1,000,000 scored targets within 120 s on the GB10, five warm passes.",
+   "status": "open",
+   "evidence": null
+  },
+  {
+   "id": "production-and-propagation",
+   "spec": "06:2256-2264",
+   "needed": "Real production and propagation budgets at reported loads.",
+   "status": "open",
+   "evidence": null
+  },
+  {
+   "id": "archive-backlog",
+   "spec": "06:2256-2264, 03:881",
+   "needed": "Backlog and recovery matrix as a separate pass/fail run.",
+   "status": "open",
+   "evidence": null
+  },
+  {
+   "id": "evidence-response-2400s",
+   "spec": "plan exit, 06:2026-2130",
+   "needed": "2400 s evidence response tests through descendant 24.",
+   "status": "open",
+   "evidence": null
+  },
+  {
+   "id": "generated-family-differential",
+   "spec": "15:367-412",
+   "needed": "Offline generated-family differential results consumed by the node (job_families group).",
+   "status": "open",
+   "evidence": null
+  },
+  {
+   "id": "activation-under-10",
+   "spec": "10:556-618",
+   "needed": "Ordinary proposal, review, signaling, lock, delay and successful activation on a real network.",
+   "status": "open",
+   "evidence": null
+  },
+  {
+   "id": "authorized-freeze",
+   "spec": "plan exit",
+   "needed": "A freeze binding report bytes, definition, roster, profile and table pins, regenerating both network vectors as a unit.",
+   "status": "open",
+   "evidence": null
+  }
+ ],
+ "gates": [
+  {
+   "gate": "activation",
+   "status": "closed by rule",
+   "reason": "No approved report; the normal binary refuses every exam bridge (10:569-592)."
+  },
+  {
+   "gate": "answer credit at genesis",
+   "status": "refused",
+   "reason": "06:2384-2434, profile_resolver"
+  },
+  {
+   "gate": "measurement",
+   "status": "open",
+   "reason": "No timed run on the three named machines."
+  },
+  {
+   "gate": "qualification",
+   "status": "open",
+   "reason": "Every qualification row above lacks evidence."
+  },
+  {
+   "gate": "local differential",
+   "status": "open until --run and the Rust suite pass",
+   "reason": "Run results are local; they never close a measured gate."
+  }
+ ]
+}

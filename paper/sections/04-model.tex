@@ -1,0 +1,104 @@
+\section{The model and its canonical storage}
+
+\subsection{The text decoder}
+
+Nacre takes the text decoder graph of GLM-5.3-Flash as a reference
+\cite{s1glmflash,s1glmtransformers,s1glmvllm}. It defines its own dimensions
+and initial state. The main profile has 45 decoder layers with four residual
+streams of width 2048. Each layer mixes the streams before and after
+attention and feed-forward computation. The final head averages the streams,
+normalizes the result and projects through an untied vocabulary matrix. The
+tokenizer determines the input identifiers, while the manifest fixes the
+exact model that reads them.
+
+Of the 45 layers, 34 use recurrent Kimi Delta Attention. A head decays its
+memory, reads it with a key, writes a gated correction toward the new value,
+then reads the updated memory with the query. The other 11 layers use
+indexed multi-head latent attention, one every fourth layer starting at
+index 3. An indexer scores complete pools of four visible positions. It
+selects up to 512 pools and retains the incomplete tail. Attention acts on
+the original keys and values at up to 2051 positions. The indexer still
+examines all complete pools. The context limit of 1048576 tokens, including
+the prompt, describes the addressable sequence. How much of that context a
+trained model uses effectively requires measurement.
+
+The first three feed-forward modules are dense with intermediate width 6144.
+Each later module uses a mixture of experts. It starts with 32 enabled
+routed experts and one shared expert, each of width 896. A router ranks
+enabled slots by sigmoid score plus a correction bias. It chooses eight,
+breaking ties by lower slot identifier, then computes their weights from the
+uncorrected scores. A separate sparse layer for multi-token prediction
+shares the embedding and output matrices. It can draft a token for the main
+path to verify. Its probabilities earn no loss credit and accelerated
+generation must match the main path exactly.
+
+The initial model contains 10022888478 allocated scalars. Counting one input
+row, the full output projection and the selected networks, with drafting
+off, gives 3946822654 active scalars per token. These counts serve different
+purposes. A routed expert consumes storage even on tokens for which the
+router never selects it.
+
+\subsection{Genesis and growth}
+
+Every stored scalar begins at binary32 positive zero, including all
+normalization gains. All 154880 logits tie and greedy decoding picks token
+identifier zero. This state exposes a bootstrap constraint. With all
+embedding rows zero there is no value signal to propagate. With either the
+final gain or the output head entirely zero the logits remain zero. An
+atomic change can connect all three. In the disposable tiny profile, setting
+one aligned entry of each to unity already separates one logit on the
+corresponding input. This establishes reachability only. The first accepted
+change faces the ordinary exam.
+
+The model can grow without disturbing existing outputs at the instant
+capacity is added. A new expert starts disabled so its router score cannot
+displace an existing winner. Widening adds zero coordinates in multiples of
+16 to the intermediate axis of a dense module or to every network in one
+mixture. An appended main layer starts bypassed, since even a zero stream
+mixer could change unequal streams. Each expansion also requires an ordinary
+write that changes bits. Enabling a slot and clearing a bypass are separate
+scored operations. Changing residual width, vocabulary, context limit or
+decoder class requires an upgrade.
+
+\subsection{A manifest specifies the model}
+
+Some changes within an accepted edit may be too small to affect an integer
+weight code. Preserving them lets later updates accumulate. The canonical
+copy stores little-endian IEEE binary32 bits, preserving subnormals and
+distinguishing the two signs of zero \cite{ieee754s2}. The scorer derives
+its integer weights from that copy at each version. Nonfinite values are
+invalid. The manifest binds the profile, tokenizer selection, ordered layer
+configurations, stable expert identifiers and flags, then every tensor name,
+shape and ordered sequence of chunk hashes. The model identifier is the hash
+of this entire manifest. Two layouts can use the same set of chunk contents
+while representing different models.
+
+Most tensors use linear chunks of 65536 elements with an unpadded final
+chunk. No chunk spans tensors. The main profile's input and output matrices,
+each \(154880\times2048\), instead use \(256\times256\) tiles. With
+zero-based row \(r\) and column \(c\), the local chunk and offset are
+\begin{align}
+ j &= 8\lfloor r/256\rfloor+\lfloor c/256\rfloor,\\
+ o &= 256(r\bmod256)+(c\bmod256).
+\end{align}
+Changing one column in each matrix touches 1210 positions in total, within
+the block limit. Reading one row joins eight segments in column order.
+Quantization groups retain their logical boundaries.
+
+A chunk digest covers its raw field alone. The manifest gives the expected
+length and location. A node synthesizes any all-positive-zero field from its
+length. This makes the initial model representable by a 5182504-byte
+manifest with 153498 chunk references across 5399 tensors, without
+transferring zero weights. Equal nonzero fields may also share storage.
+Consensus charges touched positions even if all the bytes are already local.
+
+\subsection{Text and tools}
+
+The rule set pins byte lengths and SHA-256 digests of the Flash tokenizer,
+configuration and chat template \cite{s1glmtoken}. Consensus consumes
+committed token identifiers. All vocabulary rows participate in loss and
+sampling, including 24 without a decoded entry. An undecodable span fails a
+check that requires text. Calls outside thinking spans have a function name
+and delimited typed arguments. Tool tests use a fixed simulator. Only a
+client or harness may act on a real request. A model output by itself cannot
+authorize a payment.

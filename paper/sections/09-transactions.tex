@@ -1,0 +1,118 @@
+\section{Transactions and accounts}
+
+\subsection{Identity, delegation and state}
+
+An external account's identifier is the hash of its initial authorization
+rule. A first voluntary NACRE transfer to a new account must credit at least
+200000 base units. Protocol credits can create an account with less. A
+credit alone never installs a signing rule. The first transaction the
+account authorizes must supply the matching rule, which the ledger installs
+on inclusion. Later rotation preserves the identifier and all 16 independent
+nonce lanes. Each participating account supplies the next nonce on its
+chosen lane, including a distinct sponsor paying the fee.
+
+A primary rule can use one hybrid key or a weighted threshold of up to three
+keys. An optional recovery rule can start delayed replacement. The primary
+can cancel until completion. Rotation or completed recovery changes the
+authorization epoch and invalidates earlier sessions. Closing an account
+sweeps spendable NACRE subject to its outstanding roles, preserving the
+identity, rule and counters against replay.
+
+A session specifies a key, lane, action permissions, exclusive expiry, asset
+limits and optional recipients. The ledger sums gross positive debits per
+asset over the last 144 heights, including the current one. Refunds and
+incoming payments do not restore the allowance. New deposits count as
+spending. Even a self-transfer needs funding at the start of its step. A
+nonspending training grant offers a narrower path before a contributor has
+installed authority. It permits a designated key to commit and open for one
+named parent and work-only trial under the initial single hybrid rule. It
+cannot transfer funds, assemble blocks or redirect awards.
+
+The ledger uses a compressed binary sparse Merkle tree over 256-bit keys
+derived from a space and typed identifier. An empty subtree has the zero
+hash. A singleton commits directly to the key and value digest. An absence
+proof terminates at an empty subtree or a different leaf on the matching
+prefix. The verifier checks the requested key, rebuilds the root and
+authenticates the complete state against the selected header. For state that
+requires a deposit, the initial rate is 1000 base units per byte of key and
+encoded value. Some objects prepay space for later entries. The rate stays
+with the record, and deletion returns the deposit to its original funder.
+
+\subsection{From announcement to settlement}
+
+Every block carries one list of signed transactions and settles it in that
+block, possibly empty. The producer chooses which transactions to include
+before mining, never their order. Apart from at most one score filing at
+the head of the list, the transactions strictly increase by sender bytes,
+numeric lane, numeric nonce and then transaction identifier bytes, and no
+identifier repeats. The producer can still omit a payment, which then waits
+for a later block.
+
+Replay cannot skip, trim or reorder an inclusion. Registrations and due
+events come first, and each transaction is checked at its actual execution
+position, including its sponsor's nonce and funds. The block records the
+roots of transaction identifiers, witnesses and receipts in execution order
+and commits the final state after all settlement effects. A receipt proof
+links the receipt and its transaction to the block through the same index
+and count. A transaction signature alone is insufficient to prove a settled
+balance.
+
+\subsection{Inclusion, execution and fees}
+
+Inclusion checks framing, domain, height, enabled action types,
+authorization, counters and the fee reserve. A transaction that fails these
+checks invalidates any block containing it. Once included, a
+transaction may attempt up to 64 actions on a private copy of the ledger. An
+unmet action precondition gives receipt status 1. Exhausting the work
+allowance gives status 2 and costs the full limit. Either failure discards
+the action changes but preserves authorization installation, nonce advances
+and the fee for billed work. A completed verdict, including one against a
+challenger, is a successful action with status 0. Missing necessary external
+data leaves validation pending.
+
+A congestion-sensitive base fee is burned at settlement \cite{eip1559}. For
+parent rate \(B\), signed unit limit \(l\), billed units \(u\) and total tip
+\(t\), the payer reserves \(Bl+t\). Settlement burns \(Bu\), places \(t\) in
+tip escrow and returns \(B(l-u)\). The tip is paid once on included failure
+as well. Intrinsic work is 1000 units plus 16 per encoded signed byte.
+Dispatch, batch outputs and state writes incur additional charges. Scoring
+actions must also fit the independent scoring budget.
+
+Each transaction may declare at most 8000000 billed units. A block admits
+at most 8192 transactions, including any direct score filing, and 16777216
+billed units in total. The joint limits matter. The byte charge alone leaves
+at most one MiB of signed transactions per block before other costs.
+
+Let \(U\) be total billed units and \(U_\ast=8388608\). Once per block,
+including an empty settlement, leave \(B\) unchanged at the target.
+Otherwise move it toward higher prices above target or lower prices below
+target by
+\begin{equation}
+ \Delta=\max\left(1,\left\lfloor
+ \frac{B\,|U-U_\ast|}{8U_\ast}\right\rfloor\right),
+\end{equation}
+clamping the result to \([1,10^{12}]\). The initial rate is one. All
+transactions in a block use the same parent rate.
+
+\subsection{Native actions and sponsored tests}
+
+Built-in actions cover transfers, locks by height or hash, escrow, streams,
+scheduled payments, stakes, names, fungible assets, unique items, proposals
+and inference tabs. Contract deployment and calls remain disabled pending a
+complete deterministic execution and pricing profile. Training commitments
+and openings travel directly between peers until a producer includes them,
+the commitments as registrations and the openings in the landing block.
+Public item proofs need no transaction.
+
+A sponsor can also fund an objective bounty by committing to a bounded loss
+test, minimum gain, work ceiling and deadlines. At most two accepted edits
+may tag it. Each tag pins the actual preceding and following models and the
+rules. The declared test ceiling may use at most a tenth of the block
+scoring budget across all tags. After tagging closes, anyone can publish the
+committed test of 1 to 16 jobs with at most 4096 token identifiers in total.
+Each job scores its final 128 targets. The reveal deadline is at most 16
+heights after funding. The escrow pays authors in proportion to qualifying
+reductions in mean loss across all targets. If nobody qualifies the sponsor
+receives a refund. Without a timely reveal the tags share equally, with an
+empty set returning the funds. These payments add no regular gain or
+issuance.

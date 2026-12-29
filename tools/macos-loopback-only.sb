@@ -1,0 +1,12 @@
+; Run a test binary with only loopback networking on macOS: sandbox-exec -f tools/macos-loopback-only.sb <test> ...
+; Set NACRE_TEST_OUTBOUND_SANDBOX=1 so the test proves non-loopback sends are refused before it starts.
+
+(version 1)
+(allow default)
+(deny network-outbound)
+(allow network-outbound (remote ip "localhost:*"))
+(allow network-outbound (remote unix-socket))
+(deny network-inbound)
+(allow network-inbound (local ip "localhost:*"))
+(allow network-inbound (local unix-socket))
+(allow network-bind (local unix-socket))

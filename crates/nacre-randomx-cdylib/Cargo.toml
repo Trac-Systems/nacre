@@ -1,0 +1,23 @@
+[package]
+name = "nacre-randomx-cdylib"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+# The light C ABI of nacre-randomx for the Python reference. Cargo names a
+# cdylib without a hash, so the engine stays an rlib: every feature set of its
+# dependencies then gets its own engine file instead of overwriting one.
+[lib]
+name = "nacre_randomx"
+crate-type = ["cdylib"]
+doc = false
+test = false
+
+[dependencies]
+engine = { package = "nacre-randomx", version = "0.0.1", path = "../nacre-randomx" }
+
+[lints]
+workspace = true
