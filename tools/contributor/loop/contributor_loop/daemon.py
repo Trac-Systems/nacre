@@ -14,6 +14,7 @@ plan: a plan only selects the trainer's methods, regions, data sources and
 bounded hyperparameters, and the daemon validates it first.
 """
 
+import base64
 import hashlib
 import json
 import math
@@ -22,6 +23,7 @@ import shutil
 import signal
 import socket
 import subprocess
+import threading
 import time
 
 from . import gate, node as nodes, plan as plans, sources as registry, store
@@ -41,6 +43,8 @@ DEFAULTS = {
     "principal": "contributor",
     "caps": {"seconds": 4 * 3600, "steps": 200000, "memory_gb": 36},
     "evaluate_reserve_seconds": 1800,
+    "evaluate_seq_len": 256,
+    "evaluate_windows": 512,
     "plan_wait_seconds": 600,
     "block_seconds": 600,
     "poll_seconds": 15,
@@ -59,6 +63,7 @@ DEFAULTS = {
     "machine": None,
     "env": None,
     "trainer_env": None,
+    "train": None,
     "pause_when": None,
     "provision": None,
     "search": True,
@@ -88,6 +93,12 @@ def make_config(raw, base="."):
             raise ConfigError("config needs %r" % key)
     if not isinstance(config["trainer"], list) or not config["trainer"]:
         raise ConfigError("trainer is the command list that runs trainer.py")
+    if not isinstance(config["train"], str) or not config["train"]:
+        raise ConfigError("train is the directory of prepared training shards")
+    for key, low, high in (("evaluate_seq_len", 2, 2048), ("evaluate_windows", 1, 100000)):
+        value = config[key]
+        if type(value) is not int or not low <= value <= high:
+            raise ConfigError("%s must be an integer in %d..%d" % (key, low, high))
     signer = config.get("signer") or {}
     for phase in ("commit", "opening"):
         if not isinstance(signer.get(phase), list) or not signer[phase]:
@@ -105,7 +116,7 @@ def make_config(raw, base="."):
         raise ConfigError('provision is "builtin" or the owner\'s command list')
     if config["pause_mode"] not in ("stop", "end"):
         raise ConfigError("pause_mode is stop or end")
-    for key in ("data", "heldout", "work", "starter", "teacher_dir"):
+    for key in ("data", "heldout", "train", "work", "starter", "teacher_dir"):
         if isinstance(config.get(key), str) and not os.path.isabs(config[key]):
             config[key] = os.path.join(base, config[key])
     return config
@@ -148,6 +159,32 @@ def group_signal(pid, sig):
         return False
 
 
+RELEASE_BYTES = 82
+
+
+def model_identity(info):
+    """A digest of `model info` without the block it was read at.
+
+    The reply holds a serialized Release (format, network, fork, block ID,
+    height, model ID). Only network, fork and model ID name the model; the
+    block and height change with every block, payment-only ones included."""
+    def strip(value):
+        if isinstance(value, str):
+            try:
+                raw = base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
+            except ValueError:
+                raw = b""
+            if len(raw) == RELEASE_BYTES and base64.urlsafe_b64encode(raw).rstrip(b"=") == value.encode():
+                return "release:" + (raw[2:10] + raw[50:]).hex()
+            return value
+        if isinstance(value, dict):
+            return {k: strip(v) for k, v in value.items() if k not in ("at", "height", "block_id")}
+        if isinstance(value, list):
+            return [strip(v) for v in value]
+        return value
+    return hashlib.sha256(json.dumps(strip(info), sort_keys=True).encode()).hexdigest()
+
+
 def calls_line(text):
     for line in text.splitlines():
         if line.startswith("CALLS "):
@@ -177,6 +214,7 @@ class Daemon:
         self.state = store.read_json(self.state_path, None) or {"cycle": 0, "training": None,
                                                                 "submission": None, "blocks": []}
         self.procs = {}
+        self.watch_stopped = set()
         self.search = search if search is not None else (registry.Search() if config["search"] else None)
         self.head = None
         self.status_state = "training"
@@ -205,6 +243,9 @@ class Daemon:
                 group_signal(pid, signal.SIGTERM)
             phase = training["phase"]
             training["pid"] = None
+            # No process is left to resume.
+            training["paused"] = False
+            training.pop("paused_at", None)
             if phase == "evaluating":
                 # The attempt finished; evaluate it again.
                 training["phase"] = "trained"
@@ -212,6 +253,10 @@ class Daemon:
             else:
                 self.record("recover", cycle=training["cycle"], resumed="none")
                 self.finish_training(training, "interrupted", "the daemon restarted during the attempt")
+            self.save()
+        elif training and training.get("paused"):
+            training["paused"] = False
+            training.pop("paused_at", None)
             self.save()
 
     # ---- contributor files (dashboard contract) -----------------------
@@ -232,12 +277,40 @@ class Daemon:
         if not self.config.get("starter"):
             return
         manifest = store.read_json(self.config["starter"], {"sources": []})
-        added = registry.add_pending(self.contributor, registry.starter_entries(manifest))
+        try:
+            added = registry.add_pending(self.contributor, registry.starter_entries(manifest))
+        except registry.LockBusy:
+            return
         if added:
             self.record("sources-pending", added=added, origin="starter")
 
     def training_sources(self):
         return registry.approved(registry.load(self.contributor))
+
+    def prepared_sources(self, approved):
+        sources = {}
+        for ident, entry in approved.items():
+            if not registry.SOURCE_ID.fullmatch(ident) or not entry.get("license"):
+                continue
+            path = os.path.abspath(os.path.join(self.config["train"], ident + ".bin"))
+            if not os.path.isfile(path):
+                continue
+            sources[ident] = {"path": path, "license": entry["license"]}
+            if entry.get("url"):
+                sources[ident]["locator"] = entry["url"]
+        return sources
+
+    def write_trainer_sources(self, training):
+        available = self.prepared_sources(self.training_sources())
+        selected = {}
+        for item in training["plan"]["data"]:
+            ident = item["source"]
+            if ident not in available:
+                raise ConfigError("source %r needs human approval and a prepared training shard" % ident)
+            selected[ident] = available[ident]
+        path = os.path.join(training["dir"], "sources.json")
+        store.write_json(path, {"version": 1, "sources": selected})
+        return path
 
     def history(self, limit=STATUS_HISTORY):
         path = os.path.join(self.contributor, "history.jsonl")
@@ -255,6 +328,10 @@ class Daemon:
         return out
 
     def append_history(self, entry):
+        """One line per cycle: a cycle already published is not appended again."""
+        if entry.get("cycle") is not None and any(
+                line.get("cycle") == entry["cycle"] for line in self.history(STATUS_HISTORY)):
+            return
         path = os.path.join(self.contributor, "history.jsonl")
         line = (json.dumps(entry, sort_keys=True) + "\n").encode()
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
@@ -362,8 +439,7 @@ class Daemon:
                 self.record("sync-error", code=error.code)
 
     def model_digest(self):
-        info = self.node.model()
-        return hashlib.sha256(json.dumps(info, sort_keys=True).encode()).hexdigest()
+        return model_identity(self.node.model())
 
     # ---- pause hook ----------------------------------------------------
 
@@ -380,29 +456,108 @@ class Daemon:
 
     # ---- the cycle -----------------------------------------------------
 
+    def supervise(self):
+        """Process supervision that needs no node read: the run flag, the
+        busy hook and the memory cap for a running trainer or evaluator."""
+        training = self.state.get("training")
+        if not training or not training.get("pid"):
+            return
+        control = self.control()
+        if not control["run"]:
+            self.end_process(training)
+            self.finish_training(training, "interrupted", "stopped from control.json")
+            self.set_state("stopped", "control.json run is false")
+            return
+        if self.handle_pause(training, self.busy()):
+            return
+        cap = self.memory_cap()
+        planned = ((training.get("plan") or {}).get("budget") or {}).get("memory_gb")
+        used = self.memory_gb()
+        if (training["phase"] == "training" and planned and planned > cap + 1e-9) or (used and used > cap):
+            # A lowered cap the running process cannot meet ends the work; the
+            # next attempt starts under the new cap.
+            self.end_process(training)
+            self.finish_training(training, "interrupted", "the memory cap was lowered to %.1f GB" % cap)
+
     def step(self):
         """One pass: quick node reads and process polls only."""
+        self.supervise()
+        try:
+            if registry.take_incoming(self.contributor):
+                self.record("sources-merged")
+        except (registry.SourceError, OSError) as error:
+            self.record("sources-merge-skipped", reason=str(error)[:300])
         try:
             self.read_head()
         except nodes.NodeError as error:
             self.set_state("error", "node unavailable: %s" % error.code)
+            self.save()
             self.write_status()
             return
         self.maybe_sync()
         self.advance_submission()
-        self.advance_training()
+        try:
+            self.advance_training()
+        except nodes.NodeError as error:
+            self.record("node-error", phase="training", code=error.code)
         self.save()
         self.write_status()
 
+    def running_child(self):
+        return any(proc.poll() is None for proc in self.procs.values())
+
+    def watch(self):
+        """Signal-only supervision on its own schedule (a thread in run()).
+
+        While the main loop is blocked in a node or signer call, this pauses
+        the trainer's process group when the inference service is busy,
+        continues it when free, and ends it on run=false, the STOP file or a
+        memory use over the cap. The main loop records the outcome."""
+        training = self.state.get("training") or {}
+        pid = training.get("pid")
+        for other in [p for p in self.watch_stopped if p != pid]:
+            self.watch_stopped.discard(other)
+        if not pid:
+            return
+        used = self.memory_gb()
+        if (not self.control()["run"] or os.path.exists(os.path.join(self.work, "STOP"))
+                or (used and used > self.memory_cap())):
+            group_signal(pid, signal.SIGCONT)
+            group_signal(pid, signal.SIGTERM)
+            self.watch_stopped.discard(pid)
+            return
+        busy = self.busy()
+        if busy and not training.get("paused") and pid not in self.watch_stopped:
+            group_signal(pid, signal.SIGSTOP)
+            self.watch_stopped.add(pid)
+        elif not busy and pid in self.watch_stopped:
+            self.watch_stopped.discard(pid)
+            if not training.get("paused"):
+                group_signal(pid, signal.SIGCONT)
+
     def run(self, stop=lambda: False):
-        while not stop():
-            if os.path.exists(os.path.join(self.work, "STOP")):
-                self.stop_training("stop file")
-                self.set_state("stopped", "stop file")
-                self.write_status()
-                break
-            self.step()
-            time.sleep(self.config["poll_seconds"])
+        ended = threading.Event()
+
+        def watcher():
+            while not ended.wait(self.config["poll_seconds"]):
+                try:
+                    self.watch()
+                except Exception as error:  # the watcher never ends the daemon
+                    self.log.write("watch-error", reason=type(error).__name__)
+        thread = threading.Thread(target=watcher, name="supervisor", daemon=True)
+        thread.start()
+        try:
+            while not stop():
+                if os.path.exists(os.path.join(self.work, "STOP")):
+                    self.stop_training("stop file")
+                    self.set_state("stopped", "stop file")
+                    self.write_status()
+                    break
+                self.step()
+                time.sleep(self.config["poll_seconds"])
+        finally:
+            ended.set()
+            thread.join(timeout=30)
 
     # ---- training ------------------------------------------------------
 
@@ -431,6 +586,12 @@ class Daemon:
             self.state["no_sources"] = True
             return
         self.state["no_sources"] = False
+        prepared = self.prepared_sources(approved)
+        if not prepared:
+            self.state["cycle"] = cycle
+            self.set_state("paused", "no approved data source has a prepared training shard")
+            return
+        approved = {ident: approved[ident] for ident in prepared}
         directory = os.path.join(self.work, "attempts", "%06d" % cycle)
         os.makedirs(directory, mode=0o700, exist_ok=True)
         inspection = self.trainer_json(["inspect", "--node", self.config["data"]], directory, "inspect")
@@ -483,14 +644,25 @@ class Daemon:
         return ident
 
     def take_plan(self, training):
+        """True once the attempt has a plan; False while waiting or after the cycle ended."""
         inbox = self.config["steer"]["inbox"]
         request = training.get("request")
         reply = None
         if request:
             path = os.path.join(inbox, "plan-%s.json" % request)
-            reply = store.read_json(path, None)
-            if reply is None and self.clock() < training["plan_deadline"]:
+            steering_off = self.control()["steering"] == "off"
+            # The arrival is the first poll that sees the reply, on this clock.
+            arrived = training.get("reply_seen")
+            if arrived is None and os.path.exists(path):
+                arrived = training["reply_seen"] = self.clock()
+            if arrived is None and not steering_off and self.clock() < training["plan_deadline"]:
                 return False
+            if arrived is not None and not steering_off and arrived < training["plan_deadline"]:
+                reply = store.read_json(path, None)
+            elif arrived is not None:
+                # Steering was switched off, or the reply came after the deadline.
+                self.record("plan-refused", cycle=training["cycle"],
+                            reason="steering is off" if steering_off else "the reply came after the deadline")
             for name in ("plan-%s.json" % request,):
                 try:
                     os.replace(os.path.join(inbox, name), os.path.join(training["dir"], "steer-reply.json"))
@@ -501,6 +673,11 @@ class Daemon:
             except FileNotFoundError:
                 pass
         approved = self.training_sources()
+        approved = {ident: approved[ident] for ident in self.prepared_sources(approved)}
+        if not approved:
+            # Approvals were withdrawn (or no shard is prepared) while the plan was pending.
+            self.finish_training(training, "refused", "no approved data source has a prepared training shard")
+            return False
         inspection = store.read_json(os.path.join(training["dir"], "inspection.json"), {})
         caps = self.attempt_caps(training)
         source = "default"
@@ -523,11 +700,22 @@ class Daemon:
         elif reply is not None:
             self.record("plan-refused", cycle=training["cycle"], reason="reply names another request")
         if chosen is None:
-            chosen = plans.validate(plans.default_plan(training["cycle"], self.history(), approved, inspection, caps),
-                                    sources=approved, caps=caps, regions=plans.region_names(inspection),
-                                    bounds=self.config["hyper_bounds"], assist_models=self.assist_models())
-        chosen["assist"] = self.with_teacher_assist(chosen, approved)
+            try:
+                chosen = plans.validate(
+                    plans.default_plan(training["cycle"], self.history(), approved, inspection, caps),
+                    sources=approved, caps=caps, regions=plans.region_names(inspection),
+                    bounds=self.config["hyper_bounds"], assist_models=self.assist_models())
+            except plans.PlanError as error:
+                # A refused fallback ends the cycle instead of failing every poll.
+                self.record("plan-refused", cycle=training["cycle"], reason="default plan: %s" % error)
+                self.finish_training(training, "refused", "the default plan was refused: %s" % str(error)[:300])
+                return False
         training["plan"] = chosen
+        try:
+            chosen["assist"] = self.with_teacher_assist(chosen)
+        except plans.PlanError as error:
+            self.finish_training(training, "refused", str(error))
+            return False
         training["plan_source"] = source
         training["steering"] = steering
         store.write_json(os.path.join(training["dir"], "plan.json"), chosen)
@@ -539,22 +727,30 @@ class Daemon:
         from . import mayhem
         return tuple(mayhem.MODELS)
 
-    def with_teacher_assist(self, chosen, approved):
+    def with_teacher_assist(self, chosen):
         """Teacher shards carry their model and request IDs into the recipe.
 
         A teacher shard is a directory <teacher_dir>/<source id>/ whose
-        provenance.json lists {"teacher": [{"model", "request_ids"}]}.
+        provenance.json lists {"teacher": [{"model", "request_ids"}]}. All
+        IDs are kept, one record per model; a plan whose complete provenance
+        does not fit the bounds is refused (PlanError), never cut.
         """
-        assist = list(chosen["assist"])
+        merged = {}
+        for record in chosen["assist"]:
+            merged.setdefault(record["model"], []).extend(record["request_ids"])
         root = self.config.get("teacher_dir")
         for item in chosen["data"] if root else []:
             provenance = store.read_json(os.path.join(root, item["source"], "provenance.json"), None)
             for record in (provenance or {}).get("teacher", []) if isinstance(provenance, dict) else []:
                 if (isinstance(record, dict) and record.get("model") in self.assist_models()
                         and isinstance(record.get("request_ids"), list) and record["request_ids"]):
-                    assist.append({"model": record["model"],
-                                   "request_ids": [str(i) for i in record["request_ids"]][:plans.MAX_REQUEST_IDS]})
-        return assist[:plans.MAX_ASSIST]
+                    merged.setdefault(record["model"], []).extend(str(i) for i in record["request_ids"])
+        if len(merged) > plans.MAX_ASSIST:
+            raise plans.PlanError("the recipe can record only one assisting model across steering and data sources")
+        assist = [{"model": model, "request_ids": list(dict.fromkeys(ids))} for model, ids in merged.items()]
+        if any(len(r["request_ids"]) > plans.MAX_REQUEST_IDS for r in assist):
+            raise plans.PlanError("the assist provenance has more than %d request IDs" % plans.MAX_REQUEST_IDS)
+        return assist
 
     def take_search(self, reply):
         """The one read-only tool: a dataset search the daemon runs itself,
@@ -570,7 +766,10 @@ class Daemon:
                     entries.append(registry.proposal_entry(self.search, proposal, results))
                 except (registry.SourceError, OSError, ValueError) as error:
                     self.record("proposal-refused", reason=str(error)[:300])
-            added = registry.add_pending(self.contributor, entries)
+            try:
+                added = registry.add_pending(self.contributor, entries)
+            except registry.LockBusy:
+                added = []
             if added:
                 self.record("sources-pending", added=added, origin="proposed-by-agent")
         query = (reply.get("search") or {}).get("query") if isinstance(reply.get("search"), dict) else None
@@ -588,7 +787,7 @@ class Daemon:
                 "memory_gb": self.memory_cap()}
 
     def trainer_json(self, args, directory, name, timeout=900):
-        command = list(self.config["trainer"]) + args
+        command = self.trainer_command(args)
         try:
             done = self.runner(command, capture_output=True, timeout=timeout, env=self.config["trainer_env"],
                                stdin=subprocess.DEVNULL)
@@ -606,12 +805,15 @@ class Daemon:
             self.record("trainer-error", step=name, reason="no JSON reply")
             return None
 
+    def trainer_command(self, args):
+        return list(self.config["trainer"]) + args + ["--nacre", self.config["nacre"]]
+
     def launch(self, training, args, name):
         directory = training["dir"]
         out = open(os.path.join(directory, "%s.out" % name), "wb")
         err = open(os.path.join(directory, "%s.err" % name), "wb")
         try:
-            proc = self.popen(list(self.config["trainer"]) + args, stdout=out, stderr=err,
+            proc = self.popen(self.trainer_command(args), stdout=out, stderr=err,
                               stdin=subprocess.DEVNULL, env=self.config["trainer_env"], start_new_session=True)
         finally:
             out.close()
@@ -619,7 +821,13 @@ class Daemon:
         self.procs[proc.pid] = proc
         training["pid"] = proc.pid
         training["launched"] = self.clock()
+        training["paused_base"] = training.get("paused_seconds", 0.0)
         return proc
+
+    def running_seconds(self, training):
+        """Time since launch, less the pauses of this process."""
+        paused = training.get("paused_seconds", 0.0) - training.get("paused_base", 0.0)
+        return self.clock() - training["launched"] - paused
 
     def poll(self, training):
         proc = self.procs.get(training.get("pid"))
@@ -708,17 +916,22 @@ class Daemon:
             plan["budget"] = {name: min(plan["budget"][name], caps[name]) for name in plans.BUDGET_FIELDS}
             training["plan"] = plan
             store.write_json(os.path.join(training["dir"], "plan.json"), plan)
+            try:
+                sources = self.write_trainer_sources(training)
+            except ConfigError as error:
+                self.finish_training(training, "refused", str(error))
+                return
             self.launch(training, ["attempt", "--node", self.config["data"], "--plan",
                                    os.path.join(training["dir"], "plan.json"), "--out",
-                                   os.path.join(training["dir"], "out")], "attempt")
+                                   os.path.join(training["dir"], "out"), "--sources", sources], "attempt")
             self.record("attempt", cycle=training["cycle"], seconds=plan["budget"]["seconds"])
             return
         if phase == "training":
             self.set_state("training")
             code = self.poll(training)
             if code is None:
-                limit = training["plan"]["budget"]["seconds"] * 1.1 + 120 + training["paused_seconds"]
-                if self.clock() - training["launched"] > limit:
+                limit = training["plan"]["budget"]["seconds"] * 1.1 + 120
+                if self.running_seconds(training) > limit:
                     self.end_process(training)
                     self.finish_training(training, "out-of-budget", "the attempt overran its budget")
                 return
@@ -738,17 +951,48 @@ class Daemon:
             if not os.path.isfile(payload):
                 self.finish_training(training, "failed", "the attempt wrote no edit payload")
                 return
+            # The exact check looks up a completed build of this payload at the
+            # head: provision it and run the inert build first.
+            try:
+                self.provision(training)
+                reply = self.node.call("work", "build", "--agent", self.agent_json())
+            except (RuntimeError, OSError, subprocess.TimeoutExpired) as error:
+                self.finish_training(training, "failed", "provision before evaluate: %s" % str(error)[:300])
+                return
+            training["build_job"] = reply["job_id"]
+            training["built_at"] = self.head["height"]
+            training["phase"] = "prebuild"
+            self.record("build", cycle=training["cycle"], payload=training["payload"]["id"], before="evaluate")
+            return
+        if phase == "prebuild":
+            self.set_state("evaluating")
+            job = self.node.job(training["build_job"])
+            if job["state"] in ("queued", "running", "paused"):
+                return
+            if job["state"] != "complete":
+                self.finish_training(training, "failed", "work build before evaluate ended %s" % job["state"])
+                return
+            payload = os.path.join(training["dir"], "out", "edit-payload.nbe")
+            args = ["evaluate", "--node", self.config["data"], "--payload", payload,
+                    "--heldout", self.config["heldout"], "--seq-len", str(self.config["evaluate_seq_len"]),
+                    "--windows", str(self.config["evaluate_windows"])]
+            device = training["plan"]["hyper"].get("device")
+            if device:
+                args += ["--device", device]
+            if self.config["provision"] == "builtin":
+                # The grant already names this payload; the flag keeps the
+                # trainer's own build step allowed.
+                args.append("--approve-build")
             training["phase"] = "evaluating"
             self.set_state("evaluating")
-            self.launch(training, ["evaluate", "--node", self.config["data"], "--payload", payload,
-                                   "--heldout", self.config["heldout"]], "evaluate")
+            self.launch(training, args, "evaluate")
             self.record("evaluate", cycle=training["cycle"])
             return
         if phase == "evaluating":
             self.set_state("evaluating")
             code = self.poll(training)
             if code is None:
-                if self.clock() - training["launched"] > self.config["evaluate_reserve_seconds"] * 2 + 600:
+                if self.running_seconds(training) > self.config["evaluate_reserve_seconds"] * 2 + 600:
                     self.end_process(training)
                     self.finish_training(training, "failed", "evaluate did not finish")
                 return
@@ -810,8 +1054,10 @@ class Daemon:
             "exam_gain": figures.get("gain"), "floor": figures.get("floor"),
             "heldout_change": (after - before) if before is not None and after is not None else None,
             "submitted": submitted, "why": why, "verdict": verdict,
-            "gain": network.get("gain"), "award": network.get("award"), "burn": network.get("burn"),
-            "fees": network.get("fees"), "commit": item.get("commit"),
+            "gain": network.get("gain"), "award": network.get("award"),
+            "burn": network.get("burn") if network.get("burn") is not None else item.get("burn"),
+            "fees": network.get("fees") if network.get("fees") is not None else item.get("fee"),
+            "commit": item.get("commit"),
             "outcome": item.get("outcome"),
         }
 
@@ -820,6 +1066,7 @@ class Daemon:
         self.append_history(self.history_entry(training, False, why))
         self.record("finish", cycle=training["cycle"], outcome=outcome, why=why)
         self.state["training"] = None
+        self.save()
         self.prune()
 
     def prune(self):
@@ -837,14 +1084,17 @@ class Daemon:
 
     # ---- submission ----------------------------------------------------
 
-    def signer(self, phase, submission, extra):
+    def signer(self, phase, submission, extra, timeout=1800):
         state = os.path.join(submission["dir"], "contributor-state.json")
         env = dict(os.environ)
         env.update({"NACRE_CONTRIBUTOR_STATE": state,
                     "NACRE_CONTRIBUTOR_TRAINING": os.path.join(self.config["data"], "training"),
                     "NACRE_CONTRIBUTOR_DATA": self.config["data"], **extra})
-        done = self.runner(self.config["signer"][phase], capture_output=True, env=env, timeout=1800,
-                           stdin=subprocess.DEVNULL)
+        try:
+            done = self.runner(self.config["signer"][phase], capture_output=True, env=env,
+                               timeout=max(30, min(1800, timeout)), stdin=subprocess.DEVNULL)
+        except subprocess.TimeoutExpired:
+            raise RuntimeError("the %s signer did not finish in time" % phase) from None
         text = done.stdout.decode(errors="replace")
         calls = calls_line(text)
         if calls is None:
@@ -891,6 +1141,7 @@ class Daemon:
         self.record("verdict", cycle=submission["cycle"], outcome=submission["outcome"], verdict=verdict,
                     why=why, network=network or {})
         self.state["submission"] = None
+        self.save()
         self.prune()
 
     def advance_submission(self):
@@ -899,6 +1150,12 @@ class Daemon:
             return
         height = self.head["height"]
         phase = submission["phase"]
+        if phase in ("build", "building", "prepare", "signed") and not self.control()["run"]:
+            # Nothing is filed yet: a stop ends it. Filed commitments stay tracked.
+            if phase == "signed" and self.adopt_filed(submission):
+                return
+            self.finish_submission(submission, False, "stopped from control.json", outcome="interrupted")
+            return
         try:
             if phase == "build":
                 if self.model_digest() != submission["model"]:
@@ -908,6 +1165,8 @@ class Daemon:
                 self.provision(submission)
                 reply = self.node.call("work", "build", "--agent", self.agent_json())
                 submission["build_job"] = reply["job_id"]
+                # The build pins the head it starts at; its receipt names that block.
+                submission["built_at"] = height
                 submission["phase"] = "building"
                 self.record("build", cycle=submission["cycle"], payload=submission["payload"]["id"])
                 return
@@ -924,20 +1183,42 @@ class Daemon:
             if phase == "prepare":
                 self.set_state("waiting-window")
                 ref = nodes.Node.ref("EditPayload", submission["payload"]["id"], submission["payload"]["bytes"])
-                try:
-                    prepared = self.node.commit_prepare(ref)
-                except nodes.NodeError as error:
-                    if error.code == "busy":
-                        # After a restart the turn may be held by this
-                        # submission's own earlier filing.
-                        self.adopt_filed(submission)
+                stale = submission.get("built_at") is not None and submission["built_at"] != height
+                if not stale:
+                    try:
+                        prepared = self.node.commit_prepare(ref)
+                    except nodes.NodeError as error:
+                        if error.code == "busy":
+                            # After a restart the turn may be held by this
+                            # submission's own earlier filing.
+                            self.adopt_filed(submission)
+                            return
+                        if error.code != "not-found":
+                            raise
+                        stale = True
+                if stale:
+                    # The build receipt names an exact block: rebuild at the
+                    # current head (the model is checked again) or retire.
+                    if self.adopt_filed(submission):
                         return
-                    raise
+                    submission["rebuilds"] = submission.get("rebuilds", 0) + 1
+                    self.record("rebuild", cycle=submission["cycle"], built_at=submission.get("built_at"),
+                                head=height)
+                    if submission["rebuilds"] > self.config["commit_attempts"]:
+                        self.finish_submission(submission, False, "the build receipt went stale %d times" % (
+                            submission["rebuilds"] - 1), outcome="not-registered")
+                    else:
+                        submission["phase"] = "build"
+                    return
+                if not self.control()["run"]:
+                    self.finish_submission(submission, False, "stopped from control.json", outcome="interrupted")
+                    return
                 prepared_path = os.path.join(submission["dir"], "prepared.json")
                 store.write_json(prepared_path, {"ok": True, "data": prepared})
                 submission["deadline"] = prepared["deadline"]
                 submission["register_by"] = nodes.number(prepared["register_by"])
-                calls = self.signer("commit", submission, {"NACRE_CONTRIBUTOR_PREPARED": prepared_path})
+                calls = self.signer("commit", submission, {"NACRE_CONTRIBUTOR_PREPARED": prepared_path},
+                                    timeout=self.blocks_left(submission["register_by"], height))
                 submission["commit"] = calls["commit"]
                 submission["phase"] = "signed"
                 self.record("signed", cycle=submission["cycle"], commit=calls["commit"],
@@ -945,6 +1226,9 @@ class Daemon:
                 phase = "signed"
             if phase == "signed":
                 calls = store.read_json(os.path.join(submission["dir"], "calls-commit.json"))
+                if not self.control()["run"]:
+                    self.finish_submission(submission, False, "stopped from control.json", outcome="interrupted")
+                    return
                 try:
                     receipt = self.node.commit(json.dumps(calls["commit_ref"], separators=(",", ":")),
                                                json.dumps(calls["budget"], separators=(",", ":")),
@@ -996,13 +1280,15 @@ class Daemon:
                     self.finish_submission(submission, True, "the opening was not signed before %d" % (last - 1),
                                            verdict="missed-window", outcome="missed")
                     return
-                self.signer("opening", submission, {})
+                self.signer("opening", submission, {}, timeout=self.blocks_left(last - 1, height))
                 submission["phase"] = "opened"
                 phase = "opened"
             if phase == "opened":
                 if height > last - 1:
-                    self.finish_submission(submission, True, "the opening was not filed before %d" % (last - 1),
-                                           verdict="missed-window", outcome="missed")
+                    # A reveal the node accepted may have lost its reply: the
+                    # verdict comes from release status, not from this phase.
+                    submission["phase"] = "revealed"
+                    self.record("reveal-unconfirmed", cycle=submission["cycle"], height=height)
                     return
                 calls = store.read_json(os.path.join(submission["dir"], "calls-opening.json"))
                 compact = lambda value: json.dumps(value, separators=(",", ":"))
@@ -1023,18 +1309,25 @@ class Daemon:
                                                verdict="missed-window", outcome="missed")
                         return
                     raise
-                measured = status.get("measured")
-                if measured is None and height < last + self.config["verdict_grace_blocks"]:
+                # The canonical outcome decides; the private measurement only
+                # adds detail (it is optional).
+                measured = status.get("measured") or {}
+                canonical = status.get("phase")
+                final = canonical in ("landed", "forfeited", "cancelled", "opening-missing")
+                if not final and height < last + self.config["verdict_grace_blocks"]:
                     return
                 network = self.network_result(submission, status)
-                if measured and measured.get("accepted"):
+                if canonical == "landed":
                     self.finish_submission(submission, True, "accepted", verdict="accepted", network=network,
                                            outcome="landed")
-                elif measured:
-                    self.finish_submission(submission, True, measured.get("refusal") or "not accepted",
+                elif canonical == "opening-missing":
+                    self.finish_submission(submission, True, "the opening is missing on chain",
+                                           verdict="missed-window", network=network, outcome="missed")
+                elif final or (measured and not measured.get("accepted")):
+                    self.finish_submission(submission, True, measured.get("refusal") or canonical or "not accepted",
                                            verdict="rejected", network=network, outcome="missed")
                 else:
-                    self.finish_submission(submission, True, "no measurement by height %d" % height,
+                    self.finish_submission(submission, True, "no outcome by height %d (%s)" % (height, canonical),
                                            verdict="missed-window", network=network, outcome="missed")
                 return
         except nodes.NodeError as error:
@@ -1043,6 +1336,10 @@ class Daemon:
             self.record("submission-error", cycle=submission["cycle"], phase=phase, reason=str(error)[:300])
             if phase in ("build", "building", "prepare"):
                 self.finish_submission(submission, False, str(error)[:300], outcome="failed")
+
+    def blocks_left(self, height_limit, height):
+        """Seconds until the head passes HEIGHT_LIMIT at the observed block rate."""
+        return (height_limit - height + 1) * self.block_seconds()
 
     def adopt_filed(self, submission):
         """True if the node already holds this submission's signed commitment."""

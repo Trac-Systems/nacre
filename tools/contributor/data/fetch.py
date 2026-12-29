@@ -137,6 +137,9 @@ def fetch_proposed(entry, directory, max_bytes, base=HF, open_url=None, allow_lo
         path = item["path"]
         if not path.endswith(TEXT_SUFFIXES) or ".." in path.split("/") or path.startswith("/"):
             continue
+        if os.path.basename(path).lower() == "readme.md":
+            # The dataset card describes the data; it is not training text.
+            continue
         lfs = item.get("lfs") or {}
         size = lfs.get("size", item.get("size"))
         if not isinstance(size, int) or total + size > max_bytes:
@@ -158,7 +161,18 @@ def fetch_proposed(entry, directory, max_bytes, base=HF, open_url=None, allow_lo
     return done
 
 
+def check_pin(entry, pin):
+    """The manifest pin must still be what the person approved."""
+    if pin is None:
+        return
+    changed = [field for field in ("url", "revision", "license") if pin.get(field) != entry.get(field)]
+    if changed:
+        raise FetchError("%s changed its %s in the manifest since approval; a new decision is needed" % (
+            entry["id"], ", ".join(changed)))
+
+
 def fetch(entry, pin, out, max_bytes, allow_local=False, open_url=None, base=HF):
+    check_pin(entry, pin)
     directory = os.path.join(out, entry["id"])
     os.makedirs(directory, mode=0o755, exist_ok=True)
     record = {"id": entry["id"], "revision": entry.get("revision"), "license": entry.get("license")}

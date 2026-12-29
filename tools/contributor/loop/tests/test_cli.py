@@ -36,6 +36,38 @@ class CliTest(unittest.TestCase):
         with open(os.path.join(self.root, "sources.json")) as handle:
             self.assertEqual(json.load(handle)["sources"][0]["status"], "pending")
 
+    def teacher_config(self):
+        state = os.path.join(self.root, "state")
+        os.makedirs(state, mode=0o700)
+        config = os.path.join(self.root, "steer.json")
+        with open(config, "w") as handle:
+            json.dump({"state": state, "contributor": self.root, "exchange": os.path.join(self.root, "exchange"),
+                       "transport": {"local": os.path.join(self.root, "machine")}}, handle)
+        prompts = os.path.join(self.root, "prompts.txt")
+        with open(prompts, "w") as handle:
+            handle.write("write a paragraph\n")
+        return config, prompts, state
+
+    def test_teacher_refuses_an_existing_source_id_before_any_request(self):
+        config, prompts, _ = self.teacher_config()
+        done = self.run_loop("teacher", "--config", config, "--prompts", prompts, "--source", "wiki-en",
+                             "--out", os.path.join(self.root, "shards"))
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn(b"already exists", done.stderr)
+        os.makedirs(os.path.join(self.root, "shards", "teacher-1"))
+        done = self.run_loop("teacher", "--config", config, "--prompts", prompts, "--source", "teacher-1",
+                             "--out", os.path.join(self.root, "shards"))
+        self.assertIn(b"already exists", done.stderr)
+
+    def test_teacher_sends_nothing_with_the_stop_file(self):
+        config, prompts, state = self.teacher_config()
+        open(os.path.join(state, "STOP"), "w").close()
+        done = self.run_loop("teacher", "--config", config, "--prompts", prompts, "--source", "teacher-2",
+                             "--out", os.path.join(self.root, "shards"))
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn(b"STOP", done.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.root, "shards", "teacher-2")))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -7,6 +7,7 @@ import shutil
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.parse
 
@@ -27,7 +28,7 @@ REQUEST = {
 }
 GOOD = {"plan": {"method": "gradient", "regions": ["layers.1.mlp"], "data": [{"source": "wiki-en", "weight": 1}],
                  "budget": {"seconds": 1800, "steps": 500, "memory_gb": 20},
-                 "hyper": {"lr": 1e-5, "export": "low-rank-add", "rank": 8}, "seed": 11,
+                 "hyper": {"lr": 1e-5, "export": "low_rank", "rank": 8}, "seed": 11,
                  "rationale": "Broad text on the later MLP; the last attempt overfit."},
         "search": {"query": "multilingual encyclopedia text"}, "propose": []}
 
@@ -59,20 +60,21 @@ class SteeringTest(unittest.TestCase):
         client = FakeClient([json.dumps(GOOD)])
         reply = steer.Steering(client).answer(REQUEST)
         self.assertEqual(reply["request"], REQUEST["id"])
-        self.assertEqual(reply["plan"]["assist"], [{"model": mayhem.FLASH, "request_ids": ["r-1"]}])
-        self.assertEqual(reply["steering"], {"model": mayhem.FLASH, "request_ids": ["r-1"]})
+        self.assertEqual(reply["plan"]["assist"], [{"model": mayhem.DEEPSEEK, "request_ids": ["r-1"]}])
+        self.assertEqual(reply["steering"], {"model": mayhem.DEEPSEEK, "request_ids": ["r-1"]})
         self.assertEqual(reply["search"], {"query": "multilingual encyclopedia text"})
         self.assertEqual(reply["plan"]["budget"]["memory_gb"], 20)
         role, model, messages, kwargs = client.calls[0]
-        self.assertEqual((role, model), ("contributor", mayhem.FLASH))
+        self.assertEqual((role, model), ("contributor", mayhem.DEEPSEEK))
+        self.assertFalse(kwargs["interactive"])
         self.assertNotIn("tools", kwargs)
         self.assertIn("held-out", messages[0]["content"])
 
     def test_busy_model_falls_through_the_preference_order(self):
         client = FakeClient([mayhem.Busy("parked"), json.dumps(GOOD)])
         reply = steer.Steering(client).answer(REQUEST)
-        self.assertEqual([call[1] for call in client.calls], [mayhem.FLASH, mayhem.DEEPSEEK])
-        self.assertEqual(reply["steering"]["model"], mayhem.DEEPSEEK)
+        self.assertEqual([call[1] for call in client.calls], [mayhem.DEEPSEEK, mayhem.RORO])
+        self.assertEqual(reply["steering"]["model"], mayhem.RORO)
 
     def test_invalid_answer_gets_one_repair_turn(self):
         bad = json.loads(json.dumps(GOOD))
@@ -89,10 +91,44 @@ class SteeringTest(unittest.TestCase):
 
     def test_steering_choice_limits_models(self):
         self.assertEqual(steer.model_order("deepseek"), (mayhem.DEEPSEEK,))
-        self.assertEqual(steer.model_order("flash-next"), (mayhem.FLASH,))
+        self.assertEqual(steer.model_order("flash-next"), ())
+        self.assertEqual(steer.model_order("flash-next", interactive=True), (mayhem.FLASH,))
         self.assertEqual(steer.model_order("off"), ())
-        self.assertEqual(steer.model_order("auto")[0], mayhem.FLASH)
+        self.assertNotIn(mayhem.FLASH, steer.model_order("auto"))
+        self.assertEqual(steer.model_order("auto", interactive=True)[0], mayhem.FLASH)
         self.assertIsNone(steer.Steering(FakeClient([])).answer(dict(REQUEST, steering="off")))
+
+    def test_the_next_model_starts_from_the_original_prompt(self):
+        bad = json.loads(json.dumps(GOOD))
+        bad["plan"]["data"] = [{"source": "unapproved", "weight": 1}]
+        client = FakeClient([json.dumps(bad), json.dumps(bad), json.dumps(GOOD)])
+        reply = steer.Steering(client).answer(REQUEST)
+        self.assertEqual(reply["steering"], {"model": mayhem.RORO, "request_ids": ["r-3"]})
+        self.assertEqual(len(client.calls[2][2]), 2)
+        self.assertEqual(reply["plan"]["assist"], [{"model": mayhem.RORO, "request_ids": ["r-3"]}])
+
+    def test_a_reply_without_a_request_id_is_not_used(self):
+        class NoIds(FakeClient):
+            def complete(self, role, model, messages, **kwargs):
+                reply = super().complete(role, model, messages, **kwargs)
+                if model == mayhem.DEEPSEEK:
+                    reply["request_ids"] = []
+                return reply
+        client = NoIds([json.dumps(GOOD), json.dumps(GOOD)])
+        reply = steer.Steering(client).answer(REQUEST)
+        self.assertEqual(reply["steering"]["model"], mayhem.RORO)
+
+    def test_a_source_object_takes_the_repair_turn(self):
+        bad = json.loads(json.dumps(GOOD))
+        bad["plan"]["data"] = [{"source": {"id": "wiki-en"}, "weight": 1}]
+        client = FakeClient([json.dumps(bad), json.dumps(GOOD)])
+        reply = steer.Steering(client).answer(REQUEST)
+        self.assertEqual(reply["steering"]["request_ids"], ["r-1", "r-2"])
+
+    def test_a_stop_ends_the_answer(self):
+        client = FakeClient([mayhem.Stopped("stop"), json.dumps(GOOD)])
+        self.assertIsNone(steer.Steering(client).answer(REQUEST))
+        self.assertEqual(len(client.calls), 1)
 
 
 class MirrorTest(unittest.TestCase):
@@ -131,9 +167,11 @@ class MirrorTest(unittest.TestCase):
         self.assertEqual(sources.load(self.mac)[0]["status"], "pending")
         self.assertEqual(store.read_json(self.machine_path("contributor", "control.json"))["steering"], "deepseek")
         self.assertEqual(report["requests"], ["request-%s.json" % REQUEST["id"]])
-        # The human approves on the Mac; the next sync carries it to the machine.
+        # The human approves on the Mac; the next sync carries it to the machine,
+        # where the daemon merges it under its lock.
         sources.decide(self.mac, "wiki-en", "approved")
         self.mirror.sync()
+        self.assertTrue(sources.take_incoming(self.machine_path("contributor")))
         machine = sources.load(self.machine_path("contributor"))
         self.assertEqual((machine[0]["status"], machine[0]["decided_by"]), ("approved", "human"))
         # A pending entry the loop adds later does not undo the decision.
@@ -158,6 +196,91 @@ class MirrorTest(unittest.TestCase):
         store.write_json(self.machine_path("contributor-loop", "steer", "outbox", "request-%s.json" % REQUEST["id"]),
                          dict(REQUEST, deadline=1))
         self.assertEqual(steer.serve_once(steer.Steering(FakeClient([])), self.mirror), [])
+
+    def test_steering_switched_off_retires_the_request(self):
+        store.write_json(self.machine_path("contributor-loop", "steer", "outbox", "request-%s.json" % REQUEST["id"]),
+                         REQUEST)
+        store.write_json(os.path.join(self.mac, "control.json"), {"run": True, "steering": "off"})
+        self.assertEqual(steer.serve_once(steer.Steering(self.client), self.mirror), [])
+        self.assertEqual(self.client.calls, [])
+
+    def test_a_reply_finished_after_the_deadline_is_dropped(self):
+        now = [1000.0]
+        store.write_json(self.machine_path("contributor-loop", "steer", "outbox", "request-%s.json" % REQUEST["id"]),
+                         dict(REQUEST, deadline=1500 * 1000))
+
+        class Slow(FakeClient):
+            def complete(self, *args, **kwargs):
+                now[0] = 2000.0
+                return super().complete(*args, **kwargs)
+        steering = steer.Steering(Slow([json.dumps(GOOD)]))
+        self.assertEqual(steer.serve_once(steering, self.mirror, clock=lambda: now[0]), [])
+        self.assertEqual(os.listdir(self.machine_path("contributor-loop", "steer", "inbox")), [])
+
+    def test_a_later_decision_on_the_machine_survives_a_mirror_push(self):
+        entry = {"id": "wiki-en", "name": "W", "url": "u", "revision": "r", "license": "cc-by-sa-4.0",
+                 "license_evidence_url": "e", "size_bytes": 1, "origin": "starter", "provenance_note": ""}
+        machine = self.machine_path("contributor")
+        sources.add_pending(machine, [entry])
+        sources.decide(machine, "wiki-en", "approved", clock=lambda: 100)
+        self.mirror.sync()
+        # The person rejects it on the machine; the Mac meanwhile has a new source.
+        sources.decide(machine, "wiki-en", "rejected", clock=lambda: 200)
+        sources.add_pending(self.mac, [dict(entry, id="code-a")])
+        self.mirror.sync()
+        self.assertEqual(sources.load(machine)[0]["status"], "rejected")
+        sources.take_incoming(machine)
+        statuses = {e["id"]: e["status"] for e in sources.load(machine)}
+        self.assertEqual(statuses, {"wiki-en": "rejected", "code-a": "pending"})
+        self.mirror.sync()
+        self.assertEqual({e["id"]: e["status"] for e in sources.load(self.mac)}, statuses)
+
+    def test_the_writer_lock_waits_breaks_stale_locks_and_gives_up(self):
+        lock = os.path.join(self.mac, "sources.json.lock")
+        os.makedirs(self.mac, exist_ok=True)
+        entry = {"id": "a", "name": "A", "url": "u", "revision": None, "license": "mit",
+                 "license_evidence_url": None, "size_bytes": 1, "origin": "starter", "provenance_note": ""}
+        # Staleness follows the file's modification time, not its "at" field.
+        store.write_json(lock, {"pid": 1, "at": 10 ** 15, "by": "dashboard"}, mode=0o644)
+        os.utime(lock, (1000, 1000))
+        sources.add_pending(self.mac, [entry])
+        self.assertFalse(os.path.exists(lock))
+        now = [time.time()]
+        store.write_json(lock, {"pid": 1, "at": 0, "by": "dashboard"}, mode=0o644)
+
+        def sleep(seconds):
+            now[0] += seconds
+        with self.assertRaises(sources.LockBusy):
+            sources.update(self.mac, lambda current: (current, None), clock=lambda: now[0], sleep=sleep)
+        self.assertTrue(os.path.exists(lock))
+        # A lock writable by others is refused, never removed.
+        os.chmod(lock, 0o666)
+        os.utime(lock, (1000, 1000))
+        with self.assertRaises(sources.SourceError):
+            sources.update(self.mac, lambda current: (current, None))
+        self.assertTrue(os.path.exists(lock))
+
+    def test_a_lock_another_writer_took_is_not_removed(self):
+        lock = os.path.join(self.mac, "sources.json.lock")
+        os.makedirs(self.mac, exist_ok=True)
+
+        def change(current):
+            # Another writer replaced the lock meanwhile (a stale break elsewhere).
+            os.remove(lock)
+            with open(lock, "w") as handle:
+                handle.write('{"by": "dashboard"}')
+            return None, None
+        sources.update(self.mac, change)
+        with open(lock) as handle:
+            self.assertEqual(handle.read(), '{"by": "dashboard"}')
+
+    def test_a_new_decision_is_later_than_the_one_it_replaces(self):
+        sources.add_pending(self.mac, [{"id": "a", "name": "A", "url": "u", "revision": None, "license": "mit",
+                                        "license_evidence_url": None, "size_bytes": 1, "origin": "starter",
+                                        "provenance_note": ""}])
+        first = sources.decide(self.mac, "a", "approved", clock=lambda: 5000)["decided_at"]
+        second = sources.decide(self.mac, "a", "rejected", clock=lambda: 1000)["decided_at"]
+        self.assertEqual((first, second), (5000000, 5000001))
 
 
 class HubServer:

@@ -10,6 +10,7 @@ value to the time and resources it has.
 
 import math
 import re
+from fnmatch import fnmatchcase
 
 METHODS = ("gradient", "grow", "weight-space")
 PLAN_FIELDS = ("method", "regions", "data", "budget", "hyper", "seed", "rationale", "assist")
@@ -17,46 +18,58 @@ BUDGET_FIELDS = ("seconds", "steps", "memory_gb")
 MAX_REGIONS = 64
 MAX_SOURCES = 16
 MAX_RATIONALE = 4000
-MAX_ASSIST = 8
-MAX_REQUEST_IDS = 64
+MAX_ASSIST = 1
+# Every provider request ID of an assist is kept, up to the payload recipe's
+# limit of 256; a teacher shard records one per generated text.
+MAX_REQUEST_IDS = 256
 SEED_MAX = 4294967295
-REGION = re.compile(r"^[A-Za-z0-9_.:/\[\]-]{1,128}$")
+REGION = re.compile(r"^[A-Za-z0-9_.*?:/\[\]!-]{1,128}$")
 REQUEST_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
+BOOTSTRAP_REGIONS = ("embed_tokens.weight", "norm.weight", "lm_head.weight")
 
-# Bounds per method: name -> ("int"|"float", low, high) or ("enum", values...).
-# A deployment may replace them in the config ("hyper_bounds") to match the
-# trainer it runs; the trainer still refuses whatever it does not support.
+COMMON_BOUNDS = {
+    "seq_len": ("int", 2, 2048),
+    "quant": ("bool",),
+    "rank": ("int", 1, 64),
+    "device": ("enum", "cpu", "cuda", "mps"),
+    "validation_windows": ("int", 1, 128),
+}
+GRADIENT_BOUNDS = {
+    **COMMON_BOUNDS,
+    "lr": ("float", 1e-7, 1e-2),
+    "batch": ("int", 1, 128),
+    "clip": ("float", 0.01, 100.0),
+    "weight_decay": ("float", 0.0, 0.1),
+    "warmup": ("int", 0, 100000),
+    "init_std": ("float", 0.0, 1.0),
+    "export": ("enum", "replace", "low_rank"),
+    "vocab_rows": ("enum", "seen", "all"),
+}
+MAX_STRUCTURE = 32
+STRUCTURE_FIELDS = {
+    "widen": {"layer", "to"},
+    "allocate": {"layer", "slot"},
+    "enable": {"layer", "slot"},
+    "add_layer": set(),
+    "clear_bypass": {"index"},
+    "grow": {"axis", "layer", "to"},
+}
+GROW_STRIDES = (256, 256, 1, 64, 1, 64, 64, 64, 64, 1, 64)
 HYPER_BOUNDS = {
-    "gradient": {
-        "lr": ("float", 1e-7, 1e-2),
-        "batch_tokens": ("int", 256, 1 << 20),
-        "context": ("int", 64, 1 << 16),
-        "export": ("enum", "replace", "low-rank-add"),
-        "rank": ("int", 1, 512),
-        "weight_decay": ("float", 0.0, 0.1),
-        "warmup_steps": ("int", 0, 100000),
-        "grad_clip": ("float", 0.01, 100.0),
-    },
-    "grow": {
-        "kind": ("enum", "grow", "allocate", "add-layer"),
-        "width": ("int", 1, 1 << 16),
-        "layers": ("int", 1, 8),
-        "lr": ("float", 1e-7, 1e-2),
-        "batch_tokens": ("int", 256, 1 << 20),
-        "context": ("int", 64, 1 << 16),
-    },
+    "gradient": GRADIENT_BOUNDS,
+    "grow": {**GRADIENT_BOUNDS, "structure": ("structure", MAX_STRUCTURE)},
     "weight-space": {
-        "rank": ("int", 1, 512),
+        **COMMON_BOUNDS,
         "ridge": ("float", 0.0, 1000.0),
-        "samples": ("int", 64, 1 << 22),
-        "context": ("int", 64, 1 << 16),
+        "windows": ("int", 1, 128),
+        "scales": ("float-list", 1e-6, 100.0, 32),
     },
 }
 
 DEFAULT_HYPER = {
-    "gradient": {"lr": 2e-5, "batch_tokens": 16384, "context": 512, "export": "low-rank-add", "rank": 16},
-    "grow": {"kind": "grow", "width": 64, "lr": 1e-4, "batch_tokens": 16384, "context": 512},
-    "weight-space": {"rank": 8, "ridge": 0.01, "samples": 65536, "context": 512},
+    "gradient": {"lr": 1e-3, "batch": 8, "seq_len": 128, "export": "replace"},
+    "grow": {"lr": 1e-3, "batch": 8, "seq_len": 128, "structure": [{"op": "add_layer"}]},
+    "weight-space": {"rank": 8, "ridge": 0.01, "windows": 16, "seq_len": 128},
 }
 
 
@@ -71,34 +84,77 @@ def _number(value, kind):
         if not isinstance(value, int):
             raise PlanError("expected an integer")
         return value
-    if not isinstance(value, (int, float)) or not math.isfinite(value):
-        raise PlanError("expected a finite number")
-    return float(value)
+    if isinstance(value, (int, float)):
+        try:
+            if math.isfinite(value):
+                return float(value)
+        except OverflowError:
+            pass
+    raise PlanError("expected a finite number")
+
+
+def _bounded(value, kind, low, high):
+    number = _number(value, kind)
+    if not low <= number <= high:
+        raise PlanError("value must be in %s..%s" % (low, high))
+    return number
+
+
+def _structure(value, limit):
+    if not isinstance(value, list) or not 1 <= len(value) <= limit:
+        raise PlanError("structure must list 1..%d steps" % limit)
+    for step in value:
+        op = step.get("op") if isinstance(step, dict) else None
+        if not isinstance(op, str) or op not in STRUCTURE_FIELDS or set(step) != STRUCTURE_FIELDS[op] | {"op"}:
+            raise PlanError("structural step has an unknown operation or incorrect fields")
+        axis = _bounded(step["axis"], "int", 0, 10) if op == "grow" else None
+        if "layer" in step:
+            layer = step["layer"]
+            if axis == 0:
+                if layer is not None:
+                    raise PlanError("axis 0 requires a null layer")
+            elif layer != "mtp":
+                _bounded(layer, "int", 0, SEED_MAX)
+        for name in ("slot", "index"):
+            if name in step:
+                _bounded(step[name], "int", 0, SEED_MAX)
+        if "to" in step:
+            size = _bounded(step["to"], "int", 1, 1 << 16)
+            if axis is not None and size % GROW_STRIDES[axis]:
+                raise PlanError("grow size must be divisible by %d for axis %d" % (GROW_STRIDES[axis], axis))
+    return [dict(step) for step in value]
 
 
 def check_hyper(method, hyper, bounds):
     if not isinstance(hyper, dict):
         raise PlanError("hyper must be an object")
-    allowed = bounds.get(method)
-    if allowed is None:
-        raise PlanError("no hyperparameters are allowed for method %r" % method)
+    if method == "grow" and "structure" not in hyper:
+        raise PlanError("grow needs hyper.structure")
+    allowed = bounds.get(method, {})
     clean = {}
     for name, value in hyper.items():
         if name not in allowed:
             raise PlanError("hyperparameter %r is not supported for %s" % (name, method))
-        rule = allowed[name]
-        if rule[0] == "enum":
-            if value not in rule[1:]:
-                raise PlanError("hyperparameter %r must be one of %s" % (name, ", ".join(map(str, rule[1:]))))
-            clean[name] = value
-            continue
+        kind, *limits = allowed[name]
         try:
-            number = _number(value, rule[0])
+            if kind == "enum":
+                if value not in limits:
+                    raise PlanError("expected one of %s" % ", ".join(map(str, limits)))
+            elif kind == "bool":
+                if not isinstance(value, bool):
+                    raise PlanError("expected a boolean")
+            elif kind == "structure":
+                value = _structure(value, *limits)
+            elif kind == "float-list":
+                low, high, limit = limits
+                if not isinstance(value, list) or not 1 <= len(value) <= limit:
+                    raise PlanError("expected a list of 1..%d numbers" % limit)
+                value = [_bounded(item, "float", low, high) for item in value]
+            else:
+                value = _bounded(value, kind, *limits)
         except PlanError as error:
             raise PlanError("hyperparameter %r: %s" % (name, error)) from None
-        if not rule[1] <= number <= rule[2]:
-            raise PlanError("hyperparameter %r=%s is outside %s..%s" % (name, value, rule[1], rule[2]))
-        clean[name] = number
+        clean[name] = value
     return clean
 
 
@@ -137,14 +193,31 @@ def validate(plan, *, sources, caps, regions=None, bounds=None, assist_models=()
     chosen = plan.get("regions", [])
     if not isinstance(chosen, list) or not 1 <= len(chosen) <= MAX_REGIONS:
         raise PlanError("regions must list 1..%d region names" % MAX_REGIONS)
-    known = set(regions) if regions is not None else None
-    for name in chosen:
-        if not isinstance(name, str) or not REGION.match(name):
+    clean_regions = []
+    seen_regions = set()
+    for entry in chosen:
+        rows = None
+        if isinstance(entry, dict):
+            if set(entry) not in ({"tensor"}, {"tensor", "rows"}):
+                raise PlanError("region objects take a tensor and optional rows")
+            name = entry["tensor"]
+            if "rows" in entry:
+                rows = entry["rows"]
+                if not isinstance(rows, list) or len(rows) != 2:
+                    raise PlanError("region rows must be [first, end]")
+                lo = _bounded(rows[0], "int", 0, SEED_MAX - 1)
+                _bounded(rows[1], "int", lo + 1, SEED_MAX)
+        else:
+            name = entry
+        if not isinstance(name, str) or not REGION.fullmatch(name) or name.startswith("mtp."):
             raise PlanError("bad region name %r" % (name,))
-        if known is not None and name not in known:
+        if regions is not None and not any(fnmatchcase(region, name) for region in regions):
             raise PlanError("region %r is not in the model inspection" % name)
-    if len(set(chosen)) != len(chosen):
-        raise PlanError("regions repeat")
+        key = (name, tuple(rows) if rows is not None else None)
+        if key in seen_regions:
+            raise PlanError("regions repeat")
+        seen_regions.add(key)
+        clean_regions.append(name if rows is None else {"tensor": name, "rows": list(rows)})
 
     data = plan.get("data")
     if not isinstance(data, list) or not 1 <= len(data) <= MAX_SOURCES:
@@ -155,7 +228,7 @@ def validate(plan, *, sources, caps, regions=None, bounds=None, assist_models=()
         if not isinstance(item, dict) or set(item) != {"source", "weight"}:
             raise PlanError('each data entry must be {"source": id, "weight": number}')
         source = item["source"]
-        if source not in sources:
+        if not isinstance(source, str) or source not in sources:
             raise PlanError("data source %r is not in the training manifest" % (source,))
         if source in seen:
             raise PlanError("data source %r repeats" % source)
@@ -206,7 +279,7 @@ def validate(plan, *, sources, caps, regions=None, bounds=None, assist_models=()
 
     return {
         "method": method,
-        "regions": list(chosen),
+        "regions": clean_regions,
         "data": clean_data,
         "budget": clean_budget,
         "hyper": hyper,
@@ -247,7 +320,9 @@ def default_plan(cycle, history, sources, inspection, caps):
     """
     scores = method_scores(history)
     method = max(METHODS, key=lambda m: (scores[m], -METHODS.index(m)))
-    names = region_names(inspection) or ["all"]
+    if (inspection or {}).get("zero_model") and method == "weight-space":
+        method = max(("gradient", "grow"), key=scores.get)
+    names = region_names(inspection) or BOOTSTRAP_REGIONS
     width = min(4, len(names))
     first = (cycle * width) % len(names)
     regions = [names[(first + i) % len(names)] for i in range(width)]

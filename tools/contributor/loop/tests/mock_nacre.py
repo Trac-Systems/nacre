@@ -47,6 +47,9 @@ with open(path + ".lock", "a+") as lock:
     if operation == "work/build":
         agent = json.loads(argv[argv.index("--agent") + 1])
         assert agent["profile"] == "inert", agent
+        policy = json.load(open(os.path.join(args[2], "training", "policy.json")))
+        named = policy["grants"][0].get("build_payload")
+        state.setdefault("builds", []).append({"payload": bytes(named).hex() if named else None, "height": height})
         state.setdefault("jobs", {})["b1" * 32] = state.get("build_state", "complete")
         reply({"job_id": "b1" * 32})
     if operation == "jobs/status":

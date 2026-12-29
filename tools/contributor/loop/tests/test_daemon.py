@@ -3,6 +3,7 @@
 Run: python3 -I -m unittest discover -s tools/contributor/loop/tests -t tools/contributor/loop
 """
 
+import base64
 import json
 import os
 import shutil
@@ -34,6 +35,13 @@ class Clock:
         self.now += seconds
 
 
+def release(block, height, model=b"\x07" * 32, network=1, fork=0):
+    """A `model info` Release: format, network, fork, block ID, height, model ID."""
+    raw = ((1).to_bytes(2, "little") + network.to_bytes(4, "little") + fork.to_bytes(4, "little")
+           + bytes([block]) * 32 + height.to_bytes(8, "little") + model)
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+
+
 def approve_all(contributor):
     for entry in sources.load(contributor):
         sources.decide(contributor, entry["id"], "approved")
@@ -62,9 +70,14 @@ class Fixture:
              "license": "cc-by-sa-4.0", "license_evidence_url": "https://example.org/license", "size_bytes": 10},
             {"id": "code-a", "name": "Code A", "url": "https://example.org/code", "revision": "r1",
              "license": "mit", "license_evidence_url": "https://example.org/mit", "size_bytes": 10}]})
+        train = os.path.join(self.root, "prepared", "train")
+        os.makedirs(train)
+        for ident in ("wiki-en", "code-a"):
+            with open(os.path.join(train, ident + ".bin"), "wb") as handle:
+                handle.write(b"\x01\0\0\0" * 2048)
         self.config = daemons.make_config({
             "nacre": nacre, "data": self.data, "work": os.path.join(self.root, "work"),
-            "heldout": os.path.join(self.root, "heldout"),
+            "heldout": os.path.join(self.root, "heldout.bin"), "train": train,
             "trainer": [sys.executable, "-I", os.path.join(HERE, "mock_trainer.py")],
             "signer": {"commit": [sys.executable, "-I", os.path.join(HERE, "mock_signer.py"), "commit"],
                        "opening": [sys.executable, "-I", os.path.join(HERE, "mock_signer.py"), "opening"]},
@@ -152,6 +165,15 @@ class DaemonTest(unittest.TestCase):
         self.assertIn("approved data source", status["paused_reason"])
         self.assertFalse(os.path.exists(fixture.trainer_file + ".calls"))
 
+    def test_unprepared_approval_and_unapproved_shard_do_not_start_training(self):
+        fixture = Fixture(self)
+        daemon = fixture.start()
+        sources.decide(fixture.contributor, "wiki-en", "approved")
+        os.unlink(os.path.join(fixture.config["train"], "wiki-en.bin"))
+        daemon.step()
+        self.assertIsNone(daemon.state["training"])
+        self.assertIn("prepared training shard", fixture.status()["paused_reason"])
+
     def test_full_cycle_registers_reveals_and_records_the_verdict(self):
         fixture = Fixture(self)
         daemon = fixture.start(approve=True)
@@ -162,8 +184,9 @@ class DaemonTest(unittest.TestCase):
         self.assertEqual({d["source"] for d in plan["data"]}, {"wiki-en", "code-a"})
         self.assertTrue(fixture.until(lambda: fixture.submission_phase() == "filed", advance=1))
         payload = daemon.state["submission"]["payload"]
-        policy = store.read_json(os.path.join(fixture.data, "training", "policy.json"))
-        self.assertEqual(bytes(policy["grants"][0]["build_payload"]).hex(), payload["id"])
+        # The build before evaluate and the build for the filing both name this payload.
+        builds = [b["payload"] for b in fixture.node()["builds"]]
+        self.assertGreaterEqual(builds.count(payload["id"]), 2)
         self.assertTrue(os.path.exists(os.path.join(fixture.data, "training", "build-%s.nbe" % payload["id"])))
         committed = fixture.node()["committed"]
         self.assertEqual(committed[committed.index("--prepared") + 1], "ee" * 32)
@@ -182,6 +205,7 @@ class DaemonTest(unittest.TestCase):
         state = fixture.node()
         state["release"]["c0" * 32]["measured"] = {"accepted": True, "gain": "9100", "accepted_gain": "9100",
                                                    "refusal": None, "required_gain": "4295", "demand": "4295"}
+        state["release"]["c0" * 32]["phase"] = "landed"
         state["results"] = [{"name": "public.payment", "value": "337577", "unit": "base-units"},
                             {"name": "registration-burn", "value": "1100", "unit": "base-units"}]
         state["height"] = start + 17
@@ -264,6 +288,12 @@ class DaemonTest(unittest.TestCase):
         self.assertEqual(used["budget"]["memory_gb"], 24)
         self.assertLessEqual(used["budget"]["seconds"], 3600)
         self.assertEqual(used["assist"][0]["request_ids"], ["req-1"])
+        self.assertEqual(used["data"], [{"source": "code-a", "weight": 2}])
+        manifest = store.read_json(os.path.join(training["dir"], "sources.json"))
+        self.assertEqual(manifest, {"version": 1, "sources": {
+            "code-a": {"path": os.path.join(fixture.config["train"], "code-a.bin"),
+                       "license": "mit", "locator": "https://example.org/code"},
+        }})
         status = fixture.status()
         self.assertEqual(status["plan"]["steering"]["model"], "deepseek-ai/deepseek-v4.1-flash-1214")
         self.assertEqual(status["spend_today"]["contributor_usd"], 0.01)
@@ -410,10 +440,16 @@ class DaemonTest(unittest.TestCase):
         fixture.set_node(height=start + 6, fail={"work/reveal": "unavailable"})
         daemon.step()
         self.assertEqual(fixture.submission_phase(), "opened")
-        fixture.set_node(height=start + 17)
+        state = fixture.node()
+        state["height"] = start + 17
+        state["release"]["c0" * 32]["phase"] = "opening-missing"
+        store.write_json(fixture.node_state, state)
         self.assertTrue(fixture.until(lambda: any(h.get("verdict") for h in fixture.history()), advance=1))
         entry = [h for h in fixture.history() if h.get("verdict")][0]
         self.assertEqual((entry["verdict"], entry["outcome"], entry["submitted"]), ("missed-window", "missed", True))
+        # The burn and fee saved at registration stay on the record.
+        self.assertEqual((entry["burn"], entry["fees"]), ("1100", "1100"))
+        self.assertIn("work/release-status", fixture.operations()[-3:])
 
     def test_journal_and_logs_stay_bounded(self):
         fixture = Fixture(self, limits={"log_bytes": 2000, "log_files": 2, "journal_lines": 20})
@@ -427,8 +463,23 @@ class DaemonTest(unittest.TestCase):
         for name in logs:
             self.assertLessEqual(os.path.getsize(os.path.join(work, name)), 2000)
 
+    def test_custom_provision_command_runs_before_evaluate(self):
+        fixture = Fixture(self, trainer={"evaluate": PASS, "expect_approve_build": False})
+        marker = os.path.join(fixture.root, "provision.json")
+        fixture.config["provision"] = [
+            sys.executable, "-I", "-c",
+            "import json, sys; from pathlib import Path; Path(sys.argv[1]).write_text(json.dumps(sys.argv[2:]))",
+            marker,
+        ]
+        daemon = fixture.start(approve=True)
+        self.assertTrue(fixture.until(lambda: daemon.state["submission"] is not None))
+        attempt = daemon.state["submission"]["dir"]
+        path, ident = store.read_json(marker)
+        self.assertEqual(path, os.path.join(attempt, "out", "edit-payload.nbe"))
+        self.assertEqual(ident, daemons.payload_id(b"payload-0"))
+
     def test_provision_is_the_owners_explicit_choice(self):
-        base = {"nacre": "n", "data": "/d", "trainer": ["t"], "heldout": "/h", "work": "/w",
+        base = {"nacre": "n", "data": "/d", "trainer": ["t"], "heldout": "/h", "train": "/train", "work": "/w",
                 "signer": {"commit": ["s"], "opening": ["s"]}}
         with self.assertRaises(daemons.ConfigError):
             daemons.make_config(base)
@@ -437,9 +488,287 @@ class DaemonTest(unittest.TestCase):
 
     def test_unknown_config_field_is_refused(self):
         with self.assertRaises(daemons.ConfigError):
-            daemons.make_config({"nacre": "n", "data": "/d", "trainer": ["t"], "heldout": "/h", "work": "/w",
+            daemons.make_config({"nacre": "n", "data": "/d", "trainer": ["t"], "heldout": "/h", "train": "/train", "work": "/w",
                                  "signer": {"commit": ["s"], "opening": ["s"]}, "provision": "builtin",
                                  "endpoint": "https://x"})
+
+    def reach_registered(self, **overrides):
+        fixture = Fixture(self, **overrides)
+        daemon = fixture.start(approve=True)
+        self.assertTrue(fixture.until(lambda: fixture.submission_phase() == "registered", advance=1))
+        return fixture, daemon, int(daemon.state["submission"]["deadline"]["start"])
+
+    def test_the_payload_is_built_before_evaluate(self):
+        fixture = Fixture(self)
+        daemon = fixture.start(approve=True)
+        self.assertTrue(fixture.until(lambda: fixture.phase() == "evaluating"))
+        events = fixture.journal()
+        self.assertLess(events.index("build"), events.index("evaluate"))
+        with open(os.path.join(daemon.state["training"]["dir"], "out", "edit-payload.nbe"), "rb") as handle:
+            ident = daemons.payload_id(handle.read())
+        self.assertIn(ident, [b["payload"] for b in fixture.node()["builds"]])
+
+    def test_a_new_block_with_the_same_model_is_not_a_stale_base(self):
+        fixture = Fixture(self)
+        fixture.set_node(model=release(1, 100))
+        daemon = fixture.start(approve=True)
+        self.assertTrue(fixture.until(lambda: fixture.phase() == "evaluating"))
+        fixture.set_node(model=release(2, 101), height=101)
+        self.assertTrue(fixture.until(lambda: daemon.state.get("submission") is not None))
+        self.assertNotIn("stale-base", [h["outcome"] for h in fixture.history()])
+        self.assertEqual(daemons.model_identity({"model": release(1, 100)}),
+                         daemons.model_identity({"model": release(9, 555)}))
+        self.assertNotEqual(daemons.model_identity({"model": release(1, 100)}),
+                            daemons.model_identity({"model": release(1, 100, model=b"\x08" * 32)}))
+
+    def test_a_stale_build_receipt_is_rebuilt_at_the_head(self):
+        fixture = Fixture(self)
+        daemon = fixture.start(approve=True)
+        self.assertTrue(fixture.until(lambda: fixture.phase() == "ready" or daemon.state.get("submission")))
+        fixture.set_node(build_state="running")
+        self.assertTrue(fixture.until(lambda: fixture.submission_phase() == "building"))
+        state = fixture.node()
+        state["height"] += 1
+        state["jobs"] = {k: "complete" for k in state["jobs"]}
+        state["build_state"] = "complete"
+        store.write_json(fixture.node_state, state)
+        self.assertTrue(fixture.until(lambda: fixture.submission_phase() == "filed", advance=1))
+        self.assertIn("rebuild", fixture.journal())
+        builds = fixture.node()["builds"]
+        self.assertEqual(builds[-1]["height"], state["height"])
+
+    def test_run_false_before_filing_files_nothing(self):
+        fixture = Fixture(self)
+        daemon = fixture.start(approve=True)
+        self.assertTrue(fixture.until(lambda: fixture.phase() == "ready" or daemon.state.get("submission")))
+        fixture.set_node(build_state="running")
+        self.assertTrue(fixture.until(lambda: fixture.submission_phase() == "building"))
+        store.write_json(os.path.join(fixture.contributor, "control.json"), {"run": False})
+        state = fixture.node()
+        state["jobs"] = {k: "complete" for k in state["jobs"]}
+        store.write_json(fixture.node_state, state)
+        daemon.step()
+        daemon.step()
+        self.assertIsNone(daemon.state["submission"])
+        self.assertNotIn("work/commit-prepare", fixture.operations())
+        self.assertNotIn("work/commit", fixture.operations())
+        self.assertEqual(fixture.status()["state"], "stopped")
+        self.assertIn("interrupted", [h["outcome"] for h in fixture.history()])
+
+    def test_canonical_landing_without_a_private_measurement_is_accepted(self):
+        fixture, daemon, start = self.reach_registered()
+        fixture.set_node(height=start + 6)
+        daemon.step()
+        self.assertEqual(fixture.submission_phase(), "revealed")
+        state = fixture.node()
+        state["release"]["c0" * 32]["phase"] = "landed"
+        state["results"] = [{"name": "public.gain", "value": "9100"}, {"name": "public.payment", "value": "5"}]
+        state["height"] = start + 17
+        store.write_json(fixture.node_state, state)
+        self.assertTrue(fixture.until(lambda: any(h.get("verdict") for h in fixture.history()), advance=1))
+        entry = [h for h in fixture.history() if h.get("verdict")][0]
+        self.assertEqual((entry["verdict"], entry["outcome"], entry["gain"], entry["award"]),
+                         ("accepted", "landed", "9100", "5"))
+
+    def test_a_reveal_whose_reply_was_lost_is_reconciled(self):
+        fixture, daemon, start = self.reach_registered()
+        fixture.set_node(height=start + 16, fail={"work/reveal": "timeout"})
+        daemon.step()
+        self.assertEqual(fixture.submission_phase(), "opened")
+        state = fixture.node()
+        state["fail"] = {}
+        state["height"] = start + 17
+        state["release"]["c0" * 32]["phase"] = "landed"
+        store.write_json(fixture.node_state, state)
+        self.assertTrue(fixture.until(lambda: any(h.get("verdict") for h in fixture.history()), advance=1))
+        entry = [h for h in fixture.history() if h.get("verdict")][0]
+        self.assertEqual((entry["verdict"], entry["outcome"]), ("accepted", "landed"))
+
+    def test_a_missed_opening_keeps_the_saved_burn_and_fee(self):
+        fixture, daemon, start = self.reach_registered()
+        fixture.set_node(height=start + 17)
+        daemon.step()
+        entry = [h for h in fixture.history() if h.get("verdict")][0]
+        self.assertEqual((entry["verdict"], entry["burn"], entry["fees"]), ("missed-window", "1100", "1100"))
+
+    def test_an_opening_signer_timeout_is_caught(self):
+        fixture = Fixture(self)
+        real = subprocess.run
+        opening = fixture.config["signer"]["opening"]
+
+        def runner(command, **kwargs):
+            if command == opening:
+                raise subprocess.TimeoutExpired(command, kwargs.get("timeout"))
+            return real(command, **kwargs)
+        daemon = daemons.Daemon(fixture.config, clock=fixture.clock, runner=runner)
+        fixture.daemons.append(daemon)
+        fixture.daemon = daemon
+        approve_all(fixture.contributor)
+        self.assertTrue(fixture.until(lambda: fixture.submission_phase() == "registered", advance=1))
+        start = int(daemon.state["submission"]["deadline"]["start"])
+        fixture.set_node(height=start + 6)
+        daemon.step()
+        self.assertEqual(fixture.submission_phase(), "registered")
+        self.assertIn("submission-error", fixture.journal())
+        fixture.set_node(height=start + 17)
+        daemon.step()
+        entry = [h for h in fixture.history() if h.get("verdict")][0]
+        self.assertEqual((entry["cycle"], entry["verdict"]), (0, "missed-window"))
+
+    def test_restart_during_a_paused_evaluation_clears_the_pause(self):
+        busy = os.path.join(tempfile.mkdtemp(), "busy")
+        self.addCleanup(shutil.rmtree, os.path.dirname(busy), True)
+        fixture = Fixture(self, trainer={"evaluate_sleep": 60, "evaluate": PASS},
+                          pause_when=["/bin/sh", "-c", 'test -e "%s"' % busy])
+        daemon = fixture.start(approve=True)
+        self.assertTrue(fixture.until(lambda: fixture.phase() == "evaluating"))
+        open(busy, "w").close()
+        daemon.step()
+        self.assertTrue(daemon.state["training"]["paused"])
+        proc = daemon.procs[daemon.state["training"]["pid"]]
+        restarted = daemons.Daemon(fixture.config, clock=fixture.clock)
+        fixture.daemons.append(restarted)
+        proc.wait(timeout=10)
+        self.assertEqual(restarted.state["training"]["phase"], "trained")
+        self.assertFalse(restarted.state["training"]["paused"])
+        os.remove(busy)
+        store.write_json(fixture.trainer_file, {"evaluate": PASS})
+        fixture.daemon = restarted
+        self.assertTrue(fixture.until(lambda: restarted.state.get("submission") is not None))
+
+    def test_pauses_do_not_count_against_the_running_time(self):
+        fixture = Fixture(self)
+        daemon = fixture.start()
+        training = {"launched": fixture.clock() - 1000, "paused_seconds": 900.0, "paused_base": 100.0}
+        self.assertEqual(daemon.running_seconds(training), 200)
+
+    def test_withdrawn_approvals_end_the_cycle(self):
+        fixture = Fixture(self, steering="auto")
+        daemon = fixture.start(approve=True)
+        daemon.step()
+        self.assertEqual(fixture.phase(), "planning")
+        for entry in sources.load(fixture.contributor):
+            sources.decide(fixture.contributor, entry["id"], "rejected")
+        fixture.clock.advance(301)
+        daemon.step()
+        self.assertIsNone(daemon.state["training"])
+        self.assertEqual(fixture.history()[-1]["outcome"], "refused")
+        daemon.step()
+        self.assertEqual(fixture.status()["state"], "paused")
+
+    def test_a_refused_default_plan_is_recorded_and_the_loop_continues(self):
+        fixture = Fixture(self, hyper_bounds={"gradient": {"lr": ["float", 1e-3, 1e-2]}})
+        daemon = fixture.start(approve=True)
+        daemon.step()
+        self.assertIsNone(daemon.state["training"])
+        self.assertEqual(fixture.history()[-1]["outcome"], "refused")
+        self.assertIn("plan-refused", fixture.journal())
+        restarted = daemons.Daemon(fixture.config, clock=fixture.clock)
+        fixture.daemons.append(restarted)
+        restarted.step()
+
+    def test_a_steering_reply_after_steering_off_or_the_deadline_is_not_used(self):
+        for case in ("off", "late"):
+            fixture = Fixture(self, steering="auto")
+            daemon = fixture.start(approve=True)
+            daemon.step()
+            request = daemon.state["training"]["request"]
+            plan = {"method": "weight-space", "regions": ["layers.1.attn"], "data": [{"source": "code-a", "weight": 2}],
+                    "hyper": {"rank": 4}, "seed": 7, "rationale": "late", "assist": []}
+            if case == "off":
+                store.write_json(os.path.join(fixture.contributor, "control.json"), {"run": True, "steering": "off"})
+            else:
+                fixture.clock.advance(301)
+            store.write_json(os.path.join(fixture.config["steer"]["inbox"], "plan-%s.json" % request),
+                             {"request": request, "plan": plan})
+            daemon.step()
+            self.assertEqual(daemon.state["training"]["plan_source"], "default", case)
+            self.assertFalse(os.path.exists(os.path.join(fixture.config["steer"]["outbox"],
+                                                         "request-%s.json" % request)))
+            daemon.stop_training("test end")
+
+    def test_a_published_verdict_is_not_appended_again_after_a_failed_poll(self):
+        fixture, daemon, start = self.reach_registered()
+        fixture.set_node(height=start + 6)
+        daemon.step()
+        state = fixture.node()
+        state["release"]["c0" * 32]["phase"] = "landed"
+        state["height"] = start + 17
+        state["fail"] = {"model/info": "unavailable"}
+        store.write_json(fixture.node_state, state)
+        daemon.stop_training("test")
+        for _ in range(3):
+            daemon.step()
+        restarted = daemons.Daemon(fixture.config, clock=fixture.clock)
+        fixture.daemons.append(restarted)
+        restarted.step()
+        self.assertEqual(len([h for h in fixture.history() if h.get("verdict") == "accepted"]), 1)
+        cycle = [h for h in fixture.history() if h.get("verdict")][0]["cycle"]
+        restarted.append_history({"cycle": cycle, "verdict": "accepted"})
+        self.assertEqual(len([h for h in fixture.history() if h.get("cycle") == cycle]), 1)
+
+    def test_supervision_runs_while_the_node_is_unavailable(self):
+        fixture = Fixture(self, trainer={"attempt_sleep": 60, "evaluate": PASS})
+        daemon = fixture.start(approve=True)
+        self.assertTrue(fixture.until(lambda: fixture.phase() == "training"))
+        proc = daemon.procs[daemon.state["training"]["pid"]]
+        fixture.set_node(fail={"chain/head": "unavailable"})
+        store.write_json(os.path.join(fixture.contributor, "control.json"), {"run": False})
+        daemon.step()
+        self.assertIsNone(daemon.state["training"])
+        self.assertIsNotNone(proc.poll())
+
+    def test_a_lowered_memory_cap_ends_the_running_attempt(self):
+        fixture = Fixture(self, trainer={"attempt_sleep": 60, "evaluate": PASS})
+        daemon = fixture.start(approve=True)
+        self.assertTrue(fixture.until(lambda: fixture.phase() == "training"))
+        proc = daemon.procs[daemon.state["training"]["pid"]]
+        store.write_json(os.path.join(fixture.contributor, "control.json"),
+                         {"run": True, "max_memory_gb": 8, "steering": "off"})
+        daemon.step()
+        self.assertIsNotNone(proc.poll())
+        self.assertIn("memory cap", fixture.history()[0]["why"])
+        self.assertTrue(fixture.until(lambda: fixture.phase() == "training"))
+        self.assertEqual(daemon.state["training"]["plan"]["budget"]["memory_gb"], 8)
+        daemon.stop_training("test end")
+
+    def test_once_mode_supervises_its_trainer_to_the_end(self):
+        fixture = Fixture(self, trainer={"attempt_sleep": 1, "evaluate": PASS}, poll_seconds=0.1)
+        fixture.start(approve=True)
+        path = os.path.join(fixture.root, "daemon.json")
+        store.write_json(path, fixture.config)
+        sys.path.insert(0, os.path.dirname(HERE))
+        import loop as cli
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            self.addCleanup(signal.signal, sig, signal.getsignal(sig))
+        cli.main(["daemon", "--config", path, "--once"])
+        events = [r["event"] for r in store.Journal(os.path.join(fixture.config["work"], "journal.jsonl")).lines()]
+        self.assertIn("attempt", events)
+        state = store.read_json(os.path.join(fixture.config["work"], "state.json"))
+        training = state["training"]
+        self.assertTrue(training is None or not training.get("pid") or training["phase"] != "training",
+                        (events, training))
+
+    def test_the_watcher_pauses_and_ends_the_trainer_without_the_main_loop(self):
+        busy = os.path.join(tempfile.mkdtemp(), "busy")
+        self.addCleanup(shutil.rmtree, os.path.dirname(busy), True)
+        fixture = Fixture(self, trainer={"attempt_sleep": 60, "evaluate": PASS},
+                          pause_when=["/bin/sh", "-c", 'test -e "%s"' % busy])
+        daemon = fixture.start(approve=True)
+        self.assertTrue(fixture.until(lambda: fixture.phase() == "training"))
+        pid = daemon.state["training"]["pid"]
+        stat = lambda: subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True).stdout.decode()
+        open(busy, "w").close()
+        daemon.watch()
+        self.assertIn("T", stat())
+        os.remove(busy)
+        daemon.watch()
+        self.assertNotIn("T", stat())
+        store.write_json(os.path.join(fixture.contributor, "control.json"), {"run": False})
+        daemon.watch()
+        daemon.procs[pid].wait(timeout=10)
+        daemon.step()
+        self.assertIsNone(daemon.state["training"])
 
 
 if __name__ == "__main__":

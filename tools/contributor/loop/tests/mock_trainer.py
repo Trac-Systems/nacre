@@ -13,7 +13,10 @@ config = json.load(open(os.environ["MOCK_TRAINER"]))
 command = sys.argv[1]
 with open(os.environ["MOCK_TRAINER"] + ".calls", "a") as log:
     log.write(json.dumps(sys.argv[1:]) + "\n")
-args = dict(zip(sys.argv[2::2], sys.argv[3::2]))
+flags = [arg for arg in sys.argv[2:] if arg == "--approve-build"]
+options = [arg for arg in sys.argv[2:] if arg != "--approve-build"]
+args = dict(zip(options[::2], options[1::2]))
+assert "--nacre" in args
 if command == "inspect":
     print(json.dumps(config.get("inspect", {"profile": "tiny", "regions": [
         {"name": "layers.0.mlp"}, {"name": "layers.1.mlp"}, {"name": "layers.1.attn"}]})))
@@ -22,6 +25,11 @@ if command == "attempt":
     plan = json.load(open(args["--plan"]))
     for name in ("method", "regions", "data", "budget", "hyper", "seed", "rationale", "assist"):
         assert name in plan, name
+    with open(args["--sources"]) as handle:
+        sources = json.load(handle)
+    assert sources["version"] == 1
+    assert set(sources["sources"]) == {item["source"] for item in plan["data"]}
+    assert all(os.path.isfile(entry["path"]) for entry in sources["sources"].values())
     time.sleep(config.get("attempt_sleep", 0))
     code = config.get("attempt_exit", 0)
     if code == 0:
@@ -33,6 +41,7 @@ if command == "attempt":
         print(json.dumps({"error": "exit %d" % code}), file=sys.stderr)
     sys.exit(code)
 if command == "evaluate":
+    assert ("--approve-build" in flags) == config.get("expect_approve_build", True)
     time.sleep(config.get("evaluate_sleep", 0))
     print(json.dumps(config["evaluate"]))
     sys.exit(config.get("evaluate_exit", 0))

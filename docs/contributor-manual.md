@@ -224,7 +224,8 @@ therefore submits an attempt only when both checks hold:
 
 1. `trainer.py evaluate` runs the exact local check (`nacre work
    check-local`) and estimates the gain against the network floor. The
-   estimate must reach 1.25 × max(required gain, floor, demand).
+   estimate must reach 1.25 × max(required gain, floor). The gain is
+   measured in 2⁻³² ticks.
 2. The loss on a held-out set of broad open text must fall, by at least
    0.0005 nats per target and 0.02 % of the loss, measured over at least
    100000 targets. The held-out set shares no document and no 13-token
@@ -285,15 +286,17 @@ The loop trains only on approved sources. Fetch and prepare them with:
 
     python3 -I tools/contributor/data/fetch.py --registry DATA/contributor/sources.json \
         --manifest tools/contributor/data/starter.json --out DATASETS/fetched
+    python3 -I tools/contributor/data/export_catalog.py DATA --out CATALOG.jsonl
     python3 -I tools/contributor/data/prepare.py --fetched DATASETS/fetched \
         --tokenizer TOKENIZER_DIR --catalog CATALOG.jsonl --out DATASETS/prepared
 
 `fetch.py` checks every file against its pin and deletes a mismatch.
-`prepare.py` writes token shards per source and the held-out set
-`DATASETS/prepared/heldout`. Its `manifest.json` lists each held-out
-document and each document dropped for matching the catalog. The catalog
-file holds the exam catalog's documents as JSON lines, as token IDs or
-text.
+`export_catalog.py` reads exam Documents from the node data directory
+or a founding bundle. `prepare.py` writes token shards per source and the
+held-out set. Point `daemon.json`'s `train` at `DATASETS/prepared/train`
+and `heldout` at `DATASETS/prepared/heldout/heldout.bin`. The held-out
+`manifest.json` lists each held-out document and each document dropped
+for matching the catalog.
 
 ### Methods
 
@@ -332,8 +335,9 @@ the next attempt overlaps a pending submission, but the author's turn
 allows one registration at a time. If the model changes before
 registration, the attempt is dropped as `stale-base`. The owner chooses
 how each payload reaches the grant: `"provision": "builtin"` lets the loop
-set `build_payload` in `training/policy.json`, and a command list does it
-the owner's way. Starting the daemon is the owner's consent to file within
+pass `--approve-build` so the trainer sets `build_payload` in
+`training/policy.json`. With a command list, the daemon runs that command
+before evaluation and again before submission. Starting the daemon is the owner's consent to file within
 the grant without asking again.
 
 The steering agent runs where the model API keys are:

@@ -14,6 +14,7 @@ source's own card at the pinned revision, never from the model.
 """
 
 import json
+import os
 import re
 import time
 import urllib.parse
@@ -51,8 +52,96 @@ class SourceError(ValueError):
     pass
 
 
+class LockBusy(SourceError):
+    """Another writer held sources.json.lock too long: skip and retry next poll."""
+
+
+LOCK_RETRY_SECONDS = 0.05
+LOCK_WAIT_SECONDS = 5.0
+LOCK_STALE_SECONDS = 30.0
+
+
 def path(contributor):
     return "%s/sources.json" % contributor
+
+
+def incoming_path(contributor):
+    return "%s/sources.incoming.json" % contributor
+
+
+def _read_lock(lock):
+    """The lock's bytes and modification time, or None if it is gone.
+    A lock not owned by this account, or writable by others, is refused."""
+    try:
+        fd = os.open(lock, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    except FileNotFoundError:
+        return None
+    try:
+        info = os.fstat(fd)
+        if info.st_uid != os.getuid() or info.st_mode & 0o022:
+            raise SourceError("sources.json.lock has another owner or is writable by others; refused")
+        data = b""
+        while True:
+            chunk = os.read(fd, 4096)
+            if not chunk:
+                break
+            data += chunk
+        return data, info.st_mtime
+    finally:
+        os.close(fd)
+
+
+def _remove_lock(lock, expected):
+    """Remove LOCK only if its bytes are still EXPECTED."""
+    seen = _read_lock(lock)
+    if seen is not None and seen[0] == expected:
+        try:
+            os.remove(lock)
+        except FileNotFoundError:
+            pass
+
+
+def _take_lock(contributor, by, clock, sleep):
+    """Create sources.json.lock exclusively; returns (path, bytes written)."""
+    lock = path(contributor) + ".lock"
+    end = clock() + LOCK_WAIT_SECONDS
+    removed_stale = False
+    while True:
+        content = json.dumps({"pid": os.getpid(), "at": int(clock() * 1000), "by": by}).encode()
+        try:
+            fd = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+        except FileExistsError:
+            seen = _read_lock(lock)
+            if seen is None:
+                continue
+            # Staleness comes from the file's modification time.
+            if not removed_stale and clock() - seen[1] > LOCK_STALE_SECONDS:
+                removed_stale = True
+                _remove_lock(lock, seen[0])
+                continue
+            if clock() >= end:
+                raise LockBusy("sources.json is locked by another writer")
+            sleep(LOCK_RETRY_SECONDS)
+            continue
+        try:
+            os.write(fd, content)
+        finally:
+            os.close(fd)
+        return lock, content
+
+
+def update(contributor, change, by="loop", clock=time.time, sleep=time.sleep):
+    """Read-modify-write sources.json under the shared writer lock
+    (sources.json.lock, created exclusively). CHANGE gets the current entries
+    and returns (entries to save or None, result)."""
+    lock, content = _take_lock(contributor, by, clock, sleep)
+    try:
+        entries, result = change(load(contributor))
+        if entries is not None:
+            save(contributor, entries)
+        return result
+    finally:
+        _remove_lock(lock, content)
 
 
 def load(contributor):
@@ -82,34 +171,63 @@ def add_pending(contributor, new_entries):
     Re-reads the file right before the write so a decision the dashboard made
     meanwhile is kept.
     """
-    current = load(contributor)
-    known = {entry["id"] for entry in current}
-    added = []
-    for entry in new_entries:
-        if entry["id"] in known:
-            continue
-        entry = public({**entry, "status": "pending", "decided_by": None, "decided_at": None})
-        current.append(entry)
-        known.add(entry["id"])
-        added.append(entry["id"])
-    if added:
-        save(contributor, current)
-    return added
+    def change(current):
+        known = {entry["id"] for entry in current}
+        added = []
+        for entry in new_entries:
+            if entry["id"] in known:
+                continue
+            entry = public({**entry, "status": "pending", "decided_by": None, "decided_at": None})
+            current.append(entry)
+            known.add(entry["id"])
+            added.append(entry["id"])
+        return (current if added else None), added
+    return update(contributor, change)
 
 
 def decide(contributor, source, status, clock=time.time):
     """A human decision. The caller proves the human (see loop.py)."""
     if status not in ("approved", "rejected"):
         raise SourceError("a decision is approved or rejected")
-    current = load(contributor)
-    for entry in current:
-        if entry["id"] == source:
-            entry["status"] = status
-            entry["decided_by"] = "human"
-            entry["decided_at"] = int(clock() * 1000)
-            save(contributor, current)
-            return entry
-    raise SourceError("no source %r" % source)
+
+    def change(current):
+        for entry in current:
+            if entry["id"] == source:
+                entry["status"] = status
+                entry["decided_by"] = "human"
+                # Always later than the decision it replaces, even with clock skew.
+                old = entry.get("decided_at")
+                now = int(clock() * 1000)
+                entry["decided_at"] = max(now, old + 1) if isinstance(old, int) and not isinstance(old, bool) else now
+                return current, entry
+        return None, None
+    entry = update(contributor, change)
+    if entry is None:
+        raise SourceError("no source %r" % source)
+    return entry
+
+
+def take_incoming(contributor):
+    """Merge a registry the mirror sent (sources.incoming.json) into
+    sources.json under the lock; the later human decision wins per ID.
+    Returns True when an incoming file was merged."""
+    incoming = incoming_path(contributor)
+    taken = incoming + ".taken"
+    if not os.path.exists(taken):
+        try:
+            os.replace(incoming, taken)
+        except FileNotFoundError:
+            return False
+    data = store.read_json(taken, None)
+    entries = [e for e in data["sources"] if isinstance(e, dict) and isinstance(e.get("id"), str)] if (
+        isinstance(data, dict) and isinstance(data.get("sources"), list)) else []
+
+    def change(current):
+        merged = merge(current, entries)
+        return (merged if merged != [public(e) for e in current] else None), True
+    update(contributor, change)
+    os.remove(taken)
+    return True
 
 
 def merge(local, remote):

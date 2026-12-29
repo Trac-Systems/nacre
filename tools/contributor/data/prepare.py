@@ -139,6 +139,23 @@ def json_lines(path):
                 yield str(record.get("id", "%s:%d" % (os.path.basename(path), number))), text
 
 
+def json_records(path):
+    """A .json file: an array of records, or an object whose "data" is one."""
+    with open(path, encoding="utf-8") as handle:
+        try:
+            value = json.load(handle)
+        except ValueError:
+            return
+    if isinstance(value, dict):
+        value = value.get("data")
+    if not isinstance(value, list):
+        return
+    for number, record in enumerate(value):
+        text = record.get("text") if isinstance(record, dict) else None
+        if isinstance(text, str) and text.strip():
+            yield str(record.get("id", "%s:%d" % (os.path.basename(path), number))), text
+
+
 def plain_text(path):
     opener = gzip.open if path.endswith(".gz") else open
     with opener(path, "rt", encoding="utf-8", errors="replace") as handle:
@@ -176,6 +193,8 @@ def documents(directory):
             yield from parquet(path)
         elif path.endswith((".jsonl", ".jsonl.gz")):
             yield from json_lines(path)
+        elif path.endswith(".json"):
+            yield from json_records(path)
         elif path.endswith((".txt", ".txt.gz", ".md")):
             yield from plain_text(path)
 
@@ -301,10 +320,10 @@ def prepare(fetched, encode, catalogs, out, fraction=0.01, heldout_tokens=1_000_
             held_docs.append({"source": source, "doc": str(name)[:200], "tokens": len(tokens)})
     held.close()
     # Pass 2: training shards without the held-out documents or their near copies.
-    counts = {}
+    counts, rejected = {}, []
     for source in sources:
         shard = Shard(os.path.join(out, "train", source))
-        removed = 0
+        removed = exam = 0
         held_names = {d["doc"] for d in held_docs if d["source"] == source}
         for number, (name, text) in enumerate(documents(os.path.join(fetched, source))):
             if max_docs is not None and number >= max_docs:
@@ -315,15 +334,27 @@ def prepare(fetched, encode, catalogs, out, fraction=0.01, heldout_tokens=1_000_
             if text_key(text) in held_keys or has_shingle(tokens, held_shingles):
                 removed += 1
                 continue
+            # Exam items stay out of training too, held out or not.
+            if catalog.collides(name, text, tokens):
+                exam += 1
+                continue
             shard.add(tokens)
         shard.close()
-        counts[source] = {"documents": shard.docs, "tokens": shard.offset, "removed_near_heldout": removed}
+        if not shard.docs:
+            # No usable record: no shard, so the source cannot be trained on.
+            for suffix in (".bin", ".idx"):
+                os.remove(os.path.join(out, "train", source + suffix))
+            rejected.append({"source": source, "reason": "no usable training records"})
+            continue
+        counts[source] = {"documents": shard.docs, "tokens": shard.offset, "removed_near_heldout": removed,
+                          "removed_exam": exam}
     manifest = {
         "version": 1, "shingle": SHINGLE, "fraction": fraction,
         "heldout": {"documents": len(held_docs), "tokens": held_count, "items": held_docs},
         "catalog": {"files": [os.path.basename(p) for p in catalogs], "documents": catalog.documents,
                     "dropped": dropped},
         "train": counts,
+        "rejected": rejected,
     }
     with open(os.path.join(out, "heldout", "manifest.json"), "w") as handle:
         json.dump(manifest, handle, indent=1, sort_keys=True)
@@ -344,8 +375,9 @@ def main(argv=None):
     manifest = prepare(args.fetched, tokenizer(args.tokenizer), args.catalog, args.out, args.heldout_fraction,
                        args.heldout_tokens, args.max_docs, args.only)
     print(json.dumps({"heldout": {k: v for k, v in manifest["heldout"].items() if k != "items"},
-                      "dropped": len(manifest["catalog"]["dropped"]), "train": manifest["train"]}))
-    return 0
+                      "dropped": len(manifest["catalog"]["dropped"]), "train": manifest["train"],
+                      "rejected": manifest["rejected"]}))
+    return 1 if manifest["rejected"] else 0
 
 
 if __name__ == "__main__":

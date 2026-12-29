@@ -15,8 +15,8 @@ CAPS = {"seconds": 3600, "steps": 1000, "memory_gb": 30}
 PLAN = {"method": "gradient", "regions": ["layers.0.mlp"], "data": [{"source": "wiki-en", "weight": 1}],
         "budget": {"seconds": 99999}, "hyper": {"lr": 1e-5}, "seed": 3, "rationale": "r", "assist": []}
 EVALUATION = {"check_local": {"valid": True},
-              "gain": {"estimated": 6000, "floor": 4295},
-              "heldout": {"loss_before": 3.0, "loss_after": 2.99, "tokens": 150000}}
+              "gain": {"estimated": 6000, "floor": 4295, "required": 4303, "se": 1, "passes": True},
+              "heldout": {"loss_before": 3.0, "loss_after": 2.99, "tokens": 150000, "gain_per_token": 0.01}}
 
 
 def check(plan, **kwargs):
@@ -46,13 +46,50 @@ class PlanTest(unittest.TestCase):
         with self.assertRaises(plans.PlanError):
             check(dict(PLAN, script="import os"))
 
-    def test_enum_hyper_and_method_bounds(self):
-        plan = dict(PLAN, method="grow", hyper={"kind": "add-layer", "layers": 2})
-        self.assertEqual(check(plan)["hyper"], {"kind": "add-layer", "layers": 2})
+    def test_trainer_hyper_fields(self):
+        gradient = {"lr": 1e-3, "batch": 8, "seq_len": 2048, "quant": True, "clip": 1.0,
+                    "weight_decay": 0, "warmup": 20, "init_std": 0.02, "export": "low_rank",
+                    "rank": 64, "device": "cpu", "validation_windows": 8, "vocab_rows": "seen"}
+        self.assertEqual(check(dict(PLAN, hyper=gradient))["hyper"], gradient)
+        weight_space = {"rank": 8, "ridge": 0.01, "windows": 16, "quant": False, "seq_len": 128,
+                        "scales": [0.25, 1, 4], "device": "mps", "validation_windows": 8}
+        self.assertEqual(check(dict(PLAN, method="weight-space", hyper=weight_space))["hyper"], weight_space)
+        for method, hyper in (
+            ("gradient", {"seq_len": 2049}), ("gradient", {"rank": 65}), ("gradient", {"quant": 1}),
+            ("gradient", {"batch_tokens": 64}), ("gradient", {"export": "low-rank-add"}),
+            ("weight-space", {"lr": 1e-5}), ("weight-space", {"scales": []}),
+            ("weight-space", {"scales": [True]}), ("weight-space", {"scales": [float("inf")]}),
+        ):
+            with self.subTest(method=method, hyper=hyper), self.assertRaises(plans.PlanError):
+                check(dict(PLAN, method=method, hyper=hyper))
+
+    def test_grow_requires_typed_structure(self):
+        structure = [{"op": "widen", "layer": 0, "to": 64}, {"op": "allocate", "layer": 1, "slot": 12},
+                     {"op": "enable", "layer": 1, "slot": 12}, {"op": "add_layer"},
+                     {"op": "clear_bypass", "index": 4}, {"op": "grow", "axis": 0, "layer": None, "to": 8192},
+                     {"op": "grow", "axis": 10, "layer": "mtp", "to": 128}]
+        hyper = {"structure": structure, "quant": True, "vocab_rows": "all"}
+        self.assertEqual(check(dict(PLAN, method="grow", hyper=hyper))["hyper"], hyper)
+        for value in (None, {}, [], [{"op": "add_layer"}] * (plans.MAX_STRUCTURE + 1), ["add_layer"],
+                      [{"op": "add_layer", "index": 4}], [{"op": "widen", "layer": 0}],
+                      [{"op": "widen", "layer": True, "to": 64}], [{"op": "clear_bypass", "index": -1}],
+                      [{"op": "enable", "layer": 1, "slot": 2 ** 32}],
+                      [{"op": "grow", "axis": 11, "layer": 1, "to": 64}],
+                      [{"op": "grow", "axis": 0, "layer": 1, "to": 8192}],
+                      [{"op": "grow", "axis": 1, "layer": None, "to": 8192}],
+                      [{"op": "grow", "axis": 1, "layer": 1, "to": 257}]):
+            with self.subTest(value=value), self.assertRaises(plans.PlanError):
+                check(dict(PLAN, method="grow", hyper={"structure": value}))
         with self.assertRaises(plans.PlanError):
-            check(dict(PLAN, method="grow", hyper={"kind": "shrink"}))
+            check(dict(PLAN, method="grow", hyper={}))
+
+    def test_region_patterns_and_row_spans(self):
+        chosen = [{"tensor": "layers.*.mlp", "rows": [0, 3]}]
+        self.assertEqual(check(dict(PLAN, regions=chosen))["regions"], chosen)
         with self.assertRaises(plans.PlanError):
-            check(dict(PLAN, method="weight-space", hyper={"lr": 1e-5}))
+            check(dict(PLAN, regions=[{"tensor": "layers.*.mlp", "rows": [1, 0]}]))
+        with self.assertRaises(plans.PlanError):
+            check(dict(PLAN, regions=["mtp.lm_head.weight"]), regions=None)
 
     def test_default_plan_is_valid_and_prefers_untried_methods(self):
         history = [{"method": "gradient", "outcome": "gate-failed"}] * 3
@@ -63,17 +100,31 @@ class PlanTest(unittest.TestCase):
             {"method": "gradient", "outcome": "gate-failed"}] * 5 + [{"method": "grow", "outcome": "no-gain"}] * 5
         self.assertEqual(plans.default_plan(1, landed, SOURCES, {}, CAPS)["method"], "weight-space")
 
+    def test_a_source_object_is_a_plan_error(self):
+        plan = copy.deepcopy(PLAN)
+        plan["data"] = [{"source": {"id": "wiki-en"}, "weight": 1}]
+        with self.assertRaises(plans.PlanError):
+            check(plan)
+
+    def test_assist_keeps_every_request_id(self):
+        plan = copy.deepcopy(PLAN)
+        plan["assist"] = [{"model": "deepseek-ai/deepseek-v4.1-flash-1214",
+                           "request_ids": ["r-%d" % i for i in range(70)]}]
+        self.assertEqual(len(check(plan)["assist"][0]["request_ids"]), 70)
+
 
 class GateTest(unittest.TestCase):
     def test_pass(self):
         passed, reasons, figures = gate.decide(EVALUATION)
         self.assertTrue(passed, reasons)
-        self.assertEqual(figures["target"], 5369)
+        self.assertEqual(figures["target"], 5379)
+        self.assertEqual(figures["se"], 1)
+        self.assertEqual(figures["heldout_gain_per_token"], 0.01)
 
     def test_each_condition_fails_alone(self):
         cases = {
             "exact local check": ("check_local", {"valid": False, "detail": "unsupported op"}),
-            "below": ("gain", {"estimated": 5000, "floor": 4295}),
+            "below": ("gain", {**EVALUATION["gain"], "estimated": 5000}),
             "held-out loss fell": ("heldout", {"loss_before": 3.0, "loss_after": 2.9999, "tokens": 150000}),
             "targets": ("heldout", {"loss_before": 3.0, "loss_after": 2.9, "tokens": 50}),
         }
@@ -91,18 +142,34 @@ class GateTest(unittest.TestCase):
             self.assertFalse(gate.decide(evaluation)[0], field)
         self.assertFalse(gate.decide({})[0])
 
-    def test_demand_and_required_raise_the_bar(self):
+    def test_required_raises_the_bar_and_local_demand_is_absent(self):
         evaluation = copy.deepcopy(EVALUATION)
-        evaluation["gain"]["demand"] = 8590
+        evaluation["gain"]["demand"] = "unavailable"
+        self.assertTrue(gate.decide(evaluation)[0])
+        evaluation["gain"]["required"] = 8590
         self.assertFalse(gate.decide(evaluation)[0])
-        self.assertTrue(gate.decide(evaluation, margin={"factor": 0.5})[0])
+
+    def test_skipped_exact_check_refuses_an_otherwise_passing_edit(self):
+        for valid in (False, True):
+            evaluation = dict(EVALUATION, check_local={"valid": valid, "skipped": True})
+            self.assertEqual(gate.decide(evaluation)[:2], (False, ["exact local check was skipped"]))
 
     def test_field_paths_can_follow_the_trainer(self):
-        evaluation = {"local": {"ok": True}, "exam": {"gain": 9000, "floor": 4295},
+        evaluation = {"local": {"ok": True}, "exam": {"gain": 9000, "floor": 4295, "required": 4500},
                       "held_out": {"before": 3.0, "after": 2.9, "targets": 200000}}
         fields = {"valid": "local.ok", "gain": "exam.gain", "floor": "exam.floor", "heldout_before": "held_out.before",
-                  "heldout_after": "held_out.after", "heldout_tokens": "held_out.targets"}
+                  "heldout_after": "held_out.after", "heldout_tokens": "held_out.targets", "required": "exam.required"}
         self.assertTrue(gate.decide(evaluation, fields=fields)[0])
+
+    def test_held_out_count_is_required_and_the_loss_nonnegative(self):
+        for heldout in ({"loss_before": 3.0, "loss_after": 2.99},
+                        {"loss_before": 3.0, "loss_after": 2.99, "tokens": None},
+                        {"loss_before": 3.0, "loss_after": 2.99, "tokens": 99999},
+                        {"loss_before": 3.0, "loss_after": 2.99, "tokens": 1.5e6},
+                        {"loss_before": 3.0, "loss_after": -0.5, "tokens": 150000}):
+            evaluation = copy.deepcopy(EVALUATION)
+            evaluation["heldout"] = heldout
+            self.assertFalse(gate.decide(evaluation)[0], heldout)
 
 
 if __name__ == "__main__":

@@ -29,12 +29,19 @@ from contributor_loop import mayhem, sources, steer, store  # noqa: E402
 def run_daemon(args):
     config = daemons.load_config(args.config)
     loop = daemons.Daemon(config)
-    if args.once:
-        loop.step()
-        return 0
     stopping = []
     signal.signal(signal.SIGTERM, lambda *_: stopping.append(True))
     signal.signal(signal.SIGINT, lambda *_: stopping.append(True))
+    if args.once:
+        # A trainer the single step starts is supervised until no child runs.
+        loop.step()
+        while loop.running_child() and not stopping:
+            time.sleep(config["poll_seconds"])
+            loop.step()
+        if stopping:
+            loop.stop_training("the daemon stopped")
+            loop.write_status()
+        return 0
     loop.run(stop=lambda: bool(stopping))
     loop.stop_training("the daemon stopped")
     loop.set_state("stopped", "the daemon stopped")
@@ -91,16 +98,27 @@ def run_teacher(args):
     if not sources.SOURCE_ID.match(args.source):
         raise SystemExit("bad source ID")
     shard = os.path.join(args.out, args.source)
-    os.makedirs(shard, mode=0o700, exist_ok=True)
+    # A batch always gets a new pending ID: an existing shard or registry
+    # entry (perhaps approved) is never replaced.
+    if os.path.exists(shard) or any(e["id"] == args.source for e in sources.load(config["contributor"])):
+        raise SystemExit("source ID %s already exists; use a new ID for each teacher batch" % args.source)
+    if client.stopped():
+        raise SystemExit("the STOP file is present; no teacher request is sent")
+    os.makedirs(shard, mode=0o700)
     records, provenance = [], {}
     with open(args.prompts) as handle:
         prompts = [line.strip() for line in handle if line.strip()]
     for index, text in enumerate(prompts):
         reply = None
+        stopped = False
         for model in mayhem.TEACHER_ORDER:
             try:
                 reply = client.complete("teacher", model, [{"role": "user", "content": text}],
                                         max_tokens=args.max_tokens, logical="%s-%d" % (args.source, index))
+                break
+            except mayhem.Stopped as error:
+                print("teacher stopped: %s" % error, file=sys.stderr)
+                stopped = True
                 break
             except (mayhem.AccessError, mayhem.Busy) as error:
                 print("teacher %s: %s" % (model, error), file=sys.stderr)
@@ -108,7 +126,7 @@ def run_teacher(args):
                 print("teacher %s stopped: %s" % (model, error), file=sys.stderr)
                 reply = None
                 break
-        if reply is None:
+        if reply is None or stopped:
             break
         records.append({"text": reply["content"], "model": reply["model"], "request_ids": reply["request_ids"]})
         provenance.setdefault(reply["model"], []).extend(reply["request_ids"])

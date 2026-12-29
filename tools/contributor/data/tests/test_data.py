@@ -112,14 +112,16 @@ class FetchTest(unittest.TestCase):
         url = self.serve("dump.bz2", data)
         pin = {"id": "s", "kind": "file", "url": url, "format": "wikimedia-xml-bz2",
                "hash": {"sha1": hashlib.sha1(data).hexdigest()}}
-        record = fetch.fetch({"id": "s"}, pin, os.path.join(self.root, "out"), 1 << 20, allow_local=True)
+        record = fetch.fetch({"id": "s", "url": url}, pin, os.path.join(self.root, "out"), 1 << 20,
+                             allow_local=True)
         self.assertEqual(record["files"][0]["bytes"], len(data))
         bad = dict(pin, hash={"sha256": "0" * 64}, id="t")
         with self.assertRaises(fetch.FetchError):
-            fetch.fetch({"id": "t"}, bad, os.path.join(self.root, "out"), 1 << 20, allow_local=True)
+            fetch.fetch({"id": "t", "url": url}, bad, os.path.join(self.root, "out"), 1 << 20, allow_local=True)
         self.assertEqual(os.listdir(os.path.join(self.root, "out", "t", "files")), [])
         with self.assertRaises(fetch.FetchError):
-            fetch.fetch({"id": "u"}, dict(pin, id="u"), os.path.join(self.root, "out"), 10, allow_local=True)
+            fetch.fetch({"id": "u", "url": url}, dict(pin, id="u"), os.path.join(self.root, "out"), 10,
+                        allow_local=True)
 
     def test_git_pin_checks_out_the_exact_commit(self):
         repo = os.path.join(self.root, "origin")
@@ -161,6 +163,40 @@ class FetchTest(unittest.TestCase):
         self.assertEqual([f["path"] for f in record["files"]], ["data/a.jsonl", "data/b.jsonl"])
         texts = [t for _, t in prepare.documents(os.path.join(out, "hf-org-set"))]
         self.assertEqual(texts[0], "hello world")
+
+    def test_a_changed_manifest_pin_needs_a_new_decision(self):
+        data = b"payload" * 10
+        url = self.serve("go.bz2", data)
+        pin = {"id": "code-go", "kind": "file", "url": url, "revision": "B", "license": "bsd-3-clause",
+               "format": "wikimedia-xml-bz2", "hash": {"sha1": hashlib.sha1(data).hexdigest()}}
+        approved = {"id": "code-go", "url": url, "revision": "A", "license": "bsd-3-clause"}
+        with self.assertRaises(fetch.FetchError) as caught:
+            fetch.fetch(approved, pin, os.path.join(self.root, "out"), 1 << 20, allow_local=True)
+        self.assertIn("revision", str(caught.exception))
+        self.assertFalse(os.path.exists(os.path.join(self.root, "out", "code-go")))
+        record = fetch.fetch(dict(approved, revision="B"), pin, os.path.join(self.root, "out"), 1 << 20,
+                             allow_local=True)
+        self.assertEqual(record["revision"], "B")
+
+    def test_a_json_array_dataset_is_read_and_its_card_skipped(self):
+        revision = "c" * 40
+        array_data = json.dumps([{"id": "r1", "text": "first record"}, {"text": "second record"}]).encode()
+        card = b"# Card\nThis dataset is described here.\n"
+        blob = lambda body: hashlib.sha1(b"blob %d\0" % len(body) + body).hexdigest()
+        tree = [{"type": "file", "path": "README.md", "size": len(card), "oid": blob(card)},
+                {"type": "file", "path": "data.json", "size": len(array_data), "oid": blob(array_data)}]
+        self.serve("datasets/org/arr/resolve/%s/README.md" % revision, card)
+        self.serve("datasets/org/arr/resolve/%s/data.json" % revision, array_data)
+        entry = {"id": "hf-org-arr", "origin": "proposed-by-agent", "revision": revision,
+                 "url": "https://huggingface.co/datasets/org/arr/tree/%s" % revision}
+        original = fetch.hf_tree
+        fetch.hf_tree = lambda name, rev, base, open_url: tree
+        self.addCleanup(setattr, fetch, "hf_tree", original)
+        out = os.path.join(self.root, "out")
+        record = fetch.fetch(entry, None, out, 1 << 20, allow_local=True, base=self.base)
+        self.assertEqual([f["path"] for f in record["files"]], ["data.json"])
+        self.assertEqual([t for _, t in prepare.documents(os.path.join(out, "hf-org-arr"))],
+                         ["first record", "second record"])
 
     def test_only_human_approved_entries_are_fetched(self):
         registry = {"sources": [{"id": "a", "status": "approved", "decided_by": "human"},
@@ -238,7 +274,9 @@ class PrepareTest(unittest.TestCase):
             if name in source_docs:
                 held_shingles |= prepare.shingles(encode(source_docs[name]))
         train = manifest["train"]["wiki"]
-        self.assertEqual(train["documents"] + len([n for n in held if n.startswith("Article")]), 400)
+        # The three exam documents enter neither the held-out set nor training.
+        self.assertEqual(train["removed_exam"], 3)
+        self.assertEqual(train["documents"] + len([n for n in held if n.startswith("Article")]) + 3, 400)
         with open(os.path.join(out, "train", "wiki.bin"), "rb") as handle:
             tokens = handle.read()
         with open(os.path.join(out, "train", "wiki.idx"), "rb") as handle:
@@ -250,6 +288,30 @@ class PrepareTest(unittest.TestCase):
         starts = [int.from_bytes(offsets[i:i + 8], "little") for i in range(0, len(offsets), 8)]
         for begin, end in zip(starts, starts[1:]):
             self.assertFalse(prepare.has_shingle(list(ids[begin:end]), held_shingles))
+
+    def test_a_source_with_no_usable_records_gets_no_shard(self):
+        empty = os.path.join(self.fetched, "empty", "files")
+        os.makedirs(empty)
+        with open(os.path.join(empty, "data.json"), "w") as handle:
+            json.dump({"not": "records"}, handle)
+        with open(os.path.join(self.fetched, "empty", "fetched.json"), "w") as handle:
+            json.dump({"format": "dataset-files", "files": [{"path": "data.json"}]}, handle)
+        out = os.path.join(self.root, "o")
+        manifest = prepare.prepare(self.fetched, encode, [self.catalog([])], out, fraction=0.1)
+        self.assertIn({"source": "empty", "reason": "no usable training records"}, manifest["rejected"])
+        self.assertFalse(os.path.exists(os.path.join(out, "train", "empty.bin")))
+        self.assertTrue(os.path.exists(os.path.join(out, "train", "wiki.bin")))
+
+    def test_an_exam_item_never_selected_for_holdout_stays_out_of_training(self):
+        docs = dict(prepare.documents(os.path.join(self.fetched, "wiki")))
+        out = os.path.join(self.root, "none-held")
+        first = prepare.prepare(self.fetched, encode, [self.catalog([])], out, fraction=0.0)
+        self.assertEqual(first["heldout"]["documents"], 0)
+        exam = docs["Article 7"]
+        manifest = prepare.prepare(self.fetched, encode, [self.catalog([{"id": "e", "text": exam}])],
+                                   os.path.join(self.root, "exam"), fraction=0.0)
+        self.assertEqual(manifest["train"]["wiki"]["removed_exam"], 1)
+        self.assertEqual(manifest["train"]["wiki"]["documents"], first["train"]["wiki"]["documents"] - 1)
 
     def test_heldout_token_cap(self):
         manifest = prepare.prepare(self.fetched, encode, [self.catalog([])], os.path.join(self.root, "o"),
