@@ -14,7 +14,7 @@ use super::*;
 use nacre_codec::Network;
 use nacre_exam::Public;
 use nacre_rules::{DEFINITION_PATHS, FoundingBundle, FoundingProfile, SafetyMoney};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 #[path = "../../../../nacre/tests/fixtures/text_catalog.rs"]
 mod text_catalog;
@@ -61,13 +61,20 @@ fn text_bundle(table: &ParameterTable) -> (FoundingBundle, FoundingSource) {
     (bundle, source)
 }
 
-#[test]
-#[ignore = "scores the production model: run with --ignored --exact and NACRE_TEXT_TOKENIZER_DIR"]
-fn production_founding_accepts_an_edit_on_the_policy_3_draw() {
-    use nacre_codec::exam::{TEXT_DRAW_BYTES, TEXT_POLICY};
+/// Two production founding nodes on the policy 3 catalog: A registers a
+/// pledged edit and both stage every block up to the parent of the trial's
+/// landing. A produces; B checks every block in full.
+struct TextTrial {
+    a: FoundingNode<Public>,
+    b: FoundingNode<Public>,
+    source: FoundingSource,
+    edit: PledgedEdit,
+    trial: crate::Trial,
+    mined: Duration,
+    _dirs: [Temp; 2],
+}
 
-    let _work = crate::work::test_work();
-    let _funds = fixture_funds(250_000_000);
+fn text_trial() -> TextTrial {
     let table = ParameterTable::founding(SafetyMoney::default()).unwrap();
     assert_eq!(table.founding_policy(), Some(3));
     let (bundle, source) = text_bundle(&table);
@@ -98,7 +105,6 @@ fn production_founding_accepts_an_edit_on_the_policy_3_draw() {
         node.env.tokenizer = Some(tokenizer.clone());
         node
     };
-    // A produces; B checks every block in full.
     let (mut a, mut b) = (open(&dirs[0], Check::Sample), open(&dirs[1], Check::All));
     let zero = a.tip().release.point.model;
     assert_eq!(
@@ -109,8 +115,7 @@ fn production_founding_accepts_an_edit_on_the_policy_3_draw() {
     );
 
     // The fixture funds the author after height 1; height 2 carries the
-    // pledged registration for the next trial. Both nodes stage every
-    // block up to the parent of the trial's landing.
+    // pledged registration for the next trial.
     let started = Instant::now();
     advance_both(&mut a, &mut b, &[]);
     // One cell of the embedding, final norm and head: the next-symbol
@@ -125,49 +130,71 @@ fn production_founding_accepts_an_edit_on_the_policy_3_draw() {
     while a.tip().ledger.height() + 1 < trial.heights.b {
         advance_both(&mut a, &mut b, &[]);
     }
-    let mined = started.elapsed();
+    TextTrial {
+        a,
+        b,
+        source,
+        edit,
+        trial,
+        mined: started.elapsed(),
+        _dirs: dirs,
+    }
+}
 
-    // The trial's draw on each node for one seed: 1000 stored rows and
-    // 1008 logical rows in kind order, the policy 3 Draw 3 bytes.
-    let seed = [0x5e; 32];
-    let draw_b = {
-        let head = b.read(Select::Head).unwrap();
-        let state = &head.entry.state;
-        let view = state.trial_exams[&trial.heights.a]
+impl TextTrial {
+    /// The trial's draw on each node for one seed: 1000 stored rows and
+    /// 1008 logical rows in kind order, the policy 3 Draw 3 bytes. Both
+    /// nodes draw the same rows.
+    fn jobs(&self, seed: [u8; 32]) -> scoring::DrawJobs<Public> {
+        use nacre_codec::exam::{TEXT_DRAW_BYTES, TEXT_POLICY};
+
+        let trial = self.trial;
+        let draw = |node: &FoundingNode<Public>| {
+            let head = node.read(Select::Head).unwrap();
+            let state = &head.entry.state;
+            let view = state.trial_exams[&trial.heights.a]
+                .view(exam_trial(trial))
+                .unwrap();
+            state.windows[&trial.heights.a].draw(view, seed).unwrap()
+        };
+        let draw_b = draw(&self.b).hash();
+        let draw = draw(&self.a);
+        let head = self.a.read(Select::Head).unwrap();
+        assert_eq!(draw.hash(), draw_b);
+        assert_eq!(draw.policy(), TEXT_POLICY);
+        assert_eq!((draw.items().len(), draw.rows()), (1000, 1008));
+        let quotas = nacre_codec::exam::quotas(TEXT_POLICY);
+        for kind in 0u8..25 {
+            let count = draw
+                .items()
+                .iter()
+                .filter(|item| item.row.kind == kind)
+                .count();
+            assert_eq!(count, quotas[usize::from(kind)] as usize, "kind {kind}");
+        }
+        assert_eq!(draw.encode_to_vec().len(), TEXT_DRAW_BYTES);
+        let view = head.entry.state.trial_exams[&trial.heights.a]
             .view(exam_trial(trial))
             .unwrap();
-        state.windows[&trial.heights.a]
-            .draw(view, seed)
-            .unwrap()
-            .hash()
-    };
-    let head = a.read(Select::Head).unwrap();
-    let state = &head.entry.state;
-    let view = || {
-        state.trial_exams[&trial.heights.a]
-            .view(exam_trial(trial))
-            .unwrap()
-    };
-    let draw = state.windows[&trial.heights.a].draw(view(), seed).unwrap();
-    let view = view();
-    assert_eq!(draw.hash(), draw_b);
-    assert_eq!(draw.policy(), TEXT_POLICY);
-    assert_eq!((draw.items().len(), draw.rows()), (1000, 1008));
-    let quotas = nacre_codec::exam::quotas(TEXT_POLICY);
-    for kind in 0u8..25 {
-        let count = draw
-            .items()
-            .iter()
-            .filter(|item| item.row.kind == kind)
-            .count();
-        assert_eq!(count, quotas[usize::from(kind)] as usize, "kind {kind}");
+        scoring::DrawJobs::load(view, draw, &mut self.source.clone()).unwrap()
     }
-    assert_eq!(draw.encode_to_vec().len(), TEXT_DRAW_BYTES);
-    let draw_id = draw.hash();
+}
+
+#[test]
+#[ignore = "scores the production model: run with --ignored --exact and NACRE_TEXT_TOKENIZER_DIR"]
+fn production_founding_accepts_an_edit_on_the_policy_3_draw() {
+    let _work = crate::work::test_work();
+    let _funds = fixture_funds(250_000_000);
+    let text = text_trial();
+    let (a, edit, trial, mined) = (&text.a, &text.edit, text.trial, text.mined);
+    let zero = a.tip().release.point.model;
+    let seed = [0x5e; 32];
+    let jobs = text.jobs(seed);
+    let draw_id = jobs.draw().hash();
+    let head = a.read(Select::Head).unwrap();
 
     // The node's scorer on both endpoints: the production zero model and
     // the edit applied to it.
-    let jobs = scoring::DrawJobs::load(view, draw, &mut source.clone()).unwrap();
     let parent = a.env.store.pin(&a.tip().release, |_| Ok(())).unwrap();
     let child = super::founding_pair::apply_local(&parent, &edit.raw);
     assert_ne!(child.manifest().model_hash(), zero);
@@ -225,5 +252,42 @@ fn production_founding_accepts_an_edit_on_the_policy_3_draw() {
         scored.as_secs_f64(),
         per_step * 1e9,
         per_step * segments as f64 * steps as f64
+    );
+}
+
+/// Wall time of the node's scorer on one endpoint: the production zero
+/// model over the trial's 1008-row policy 3 draw. Run in the release
+/// profile for a time comparable with the scoring budget.
+#[test]
+#[ignore = "scores the production model: run with --ignored --exact and NACRE_TEXT_TOKENIZER_DIR"]
+fn production_zero_model_scores_the_policy_3_draw() {
+    let _work = crate::work::test_work();
+    let _funds = fixture_funds(250_000_000);
+    let text = text_trial();
+    let jobs = text.jobs([0x5e; 32]);
+    let a = &text.a;
+    let parent = a.env.store.pin(&a.tip().release, |_| Ok(())).unwrap();
+    let scoring = Instant::now();
+    let column = jobs.score_node(&parent, &a.env).unwrap();
+    let scored = scoring.elapsed();
+    // A digest of every score, check and history for comparing runs.
+    let mut digest = blake3::Hasher::new();
+    for row in column.rows() {
+        digest.update(&row.value.to_le_bytes());
+        row.checks.iter().for_each(|check| {
+            digest.update(&check.to_le_bytes());
+        });
+        row.history.iter().for_each(|id| {
+            digest.update(&id.to_le_bytes());
+        });
+    }
+    println!(
+        "seconds: {} blocks on both nodes {:.1}, score the zero model {:.1}; {} rows, \
+         digest {}",
+        a.tip().ledger.height(),
+        text.mined.as_secs_f64(),
+        scored.as_secs_f64(),
+        column.rows().len(),
+        digest.finalize().to_hex()
     );
 }

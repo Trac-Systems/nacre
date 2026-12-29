@@ -1,12 +1,13 @@
 use std::{
     alloc::Layout,
+    cell::Cell,
     fs::{self, File, OpenOptions},
     io,
     num::NonZeroUsize,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, OnceLock,
-        atomic::{AtomicU64, Ordering},
+        Arc, Mutex, MutexGuard, OnceLock,
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -39,20 +40,127 @@ struct Accounts {
     heap: Arc<ScoreHeap>,
 }
 
+/// Operation admissions in flight on one heap. Each thread counts its own
+/// on a separate cache line, so concurrent workers write no shared line to
+/// enter or leave an admission. A process-level admission closes the gate,
+/// waits until no operation admission is in flight and runs alone; an
+/// operation admission arriving meanwhile waits for it.
+struct Admissions {
+    exclusive: Mutex<()>,
+    closed: AtomicBool,
+    active: [Slot; ADMISSION_SLOTS],
+}
+
+const ADMISSION_SLOTS: usize = 64;
+
+/// One counter per 128-byte line, the cache line of Apple cores and the
+/// adjacent-line prefetch pair of x86 cores.
+#[derive(Default)]
+#[repr(align(128))]
+struct Slot(AtomicUsize);
+
+thread_local! {
+    static ADMISSION_SLOT: Cell<usize> = const { Cell::new(usize::MAX) };
+}
+
+/// This thread's counter. Threads beyond the slot count share counters,
+/// which costs only contention.
+fn admission_slot() -> usize {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    ADMISSION_SLOT
+        .try_with(|slot| {
+            if slot.get() == usize::MAX {
+                slot.set(NEXT.fetch_add(1, Ordering::Relaxed) % ADMISSION_SLOTS);
+            }
+            slot.get()
+        })
+        .unwrap_or(0)
+}
+
+impl Admissions {
+    fn new() -> Self {
+        let exclusive = Mutex::new(());
+        // Some platforms allocate the mutex backing store on first lock.
+        // Initialize the measurement machinery before any worker attaches.
+        drop(exclusive.lock().expect("scoring heap admission"));
+        Self {
+            exclusive,
+            closed: AtomicBool::new(false),
+            active: std::array::from_fn(|_| Slot::default()),
+        }
+    }
+
+    /// Enter one operation admission. The count is published before the
+    /// gate is read and a process-level admission closes the gate before
+    /// it reads the counts, so at least one of the two sees the other.
+    fn operation(&self) -> OperationAdmission<'_> {
+        let count = &self.active[admission_slot()].0;
+        loop {
+            count.fetch_add(1, Ordering::SeqCst);
+            if !self.closed.load(Ordering::SeqCst) {
+                return OperationAdmission(count);
+            }
+            count.fetch_sub(1, Ordering::SeqCst);
+            // The gate stays closed only while the process-level admission
+            // holds the mutex.
+            drop(self.exclusive.lock().expect("scoring heap admission"));
+        }
+    }
+
+    fn exclusive(&self) -> ExclusiveAdmission<'_> {
+        let guard = self.exclusive.lock().expect("scoring heap admission");
+        self.closed.store(true, Ordering::SeqCst);
+        let admission = ExclusiveAdmission {
+            closed: &self.closed,
+            _guard: guard,
+        };
+        while self
+            .active
+            .iter()
+            .any(|slot| slot.0.load(Ordering::SeqCst) != 0)
+        {
+            std::thread::yield_now();
+        }
+        admission
+    }
+}
+
+struct OperationAdmission<'a>(&'a AtomicUsize);
+
+impl Drop for OperationAdmission<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Opens the gate again before the mutex is released, also on unwind.
+struct ExclusiveAdmission<'a> {
+    closed: &'a AtomicBool,
+    _guard: MutexGuard<'a, ()>,
+}
+
+impl Drop for ExclusiveAdmission<'_> {
+    fn drop(&mut self) {
+        self.closed.store(false, Ordering::SeqCst);
+    }
+}
+
+/// The live heap account of one scoring operation. The counting allocator
+/// charges every block of an admission against the scope's limit with one
+/// atomic update before the block exists, so the workers of an operation
+/// admit their buffers concurrently and together never exceed the limit.
+/// Only a process-level admission sizes its own scope from the operation's
+/// headroom and runs exclusively.
 struct ScoreHeap {
     scope: Scope,
-    reserving: Mutex<()>,
+    admissions: Admissions,
 }
 
 impl ScoreHeap {
     fn new(limit: usize) -> Self {
-        let reserving = Mutex::new(());
-        // Some platforms allocate the mutex backing store on first lock.
-        // Initialize the measurement machinery before any worker attaches.
-        drop(reserving.lock().expect("scoring heap reservation"));
         Self {
             scope: Scope::new(limit),
-            reserving,
+            admissions: Admissions::new(),
         }
     }
     fn allocate(
@@ -63,7 +171,9 @@ impl ScoreHeap {
         layout: Option<Layout>,
         allocate: &mut HeapAllocation<'_>,
     ) -> Result<()> {
-        let _reservation = self.reserving.lock().expect("scoring heap reservation");
+        // Concurrent with the other operation admissions, excluding only a
+        // process-level admission that is sizing its headroom.
+        let _admission = self.admissions.operation();
         let used = self.scope.live();
         let available = self.scope.limit().saturating_sub(used);
         let error = |cause, requested| {
@@ -144,10 +254,9 @@ impl ProcessHeap {
         placement: Placement,
         allocate: &mut HeapAllocation<'_>,
     ) -> Result<()> {
-        let _reservation = operation
-            .reserving
-            .lock()
-            .expect("scoring heap reservation");
+        // No operation admission runs while this buffer fills the
+        // operation's present headroom from a separate scope.
+        let _admission = operation.admissions.exclusive();
         let used = operation.scope.live();
         let available = operation.scope.limit().saturating_sub(used);
         let error = |cause, requested| {
@@ -1902,6 +2011,108 @@ fn pilot_order_scoring_tables_concurrent() {
             buffers.len()
         );
     });
+}
+
+/// The workers of one operation are inside their heap admissions at the
+/// same time: the allocator's atomic charge enforces the limit, not a lock
+/// held across each admission. A process-level admission, which sizes its
+/// scope from the operation's headroom, waits until no operation admission
+/// is in flight, and an operation admission waits for it.
+#[test]
+fn operation_admissions_overlap_and_tables_wait_for_them() {
+    fresh_process_case(
+        "operation_admissions_overlap_and_tables_wait_for_them",
+        || {
+            use std::{
+                sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst},
+                thread,
+            };
+
+            if !alloc::SUPPORTED {
+                return;
+            }
+            const WORKERS: usize = 4;
+            const WAIT: Duration = Duration::from_secs(10);
+            let (phase, placement) = (Phase::Forward, Placement::Cpu);
+            let heap = ScoreHeap::new(usize::MAX);
+            // No callback below allocates, so nothing is charged while a worker
+            // waits inside its admission.
+            let inside = AtomicUsize::new(0);
+            let seen = thread::scope(|scope| {
+                let workers: [_; WORKERS] = std::array::from_fn(|_| {
+                    scope.spawn(|| {
+                        let mut seen = 0;
+                        heap.reserve(1, phase, placement, &mut |_| {
+                            inside.fetch_add(1, SeqCst);
+                            let deadline = Instant::now() + WAIT;
+                            while inside.load(SeqCst) < WORKERS && Instant::now() < deadline {
+                                thread::yield_now();
+                            }
+                            seen = inside.load(SeqCst);
+                            Ok(())
+                        })
+                        .unwrap();
+                        seen
+                    })
+                });
+                workers.map(|worker| worker.join().unwrap())
+            });
+            assert_eq!(seen, [WORKERS; WORKERS]);
+            assert_eq!(heap.scope.live(), 0);
+
+            let entered = AtomicBool::new(false);
+            let left = AtomicBool::new(false);
+            let mut overlapped = None;
+            thread::scope(|scope| {
+                let worker = scope.spawn(|| {
+                    heap.reserve(1, phase, placement, &mut |_| {
+                        entered.store(true, SeqCst);
+                        thread::sleep(Duration::from_millis(200));
+                        left.store(true, SeqCst);
+                        Ok(())
+                    })
+                });
+                while !entered.load(SeqCst) {
+                    thread::yield_now();
+                }
+                heap.reserve_persistent(1, phase, placement, &mut |_| {
+                    overlapped = Some(!left.load(SeqCst));
+                    Ok(())
+                })
+                .unwrap();
+                worker.join().unwrap().unwrap();
+            });
+            assert_eq!(overlapped, Some(false));
+
+            // An operation admission that arrives during a table admission
+            // waits until the table admission has left.
+            let (entered, left) = (AtomicBool::new(false), AtomicBool::new(false));
+            let mut overlapped = None;
+            thread::scope(|scope| {
+                let table = scope.spawn(|| {
+                    heap.reserve_persistent(1, phase, placement, &mut |_| {
+                        entered.store(true, SeqCst);
+                        thread::sleep(Duration::from_millis(200));
+                        left.store(true, SeqCst);
+                        Ok(())
+                    })
+                });
+                while !entered.load(SeqCst) {
+                    thread::yield_now();
+                }
+                heap.reserve(1, phase, placement, &mut |_| {
+                    overlapped = Some(!left.load(SeqCst));
+                    Ok(())
+                })
+                .unwrap();
+                table.join().unwrap().unwrap();
+            });
+            assert_eq!(overlapped, Some(false));
+            println!(
+                "{WORKERS} operation admissions overlapped; table and operation admissions excluded each other"
+            );
+        },
+    );
 }
 
 /// A process account on which another scoring operation releases its
