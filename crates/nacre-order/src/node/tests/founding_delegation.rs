@@ -240,7 +240,7 @@ fn founding_delegation_lands_only_under_the_version_8_grant() {
         &chain.a,
         0,
         80,
-        500_000,
+        1_600_000,
         &[&transfer(delegation.author, pledge)],
     );
     let (_, funded) = chain.advance(&[funding]);

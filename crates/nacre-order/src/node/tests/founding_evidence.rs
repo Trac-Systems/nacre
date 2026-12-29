@@ -721,7 +721,7 @@ pub(super) fn grant_and_fund(
             &chain.a,
             nonce + 1,
             until,
-            500_000,
+            1_600_000,
             &[&founding_network::transfer(reporter.id, 20_000_000)],
         ),
     ]

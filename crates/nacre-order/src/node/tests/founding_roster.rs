@@ -14,7 +14,7 @@ pub(super) fn fund(chain: &mut FoundingNet, nonce: u64, reporter: &Holder) {
         &chain.a,
         nonce,
         chain.a.tip().ledger.height() + 40,
-        500_000,
+        1_600_000,
         &[&transfer(reporter.id, 20_000_000)],
     );
     let (_, funded) = chain.advance(&[funding]);
