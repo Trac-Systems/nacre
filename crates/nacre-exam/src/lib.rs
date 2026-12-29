@@ -35,7 +35,7 @@ pub use guard::{
 pub use opening::{DerivedEntry, Opening};
 pub use records::{
     Blob, Body, Bucket, Document, Entry, ObjectKey, ObjectKind, Pool, Problem, SafetyPool, Shard,
-    Source, Suites,
+    Source, Suites, TextPool,
 };
 pub use view::{ExamHistory, ExamTrial, TrialView, View};
 

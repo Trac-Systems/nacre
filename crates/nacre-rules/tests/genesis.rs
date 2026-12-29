@@ -144,7 +144,7 @@ fn prepared_genesis_catalog_and_parameter_pins() {
     );
     assert_eq!(
         documents.formats().hash(),
-        hash("828a6fb7caff4629c0a8c0cd6d6fbda6a35bbad6f7124597110966bd28f1a660"),
+        hash("35090e4b8e0be6e718613cdfc1f96433c3efe4557f8359660a894ec4e88f8aa6"),
     );
     assert!(
         GenesisBundle::build(
@@ -163,19 +163,19 @@ fn prepared_genesis_catalog_and_parameter_pins() {
             1_800_000_000_000,
             Profile::NacreTiny,
             ParameterTable::private_tiny(),
-            "c5cd867737183299828f89e71291620c2e6d77c7c7057ccdc24ce199a01a06b4",
+            "b41e2254753e8b143813659970c994195213ee7d877e4a2da4f594c74f1f50f0",
         ),
         (
             Network::Mainnet,
             123,
             Profile::Nacre,
             ParameterTable::default(),
-            "fbee5e0b421cf6084938f7f6423f3d480d9351a5afe00f68a3dfb5cfbee56c42",
+            "6e2473fd84b6cbfb0bb223399520644a2bb7e694dedab47f67aa378b0a1c4c1f",
         ),
     ] {
         let bytes = table.encode_to_vec();
         assert_eq!(table.rows().len(), 174);
-        assert_eq!(bytes.len(), 11_911);
+        assert_eq!(bytes.len(), 11_934);
         assert_eq!(&bytes[..4], &[1, 0, 0xae, 1]);
         assert_eq!(table.hash(), hash(parameters_id));
         assert_eq!(ParameterTable::decode_exact(&bytes).unwrap(), table);
@@ -588,7 +588,7 @@ fn fixed_bundles_and_reward_table_match_all_python_bytes() {
     assert_eq!(reward.hash(), REWARD_TABLE_HASH);
     assert_eq!(
         reward.hash(),
-        hash("3665b6b48b4b6ebdb6f409abc0113997a404c2c099b9eee8b6d422073f19f28f")
+        hash("69932cb070cb8ddf4b0138e7d831b7dcb4931f97e6451eff7691da60ec65873a")
     );
     assert_eq!(RewardTable::decode_verified(reward_bytes).unwrap(), *reward);
 }
@@ -603,6 +603,7 @@ fn upgrade_proposal_state_option_order_and_validation() {
         window_start: 2017,
         yes: 0,
         total: 0,
+        streak: 0,
         lock: None,
         activation: None,
         refunded: false,
@@ -614,6 +615,7 @@ fn upgrade_proposal_state_option_order_and_validation() {
         window_start: 4033,
         yes: (1 << 100) + 5,
         total: (1 << 101) + 9,
+        streak: 2,
         lock: None,
         activation: None,
         refunded: true,
@@ -634,6 +636,7 @@ fn upgrade_proposal_state_option_order_and_validation() {
             window_start: 2017,
             yes: 0,
             total: 0,
+            streak: 3,
             lock: Some(4033),
             activation: Some(6049),
             refunded: true,

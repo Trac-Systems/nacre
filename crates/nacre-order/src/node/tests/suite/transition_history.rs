@@ -195,7 +195,11 @@ fn prepared_definition_and_posted_bridge_match_the_mined_fixture() {
     assert_eq!(&signed.wire[..4], &[1, 0, 1, 0]);
     let proposal = proposal(&signed);
     proposal
-        .check_posting(bundle.rules.hash(), posted.fields().height)
+        .check_posting(
+            bundle.rules.hash(),
+            posted.fields().height,
+            table.upgrade_terms(),
+        )
         .unwrap();
 
     let next: RuleSet = object(&data, 41, proposal.successor);
@@ -322,6 +326,7 @@ fn prepared_definition_and_posted_bridge_match_the_mined_fixture() {
         window_start: proposal.start,
         yes: u128::from(accepted.gain),
         total: u128::from(accepted.gain),
+        streak: 0,
         lock: None,
         activation: None,
         refunded: false,
@@ -347,6 +352,7 @@ fn prepared_definition_and_posted_bridge_match_the_mined_fixture() {
         status: ProposalStatus::LockedIn,
         yes: 0,
         total: 0,
+        streak: 1,
         lock: Some(proposal.timeout),
         activation: Some(proposal.timeout + UPGRADE_WINDOW),
         refunded: true,

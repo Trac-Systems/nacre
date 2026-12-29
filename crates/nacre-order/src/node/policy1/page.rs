@@ -356,7 +356,7 @@ pub(in crate::node) fn encode_batch(
     let rows = source.shape.rows_per_comparison();
     let page = ComparisonPage::for_find(query, rows, header.item_count)?;
     let bound = if source.layout.is_safety() {
-        safety_comparison_sample_bound(header.item_count)?
+        safety_comparison_sample_bound(header.item_count, rows)?
     } else {
         comparison_sample_bound(
             source.layout.schedule.ok_or(Failure::Unverified)?,

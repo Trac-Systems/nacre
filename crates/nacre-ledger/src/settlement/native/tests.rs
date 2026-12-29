@@ -42,7 +42,13 @@ fn v6_migration_filing_credits_under_replacement_terms() {
     let public = key.public_key().unwrap();
     let mut ledger = Ledger::new();
     for account in [producer, reporter] {
-        let mut body = Account::with_balance(10_000_000);
+        // The producer also funds a grant above the migration lock.
+        let balance = if account == producer {
+            70_000_000
+        } else {
+            10_000_000
+        };
+        let mut body = Account::with_balance(balance);
         body.auth = Some(AuthRule::Single(Box::new(public.clone())));
         ledger
             .insert(
@@ -56,7 +62,7 @@ fn v6_migration_filing_credits_under_replacement_terms() {
             producer,
             grant,
             &miner.public_key().unwrap(),
-            2_000_000,
+            60_000_000,
             current.deposit_rate,
         )
         .unwrap();
@@ -119,7 +125,7 @@ fn v6_migration_filing_credits_under_replacement_terms() {
         body_id: [0; 32],
         package_bytes: 0,
         part_root: [0; 32],
-        bond: 1_000_000,
+        bond: 2 * nacre_rewards::BLOCK_PAY,
     };
     let prefix = template.encode_to_vec();
     let rows = ScoreRows::MIGRATION;
@@ -193,7 +199,7 @@ fn v6_migration_filing_credits_under_replacement_terms() {
     assert_eq!(
         credit(10_181),
         Some(LedgerLeaf::ImmatureCredit(crate::ImmatureCredit {
-            amount: 250_000
+            amount: 12_500_000
         }))
     );
     assert_eq!(credit(10_180), None);
@@ -206,7 +212,7 @@ fn v6_migration_filing_credits_under_replacement_terms() {
     assert_eq!(
         journal.ledger().get(&due).unwrap(),
         Some(LedgerLeaf::Due(crate::DueEvent::Mature {
-            amount: 250_000,
+            amount: 12_500_000,
             recipient: reporter,
         })),
     );
@@ -220,23 +226,24 @@ fn v6_migration_filing_credits_under_replacement_terms() {
         WalletKind::Reporter,
         Some(tx.identity().0),
         reporter,
-        250_000,
+        12_500_000,
         Some(10_181),
     )));
 }
 
-/// The filing preflight of one backed founding sibling with a 1,000,000
-/// bond and no tips. `rows` is the authenticated row context of its score,
-/// `migration` and `improvement` the resolved comparison kind and issuance.
-/// After 12,959 improvements the next improvement reward is 50 coins.
+/// The filing preflight of one backed founding sibling with a lock of twice
+/// BlockPay and no tips under the founding `table`. `rows` is the
+/// authenticated row context of its score, `migration` and `improvement`
+/// the resolved comparison kind and issuance. After 12,959 improvements
+/// the next improvement reward is 50 coins.
 fn founding_filing(
+    table: &nacre_rules::ParameterTable,
     rows: ScoreRows,
     migration: bool,
     improvement: bool,
     index: usize,
 ) -> Option<FilingTerms> {
     const HEIGHT: u64 = 13_000;
-    let table = nacre_rules::ParameterTable::founding(nacre_rules::SafetyMoney::default()).unwrap();
     let terms = SettlementParameters::from_checked_table(&table.encode_to_vec()).unwrap();
     let policy = terms.authority_policy();
     let net = Net::new(1, 0).unwrap();
@@ -246,7 +253,13 @@ fn founding_filing(
     let mut ledger = Ledger::new();
     ledger.bind_safety(terms.safety().copied()).unwrap();
     for account in [producer, reporter] {
-        let mut body = Account::with_balance(10_000_000);
+        // The producer also funds a grant above the migration lock.
+        let balance = if account == producer {
+            70_000_000
+        } else {
+            10_000_000
+        };
+        let mut body = Account::with_balance(balance);
         body.auth = Some(AuthRule::Single(Box::new(key.public_key().unwrap())));
         ledger
             .insert(
@@ -260,7 +273,7 @@ fn founding_filing(
             producer,
             grant,
             &miner.public_key().unwrap(),
-            2_000_000,
+            60_000_000,
             terms.deposit_rate,
         )
         .unwrap();
@@ -318,7 +331,7 @@ fn founding_filing(
         body_id: [0; 32],
         package_bytes: 0,
         part_root: [0; 32],
-        bond: 1_000_000,
+        bond: 2 * nacre_rewards::BLOCK_PAY,
     };
     let prefix = template.encode_to_vec();
     let message = score_signing_message(net, &prefix, &grant, policy, rows).unwrap();
@@ -353,32 +366,56 @@ fn founding_filing(
 
 #[test]
 fn founding_single_comparison_filings_use_the_founding_width() {
-    let migration = ScoreRows {
-        migration: true,
-        ..ScoreRows::regular(1552, 0)
-    };
-    let repair = ScoreRows::regular(1552, 1);
-    // A measured migration (comparison 0) and a standalone repair
-    // (comparison 1, zero reward) each name row 1546 of 1552.
-    for (rows, kind) in [(migration, true), (repair, false)] {
-        let terms = founding_filing(rows, kind, false, 1546).expect("founding width");
+    let money = nacre_rules::SafetyMoney::default();
+    // Production founds on policy 3 (1008 rows), tiny on policy 2 (1552).
+    // Each names its kind 26 row b+2: 1002 of 1008 and 1546 of 1552.
+    for (table, width, other, row) in [
+        (
+            nacre_rules::ParameterTable::founding(money).unwrap(),
+            1008,
+            1552,
+            1002,
+        ),
+        (
+            nacre_rules::ParameterTable::founding_tiny(money).unwrap(),
+            1552,
+            1008,
+            1546,
+        ),
+    ] {
+        let migration = ScoreRows {
+            migration: true,
+            ..ScoreRows::regular(width, 0)
+        };
+        let repair = ScoreRows::regular(width, 1);
+        // A measured migration (comparison 0) and a standalone repair
+        // (comparison 1, zero reward) each name that row.
+        for (rows, kind) in [(migration, true), (repair, false)] {
+            let terms = founding_filing(&table, rows, kind, false, row)
+                .unwrap_or_else(|| panic!("founding width {width} migration {kind}"));
+            assert_eq!(
+                (terms.reporter_credit, terms.principal_burn),
+                (12_500_000, 37_500_000)
+            );
+            // Improvement issuance would require a larger bond than the
+            // signed one; a migration never carries it.
+            assert_eq!(founding_filing(&table, rows, kind, true, row), None);
+        }
+        // The historical migration width, the other policy's width and two
+        // comparisons are refused for a single-comparison founding sibling.
+        let historical = ScoreRows {
+            migration: true,
+            ..ScoreRows::regular(1544, 0)
+        };
+        assert_eq!(founding_filing(&table, historical, true, false, 1543), None);
+        let other = ScoreRows {
+            migration: true,
+            ..ScoreRows::regular(other, 0)
+        };
+        assert_eq!(founding_filing(&table, other, true, false, 1000), None);
         assert_eq!(
-            (terms.reporter_credit, terms.principal_burn),
-            (250_000, 750_000)
+            founding_filing(&table, ScoreRows::regular(width, 2), false, false, row),
+            None
         );
-        // Improvement issuance would require a larger bond than the signed
-        // one; a migration never carries it.
-        assert_eq!(founding_filing(rows, kind, true, 1546), None);
     }
-    // The historical migration width and two comparisons are refused for a
-    // single-comparison founding sibling.
-    let historical = ScoreRows {
-        migration: true,
-        ..ScoreRows::regular(1544, 0)
-    };
-    assert_eq!(founding_filing(historical, true, false, 1543), None);
-    assert_eq!(
-        founding_filing(ScoreRows::regular(1552, 2), false, false, 1546),
-        None
-    );
 }

@@ -29,7 +29,7 @@ except ImportError:
     sys.modules["blake3"] = blake3_fallback
 
 from . import parameters, rewards, scorer  # noqa: E402
-from .catalog import QUOTAS, check_safety_pool  # noqa: E402
+from .catalog import bucket_size_ok, check_safety_pool, quotas, rows, safety_pool_policy  # noqa: E402
 from .model import PINS, PRODUCTION, TINY, TOKENIZER, V, Model  # noqa: E402
 from .nbe import H, NONE, Reader, V1, V2, Z, seq, u8, u16, u32, u64, u128  # noqa: E402
 
@@ -52,13 +52,12 @@ KIND_NAMES = {number: name for name, number in KINDS.items()}
 TAGS = {24: "exam-blob", 25: "exam-source", 26: "exam-document", 27: "exam-problem", 28: "exam-shard",
         29: "exam-suites", 30: "exam-pool"}
 CATALOG_BYTES = dict(enumerate((16777222, 16384, 16777216, 1048576, 65541, 1048576, 1048576), 24))
-MAX_CATALOG_OBJECTS = 16384
-MAX_CATALOG_BYTES = 128 * 1024 * 1024
+MAX_CATALOG_OBJECTS = 262144
+MAX_CATALOG_BYTES = 1024 * 1024 * 1024
 MAX_DOCUMENT = 1048576
-MAX_INVENTORY = 16 << 20
-TABLE_BYTES = 12970
+MAX_INVENTORY = 64 << 20  # 262144 object entries at about 232 bytes each, plus the other members
+TABLE_BYTES = 13137
 GENESIS_BYTES = 274
-SAFETY_ROWS = 1552  # consensus.SAFETY_ROWS: 1544 stored rows and eight safety jobs
 FOUNDING_FORMAT = 10
 REPORT_START = "\n\n## Exam catalog report\n\n```json\n"
 REPORT_END = "\n```\n"
@@ -94,6 +93,20 @@ def read_file(path, maximum):
         raw = file.read(maximum + 1)
     check(len(raw) == info.st_size, f"{path} changed while it was read")
     return raw
+
+
+class Listed:
+    """A catalog object checked against its inventory entry when listed. Its bytes stay on disk and are
+    read again, and checked again, only when the catalog walk reaches it."""
+
+    def __init__(self, path, name, length, sha256):
+        self.path, self.name, self.length, self.sha256 = path, name, length, sha256
+
+    def read(self):
+        raw = read_file(self.path, self.length)
+        check(len(raw) == self.length and hashlib.sha256(raw).hexdigest() == self.sha256,
+              f"{self.name} differs from its inventory length or SHA-256")
+        return raw
 
 
 def _unique(pairs):
@@ -209,6 +222,11 @@ def check_randomx_pin(definition):
         check(len(rows) == 1 and rows[0].strip() == expected, "unsupported RandomX source pin")
 
 
+def founding_policy(profile):
+    """Pool 4 policy 3 for the production founding, policy 2 for the tiny and test profiles."""
+    return 3 if profile is PRODUCTION else 2
+
+
 def report_roots(spec):
     text = spec.decode("utf-8")
     at = text.rfind(REPORT_START)
@@ -227,7 +245,7 @@ def report_roots(spec):
 
 def check_table(raw, profile):
     check(len(raw) == TABLE_BYTES, f"parameters.nbe has {len(raw)} bytes, expected {TABLE_BYTES}")
-    check(raw[:4] == bytes.fromhex("0100bd01"), "parameters.nbe is not a 189-row version 1 table")
+    check(raw[:4] == bytes.fromhex("0100bf01"), "parameters.nbe is not a 191-row version 1 table")
     settings = parameters.decode(raw, founding=True)
     money = {key: settings[7, key][0] for key in parameters.MONEY_BOUNDS}
     tiny = profile is TINY
@@ -242,11 +260,14 @@ def check_table(raw, profile):
 class Catalog:
     """Structural traversal of the reachable catalog with authenticated copies."""
 
-    def __init__(self, objects, pool, suites):
+    def __init__(self, objects, pool, suites, policy):
         self.objects, self.pool, self.suites = objects, pool, suites
+        self.quotas = quotas(policy)
+        self.selectors = bytes((0, policy, 0))
         self.shards, self.problems = {}, {}
         self.total = 0
         self.reached = {}
+        self.reached_bytes = 0
 
     def walk(self):
         frontier = [(29, self.suites), (30, self.pool)]
@@ -259,14 +280,19 @@ class Catalog:
             check(listed is not None, f"catalog: missing {KIND_NAMES[kind]} objects/{digest.hex()}")
             check(listed[0] == kind, f"objects/{digest.hex()} is listed as {KIND_NAMES[listed[0]]} "
                                      f"but reached as {KIND_NAMES[kind]}")
-            raw = listed[1]
+            raw = listed[1].read()
             check(len(raw) <= CATALOG_BYTES[kind] and H(TAGS[kind], raw) == digest,
                   f"catalog: wrong copy of objects/{digest.hex()}")
-            self.reached[key] = len(raw)
-            check(len(self.reached) <= MAX_CATALOG_OBJECTS and sum(self.reached.values()) <= MAX_CATALOG_BYTES,
-                  "catalog: installer catalog bounds")
+            self.admit(key, len(raw))
             frontier.extend(self.visit(kind, digest, raw))
         return self.reached
+
+    def admit(self, key, length):
+        """Count one reached object against the installer bound: 262144 objects and 1 GiB."""
+        self.reached[key] = length
+        self.reached_bytes += length
+        check(len(self.reached) <= MAX_CATALOG_OBJECTS and self.reached_bytes <= MAX_CATALOG_BYTES,
+              "catalog: installer catalog bounds")
 
     def visit(self, kind, digest, raw):
         r = Reader(raw, CATALOG_BYTES[kind])
@@ -298,14 +324,14 @@ class Catalog:
     def roster(self, kind, r):
         kinds = range(7) if kind == 30 else range(7, 25)
         if kind == 30:
-            check(r.take(3) == bytes((0, 2, 0)), "catalog: pool selectors")
+            check(r.take(3) == self.selectors, "catalog: pool selectors")
         check(r.count(18) == len(kinds), "catalog: bucket roster")
         edges = []
         for k in kinds:
             check(r.uint(1) == k, "catalog: bucket kind")
             size = r.uint(4)
             self.total += size
-            check(QUOTAS[k] <= size <= 1 << 20 and self.total <= 1 << 22, "catalog: bucket size")
+            check(bucket_size_ok(self.quotas[k], size) and self.total <= 1 << 22, "catalog: bucket size")
             check(r.count(1024, 32) == (size + 1023) // 1024, "catalog: shard count")
             for offset in range(0, size, 1024):
                 shard = r.take(32)
@@ -368,7 +394,8 @@ def verify(bundle, inventory_path, *, genesis=None, revision=None):
             check(kind == (TYPED[detail] if what == "typed" else ROLE_KINDS[what]), f"{name} is listed with kind {kind}")
         check(entry["length"] <= max_length(what, detail, kind),
               f"{name} is listed with {entry['length']} bytes, more than its kind admits")
-        raw = read_file(bundle.joinpath(*name.split("/")), entry["length"])
+        path = bundle.joinpath(*name.split("/"))
+        raw = read_file(path, entry["length"])
         check(len(raw) == entry["length"] and hashlib.sha256(raw).hexdigest() == entry["sha256"],
               f"{name} differs from its inventory length or SHA-256")
         total += len(raw)
@@ -380,7 +407,7 @@ def verify(bundle, inventory_path, *, genesis=None, revision=None):
         elif what == "typed":
             contents["typed"][detail] = raw
         elif what == "object":
-            contents["objects"][detail] = KINDS[kind], raw
+            contents["objects"][detail] = KINDS[kind], Listed(path, name, entry["length"], entry["sha256"])
         elif what == "artifact":
             contents["artifacts"][detail] = raw
         else:
@@ -436,11 +463,14 @@ def verify(bundle, inventory_path, *, genesis=None, revision=None):
     for digest_id, kind in ((pool_id, 30), (suites_id, 29)):
         check(objects.get(digest_id, (None,))[0] == kind,
               f"missing bundle member {KIND_NAMES[kind]} objects/{digest_id.hex()}")
-    pool, suites = objects[pool_id][1], objects[suites_id][1]
+    pool, suites = objects[pool_id][1].read(), objects[suites_id][1].read()
     check_safety_pool(pool, suites_id)
+    policy = safety_pool_policy(pool)
+    check(policy == founding_policy(profile), "founding Pool policy of the profile")
     check(H("exam-pool", pool) == pool_id and H("exam-suites", suites) == suites_id
           and suites[:2] == V2, "founding Pool or Suites copy")
-    check(report_roots(spec) == (pool_id, suites_id, SAFETY_ROWS),
+    # Draw rows come from the Pool policy: 1552 under policy 2, 1008 under the text policy 3.
+    check(report_roots(spec) == (pool_id, suites_id, rows(policy)),
           "the founding catalog report differs from the Pool and Suites inputs")
 
     # Parameter table and the pinned typed inputs of the profile.
@@ -488,8 +518,8 @@ def verify(bundle, inventory_path, *, genesis=None, revision=None):
     check(license_raw == LICENSE_SOURCE.read_bytes(), "the tokenizer license differs")
 
     # Every object reached exactly once under its listed kind.
-    reached = Catalog(objects, pool_id, suites_id).walk()
-    for digest_id, (kind, raw) in objects.items():
+    reached = Catalog(objects, pool_id, suites_id, policy).walk()
+    for digest_id, (kind, _) in objects.items():
         check((kind, digest_id) in reached, f"objects/{digest_id.hex()} is not reached from the Pool and Suites roots")
 
     check(inventory["genesis"] == g.hex(), "the inventory genesis ID differs from the derivation")

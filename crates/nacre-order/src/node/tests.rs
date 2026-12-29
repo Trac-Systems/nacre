@@ -1281,6 +1281,8 @@ mod founding_roster;
 mod founding_upgrade;
 #[path = "tests/input_allocations.rs"]
 pub(in crate::node) mod input_allocations;
+#[path = "tests/parent_rate_terms.rs"]
+mod parent_rate_terms;
 #[path = "tests/parent_status.rs"]
 mod parent_status;
 #[path = "tests/pilot_template.rs"]

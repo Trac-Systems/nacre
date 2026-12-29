@@ -13,7 +13,7 @@ from .trials import MissingTrialData
 
 @dataclass(frozen=True)
 class LiabilityRules:
-    block_pay: int = 100000
+    block_pay: int = 25000000
     minimum: int = 1000000
     factor: int = 2
     reporter_numerator: int = 1
@@ -341,7 +341,7 @@ def maturity_height(height, rules=LiabilityRules()):
     return unlock
 
 
-def payments_needed(amount, block_pay=100000):
+def payments_needed(amount, block_pay=25000000):
     require(amount >= 0 and block_pay > 0, "recapitalization amount")
     return (amount + block_pay - 1) // block_pay
 

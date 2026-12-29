@@ -146,7 +146,7 @@ pub(super) fn header_len(rest: &[u8]) -> Result<usize> {
 pub(super) enum Profile {
     Prepared,
     Active,
-    /// The founding safety profile (Pool policy 2): only the exact 189-row
+    /// The founding safety profile (Pool policy 2): only the exact 191-row
     /// founding table and BlockHeader 8. It never changes to another.
     Founding,
 }

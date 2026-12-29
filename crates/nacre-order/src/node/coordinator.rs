@@ -1112,7 +1112,7 @@ impl<S: CatalogSource, D: Clone> Coordinator<S, D> {
             Store::open(model_dir)
         }
         .map_err(Failure::opening_store)?;
-        let upgrades = upgrade::Book::genesis(&catalog, visits);
+        let upgrades = upgrade::Book::genesis(&catalog, visits, table.upgrade_terms());
         #[cfg(test)]
         let upgrades = super::policy1::recovery::genesis_book(upgrades);
         let env = Environment {
@@ -2530,7 +2530,11 @@ impl<S: CatalogSource, D: Clone> Coordinator<S, D> {
             "locked successor",
         )?;
         proposal
-            .check_posting(order.active().rules, height)
+            .check_posting(
+                order.active().rules,
+                height,
+                tip.rules.table.upgrade_terms(),
+            )
             .map_err(|_| Failure::Invalid("proposal posting"))?;
         require(
             tip.ledger.ledger().spendable(proposer)? >= nacre_rules::PROPOSAL_PRINCIPAL,

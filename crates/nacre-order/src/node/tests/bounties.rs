@@ -106,7 +106,7 @@ fn bounty_500() {
     );
     assert_eq!(
         journal.ledger().spendable(SENDER).unwrap(),
-        balance - u128::from(receipt.units)
+        balance - nacre_rewards::base_fee(1, receipt.units).unwrap()
     );
     assert_eq!(journal.ledger().bounty(id).unwrap(), Some(bounty));
     assert_eq!(r.remaining(), 0);

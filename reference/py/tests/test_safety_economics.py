@@ -23,22 +23,22 @@ class FixedControls(TestCase):
         for h in range(1, 142):
             book.begin(h, None)
             mint, _ = book.award_block(h, money.AUTHOR, 0, 0, [])
-            self.assertEqual((mint, book.total), (100000, h * 100000))
-            self.assertEqual(book.spendable(money.AUTHOR), max(0, h - 100) * 100000)
+            self.assertEqual((mint, book.total), (25000000, h * 25000000))
+            self.assertEqual(book.spendable(money.AUTHOR), max(0, h - 100) * 25000000)
         self.assertEqual(rewards.reward(1, 0)[0], 385802)
         self.assertEqual(rewards.reward(rewards.RAMP, 0)[0], 5000000000)
 
     def test_mixed_gains_and_wallet_identity(self):
         for gross, gains, tips, cut, fund, producer, shares in (
-            (385802, [9600, 8000], 11, 48225, 3858, 148236, [182029, 151690]),
-            (385802, [9600], 0, 48225, 3858, 148225, [333719]),
-            (5000000000, [1], 0, 625000000, 50000000, 625100000, [4325000000]),
-            (0, [], 11, 0, 0, 100011, []),
+            (385802, [9600, 8000], 11, 48225, 3858, 25048236, [182029, 151690]),
+            (385802, [9600], 0, 48225, 3858, 25048225, [333719]),
+            (5000000000, [1], 0, 625000000, 50000000, 650000000, [4325000000]),
+            (0, [], 11, 0, 0, 25000011, []),
         ):
             with self.subTest(gross=gross, gains=gains):
                 self.assertEqual(rewards.split(gross, tips, gains, money.TERMS), (producer, fund, shares))
-                self.assertEqual(rewards.block_awards(gross, tips), (producer, gross - cut, gross + 100000))
-                self.assertEqual(producer + sum(shares) + fund, gross + 100000 + tips)
+                self.assertEqual(rewards.block_awards(gross, tips), (producer, gross - cut, gross + 25000000))
+                self.assertEqual(producer + sum(shares) + fund, gross + 25000000 + tips)
         self.assertEqual(rewards.apportion(5, [1, 1, 1])["pay"], [2, 2, 1])
 
         author = self.claim.reporter.account
@@ -49,7 +49,7 @@ class FixedControls(TestCase):
         self.assertEqual(book.roles(author), {17: 1, 27: 2, 29: 1, 30: 0, 39: 0})
         final, collection = self.claim._find(book, 2216, author=author)
         self.assertEqual(collection, (4333719, 1083429, 3250290, 0))
-        self.assertEqual(final.values[17, u64(300) + author], V1 + u128(148225))
+        self.assertEqual(final.values[17, u64(300) + author], V1 + u128(25048225))
         self.assertEqual(final.values[17, u64(2316) + author], V1 + u128(1083429))
         self.assertEqual(final._read_safety(27, other + u8(0)).unpaid, 1)
         self.assertEqual(final.roles(author), {17: 2, 27: 1, 29: 0, 30: 0, 39: 0})
@@ -217,7 +217,8 @@ class SyntheticTrace(TestCase):
                        last_observed_height=105)
             return row | fields
 
-        fees = dict(unit_limit=100, billed_units=20, fee_burn=20, tip=11, campaign="first",
+        # At B = 1 each bill burns ceil(work / 1000000) = 1 (07 Fees).
+        fees = dict(unit_limit=100, billed_units=20, fee_burn=1, tip=11, campaign="first",
                     commit="edit", reservation="reservation", cohort="early", age="early",
                     sponsor="self", competition="single")
         attempts = [
@@ -229,8 +230,8 @@ class SyntheticTrace(TestCase):
             attempt(102, 2, "report_commit", "reporter", inclusion_height=103, inclusion_sequence=0,
                     reporter_headroom=4_000_000, **fees),
             attempt(104, 0, "report_open", "reporter", verdict="positive", valid_timely=True, **fees),
-            attempt(104, 1, "traffic", "reporter", status="reverted", unit_limit=10, billed_units=5, fee_burn=5, tip=3),
-            attempt(105, 0, "traffic", "reporter", status="omitted", unit_limit=10, billed_units=5, fee_burn=5, tip=3),
+            attempt(104, 1, "traffic", "reporter", status="reverted", unit_limit=10, billed_units=5, fee_burn=1, tip=3),
+            attempt(105, 0, "traffic", "reporter", status="omitted", unit_limit=10, billed_units=5, fee_burn=1, tip=3),
             attempt(105, 1, "traffic", "reporter", status="unresolved", reason="observation ended"),
         ]
         (path / "scenario.json").write_text(json.dumps(scenario), encoding="utf-8")
@@ -253,8 +254,8 @@ class SyntheticTrace(TestCase):
             self.assertEqual(default.counts["direct"], 22_625_000)
             self.assertEqual(default.campaigns["first"].receipts, 0)
             self.assertEqual(default.campaigns["first"].locked_blocks, 1_000_000)
-            self.assertEqual(default.fees["reporter"], 70)
-            self.assertEqual(default.balance["reporter"], 4_999_930)
+            self.assertEqual(default.fees["reporter"], 28)
+            self.assertEqual(default.balance["reporter"], 4_999_972)
             funded = econ.Projection(run).run_replay(replace(econ.ModelTerms(*econ.DEFAULT), repair_payment=1_000_000))
             self.assertEqual(funded.order_history[0]["funded"], 103)
             self.assertEqual(funded.counts["seized"], 91_500_000)

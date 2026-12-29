@@ -82,7 +82,7 @@ class Selectors(WireCase):
                 fields = ref.parameter_fields(docs, active=active, tiny=tiny)
                 rows = ref.parameter_rows(fields)
                 raw = b"\x01\x00\xae\x01" + b"".join(rows)
-                self.assertEqual((len(raw), len(set(rows))), (11911, 174))
+                self.assertEqual((len(raw), len(set(rows))), (11934, 174))
                 self.assertWire(parameters.table(active=active, puzzle=ref.TINY if tiny else None), raw)
                 self.assertEqual(digest("parameters", raw).hex(), PINS["parameters"][name])
                 self.assertEqual(parameters.decode(raw), fields)

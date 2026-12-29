@@ -307,11 +307,9 @@ fn open_503() {
     write_node_definition(&data);
     copy_node_catalog(&data);
     copy_tokenizer(&data);
-    // Small deposits keep the funding stretch short.
-    short_definition_with(
-        &data,
-        &[(8, "ExamDeposit", 1000), (8, "state_deposit_per_byte", 1)],
-    );
+    // Small deposits keep the funding stretch short; the parent rate 1
+    // prices first-use storage at 1 per byte.
+    short_definition_with(&data, &[(8, "ExamDeposit", 1000)]);
     let [prepared] = steps(&fixture, [json!({"step":"prepare"})]);
     let account = text(&prepared["account"]);
     fixture.grants(SCOPE, SCOPE);

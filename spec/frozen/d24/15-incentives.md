@@ -1,6 +1,6 @@
 # 15 Incentive analysis
 
-Status: draft v8 (conditional draft, inactive)
+Status: v8 (conditional exam profile inactive)
 
 ## 1. Scope and evidence
 
@@ -164,19 +164,19 @@ inclusion, orphaned work and payouts on both sides of the step.
   get two. Hold masks fixed to reproduce identical signal totals. Do not infer equal
   net income from equal gain.
 - For row 18 the 08 transfer at B=1 with tip 11 bills 346128,
-  burns 346128 and with R=0 credits 100011 to the producer for unlock
+  burns ceil(346128/1000000) = 1 and with R=0 credits 25000011 to the producer for unlock
   at h+100. A block without rows locks zero. For a funded scored migration without tips
   at 10081 lock 1000000. Pin after checking 10105 and return at 10106.
   Separately, a 14 violation on a 100000000001-unit provider stake pays
   50000000000 and burns 50000000001. Escrow return and fees are separate.
-- On the first no-burn, no-tip landing at 18 pay 148225 to the
-  producer and 337577 to the single author. Check supply 2185802
+- On the first no-burn, no-tip landing at 18 pay 25048225 to the
+  producer and 337577 to the single author. Check supply 450385802
   and unlock at 118. At larger capacity use the two-author arithmetic
   vector of 07 and check coalescing after division, including a pool
   author who is also producer.
-- For row 28 at Peak without tips, 10000200000 posted minus 2500050000
-  paid to the reporter leaves 7500150000 burned. With 11 units in tips lock
-  10000200022, pay 2500050005 and burn 7500150017. Test the rising
+- For row 28 at Peak without tips, 10050000000 posted minus 2512500000
+  paid to the reporter leaves 7537500000 burned. With 11 units in tips lock
+  10050000022, pay 2512500005 and burn 7537500017. Test the rising
   tail, copied and self-reported claims, separate fee reserve, loss
   of 100000 on equality and one-unit funding shortfalls. Undo orphaned
   awards. Only the forfeiture net of reporter payment burns on mismatch.
@@ -411,7 +411,7 @@ protocol penalty. Track costs, fees and personal shares separately.
   landing. Test chained predictions, migration loss and reserve on
   every transition path.
 
-## 4. Measurement and launch gates
+## 4. Measurements and open gates
 
 An eight-SE threshold is a consensus predicate. It supplies no distribution-free false-pass
 rate or lower bound on attempts. For a statistical check on aggregate differences alone,
@@ -475,28 +475,28 @@ repeated zero-lock scoring, including after start-up.
 
 ### Production and participation
 
-At zero tips 120 drought blocks pay 0.12 NACRE gross and 52560 pay
-52.56. At Peak and one improvement per 12 blocks producers average
-about 0.52183 NACRE per block before tips. For a test price p per coin
+At zero tips 120 drought blocks pay 30 NACRE gross and 52560 pay
+13140. At Peak and one improvement per 12 blocks producers average
+about 0.77083 NACRE per block before tips. For a price p per coin
 and cost c per retained block at independent honest work above credible
 opposing capacity, require `p × (BlockPay + reliable tips)/100000000 ≥ c`
 for drought break-even. Include stale work, energy, hardware, capital
 and validation costs. The cut is unreliable. Measure the value at risk
-before finality separately. Recalibrate pay before freeze or hold launch
-if the drought test fails. No market price or honest majority is assured.
+before finality separately. BlockPay is fixed at genesis with no 10
+upgrade path. No market price or honest majority is assured.
 
 Compare the probability of winning and retaining a carrying block times
 its producer award, less incremental scoring cost and lock risk, with
 the same measure for omitting the improvement. At first success with
 zero tips and extra costs set to zero the probability ratio must exceed
-100000/148225 (about 67.5%) for inclusion to pay more. At Peak the
-producer gets 6251 times the empty payment. Test deliberate replacement,
+25000000/25048225 (about 99.81%) for inclusion to pay more. At Peak the
+producer gets 26 times the empty payment. Test deliberate replacement,
 private mining, combined author and producer roles, rebates and selection
 of the cheapest qualifying subset. Compare simulated cuts of 0, 1/16,
 1/8 and 1/4 at equal tips and draws. Record omitted registrations,
 packages, actual sizes, delay, inclusion, cost and concentration.
 
-Apply the 06 launch gate to actual independent control, outside dedicated
+Apply the 06 network measurements to actual independent control, outside dedicated
 work share and switchable capacity, sustained laptop versus desktop rates
 and costs in both modes. The altered salt and program schedule require
 adaptation. They cannot exclude specialized hardware or pooled mining.
@@ -517,16 +517,17 @@ separately. Never extrapolate zero observed failures to universal success.
 |---|---|
 | Deterministic U/I checks | Exact prescribed bits, decisions, roots, burns and transfers on all supported targets. Any unresolved mismatch blocks that feature. |
 | Phase 2 measurement | Predeclare 05 transfer criterion and run selective-opening and rare-effect comparisons. Proposed minimum is gain above two SE separately on unseen loss and graded panels with no observed aggregate tool-guard decline. Disclose overlap and uncertainty. |
-| Work and inclusion on devnet and testnet | With project operators absent measure independent RandomX participation, convergence, settlement, censorship and profitability through droughts. Compare attempts with inclusions for payments, proofs, registrations, reveals, improvements, seals and opens. Test crowded windows and withheld solutions. |
-| Delay and recovery on both networks | Require convergence at s before credible private delay completion after a head start. Require the slower of K burial and honest delay plus scoring, assembly, propagation, retries and mining to fit through b with measured margin. Test b−s=13 intervals, cold verification and distinct sibling costs, private leads, replay, partitions and storage under 06. |
-| Score checks on both networks | Predeclare tolerable escape, time to reorg, minimum independent coverage and loss relative to fraud value. Measure producer, sample, full, audit, dispute and zero-lock paths. Require the inequality above for reliance on collateral. Tune settings before launch. |
-| Phases 5–7 | Predeclare acceptable codec mismatch, service exposure, delivery, capacity, retention and economic limits. Compare results and uncertainty to those limits. Report overshoot and residual risk. Repeat after any relevant change. Independent review, fuzzing and public-launch gates still apply. |
+| Work and inclusion on the running network | With project operators absent measure independent RandomX participation, convergence, settlement, censorship and profitability through droughts. Compare attempts with inclusions for payments, proofs, registrations, reveals, improvements, seals and opens. Test crowded windows and withheld solutions. |
+| Delay and recovery on the running network | Require convergence at s before credible private delay completion after a head start. Require the slower of K burial and honest delay plus scoring, assembly, propagation, retries and mining to fit through b with measured margin. Test b−s=13 intervals, cold verification and distinct sibling costs, private leads, replay, partitions and storage under 06. |
+| Score checks on the running network | Predeclare tolerable escape, time to reorg, minimum independent coverage and loss relative to fraud value. Measure producer, sample, full, audit, dispute and zero-lock paths. Require the inequality above for reliance on collateral. Change settings only through 10 within their ranges. |
+| Phases 5–7 | Predeclare acceptable codec mismatch, service exposure, delivery, capacity, retention and economic limits. Compare results and uncertainty to those limits. Report overshoot and residual risk. Repeat after any relevant change. Independent review and fuzzing were not done before the founding network started and remain open. |
 
-A failed or unmeasured 06 gate blocks launch. No timing, adoption or
-economic threshold changes block validity. Testnet calibration
+The founding network started without devnet or public testnet results.
+A failed or unmeasured 06 measurement is an open risk. No timing, adoption or
+economic threshold changes block validity. Measurement on the running network
 must precede reliance. Record unresolved coverage and risks in the paper. Revisit the
 register at every milestone and add a rule, owner and test for each new exposure.
-Use the phase 7 public bounty program only under the project's launch process.
+Run the phase 7 public bounty program on the running network.
 
 ### Generated answer coverage
 
@@ -549,7 +550,7 @@ every history and recomputes all statistics.
 ### Answer credit pilot
 
 Run first on a private pilot network in shadow, without live
-payments. Repeat under independent testnet load without project
+payments. Repeat under independent load without project
 operators. Keep a separate simulated history for each condition.
 Require all gates below on both runs, in addition to the existing
 03 and 06 gates. Preregister hypotheses, sample sizes, stopping
@@ -673,7 +674,7 @@ off. A report never changes a live share. Use 10.
    collection conditional on rejection q, realizable fraud benefit V
    and net collectible loss L. Require pV < (1−p)qL before relying on
    backing. Require drought break-even and inclusion after costs,
-   including the first zero-tip win above 100000/148225 relative
+   including the first zero-tip win above 25000000/25048225 relative
    retention before extra cost. Require the registered coverage,
    delay and participation limits. Publish the evidence under 10.
    Measurements never select a local validity rule.
@@ -684,7 +685,7 @@ off. A report never changes a live share. Use 10.
 |---|---:|---|
 | Floor, ZScore | 4295, 8 | 06, raw ticks and SE multiplier |
 | CellsPerTick | 1281 | 04 |
-| BlockPay, ProducerDivisor | 100000, 8 | 07 test settings, calibrate before freeze |
+| BlockPay, ProducerDivisor | 25000000, 8 | 07 fixed founding values |
 | Key epoch, lag | 2048, 64 blocks | 06 fixed |
 | BlockMillis, WorkWindow | 600000 ms, 120 blocks | 06 work |
 | RegisterBlocks, ExamDelay, K, TrialBlocks | 2, 2, 2, 18 blocks | 05/06 |

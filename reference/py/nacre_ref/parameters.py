@@ -100,13 +100,13 @@ def author_vesting(settings):
 def decode(data, *, legacy=False, founding=False):
     """Validate a table under the schema selected by its authenticated origin.
 
-    legacy: the 160-row schema without answer rows. founding: the 189-row
+    legacy: the 160-row schema without answer rows. founding: the 191-row
     16 founding profile. Otherwise the 174-row prepared or active table."""
     r = Reader(data, 2097152)
     r.version()
     require(not (legacy and founding), "parameter selector")
-    count = 189 if founding else 160 if legacy else 174
-    require(founding or len(data) == (10888 if legacy else 11911), "parameter table shape")
+    count = 191 if founding else 160 if legacy else 174
+    require(founding or len(data) == (10911 if legacy else 11934), "parameter table shape")
     require(r.count(count, 53) == count, "parameter row count")
     result = {}
     previous = b""
@@ -121,7 +121,9 @@ def decode(data, *, legacy=False, founding=False):
     active = result.get(OUTCOME_FLAG, (0,))[0] == 1
     if founding:
         terms = {key: result.get((7, key), (None,))[0] for key in MONEY_BOUNDS}
-        expected = founding_settings(money=terms)
+        # The production or tiny upgrade rows; the exact profile check selects which.
+        tiny = all(result.get(key, (None,))[0] == value for key, value in TINY_UPGRADE_TERMS.items())
+        expected = founding_settings(tiny=tiny, money=terms)
     else:
         expected = schema(active, legacy)
     require(result.keys() == expected.keys()
@@ -130,8 +132,8 @@ def decode(data, *, legacy=False, founding=False):
     return result
 
 
-DEFAULT_ID = "fbee5e0b421cf6084938f7f6423f3d480d9351a5afe00f68a3dfb5cfbee56c42"
-TINY_ID = "c5cd867737183299828f89e71291620c2e6d77c7c7057ccdc24ce199a01a06b4"
+DEFAULT_ID = "6e2473fd84b6cbfb0bb223399520644a2bb7e694dedab47f67aa378b0a1c4c1f"
+TINY_ID = "b41e2254753e8b143813659970c994195213ee7d877e4a2da4f594c74f1f50f0"
 
 
 def validate(settings):
@@ -194,8 +196,11 @@ FOUNDING_FIXED = {
     (8, "SafetyCommits"): (4, "transactions"),
     (8, "SafetyOpens"): (1, "transactions"),
     (8, "SafetyLifetime"): (32, "blocks"),
+    (10, "UpgradeBootstrap"): (52560, "blocks"),
+    (10, "UpgradeStreak"): (3, "windows"),
     (14, "StableMax"): (4032, "blocks"),
 }
+TINY_UPGRADE_TERMS = {(10, "UpgradeBootstrap"): 0, (10, "UpgradeStreak"): 1}
 # The six founding money values (16 Founding amounts), each bound once with
 # low = high = value. A founding table accepts no other money.
 FOUNDING_MONEY = dict(SafetyFundBps=100, SafetyFinderBps=2500, FinderMinimum=1000000,
@@ -228,9 +233,13 @@ def founding_settings(*, tiny=False, money):
         additions[7, key] = value, "basis-points" if key.endswith("Bps") else "units"
     require(self_report_bound(money), "founding self-report bounds")
     require(settings[6, "Finality"][0] < additions[7, "ReviewBlocks"][0], "review finality")
+    if tiny:
+        # The tiny profile serves test networks only: no upgrade bootstrap
+        # period and a lock after one qualifying window.
+        additions.update({key: (value, additions[key][1]) for key, value in TINY_UPGRADE_TERMS.items()})
     for key, (value, unit) in additions.items():
         settings[key] = (value, value, value, unit)
-    require(len(settings) == 189, "founding parameter count")
+    require(len(settings) == 191, "founding parameter count")
     validate(settings)
     return settings
 
@@ -243,7 +252,7 @@ def table(*, puzzle=None, active=False):
     settings = inventory(active=active)
     records = encoded_rows(settings)
     default = V1 + seq(records, 8192)
-    require(len(default) == 11911 and default[:4] == bytes.fromhex("0100ae01"), "06 parameter table shape")
+    require(len(default) == 11934 and default[:4] == bytes.fromhex("0100ae01"), "06 parameter table shape")
     if not active:
         require(H("parameters", default).hex() == DEFAULT_ID, "06 parameter fixture mismatch")
     if puzzle:

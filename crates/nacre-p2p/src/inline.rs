@@ -3,7 +3,10 @@
 
 use nacre_codec::{
     Decode, Error, Hash, ListProof, Reader, VarU64,
-    exam::{SAFETY_DISPUTE_VERSION, SAFETY_ROWS, SafetyDispute, SafetyDrawReceipt, SafetyItem},
+    exam::{
+        SAFETY_DISPUTE_VERSION, SAFETY_ROWS, SafetyDispute, SafetyDrawReceipt, SafetyItem,
+        TEXT_ROWS,
+    },
 };
 
 use crate::gossip::{
@@ -13,7 +16,11 @@ use crate::sample::{COMPARISON_PAGE_ROWS, ComparisonPage, SAFETY_PAGE_VERSION, r
 use nacre_rules::trials::TrainingVersion;
 
 const BAD: Error = Error::InvalidValue("inline object framing");
-const STORED_ROWS: u64 = 1544;
+const STORED_ROWS: u64 = nacre_codec::exam::DRAW_ROWS as u64;
+/// Founding comparison widths: 1552 rows under Pool policy 2 and 1008
+/// under policy 3. Transport admits either; the owner checks the active
+/// policy's width.
+const FOUNDING_WIDTHS: [u64; 2] = [SAFETY_ROWS as u64, TEXT_ROWS as u64];
 const F: u64 = 1 << 32;
 
 pub(crate) fn check(kind: u8, bytes: &[u8]) -> Result<(), Error> {
@@ -248,7 +255,30 @@ fn safety_page(bytes: &[u8], query: Option<&crate::Find>) -> Result<(Hash, u64),
     if count == 0 {
         return Err(BAD);
     }
-    let width = SAFETY_ROWS as u64;
+    let mut rows = Vec::new();
+    for _ in 0..count {
+        rows.push(dispute(&mut r, SAFETY_DISPUTE_VERSION)?);
+    }
+    finish(&r)?;
+    // The first founding width under which the page is consistent.
+    let index = FOUNDING_WIDTHS
+        .into_iter()
+        .find_map(|width| safety_page_rows(block, offset, first, &rows, width, query).ok())
+        .ok_or(BAD)?;
+    Ok((block, index))
+}
+
+/// The rows of one founding comparison page of `width` rows, and the flat
+/// index of its first row.
+fn safety_page_rows(
+    block: Hash,
+    offset: u64,
+    first: u64,
+    rows: &[(Hash, u64, u64, ListProof)],
+    width: u64,
+    query: Option<&crate::Find>,
+) -> Result<u64, Error> {
+    let count = rows.len() as u64;
     let index = offset
         .checked_mul(width)
         .and_then(|base| base.checked_add(first))
@@ -265,8 +295,8 @@ fn safety_page(bytes: &[u8], query: Option<&crate::Find>) -> Result<(Hash, u64),
         index,
     });
     let mut previous = None;
-    for i in 0..count {
-        let (target, comparison, position, path) = dispute(&mut r, SAFETY_DISPUTE_VERSION)?;
+    for (i, (target, comparison, position, path)) in (0..).zip(rows) {
+        let (target, comparison, position) = (*target, *comparison, *position);
         if i == 0 {
             let expected = ComparisonPage::for_find(selector, width, path.count())?;
             if (offset, first, count) != (expected.offset, expected.first, expected.count) {
@@ -284,8 +314,7 @@ fn safety_page(bytes: &[u8], query: Option<&crate::Find>) -> Result<(Hash, u64),
         }
         previous = Some((comparison, path.count()));
     }
-    finish(&r)?;
-    Ok((block, index))
+    Ok(index)
 }
 
 pub(crate) fn check_proof_selector(
@@ -344,10 +373,10 @@ fn finish(r: &Reader<'_>) -> Result<(), Error> {
 
 pub(crate) fn header(r: &mut Reader<'_>) -> Result<(), Error> {
     let profile = WireProfile::for_training(r.remaining_bytes())?;
-    let fixed_rows = match profile {
-        WireProfile::Prepared => Some(STORED_ROWS),
-        WireProfile::Active => None,
-        WireProfile::Safety => Some(SAFETY_ROWS as u64),
+    let fixed_rows: &[u64] = match profile {
+        WireProfile::Prepared => &[STORED_ROWS],
+        WireProfile::Active => &[],
+        WireProfile::Safety => &FOUNDING_WIDTHS,
     };
     r.take(2)?;
     r.take(320)?;
@@ -360,7 +389,7 @@ pub(crate) fn header(r: &mut Reader<'_>) -> Result<(), Error> {
     let bond = u128::decode(r)?;
     let proof = bool::decode(r)?;
     if transactions > 65_536
-        || fixed_rows.is_some_and(|width| !rows.is_multiple_of(width))
+        || (!fixed_rows.is_empty() && !fixed_rows.iter().any(|&width| rows.is_multiple_of(width)))
         || package_bytes == 0
         || proof != (bond != 0)
         || if proof {
@@ -625,21 +654,26 @@ fn body(r: &mut Reader<'_>) -> Result<(), Error> {
     };
     let rows = count(r, u64::MAX, if wide { 39 } else { 33 })?;
     let minimum_width = if founding {
-        SAFETY_ROWS as u64
+        TEXT_ROWS as u64
     } else {
         STORED_ROWS
     };
     // Transport can infer framing from the number of openings. The owner
-    // must independently derive the row count from the frozen schedule.
+    // must independently derive the row count from the frozen schedule,
+    // and a founding width from the active Pool policy.
     let width = match (transition, comparisons, rows) {
         (_, 0, 0) => minimum_width,
-        (true, 0, rows) if rows == minimum_width => minimum_width,
+        (true, 0, rows)
+            if rows == minimum_width || (founding && FOUNDING_WIDTHS.contains(&rows)) =>
+        {
+            rows
+        }
         (false, n, rows) if n != 0 && rows.is_multiple_of(n) && rows / n >= minimum_width => {
             rows / n
         }
         _ => return Err(BAD),
     };
-    if (founding && width != minimum_width)
+    if (founding && !FOUNDING_WIDTHS.contains(&width))
         || (!wide && (width != STORED_ROWS || r.remaining() as u64 > rows / STORED_ROWS * 70_984))
     {
         return Err(BAD);

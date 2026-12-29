@@ -87,7 +87,7 @@ impl UnixMillis {
 impl BaseRate {
     /// Reserve at the base rate for the full unit limit, with one total tip.
     pub(crate) fn checked_reserve(self, units: FeeUnits, tip: BaseAmount) -> Option<BaseAmount> {
-        BaseAmount(self.0.checked_mul(u128::from(units.0))?).checked_add(tip)
+        BaseAmount(nacre_ledger::base_fee(self.0, units.0).ok()?).checked_add(tip)
     }
 }
 
@@ -194,13 +194,26 @@ mod tests {
 
     #[test]
     fn fee_reserve_adds_the_total_tip_once_and_checks_overflow() {
+        // ceil(B x limit / 1000000) + tip, rounded once over the limit.
         assert_eq!(
             BaseRate::new(5).checked_reserve(FeeUnits::new(7), BaseAmount::new(2)),
-            Some(BaseAmount::new(37))
+            Some(BaseAmount::new(3))
+        );
+        assert_eq!(
+            BaseRate::new(1).checked_reserve(FeeUnits::new(400_000), BaseAmount::new(11)),
+            Some(BaseAmount::new(12))
+        );
+        assert_eq!(
+            BaseRate::new(3).checked_reserve(FeeUnits::new(400_000), BaseAmount::new(11)),
+            Some(BaseAmount::new(13))
         );
         let max = BaseRate::new(u128::MAX);
         assert_eq!(
             max.checked_reserve(FeeUnits::new(1), BaseAmount::new(1)),
+            Some(BaseAmount::new(u128::MAX / 1_000_000 + 2))
+        );
+        assert_eq!(
+            max.checked_reserve(FeeUnits::new(1), BaseAmount::new(u128::MAX)),
             None
         );
         assert_eq!(

@@ -345,7 +345,8 @@ impl<S: CatalogSource, D: Clone> Coordinator<S, D> {
         let mut plan = Plan::default();
         let mut demand = ReplayDemand::default();
         let safety = parent.rules.terms.safety().is_some() && header.item_count != 0;
-        self.plan_input(&mut plan, &mut demand, input, header, mode, safety)?;
+        let safety_rows = safety.then(|| parent.rules.order.safety_rows());
+        self.plan_input(&mut plan, &mut demand, input, header, mode, safety_rows)?;
         let version = HeaderEnvelope::decode_framed(&input.header)?.version();
         if version == crate::BlockVersion::Active && header.item_count != 0 {
             let schedule = if live.is_some() || rejected {
@@ -620,7 +621,7 @@ impl<S: CatalogSource, D: Clone> Coordinator<S, D> {
         self.hold_select(select, id, 0, self.manifest_workspace(model)?)?;
         let manifest = self.env.store.read_manifest(model)?;
         let mut demand = ReplayDemand::default();
-        self.plan_input(&mut plan, &mut demand, input, header, InputWrite::No, false)?;
+        self.plan_input(&mut plan, &mut demand, input, header, InputWrite::No, None)?;
         let (_, max_job) = self.source.reader()?.capacity_index();
         demand.prepare(&mut plan, &manifest, &parent.rules.order, false, max_job)?;
         if let Some(live) = parent.upgrades.due(header.height) {
@@ -672,7 +673,8 @@ impl<S: CatalogSource, D: Clone> Coordinator<S, D> {
         input: &BlockInput,
         header: &BlockHeader,
         write: InputWrite,
-        safety: bool,
+        // The founding comparison width of a founding block with rows.
+        safety: Option<u64>,
     ) -> Result<()> {
         demand.add(0, input.body.len() as u128, Some(header));
         if !matches!(write, InputWrite::No) {
@@ -696,9 +698,9 @@ impl<S: CatalogSource, D: Clone> Coordinator<S, D> {
                 self.archive
                     .plan_next(plan, Category::Lookback, u128::from(record))?;
             }
-            if safety {
-                let comparisons = header.item_count / nacre_codec::exam::SAFETY_ROWS as u64;
-                let shape = crate::ComparisonShape::safety(false, comparisons)?;
+            if let Some(rows) = safety {
+                let comparisons = header.item_count / rows;
+                let shape = crate::ComparisonShape::safety_rows(rows, false, comparisons)?;
                 shape.check_counts(header.item_count, header.item_count)?;
                 let q = comparisons.min(policy1::sample::MAX_SAMPLE_PAIRS);
                 let bytes = journal::SampleShape::safety(shape, q)?.sample_bytes()?;
@@ -1383,7 +1385,7 @@ impl<S: CatalogSource, D: Clone> Coordinator<S, D> {
                 let envelope = HeaderEnvelope::decode_framed(&input.header)?;
                 let checked = envelope.fields();
                 active_rows = envelope.version() == crate::BlockVersion::Active && checked.gain > 0;
-                self.plan_input(plan, &mut demand, input, checked, InputWrite::No, false)?;
+                self.plan_input(plan, &mut demand, input, checked, InputWrite::No, None)?;
                 if envelope.version() == crate::BlockVersion::Active {
                     demand.active_panel(input.body.len() as u128, checked.item_count, None);
                 }
@@ -1946,7 +1948,7 @@ impl<D: Clone> Coordinator<LocalReplayCatalog, D> {
             memory: available,
             store: env.store.clone(),
         });
-        let upgrades = upgrade::Book::genesis(&catalog, visits);
+        let upgrades = upgrade::Book::genesis(&catalog, visits, env.rules.table.upgrade_terms());
         #[cfg(test)]
         let upgrades = super::policy1::recovery::genesis_book(upgrades);
         let mut node = Self::start(

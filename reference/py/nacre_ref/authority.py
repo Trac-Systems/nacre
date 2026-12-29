@@ -82,7 +82,7 @@ class ChangeAuthority:
             require(a.pending is None and a.auth[0] == 2)
             deadline = h+int.from_bytes(a.auth[-4:], "little")
             require(deadline < 1 << 64)
-            rate = a.auth_rate or book.parameter(8, "state_deposit_per_byte")
+            rate = a.auth_rate or book.deposit_rate()
             reserve = max((len(self.fields)+8)*rate, (len(self.fields)-1986)*rate-a.auth_deposit)
             require(reserve <= a.balance)
             book.accounts[who] = replace(a, balance=a.balance-reserve, locked=a.locked+reserve,
@@ -99,7 +99,7 @@ class ChangeAuthority:
         if tag != 6:
             rate = a.auth_rate
             if not rate and len(new) > 1986:
-                rate = book.parameter(8, "state_deposit_per_byte")
+                rate = book.deposit_rate()
             deposit = max(0, len(new)-1986)*rate
             delta = deposit-a.auth_deposit
             require(a.epoch < 2**64-1 and a.balance >= delta)

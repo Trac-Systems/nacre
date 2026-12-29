@@ -9,10 +9,11 @@ from sys import getsizeof
 from types import MappingProxyType, SimpleNamespace
 
 from . import admission, bounties, capacity, market, parameters, rewards, scorer, upgrade
-from .catalog import Entry, Novelty, Policy1Catalog, QUOTAS, SEED, SafetyCatalog, normalized_id
+from .catalog import (TEXT_POLICY, TEXT_QUOTAS, TEXT_SUITES_ID, Entry, Novelty, Policy1Catalog, QUOTAS, SEED,
+                      SafetyCatalog, bucket_size_ok, normalized_id, quotas, safety_pool_policy)
 from .consensus import Pending
 from .edits import RECIPE_PARAMETERS
-from .exam import SAFETY_GENERATOR, SAFETY_JOBS, SAFETY_POLICY, stage_suite_problem
+from .exam import SAFETY_GENERATOR, SAFETY_JOBS, stage_suite_problem
 from .guards import fixture_text
 from .model import MAX_U64, MAX_U128, Model, PINS, TOKENIZER, V
 from .nbe import H, Reader, V1, V2, require, root, u32, varint
@@ -274,6 +275,7 @@ class CatalogTraversal:
         self.pool, self.suites, self.decoder = pool, suites, decoder
         self.registry, self.preserved_pool = registry, preserved_pool
         self.prior_safety, self.safety = prior_safety, False
+        self.pool_policy = 0
         self.novelty = Novelty()
         self.normalized_originals = {}
         self.shards, self.ranges, self.problems = {}, {}, {}
@@ -290,6 +292,7 @@ class CatalogTraversal:
             require(self.prior_safety is None or self.safety == self.prior_safety, "changed safety pool profile")
             require(not (self.safety and self.registry is not None), "mixed pool policies")
             version = b"\x04\x00" if self.safety else b"\x03\x00" if self.registry is not None else V2
+            self.pool_policy = safety_pool_policy(raw) if self.safety else int(self.registry is not None)
         else:
             version = V2 if kind >= 27 else V1
         reader.version(version)
@@ -315,10 +318,12 @@ class CatalogTraversal:
 
     def roster(self, kind, r):
         kinds = range(7) if kind == 30 else range(7, 25)
+        # Suites can come before its Pool. The one text Suites root of policy 3 has 18 empty buckets.
+        table = quotas(self.pool_policy) if kind == 30 else TEXT_QUOTAS if self.suites == TEXT_SUITES_ID else QUOTAS
         if kind == 30:
-            policy = SAFETY_POLICY if self.safety else int(self.registry is not None)
             self.wire = r.data
-            require(r.take(3) == bytes((0, policy, 0)), "pool selectors")
+            require(r.take(3) == bytes((0, self.pool_policy, 0)), "pool selectors")
+            require((self.pool_policy == TEXT_POLICY) == (self.suites == TEXT_SUITES_ID), "pool suites")
             if self.preserved_pool is not None:
                 end = len(r.data) - self.registry.extension_bytes()
                 require(memoryview(r.data)[5:end] == self.preserved_pool, "preserved loss buckets and Suites")
@@ -328,7 +333,7 @@ class CatalogTraversal:
             require(r.uint(1) == k, "bucket kind")
             size = r.uint(4)
             self.total += size
-            require(QUOTAS[k] <= size <= 1 << 20 and self.total <= 1 << 22, "bucket size")
+            require(bucket_size_ok(table[k], size) and self.total <= 1 << 22, "bucket size")
             require(r.count(1024, 32) == (size + 1023) // 1024, "shard count")
             for offset in range(0, size, 1024):
                 shard = r.take(32)
@@ -445,7 +450,7 @@ class CatalogTraversal:
             buckets = tuple(tuple(replace(entry, data=tuple(entry.data)) if isinstance(entry.data, list) else entry
                                   for entry in bucket) for bucket in entries)
             return SafetyCatalog(self.pool, self.suites, self.wire, buckets, self.novelty.freeze(),
-                                 self.decoder(), steps)
+                                 self.decoder(), steps, pool_policy=self.pool_policy)
         return SimpleNamespace(id=self.pool, suites=self.suites, entries=entries,
                                novelty=self.novelty, decode=self.decoder(), registry=None, checked_steps=steps)
 

@@ -246,11 +246,11 @@ fn complete_parameters_and_joint_bounds() {
     let tiny = OrderParameters::private_tiny();
     assert_eq!(
         default.hash(),
-        parse_hash("fbee5e0b421cf6084938f7f6423f3d480d9351a5afe00f68a3dfb5cfbee56c42").unwrap()
+        parse_hash("6e2473fd84b6cbfb0bb223399520644a2bb7e694dedab47f67aa378b0a1c4c1f").unwrap()
     );
     assert_eq!(
         tiny.hash(),
-        parse_hash("c5cd867737183299828f89e71291620c2e6d77c7c7057ccdc24ce199a01a06b4").unwrap()
+        parse_hash("b41e2254753e8b143813659970c994195213ee7d877e4a2da4f594c74f1f50f0").unwrap()
     );
     assert!(BlockHistory::new(&genesis(&tiny, 0), &default).is_err());
     for (name, value) in [

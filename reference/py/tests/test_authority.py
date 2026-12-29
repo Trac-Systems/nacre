@@ -3,6 +3,7 @@ import re
 from dataclasses import replace
 from unittest import TestCase
 
+from reference.py.nacre_ref.fees import base_fee
 from reference.py.nacre_ref.crypto import (
     TestKey, fixture_signing_input, message, verify_digest, verify_authority, PURPOSES, SAFETY_PURPOSES,
 )
@@ -132,11 +133,12 @@ class TransactionVectors(TestCase):
         assert len(self.tx.encode()) == 186 and len(data) == 3564
         changed, receipt, bill = execute(self.accounts, data, DOMAIN, 101)
         assert receipt[:35] == V1 + H("tx", self.tx.encode()) + u8(0)
-        assert bill == dict(intrinsic=58024, units=346128, reserve=400011, returned=53872,
-                            burn=346128, tip=11, status=0)
+        # One ceiling per bill at B = 1: reserve 12, charge 12, return 0.
+        assert bill == dict(intrinsic=58024, units=346128, reserve=12, returned=0,
+                            burn=1, tip=11, status=0)
         assert bill["units"] - bill["intrinsic"] - 1000 == 287104
         assert changed[self.b.account].balance == 600100
-        assert changed[self.a.account].balance == 600000 - 100 - 346139
+        assert changed[self.a.account].balance == 600000 - 100 - 12
         for invalid in (data[:-1], data + b"x", flip(data, -10)):
             with self.assertRaises(ValueError):
                 execute(self.accounts, invalid, DOMAIN, 101)
@@ -154,7 +156,7 @@ class TransactionVectors(TestCase):
                 assert receipt[34] == bill["status"] == status
                 assert bill["units"] == limit and bill["returned"] == 0
                 paid = 0 if status else amount
-                assert changed[self.a.account].balance == 600000 - limit - tx.tip - paid
+                assert changed[self.a.account].balance == 600000 - base_fee(1, limit) - tx.tip - paid
                 assert changed[self.b.account].balance == 600000 + paid
 
     def test_sponsor(self):
@@ -168,7 +170,7 @@ class TransactionVectors(TestCase):
             assert bill["intrinsic"] == 112712 and bill["units"] == units and bill["status"] == status
             assert receipt[34:38] == u8(status) + SOME + u16(0)
             assert changed[self.a.account].lanes[0] == changed[self.c.account].lanes[0] == 1
-            assert changed[self.c.account].balance == 600000 - units - 11
+            assert changed[self.c.account].balance == 600000 - base_fee(1, units) - 11
             assert changed[self.a.account].balance == balance
             assert changed[self.b.account] == self.accounts[self.b.account]
 
@@ -186,7 +188,7 @@ class TransactionVectors(TestCase):
         for sponsor, size, bill in [(None, 3516, 345360), (self.c, 6934, 400048)]:
             for extra in (0, 7):
                 for limit in (bill - 1, bill, 450000 if sponsor else 400000):
-                    reserve = limit + 11
+                    reserve = base_fee(1, limit) + 11
                     opening = extra if sponsor else reserve + extra
                     self.accounts[sender] = Account(opening, self.a.rule)
                     tx = replace(self.tx, limit=limit, transfers=((recipient, None),),
@@ -198,10 +200,11 @@ class TransactionVectors(TestCase):
                     assert receipt[34] == (2 if limit < bill else 0)
                     assert after[sender].lanes[0] == 1 and after[sender].auth == self.a.rule
                     assert after[sender].balance == (extra if limit < bill else 0)
-                    swept = 0 if limit < bill else extra + (0 if sponsor else limit - bill)
+                    swept = 0 if limit < bill else extra + (
+                        0 if sponsor else base_fee(1, limit) - base_fee(1, bill))
                     assert after[recipient].balance == 600000 + swept
                     if sponsor:
-                        assert after[sponsor.account].balance == 600000 - min(limit, bill) - tx.tip
+                        assert after[sponsor.account].balance == 600000 - base_fee(1, min(limit, bill)) - tx.tip
                     _, receipt, _ = execute(self.accounts, data, DOMAIN, 101, close_blockers={sender})
                     assert receipt[34] == 1
         with self.assertRaises(ValueError):

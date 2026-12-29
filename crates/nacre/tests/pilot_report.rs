@@ -1054,7 +1054,7 @@ fn check_build_budgets(
         for (available, succeeds) in [(demand - 1, false), (demand, true), (demand + 1, true)] {
             let mut limits = LIMITS;
             *field(&mut limits) = available;
-            let built = report::build_reviewed(reviewed, suites, &mut limits);
+            let built = report::build_reviewed(0, reviewed, suites, &mut limits);
             if succeeds {
                 let built = built.unwrap_or_else(|error| panic!("{name} at {available}: {error}"));
                 assert_eq!(built.commitments, expected.commitments);

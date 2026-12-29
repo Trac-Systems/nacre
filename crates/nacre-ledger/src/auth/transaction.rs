@@ -252,9 +252,10 @@ impl TransactionAuthority {
     }
 }
 
+/// base(unit_limit) + tip, with base(x) = ceil(B x x / 1000000).
 pub(crate) fn fee_reserve(base_rate: u128, unit_limit: u64, tip: u128) -> Result<u128, Error> {
-    base_rate
-        .checked_mul(u128::from(unit_limit))
+    nacre_rewards::base_fee(base_rate, unit_limit)
+        .ok()
         .and_then(|amount| amount.checked_add(tip))
         .ok_or(Error::InvalidValue("transaction fee reserve overflow"))
 }

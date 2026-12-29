@@ -339,7 +339,8 @@ before = redeemed.copy()
 replace(before.stakes[OLD], amount=market.BOND).save(before, OLD)
 run("revert_changed_stake_amount", good, before=before, status=1)
 before = redeemed.copy()
-before.accounts[CLIENT.account] = replace(before.accounts[CLIENT.account], balance=1_999_999)
+# The challenge escrow plus the one-unit fee reserve at B = 1, short by one.
+before.accounts[CLIENT.account] = replace(before.accounts[CLIENT.account], balance=1_000_000)
 run("revert_separate_escrow_after_fee_reserve", good, before=before, status=1)
 run("conform_sponsored_fee_with_same_escrow_balance", good, before=before, sponsor=OWNER)
 run("exhaust_before_either_verdict", good, limit=300_000, status=2, available=0)
@@ -359,7 +360,10 @@ run("reject_bad_nested_signature_width_at_inclusion", dispute(short_sig=True), f
 run("reject_bad_release_version_at_inclusion", dispute(release=u16(3)+R.release[2:]), failure=2)
 run("reject_expired_outer_transaction", good, deadline=6, failure=4)
 run("reject_wrong_outer_transaction_domain", good, outer_net=FORK, failure=4)
-run("reject_reserve_underfunding_at_inclusion", good, before=before, limit=2_000_000, failure=4)
+# A 2_000_000-work limit reserves two units at B = 1; one unit is short.
+under = redeemed.copy()
+under.accounts[CLIENT.account] = replace(under.accounts[CLIENT.account], balance=1)
+run("reject_reserve_underfunding_at_inclusion", good, before=under, limit=2_000_000, failure=4)
 
 
 def outer_wire(core, invalid=False):

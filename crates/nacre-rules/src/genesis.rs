@@ -346,17 +346,29 @@ impl FoundingDocuments {
 }
 
 /// The direct Pool 4 and Suites 2 roots of the founding exam catalog:
-/// `Pool = 4:u16, tokenizer:u8, policy:u16=2, loss:list<Bucket>, suites:Hash,
-/// generator:u16=1, quota:u8=8`. The stored loss buckets and Suites keep
-/// their 05 rules. The exam owner verifies the reachable catalog.
+/// `Pool = 4:u16, tokenizer:u8, policy:u16=2|3, loss:list<Bucket>, suites:Hash,
+/// generator:u16=1, quota:u8=8`. Policy 3, the text founding base, is the
+/// production founding; policy 2 keeps the full quotas for the tiny and test
+/// profiles. Buckets keep their 05 rules under the policy's quotas. The exam
+/// owner verifies the reachable catalog.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FoundingPool {
     pool: Hash,
     guards: Hash,
+    policy: u16,
 }
 
 const FOUNDING_POOL_VERSION: u16 = 4;
-const FOUNDING_POOL_POLICY: u16 = 2;
+
+/// The founding Pool policy of a model profile: the production founding
+/// uses the text founding base (policy 3) and the tiny test profile keeps
+/// policy 2 with the full quotas.
+pub const fn founding_policy(profile: Profile) -> u16 {
+    match profile {
+        Profile::Nacre => nacre_codec::exam::TEXT_POLICY,
+        Profile::NacreTiny => nacre_codec::exam::SAFETY_POLICY,
+    }
+}
 const SAFETY_GENERATOR: u16 = 1;
 const SAFETY_QUOTA: u8 = 8;
 
@@ -364,7 +376,9 @@ impl FoundingPool {
     pub fn from_raw(pool: &[u8], suites: &[u8]) -> Result<Self, Error> {
         let mut reader = Reader::new(pool);
         require_version(&mut reader, FOUNDING_POOL_VERSION)?;
-        if u8::decode(&mut reader)? != 0 || u16::decode(&mut reader)? != FOUNDING_POOL_POLICY {
+        let tokenizer = u8::decode(&mut reader)?;
+        let policy = u16::decode(&mut reader)?;
+        if tokenizer != 0 || !nacre_codec::exam::is_safety_policy(policy) {
             return Err(Error::InvalidValue("founding Pool tokenizer or policy"));
         }
         let tail = pool
@@ -377,19 +391,27 @@ impl FoundingPool {
         {
             return Err(Error::InvalidValue("founding Pool generator or quota"));
         }
-        // Check loss buckets and the Suites edge with the stored policy-0 rules.
-        let mut stored = Vec::with_capacity(tail);
-        stored.extend_from_slice(&[2, 0, 0, 0, 0]);
-        stored.extend_from_slice(&pool[5..tail]);
-        let commitments = PoolCommitments::from_raw(&stored, suites)?;
+        // Check loss buckets and the Suites edge under the policy's quotas.
+        let commitments = PoolCommitments::from_raw(pool, suites)?;
         Ok(Self {
             pool: h(HashContext::ExamPool, pool),
             guards: commitments.guards(),
+            policy,
         })
     }
 
     pub fn pool(&self) -> Hash {
         self.pool
+    }
+
+    /// Pool.policy: 2, or 3 for the text founding base.
+    pub fn policy(&self) -> u16 {
+        self.policy
+    }
+
+    /// Logical draw rows per comparison: 1552 under policy 2, 1008 under 3.
+    pub fn rows(&self) -> usize {
+        nacre_codec::exam::rows(self.policy)
     }
 
     /// `guards = Pool.suites`.
@@ -456,6 +478,10 @@ pub fn founding(
         return Err(Error::InvalidValue("founding format catalog").into());
     }
     let pool = FoundingPool::from_raw(profile.pool, profile.suites)?;
+    // Production founds on policy 3 and the tiny profile on policy 2.
+    if pool.policy() != founding_policy(profile.model) {
+        return Err(Error::InvalidValue("founding Pool policy for the model profile").into());
+    }
     let zero_model = Manifest::genesis(profile.model)?;
     crate::capacity::check_founding_capacity(table, &zero_model)?;
     let rules = RuleSet {

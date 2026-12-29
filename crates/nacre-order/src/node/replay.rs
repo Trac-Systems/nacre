@@ -765,11 +765,10 @@ impl Environment {
                         && header.nonce == 0
                         && if framed.version() == BlockVersion::Prepared {
                             header.item_count
-                                == if old.terms.safety().is_some() {
-                                    nacre_codec::exam::SAFETY_ROWS as u64
-                                } else {
-                                    crate::wire::ROWS_PER_COMPARISON
-                                }
+                                == old
+                                    .terms
+                                    .founding_rows()
+                                    .unwrap_or(crate::wire::ROWS_PER_COMPARISON)
                         } else {
                             header.item_count > 0
                         },
@@ -1362,7 +1361,7 @@ impl Environment {
                         &mut journal,
                         tx,
                         &earlier,
-                        rules.terms.authority_policy(),
+                        rules.policy_at(parent.ledger.state().base_rate)?,
                         bill.remaining(),
                     )?;
                     match filed.dispatched {
@@ -1641,7 +1640,7 @@ impl Environment {
                 net,
                 &wire,
                 raw.as_slice(),
-                rules.terms.authority_policy(),
+                rules.policy_at(parent.ledger.state().base_rate)?,
                 score_rows,
             )?;
             require(signed.block_id(header.nonce) == id, "attested block ID")?;

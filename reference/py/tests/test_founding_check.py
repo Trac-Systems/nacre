@@ -27,7 +27,7 @@ TOKENIZER_DIR = os.environ.get("NACRE_TEXT_TOKENIZER_DIR")
 NETWORK = int.from_bytes(b"NT1\0", "little")
 TIME_MS = 1800000000000
 # G of `nacre-founding generate` on the same inputs (crates/nacre-founding/tests).
-RUST_GENESIS = "82aba95df2518583cf2124bb2416709db0fb0754ccc59b7e32c4e58980c36d97"
+RUST_GENESIS = "4f9327dcbef34ca2f575f108ef500bd43403b1de143dbce30fb9c4fe67532d8c"
 CATALOG = ("Blob", "Source", "Document", "Problem", "Shard", "Suites", "Pool")
 
 
@@ -53,23 +53,93 @@ class Blake3Fallback(TestCase):
             self.assertEqual(split.digest(), package(data[:n]).digest(), n)
 
 
-def write_bundle(root):
-    """Write a bundle and its inventory from the reference founding assembly."""
+class InstallerBound(TestCase):
+    """The installer catalog bound at its edges: 262144 objects and 1 GiB."""
+
+    def test_bound_values(self):
+        self.assertEqual((founding_check.MAX_CATALOG_OBJECTS, founding_check.MAX_CATALOG_BYTES), (262144, 1 << 30))
+        self.assertEqual(founding_check.MAX_INVENTORY, 64 << 20)
+
+    def test_inventory_size_edge(self):
+        """An inventory listing the full object bound fits; one byte over the 64 MiB cap refuses."""
+        entries = [dict(name=f"objects/{i:064x}", kind="Problem", length=1048576, sha256="f" * 64)
+                   for i in range(founding_check.MAX_CATALOG_OBJECTS)]
+        document = dict(version=1, genesis="0" * 64, source_revision="0" * 64, files=entries)
+        # Two-space indentation, as the founding export writes it: about 232 bytes per entry.
+        raw = json.dumps(document, indent=2).encode()
+        self.assertGreater(len(raw), 16 << 20)
+        self.assertLessEqual(len(raw), founding_check.MAX_INVENTORY)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "inventory.json"
+            path.write_bytes(raw + b" " * (founding_check.MAX_INVENTORY - len(raw)))
+            self.assertEqual(len(founding_check.read_inventory(path)["files"]), 262144)
+            path.write_bytes(raw + b" " * (founding_check.MAX_INVENTORY + 1 - len(raw)))
+            with self.assertRaisesRegex(ValueError, "more than"):
+                founding_check.read_inventory(path)
+
+    def test_object_count_edge(self):
+        catalog = founding_check.Catalog({}, bytes(32), bytes(32), 3)
+        for i in range(founding_check.MAX_CATALOG_OBJECTS):
+            catalog.admit((24, i.to_bytes(32, "little")), 1)
+        self.assertEqual((len(catalog.reached), catalog.reached_bytes), (262144, 262144))
+        with self.assertRaisesRegex(ValueError, "installer catalog bounds"):
+            catalog.admit((24, (1 << 255).to_bytes(32, "little")), 1)
+
+    def test_byte_edge(self):
+        size = founding_check.CATALOG_BYTES[24]
+        whole, rest = divmod(founding_check.MAX_CATALOG_BYTES, size)
+        for limit, refused in ((0, False), (1, True)):
+            catalog = founding_check.Catalog({}, bytes(32), bytes(32), 3)
+            for i in range(whole):
+                catalog.admit((24, i.to_bytes(32, "little")), size)
+            last = (24, whole.to_bytes(32, "little"))
+            if refused:
+                with self.assertRaisesRegex(ValueError, "installer catalog bounds"):
+                    catalog.admit(last, rest + limit)
+            else:
+                catalog.admit(last, rest)
+                self.assertEqual(catalog.reached_bytes, 1 << 30)
+
+    def test_listed_object_is_checked_again_when_read(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "object"
+            path.write_bytes(b"abc")
+            listed = founding_check.Listed(path, "objects/x", 3, hashlib.sha256(b"abc").hexdigest())
+            self.assertEqual(listed.read(), b"abc")
+            path.write_bytes(b"abd")
+            with self.assertRaisesRegex(ValueError, "differs from its inventory length or SHA-256"):
+                listed.read()
+            path.write_bytes(b"abcd")
+            with self.assertRaises(ValueError):
+                listed.read()
+
+
+def write_bundle(root, profile=TINY, draw_rows=None):
+    """Write a bundle and its inventory from the reference founding assembly.
+
+    The tiny profile takes the Pool 4 policy 2 fixture catalog, the production profile the text
+    founding Pool 4 policy 3 fixture catalog.
+    """
     records = Records()
-    stored = Catalog(records)
+    if profile is TINY:
+        stored = Catalog(records)
 
-    def raw(kind, digest):
-        return bytes.fromhex(records.items[kind, digest]["nbe"])
+        def raw(kind, digest):
+            return bytes.fromhex(records.items[kind, digest]["nbe"])
 
-    catalog = SafetyCatalog.from_checked(stored, raw("Pool", stored.id), raw("Suites", stored.suites))
-    report = json.dumps(dict(version=1, pool=catalog.id.hex(), suites=catalog.suites.hex(), draw_rows=1552),
+        catalog = SafetyCatalog.from_checked(stored, raw("Pool", stored.id), raw("Suites", stored.suites))
+    else:
+        stored = Catalog(records, policy=3)
+        catalog = SafetyCatalog.from_fixture(stored)
+    rows = catalog.rows if draw_rows is None else draw_rows
+    report = json.dumps(dict(version=1, pool=catalog.id.hex(), suites=catalog.suites.hex(), draw_rows=rows),
                         separators=(",", ":"))
     document = (ROOT / "spec" / "16-safety.md").read_bytes() + (
         "\n\n## Exam catalog report\n\n```json\n" + report + "\n```\n").encode()
     definitions = [definition_document(i) for i in range(16)]
-    table = parameters.founding_table(tiny=True, money=dict(parameters.FOUNDING_MONEY))
+    table = parameters.founding_table(tiny=profile is TINY, money=dict(parameters.FOUNDING_MONEY))
     revision = hashlib.sha256(b"".join(u64(len(x)) + x for x in (document, *definitions))).digest()
-    network = Network.founding(document, definitions, table, TINY, catalog=catalog,
+    network = Network.founding(document, definitions, table, profile, catalog=catalog,
                                net=u32(NETWORK) + u32(0), time_ms=TIME_MS, source_revision=revision)
     genesis = next(bytes.fromhex(o["nbe"]) for o in network.trace["objects"] if o["type"] == "Genesis")
 
@@ -77,9 +147,10 @@ def write_bundle(root):
                "definition/founding.nbe": ("UpgradeSpec", document)}
     for name, data in zip(founding_check.DEFINITION_FILES, definitions):
         members[f"definition/{name}"] = "FormatDefinition", data
+    inverse = scorer.INVERSE if profile is TINY else scorer.INVERSE2
     for name, data in (("reward-table.nbe", rewards.table()), ("tokenizer.nbe", TOKENIZER),
-                       ("scorer.nbe", scorer.SCORER), ("coefficients.nbe", scorer.COEFFICIENTS),
-                       ("inverse-root.nbe", scorer.INVERSE)):
+                       ("scorer.nbe", scorer.scorer_definition(profile)), ("coefficients.nbe", scorer.COEFFICIENTS),
+                       ("inverse-root.nbe", inverse)):
         members[f"definition/{name}"] = founding_check.TYPED[name], data
     for (kind, digest), item in records.items.items():
         if kind in CATALOG and digest != stored.id:
@@ -186,6 +257,57 @@ class FoundingBundle(TestCase):
                 self.case(change)
         # Every change was undone: the bundle verifies again.
         self.assertTrue(self.case(lambda changes: None).endswith(f"G {RUST_GENESIS}\n"))
+
+
+@skipUnless(TOKENIZER_DIR, "set NACRE_TEXT_TOKENIZER_DIR to the tokenizer artifact directory")
+class TextFoundingBundle(TestCase):
+    """The production founding on the text Pool 4 policy 3: 1008 report rows, never 1552."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.dir = Path(tempfile.mkdtemp(prefix="founding-text-"))
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.dir, ignore_errors=True)
+
+    def bundle(self, name, **options):
+        root = self.dir / name
+        root.mkdir()
+        bundle, inventory, genesis, revision = write_bundle(root, PRODUCTION, **options)
+        path = root / "inventory.json"
+        path.write_text(json.dumps(inventory))
+        return bundle, path, genesis, revision
+
+    def test_policy_three_with_1008_rows_verifies(self):
+        bundle, path, genesis, revision = self.bundle("text")
+        report = founding_check.verify(bundle, path, genesis=genesis, revision=revision)
+        lines = dict(line.split(" ", 1) for line in report.splitlines() if line.startswith(("G ", "profile ")))
+        self.assertEqual(lines["profile"], "nacre")
+        self.assertEqual(lines["G"], genesis.hex())
+        pool = next(e for e in json.loads(path.read_text())["files"] if e["kind"] == "Pool")
+        raw = bundle.joinpath(*pool["name"].split("/")).read_bytes()
+        self.assertEqual(raw[:5], bytes.fromhex("0400000300"))
+
+    def test_policy_three_with_1552_rows_refuses(self):
+        with self.assertRaisesRegex(ValueError, "founding catalog report"):
+            bundle, path, genesis, revision = self.bundle("text-1552", draw_rows=1552)
+            founding_check.verify(bundle, path, genesis=genesis, revision=revision)
+
+    def test_profile_binds_the_pool_policy(self):
+        # The production profile on the policy 2 catalog, or the tiny profile on policy 3, is no founding.
+        records = Records()
+        stored = Catalog(records)
+        legacy = SafetyCatalog.from_checked(stored, bytes.fromhex(records.items["Pool", stored.id]["nbe"]),
+                                            bytes.fromhex(records.items["Suites", stored.suites]["nbe"]))
+        text = SafetyCatalog.from_fixture(Catalog(Records(), policy=3))
+        definitions = [b"# Definition\n"] * 16
+        for profile, catalog in ((PRODUCTION, legacy), (TINY, text)):
+            table = parameters.founding_table(tiny=profile is TINY, money=dict(parameters.FOUNDING_MONEY))
+            with self.subTest(profile=profile.tag), self.assertRaisesRegex(ValueError, "founding pool policy"):
+                Network.founding(b"# Founding\n", definitions, table, profile, catalog=catalog,
+                                 net=u32(NETWORK) + u32(0), time_ms=TIME_MS)
+        self.assertEqual((founding_check.founding_policy(PRODUCTION), founding_check.founding_policy(TINY)), (3, 2))
 
 
 class Changes:

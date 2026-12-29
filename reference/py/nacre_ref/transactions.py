@@ -2,6 +2,7 @@
 from dataclasses import dataclass, replace
 from typing import Callable
 from . import bounties, grants, market, payments, safety, upgrade
+from .fees import base_fee, fee_rate, reserve as fee_reserve
 from .authority import ChangeAuthority, eligible_session
 from .consensus import BUDGET, Header, Pending, _isolated_net, rule_values
 from .crypto import (SAFETY_POLICY, read_key, read_proof, read_rule, safety_claim_digest, transaction_version,
@@ -429,7 +430,7 @@ def inclusion(book, signed_size, decoded, net, height, base, *, policy=0):
         if p.initial:
             require(H("account", p.initial) == p.account)
             validate_rule(p.initial, book.settings)
-            rate = book.parameter(8, "state_deposit_per_byte")
+            rate = book.deposit_rate()
             deposit = max(0, len(p.initial)-1986)*rate
             require(account.balance >= deposit)
             account = replace(account, balance=account.balance-deposit, locked=account.locked+deposit,
@@ -454,8 +455,7 @@ def inclusion(book, signed_size, decoded, net, height, base, *, policy=0):
     if tx.sponsor:
         payer = tx.sponsor.account
         authorize(tx.sponsor, payer_sig, "tx-sponsor")
-    reserve = base * tx.limit + tx.tip
-    require(reserve < 2**128)
+    reserve = fee_reserve(base, tx.limit, tx.tip)
     if tx.sender.session is not None and not tx.sponsor:
         book.sessions[payer, tx.sender.session].debit(height, reserve)
     book.debit(payer, reserve)
@@ -829,7 +829,7 @@ def dispatch(before, tx, action, h, trial, remaining, lookup, available_work, bl
                     step = payments.Step(after, sender, grant, gross)
                     step.transfer(r.take(32), asset, r.uint(16))
                     step.check(before, h, reserved)
-                    used += writes(before, after)
+                    used += step.creation_work() + writes(before, after)
                     if used > remaining:
                         return exhaust
                     before, after = after, after.copy()
@@ -837,11 +837,12 @@ def dispatch(before, tx, action, h, trial, remaining, lookup, available_work, bl
                 step = payments.Step(after, sender, grant, gross)
                 burn = step.apply(action, h, new_id)
                 step.check(before, h, reserved)
-                used = writes(before, after)
+                used = step.creation_work() + writes(before, after)
         except ValueError:
             return before, 1, used, 0, 0, 0, (), None
         return (after, 0, used, burn, 0, 0, (), None) if used <= remaining else exhaust
 
+    created = 0
     try:
         if grant:
             if isinstance(action, market.MarketAction):
@@ -863,6 +864,7 @@ def dispatch(before, tx, action, h, trial, remaining, lookup, available_work, bl
             step = payments.Step(after, sender, grant, gross)
             step.transfer(to, Z, amount)
             step.check(before, h, reserved)
+            created = step.creation_work()
         elif isinstance(action, ChangeAuthority):
             action.apply(after, sender, h)
         elif isinstance(action, bounties.BountyOpen):
@@ -882,7 +884,7 @@ def dispatch(before, tx, action, h, trial, remaining, lookup, available_work, bl
             postings.post(after, action, sender, h, parent)
         elif isinstance(action, MiningGrantAction):
             account, mining = grants.open_grant(sender, tx.id, before.accounts[sender], action.key,
-                                                 action.limit, before.parameter(8, "state_deposit_per_byte"),
+                                                 action.limit, before.deposit_rate(),
                                                  before.mining_grant(sender))
             after.accounts[sender] = account
             after.save_mining_grant(sender, mining)
@@ -894,7 +896,7 @@ def dispatch(before, tx, action, h, trial, remaining, lookup, available_work, bl
         elif isinstance(action, ExamSeal):
             require(after.exams is not None)
             seal = after.exams.reserve(tx.id, sender, h, action,
-                                       rate=after.parameter(8, "state_deposit_per_byte"),
+                                       rate=after.deposit_rate(),
                                        minimum=after.parameter(8, "ExamDeposit"),
                                        maturity=after.parameter(7, "Maturity"),
                                        trial_blocks=after.parameter(6, "TrialBlocks"))
@@ -923,7 +925,7 @@ def dispatch(before, tx, action, h, trial, remaining, lookup, available_work, bl
         if cost > remaining:
             return before, 2, remaining, 0, work, checking, (), None
         return after, 0, cost, 0, work, checking, (), None
-    cost = writes(before, after)
+    cost = created + writes(before, after)
     if cost > remaining:
         return exhaust
     if isinstance(action, ExamSeal):
@@ -955,6 +957,7 @@ def settle(book, transactions, net, height, base=1, *, trial=None, lookup=None, 
         _isolated_net(net)
     policy = installed
     result = book.copy()
+    result.base_rate = base
     ids, witnesses, receipts, bills = [], [], [], []
     seen = set()
     prior = None
@@ -1011,8 +1014,8 @@ def settle(book, transactions, net, height, base=1, *, trial=None, lookup=None, 
             events = ()
         if grant:
             scratch.sessions[grant_id] = grant.spend(height, {} if status else gross,
-                                                     0 if tx.sponsor else base*units+tx.tip)
-        refund = base * (tx.limit - units)
+                                                     0 if tx.sponsor else base_fee(base, units)+tx.tip)
+        refund = reserve - base_fee(base, units) - tx.tip
         scratch.accounts[payer] = replace(scratch.accounts[payer], balance=scratch.spendable(payer) + refund)
         if not status and isinstance(first, tuple) and first[1] is None:
             to = first[0]
@@ -1025,8 +1028,8 @@ def settle(book, transactions, net, height, base=1, *, trial=None, lookup=None, 
         require(units_total <= book.parameter(7, "FeeLimit"), "fee limit")
         ids.append(tid)
         witnesses.append(witness)
-        fee_burn = base * units
-        require(fee_burn + tx.tip + refund == reserve, "fee conservation")
+        fee_burn = base_fee(base, units)
+        require(fee_burn + tx.tip + refund == reserve and refund >= 0, "fee conservation")
         safety_outcome = completed.outcome if not status and isinstance(completed, ClaimReceipt) else None
         receipt = (V2 if policy == SAFETY_POLICY else V1) + tid + u8(status) + option(failed) + u64(units)
         receipt += u128(fee_burn) + u128(tx.tip) + seq(events, 32)
@@ -1036,7 +1039,8 @@ def settle(book, transactions, net, height, base=1, *, trial=None, lookup=None, 
         bills.append(dict(status=status, intrinsic=intrinsic, units=units, reserve=reserve,
                           burn=fee_burn, tip=tx.tip, returned=refund))
     tips = sum(b["tip"] for b in bills)
-    burn = base * units_total + extra
+    # Each bill rounds once; the block burns the sum of the per-transaction burns.
+    burn = sum(b["burn"] for b in bills) + extra
     require(0 <= tips < 2**128 and 0 <= burn < 2**128, "block fee overflow")
     return result, dict(ids=ids, witnesses=witnesses, receipts=receipts, bills=bills, units=units_total,
                         roots=(root(ids), root(witnesses), root(receipts)), extra=extra, work=work, check_work=checking,
@@ -1102,7 +1106,8 @@ class SafetyInclusion:
         require((failed is None) == (status == 0) and (failed is None or failed < len(tx.actions)),
                 "receipt status")
         units, fee, tip = r.uint(8), r.uint(16), r.uint(16)
-        require(0 < units <= tx.limit and units <= fee <= tx.max_base * units and fee % units == 0
+        rate = fee_rate(fee, units)
+        require(0 < units <= tx.limit and rate is not None and rate <= tx.max_base
                 and tip == tx.tip and (status != 2 or units == tx.limit), "receipt fees")
         if status == 0 and isinstance(tx.actions[0], ExamOpen):
             require(r.count(32) == 1 and r.take(32) == tx_id and r.blob(256) in (V1+b"\0", V1+b"\1"),

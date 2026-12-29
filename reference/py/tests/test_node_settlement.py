@@ -26,6 +26,10 @@ from reference.py.tests import test_node_isolated_profile as proposals
 from reference.py.tests import test_node_selection as selection
 from reference.py.tests import test_node_regular_funding as regular
 
+PAY = rewards.BLOCK_PAY
+# The backed landing locks twice its exposure: block pay, the ordinal-1 reward and the transfer tip.
+BOND = grants.required_bond(385802, 19)
+
 
 def encoded_rows(pair, items):
     return seq(item.encode(draw=pair.draw) for item in items), root(pair.digest(item) for item in items)
@@ -106,7 +110,7 @@ class CheckedSettlement(TestCase):
         data = V7 + b"\0" + seq(signed) + bytes(3)
         book, tx, expired, _ = self.base_book(p, None, signed)
         book.post(h, p.model.id)
-        book.award(h + 100, self.producer, 100019)
+        book.award(h + 100, self.producer, PAY + 19)
         header = self.header(p, data, book, tx=tx)
         index = replay.BranchIndex(p, resources=self.resources)
         for field in ("tx_root", "witness_root", "receipt_root", "state"):
@@ -120,16 +124,16 @@ class CheckedSettlement(TestCase):
         result = index.stage(self.net, p, data, header=mined(p, header))
         close = result.child
         self.assertEqual([bill["status"] for bill in result.transactions["bills"]], [0, 1])
-        self.assertEqual((result.gross, result.minted, result.work, result.checked, expired), (0, 100000, 0, 0, 0))
-        self.assertEqual(close.supply, p.supply + 100000 - tx["burn"])
+        self.assertEqual((result.gross, result.minted, result.work, result.checked, expired), (0, PAY, 0, 0, 0))
+        self.assertEqual(close.supply, p.supply + PAY - tx["burn"])
         self.assertEqual(close.book.spendable(self.author.account),
                          p.book.spendable(self.author.account) + 123 - 7 - 19 - tx["burn"])
         self.assertNotIn((17, u64(h) + self.author.account), close.book.values)
         self.assertIn((23, u64(h)), close.book.values)
-        self.assertEqual(close.book.values[17, u64(h + 100) + self.producer], V1 + u128(100019))
+        self.assertEqual(close.book.values[17, u64(h + 100) + self.producer], V1 + u128(PAY + 19))
         credit = u64(h + 100) + self.producer
         due = u64(h + 100) + u8(17) + state_key(17, credit)
-        self.assertEqual(close.book.values[21, due], V1 + u8(0) + u128(100019) + self.producer)
+        self.assertEqual(close.book.values[21, due], V1 + u8(0) + u128(PAY + 19) + self.producer)
         self.assertEqual(close.book.accounts[self.author.account].lanes[0], a.sender.nonce + 2)
 
     def landing_fixture(self):
@@ -141,8 +145,8 @@ class CheckedSettlement(TestCase):
         book = p.book.copy()
         mining = TestKey(b"k" * 32, b"w" * 32)
         producer_key = self.net.keys["producer"]
-        principal = 1000000
-        book.accounts[self.producer] = Account(10000000, producer_key.rule)
+        principal = BOND
+        book.accounts[self.producer] = Account(BOND + 9000000, producer_key.rule)
         account, grant = grants.open_grant(self.producer, H("tx", b"fixture-mining"), book.accounts[self.producer],
                                            mining.public, principal, 1000)
         book.accounts[self.producer] = account
@@ -169,10 +173,10 @@ class CheckedSettlement(TestCase):
         reg_wire = V7 + seq((commit.encode(),)) + bytes(4)
         book.debit(self.author.account, fee)
         book.post(trial.a, p.model.id)
-        book.award(trial.a + 100, self.producer, 100000)
+        book.award(trial.a + 100, self.producer, PAY)
         h = self.header(p, reg_wire, book)
         enrolled = replay.replay(self.net, p, reg_wire, header=mined(p, h), resources=self.resources)
-        self.assertEqual((enrolled.fees, enrolled.burned, enrolled.child.supply), (fee, fee, p.supply + 100000 - fee))
+        self.assertEqual((enrolled.fees, enrolled.burned, enrolled.child.supply), (fee, fee, p.supply + PAY - fee))
         p = enrolled.child
         while p.height + 1 < trial.b:
             p = self.fixture.stage_height(p)
@@ -217,7 +221,7 @@ class CheckedSettlement(TestCase):
         expected += (1 << 30) * selected.usage.positions
         book, tx, expired, _ = self.base_book(p, None, (signed,), reserved=expected)
         self.assertEqual(expired, 0)
-        producer_pay, author_pay, gross = 148244, 337577, 385802
+        producer_pay, author_pay, gross = PAY + 48244, 337577, 385802
         book.post(h, pair.after.id, ((commit.id, self.author.account, gain, None),))
         book.award(h + 100, self.author.account, author_pay)
         book.award(h + 100, self.producer, producer_pay)
@@ -248,17 +252,17 @@ class CheckedSettlement(TestCase):
         self.assertEqual((p.book.committed_root(), index.tip, index.results, index.known), (root_before, p, {}, set()))
         unbonded = index.stage(self.net, p, data, payloads, header=mined(p, header))
         self.assertEqual(unbonded.checked_positions, range(len(items)))
-        self.assertEqual(unbonded.child.supply, p.supply - tx["burn"] + 485802)
+        self.assertEqual(unbonded.child.supply, p.supply - tx["burn"] + PAY + 385802)
 
-        grant, (due,) = grants.reserve_lock(book.mining_grant(self.producer), 1000000, h, ())
+        grant, (due,) = grants.reserve_lock(book.mining_grant(self.producer), BOND, h, ())
         book.reserve_mining_bond(grant, due)
         signed_header = self.header(p, data, book, model=pair.after, detached=sized, gain=gain, demand=demand,
                                     minimum=pair.after.size, row_count=len(items), item_root=item_root, tx=tx,
-                                    bond=1000000)
+                                    bond=BOND)
         with patch("reference.py.nacre_ref.node_samples.secrets.randbelow", return_value=0):
             backed = index.stage(self.net, p, data, payloads, header=mined(p, signed_header, mining, grant_id))
         self.assertEqual((backed.work, backed.gross, backed.minted, backed.payout["pay"]),
-                         (expected, gross, 485802, [author_pay]))
+                         (expected, gross, PAY + 385802, [author_pay]))
         self.assertEqual(backed.checked, 49 + sum((b.quota + 31) // 32 for b in pair.draw.schedule.bands))
         child = backed.child
         self.assertEqual((child.delivery, child.target, child.minimum, child.improvements),
@@ -266,7 +270,7 @@ class CheckedSettlement(TestCase):
         self.assertEqual(child.book.values[22, commit.id], V2 + u64(h) + u64(0) + self.author.account + u64(gain) + b"\0")
         self.assertEqual(child.book.values[23, u64(h)], V1 + u64(gain) + pair.after.id)
         self.assertEqual(child.book.values[17, u64(h + 100) + self.producer], V1 + u128(producer_pay))
-        self.assertEqual((grant.free, grant.locked, due.due), (0, 1000000, h + 25))
+        self.assertEqual((grant.free, grant.locked, due.due), (0, BOND, h + 25))
         self.assertEqual(child.book.values[21, u64(h + 25) + u8(26) + due.subject_key], due.encode())
         self.assertEqual(p.book.committed_root(), root_before)
 
@@ -304,14 +308,14 @@ class CheckedSettlement(TestCase):
                 data = V7 + b"\0" + seq(signed) + bytes(3)
                 book, tx, _, _ = self.base_book(p, None, signed)
                 book.post(h, p.model.id)
-                book.award(h + 100, self.producer, 100000)
+                book.award(h + 100, self.producer, PAY)
                 header = self.header(p, data, book, tx=tx)
                 result = replay.replay(self.net, p, data, header=mined(p, header), resources=self.resources)
                 child = result.child
                 self.assertEqual((result.work, result.transactions["check_work"]), (principal, checking))
                 self.assertEqual(result.transactions["bills"][0]["status"], 2 if limit < threshold else 0)
                 self.assertEqual(child.book.bounties[key].gains, None if limit < threshold else (0, 0))
-                self.assertEqual(child.supply, p.supply - tx["burn"] + 100000)
+                self.assertEqual(child.supply, p.supply - tx["burn"] + PAY)
                 self.assertEqual(p.book.committed_root(), previous)
 
     def migration_parent(self, passes):
@@ -371,7 +375,7 @@ class CheckedSettlement(TestCase):
                 h = p.height + 1
                 book, tx, expired, _ = self.base_book(p, resolved, (signed,), reserved=charged)
                 book.post(h, resolved_model.id)
-                book.award(h + 100, self.producer, 100031)
+                book.award(h + 100, self.producer, PAY + 31)
                 rows, digest = encoded_rows(pair, items)
                 data = V7 + b"\0" + seq((signed,)) + b"\1" + H("transition", resolved.transition.encode()) + b"\0" + rows
                 header = self.header(p, data, book, model=resolved_model, minimum=resolved.transition.minimum,
@@ -394,15 +398,15 @@ class CheckedSettlement(TestCase):
                     result = index.stage(self.net, p, data, header=mined(p, header))
                 child = result.child
                 self.assertEqual(result.checked_positions, range(BASE_ROWS))
-                self.assertEqual((result.work, result.gross, result.minted, result.payout), (charged, 0, 100000, None))
+                self.assertEqual((result.work, result.gross, result.minted, result.payout), (charged, 0, PAY, None))
                 self.assertEqual(result.transactions["bills"][0]["status"], 0)
                 self.assertEqual((child.improvements, child.target, child.delivery),
                                  (p.improvements, p.target, capacity.Delivery()))
                 self.assertEqual((child.model.id, child.rules, child.minimum),
                                  (resolved_model.id, resolved.transition.rules, resolved.transition.minimum))
                 self.assertEqual(child.book.upgrade_receipts[row.id], V1 + u64(h) + row.id + u8(int(not passes)))
-                self.assertEqual(child.book.values[17, u64(h + 100) + self.producer], V1 + u128(100031))
-                self.assertEqual(child.supply, p.supply - expired - tx["burn"] + 100000)
+                self.assertEqual(child.book.values[17, u64(h + 100) + self.producer], V1 + u128(PAY + 31))
+                self.assertEqual(child.supply, p.supply - expired - tx["burn"] + PAY)
                 self.assertEqual(p.book.committed_root(), before)
 
 

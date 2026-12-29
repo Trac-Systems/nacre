@@ -3,7 +3,7 @@
 
 import { call } from '/api.js';
 import { h } from '/dom.js';
-import { address, count, money } from '/format.js';
+import { address, baseFee, count, money } from '/format.js';
 import { earned, sessionKeys, whole } from '/money.js';
 import { actionBytes, base64, unbase64, wide } from '/nbe.js';
 import { node } from '/state.js';
@@ -22,7 +22,7 @@ export async function humanSubmit(account, { units = 500000n, window = 36n, spen
   return {
     at, sender: account, lane: 0, nonce: String(owner?.lanes[0] ?? 0n), max_base_fee: String(rate), tip: '0', unit_limit: String(units),
     valid_until: String(until), sponsor: null, payer_proof: null, memo: '',
-    budget: { account, key_id: 0, fee_cap: String(units * rate), spend_cap: String(spend), expiry: String(until + 1n), requests: 1 },
+    budget: { account, key_id: 0, fee_cap: String(baseFee(rate, units)), spend_cap: String(spend), expiry: String(until + 1n), requests: 1 },
   };
 }
 

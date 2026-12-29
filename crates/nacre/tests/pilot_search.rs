@@ -434,7 +434,6 @@ fn check_carried_search(tokenizer: std::sync::Arc<nacre_text::Tokenizer>, edit: 
             (6, "TrialBlocks", 36),
             (7, "Maturity", 25),
             (7, "FreeTrial", 16),
-            (8, "state_deposit_per_byte", 1),
         ])
         .unwrap();
     let (objects, table, bundle) = fixture_with_table(table);

@@ -13,8 +13,8 @@ OPTIONAL_FILES = ("resources", "wallet")
 COSTS = ("joules", "cpu_seconds", "gpu_seconds", "bytes", "storage_byte_blocks")
 DEFAULT = (100, 2500, 1000000, 2000000, 4000000, 1000000)
 WINDOW, MATURITY, TRIAL_BLOCKS = 2016, 100, 18
-BLOCK_PAY, PRODUCER_DIVISOR = 100000, 8
-FEE_TARGET, BASE_MAX = 8388608, 1000000000000
+BLOCK_PAY, PRODUCER_DIVISOR = 25000000, 8
+FEE_TARGET, BASE_MAX, WORK_DIVISOR = 8388608, 1000000000000, 1000000
 MONEY_START = dict(improvements=0, supply=0, epoch_supply=0, tail=False, base=1)
 ROLE_ALIASES = {"repair author": "repair-author", "second reporter": "enrollment"}
 
@@ -301,6 +301,19 @@ def header_producer(header):
     wire.version(8)
     wire.take(8 + 32 + 8 + 32 + 8 + 8)  # Network through work
     return wire.account()
+
+
+def base_fee(base, work):
+    """07 Fees: base(x) = ceil(B x / 1000000), one ceiling per bill."""
+    return -(-base * work // WORK_DIVISOR)
+
+
+def fee_work(fee, base):
+    """The billed work whose base charge at `base` is `fee`, or None unless exactly one count matches."""
+    if fee == 0:
+        return 0
+    low, high = (fee - 1) * WORK_DIVISOR // base + 1, fee * WORK_DIVISOR // base
+    return low if low == high else None
 
 
 def next_base(base, billed_units):
@@ -702,9 +715,11 @@ class Rehearsal:
                     billed = row.get("billed_units")
                     if billed is None:
                         # The fee receipt uses the block base rate, including on failure.
-                        billed, remainder = divmod(row["fee_burn"], base)
-                        if remainder:
-                            raise ValueError(f"fee does not reconcile with the base rate at height {height}")
+                        # Below 1,000,000 per million work one fee covers several work counts.
+                        billed = fee_work(row["fee_burn"], base)
+                        if billed is None:
+                            raise ValueError(f"fee does not reconcile with one work count at the base rate "
+                                             f"at height {height}")
                         row["billed_units"] = billed
                     units += billed
                 if row["status"] == "included":

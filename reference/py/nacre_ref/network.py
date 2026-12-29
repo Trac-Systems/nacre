@@ -3,7 +3,8 @@ from dataclasses import dataclass, field, replace
 from hashlib import sha256
 from types import MappingProxyType
 from . import ledger, parameters, rewards, scorer
-from .catalog import Catalog, Exams, SafetyCatalog, check_safety_pool, synthetic_tokens
+from .catalog import (TEXT_POLICY, Catalog, Exams, SafetyCatalog, check_safety_pool, safety_pool_policy,
+                      synthetic_tokens)
 from .capacity import CapacityRules, Controller, Delivery, HistoricalMaxima
 from .consensus import NET, PROFILE_TEST_NET, TIME, check_splits
 from .crypto import TestKey, address, network_hrp
@@ -17,12 +18,12 @@ from .history import History, Release, ReleaseIndex
 
 # 10 §2 file selectors are independent of versions on the encoded objects.
 FORMAT_VERSIONS = (8, 3, 5, 6, 7, 8, 8, 8, 8, 8, 9, 8, 8, 8, 5, 8)
-PREPARED_FORMATS = bytes.fromhex("828a6fb7caff4629c0a8c0cd6d6fbda6a35bbad6f7124597110966bd28f1a660")
+PREPARED_FORMATS = bytes.fromhex("35090e4b8e0be6e718613cdfc1f96433c3efe4557f8359660a894ec4e88f8aa6")
 LEGACY_FORMATS = bytes.fromhex("5dee356ce7d2baf914c59b00d58bdfb37632d5883be0381c2d2a0255e8f86003")
 LEGACY_FORMAT_VERSIONS = (7, 3, 5, 5, 7, 7, 7, 7, 7, 7, 8, 7, 7, 7, 5, 7)
 FOUNDING_FORMAT_VERSIONS = (10,) * 16
-SOURCE_REVISION = "ee040acac30ca96eb664283c1ec256fd2a9076755974ff016948a07f3e6f2be9"
-TINY_GENESIS = "c6da0fabd3da154c117f650857bb1b2602a3c71ffbeea6402f1857d5b416b8e5"
+SOURCE_REVISION = "561ede8f900a34b45d45d2a80701a8853ed9f18ebd65608f203cb9a8f60a4527"
+TINY_GENESIS = "f8807b0bdb9498ba60cbb21cddb7e8288a04bd9054b3b0f99fd62f434b8c4938"
 
 
 @dataclass(frozen=True)
@@ -93,6 +94,9 @@ def check_genesis_profile(settings, pool, bridge, model, scoring):
     if settings[parameters.BLOCK_VERSION][0] == 8:
         require(bridge is None and settings[parameters.OUTCOME_FLAG][0] == 0, "founding profile")
         check_safety_pool(pool)
+        # Pool 4 policy 3 for the production founding, policy 2 for the tiny and test profiles.
+        require(safety_pool_policy(pool) == (TEXT_POLICY if model.profile == PRODUCTION else 2),
+                "founding pool policy")
         require(model.profile in (PRODUCTION, TINY) and not model.fields
                 and scoring == scorer.scorer_definition(model.profile), "founding zero model")
         money = {key: settings[7, key][0] for key in parameters.MONEY_BOUNDS}

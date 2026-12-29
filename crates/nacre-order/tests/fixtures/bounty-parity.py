@@ -8,6 +8,7 @@ from reference.py.nacre_ref import admission, capacity
 from reference.py.nacre_ref.bounties import BountyOpen, BountyReveal
 from reference.py.nacre_ref.consensus import NET, stamped, window
 from reference.py.nacre_ref.edits import fixture
+from reference.py.nacre_ref.fees import base_fee
 from reference.py.nacre_ref.ledger import Account, Ledger
 from reference.py.nacre_ref.nbe import H, Reader, V2, Z, blob, root, seq, u8, u16, u32, u128
 from reference.py.nacre_ref.network import Network
@@ -57,7 +58,7 @@ empty_reveal = Tx(NET, Participant(a.account, nonce=1), (BountyReveal(empty_id, 
 empty_after, empty_wire, empty_vector = settlement_vector(empty_book, empty_reveal, a, 519, 1)
 assert empty_after.bounties[empty_id] == empty_book.bounties[empty_id]
 assert empty_after.accounts[a.account].lanes[0] == 2
-assert empty_book.spendable(a.account) - empty_after.spendable(a.account) == 2000 + 16 * len(empty_wire)
+assert empty_book.spendable(a.account) - empty_after.spendable(a.account) == base_fee(1, 2000 + 16 * len(empty_wire))
 
 long_trial = only_a.copy()
 trial_blocks = 6, "TrialBlocks"

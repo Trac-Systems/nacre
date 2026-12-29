@@ -187,14 +187,14 @@ impl From<nacre_codec::Error> for Error {
 
 // A new network starts on the prepared profile (10 §2, OutcomeEnabled=0).
 // 06's policy 1 registry delta gives both the launch and tiny tables 174
-// rows in 11911 bytes. The 160-row, 10888-byte counts are the original
+// rows in 11934 bytes. The 160-row, 10888-byte counts are the original
 // profile's and are refused here.
-const TABLE_BYTES: u64 = 11_911;
+const TABLE_BYTES: u64 = 11_934;
 const TABLE_ROWS: u64 = 174;
-// The founding catalog selects its own 189-row table in 12970 bytes. A
+// The founding catalog selects its own 191-row table in 13137 bytes. A
 // plain definition never takes it, nor a plain table with founding rows.
-const FOUNDING_TABLE_BYTES: u64 = 12_970;
-const FOUNDING_TABLE_ROWS: u64 = 189;
+const FOUNDING_TABLE_BYTES: u64 = 13_137;
+const FOUNDING_TABLE_ROWS: u64 = 191;
 const DOCUMENT_MAX: u64 = MAX_DOCUMENT_BYTES as u64;
 const TOKENIZER_BYTES: u64 = TokenizerBundle::MIN_ENCODED_LEN as u64;
 
@@ -396,7 +396,7 @@ fn parameters(raw: &[u8], pins: &Pins<'_>) -> Result<ParameterTable, Error> {
 }
 
 /// The exact founding table of the rules crate for this profile: the
-/// 189-row founding shape with the operator's bound money values, the tiny
+/// 191-row founding shape with the operator's bound money values, the tiny
 /// overrides or the calibrated InitialWork, and nothing else.
 fn founding_parameters(raw: &[u8], pins: &Pins<'_>) -> Result<ParameterTable, Error> {
     check_length(
@@ -606,11 +606,7 @@ pub(crate) fn verify<R: Read>(
     let (raw_pool, raw_suites) = (pool.read()?, suites.read()?);
     let (bundle, parameters, order) = if founding {
         let roots = FoundingPool::from_raw(&raw_pool, &raw_suites)?;
-        check_report(
-            &raw_spec,
-            (roots.pool(), roots.guards()),
-            nacre_codec::exam::SAFETY_ROWS,
-        )?;
+        check_report(&raw_spec, (roots.pool(), roots.guards()), roots.rows())?;
         let parameters = founding_parameters(&table.read()?, pins)?;
         let derived = nacre_rules::founding(
             &raw_spec,

@@ -285,7 +285,9 @@ reverse_rule = u8(2) + threshold([a.public, b.public, c.public]) + threshold([ke
 reverse_account = H("account", reverse_rule)
 reverse_core = replace(tx, sender=Participant(reverse_account, initial=reverse_rule)).encode()
 reverse_proof = seq([k.witness(DOMAIN, "tx", reverse_core) for k in sorted([a, b, c], key=lambda k: k.public)])
-assert len(reverse_rule) == 6175 and (len(reverse_rule) - 1986) * 1000 == 4189000
+# The deposit rate at B = 1 is max(1, ceil(64 x 1 / 1000000)) = 1 unit per byte.
+RATE = 1
+assert len(reverse_rule) == 6175 and (len(reverse_rule) - 1986) * RATE == 4189
 put("funded-recovery-rule", reverse_rule)
 put("funded-recovery-core", reverse_core)
 put("funded-recovery-proof", reverse_proof)
@@ -298,9 +300,9 @@ session_grant = (b.public + NONE + u64(300) + seq([Z + u128(1000000)])
 ring = ((0, 0),) * 144
 enc_ring = lambda slots: b"".join(u64(h) + u128(amount) for h, amount in slots)
 entry_body = u64(0) + session_grant + seq([enc_ring(ring)])
-deposit = 1000 * (32 + len(V1 + a.account + u128(1000) + u128(0) + entry_body))
+deposit = RATE * (32 + len(V1 + a.account + u128(RATE) + u128(0) + entry_body))
 put("session-grant", session_grant)
-put("session-entry", V1 + a.account + u128(1000) + u128(deposit) + entry_body)
+put("session-entry", V1 + a.account + u128(RATE) + u128(deposit) + entry_body)
 ring = debit_slot(debit_slot(ring, 144, 7, 9), 144, 2, 9)
 put("session-ring", enc_ring(ring))
 

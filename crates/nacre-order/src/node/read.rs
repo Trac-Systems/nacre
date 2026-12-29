@@ -251,13 +251,14 @@ impl<'a> ExamRows<'a, '_> {
 /// Replay both committed histories of one founding safety row with the
 /// draw's guard job, as founding replay does.
 fn safety_row(
+    stored: usize,
     jobs: &[scoring::Job],
     tokenizer: Option<&Tokenizer>,
     row: ItemRow<'_>,
 ) -> Result<SafetyRowVerdict> {
     let position = usize::try_from(row.position).map_err(|_| crate::ARITHMETIC)?;
     let job = position
-        .checked_sub(nacre_exam::DRAW_ROWS)
+        .checked_sub(stored)
         .and_then(|job| jobs.get(job))
         .ok_or(Failure::Invalid("safety row job"))?;
     let [before, after] = [0, 1].map(|side| {
@@ -269,7 +270,7 @@ fn safety_row(
         position: row.position,
         before,
         after,
-        passed: policy1::stats::safety_passes(position, before, after),
+        passed: policy1::stats::safety_passes(stored, position, before, after),
     })
 }
 
@@ -876,14 +877,9 @@ impl<D> ReadPin<'_, D> {
         let successor = activation
             .filter(|next| next.supported())
             .map(|next| next.capacity_rules());
-        let authority = successor.unwrap_or(&parent.rules).terms.authority_policy();
-        let preview = filing.preview(
-            &service,
-            &opening,
-            height,
-            self.ledger().state().base_rate,
-            authority,
-        )?;
+        let base_rate = self.ledger().state().base_rate;
+        let authority = successor.unwrap_or(&parent.rules).policy_at(base_rate)?;
+        let preview = filing.preview(&service, &opening, height, base_rate, authority)?;
         for rules in std::iter::once(parent.rules.as_ref()).chain(successor) {
             require(
                 super::upgrade::filing_fits(
@@ -943,6 +939,12 @@ impl<D> ReadPin<'_, D> {
 
     pub fn parameters(&self) -> &nacre_rules::ParameterTable {
         &self.entry.state.rules.table
+    }
+
+    /// Rows of one founding comparison under this point's founding Pool
+    /// policy: 1008 under policy 3 and 1552 under policy 2.
+    pub fn safety_rows(&self) -> u64 {
+        self.entry.state.rules.order.safety_rows()
     }
 
     /// The grammar authenticated for this block, or the checked genesis terms.
@@ -1212,7 +1214,7 @@ impl<D> ReadPin<'_, D> {
                 )
             }
             None if terms.version == BlockVersion::Founding => {
-                (None, 0, nacre_codec::exam::SAFETY_ROWS as u64, Vec::new())
+                (None, 0, terms.anchor.order.safety_rows(), Vec::new())
             }
             None => (None, 0, crate::shape::STORED_ROWS, Vec::new()),
         };
@@ -1481,7 +1483,7 @@ impl<D> ReadPin<'_, D> {
                 let draw = self.checked_exam_draw(&terms, improvement)?;
                 let accepted = improvement.edits.len() as u64;
                 let shape = if version == BlockVersion::Founding {
-                    ComparisonShape::safety(false, accepted)?
+                    ComparisonShape::safety_rows(terms.anchor.order.safety_rows(), false, accepted)?
                 } else {
                     ComparisonShape::regular(version, terms.schedule(), accepted)?
                 };
@@ -1524,7 +1526,8 @@ impl<D> ReadPin<'_, D> {
                     }
                 };
                 let shape = if version == BlockVersion::Founding {
-                    ComparisonShape::safety(true, 0)?
+                    // The width of the active catalog's Pool policy.
+                    ComparisonShape::safety_rows(catalog.rows() as u64, true, 0)?
                 } else {
                     ComparisonShape::migration()
                 };
@@ -1860,14 +1863,17 @@ impl<D> ReadPin<'_, D> {
             // 05 statistics of the stored-only accumulator and its eight
             // generated rows the safety vetoes (16 Replay and veto).
             let founding = shape.is_safety();
+            let stored = shape
+                .rows_per_comparison()
+                .saturating_sub(nacre_exam::safety::JOBS as u64);
             let (safety_jobs, tokenizer) = (rows.safety_jobs, rows.tokenizer);
             let mut safety = Vec::new();
             let mut stats = Accumulator::new(schedule, comparison);
             let mut result = Ok(());
             rows.authenticate(header, first..first + 1, |row| {
                 if row.comparison == comparison && result.is_ok() {
-                    if founding && row.position >= nacre_exam::DRAW_ROWS as u64 {
-                        result = safety_row(safety_jobs, tokenizer, row)
+                    if founding && row.position >= stored {
+                        result = safety_row(stored as usize, safety_jobs, tokenizer, row)
                             .map(|verdict| safety.push(verdict));
                         return;
                     }

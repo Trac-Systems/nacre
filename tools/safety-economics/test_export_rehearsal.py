@@ -6,8 +6,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from export_rehearsal import Rehearsal, body_operations, main_history
-from reference.py.nacre_ref import rewards, safety_economics
+from export_rehearsal import Rehearsal, base_fee, body_operations, fee_work, main_history
+from reference.py.nacre_ref import fees, rewards, safety_economics
 
 
 def write_rows(path, name, rows):
@@ -34,7 +34,7 @@ class ExportRehearsalTest(unittest.TestCase):
                 dict(row, payout="producer", supply=supply, fund=fund, txs=txs,
                      body_bytes=9, package_bytes=9, mine_ms=20, stage_ms=2)
                 for row, supply, fund, txs in zip(
-                    prefix, (100_000, 199_997, 585_802, 685_800, 785_800, 785_800),
+                    prefix, (25_000_000, 49_999_999, 50_385_802, 75_385_801, 100_385_801, 100_385_801),
                     (0, 0, 3_858, 3_858, 3_858, 3_858), (0, 1, 0, 1, 0, 0), strict=True
                 )
             ])
@@ -42,12 +42,12 @@ class ExportRehearsalTest(unittest.TestCase):
                 dict(branch="main", height=1, action="registration", role="author", commit="edit",
                      start=1, b=2, fee="0", pledge="4000000"),
                 dict(branch="main", height=2, index=0, tx="displaced-transfer", outcome="Success",
-                     role="producer", unit_limit=10, tip="0", fee_burned="3", units=3),
+                     role="producer", unit_limit=10, tip="0", fee_burned="1", units=3),
                 dict(branch="winner", height=2, omitted=0, reason="reserve unavailable"),
                 dict(branch="winner", height=2, action="landing", role="author", commit="edit",
                      reward="385802", fund="3858", gain=500),
                 dict(branch="main", height=3, index=0, tx="reverted-transfer", outcome="Reverted(0)",
-                     role="producer", unit_limit=2, tip="0", fee_burned="2", units=2),
+                     role="producer", unit_limit=2, tip="0", fee_burned="1", units=2),
             ])
             write_rows(traces, "wallet", [
                 dict(branch="main", height=1, spendable={"author": "0", "producer": "10"}),
@@ -65,7 +65,7 @@ class ExportRehearsalTest(unittest.TestCase):
             self.assertIsNone(scenario["cost_rates"])
             self.assertEqual([row["block"] for row in run.heights], ["first", "selected", "tip"])
             self.assertEqual(sum(row["contribution"] for row in run.heights), 3_858)
-            self.assertEqual((run.heights[-1]["supply"], run.heights[-1]["fund"]), (685_800, 3_858))
+            self.assertEqual((run.heights[-1]["supply"], run.heights[-1]["fund"]), (75_385_801, 3_858))
             self.assertEqual(run.heights[-1]["old_fund"], 3_858)
             self.assertEqual(run.heights[-1]["billed_units"], 2)
 
@@ -80,7 +80,7 @@ class ExportRehearsalTest(unittest.TestCase):
             self.assertEqual(landing["costs"], {"joules": 17})
             self.assertEqual(landing["comparisons"][0]["seconds"], 2.75)
             reverted, = run.settlements[3]
-            self.assertEqual((reverted["status"], safety_economics.fee(reverted)), ("reverted", 2))
+            self.assertEqual((reverted["status"], safety_economics.fee(reverted)), ("reverted", 1))
             outside = [row for row in run.attempts[3] if row["source_block"] == "side-tip"]
             self.assertEqual({row["source_branch"] for row in outside}, {"orphan", "control"})
             for row in outside:
@@ -94,6 +94,16 @@ class ExportRehearsalTest(unittest.TestCase):
             replay = safety_economics.Projection(run).run_replay(rewards.Terms(*safety_economics.DEFAULT))
             self.assertEqual(replay.replay_differences, {})
             self.assertEqual((replay.levy, replay.fund), (3_858, 3_858))
+
+    def test_receipt_work_follows_the_per_million_fee(self):
+        for base, work in ((1, 0), (1, 1), (1, 2_000_000), (15_625, 64), (999_999, 7), (10**12, 16_777_216)):
+            self.assertEqual(base_fee(base, work), fees.base_fee(base, work))
+        # A fee names its billed work only when exactly one work count rounds up to it.
+        self.assertEqual([fee_work(fee, 1_000_000) for fee in (0, 1, 3)], [0, 1, 3])
+        self.assertEqual(fee_work(16, 15_625_000), 1)
+        self.assertEqual(fee_work(fees.base_fee(10**12, 16_777_216), 10**12), 16_777_216)
+        self.assertIsNone(fee_work(1, 1))
+        self.assertIsNone(fee_work(1, 500_000))
 
     def test_missing_selected_parent_is_an_error(self):
         with self.assertRaisesRegex(ValueError, "missing or invalid parent"):

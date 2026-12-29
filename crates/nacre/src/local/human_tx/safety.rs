@@ -567,9 +567,8 @@ fn preview(data: Option<&Path>, input: &Value, json: bool) -> Result<ExitCode, F
             Action::Open { finding } => reproduction(finding.reproduce(&tokenizer(root)?)?),
         };
         let target = action.target();
-        let fee_cap = fields
-            .max_base_fee
-            .checked_mul(u128::from(fields.unit_limit))
+        let fee_cap = nacre_ledger::base_fee(fields.max_base_fee, fields.unit_limit)
+            .ok()
             .and_then(|base| base.checked_add(fields.tip))
             .ok_or(Code::LimitExceeded)?;
         let kind = match action {

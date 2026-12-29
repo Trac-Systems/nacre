@@ -434,7 +434,11 @@ fn check_grant_parent_pin(
     let checked = GrantJournal::open(&reviewed, params, block).unwrap();
     let review =
         GrantReview::prepare(&checked, grant_terms(author, proposed.clone(), paid)).unwrap();
-    assert_eq!(review.costs().0, 2 * u128::from(TX_RESERVE));
+    // The reserve is base(unit_limit) = ceil(2 x TX_RESERVE / 1000000).
+    assert_eq!(
+        review.costs().0,
+        nacre_ledger::base_fee(2, TX_RESERVE).unwrap()
+    );
     let refuse = |probe: &GrantJournal<'_>| {
         assert_eq!(probe.journal().height(), checked.journal().height());
         assert_eq!(probe.ledger().root(), checked.ledger().root());
@@ -485,15 +489,16 @@ fn check_grant_parent_pin(
     let other_state = with_state(changed_state);
     refuse(&GrantJournal::open(&other_state, params, block).unwrap());
 
+    // BaseInitial 15,626 raises the first-use deposit by one unit per byte.
     let other_table = ParameterTable::private_tiny()
-        .with_values(&[(
-            8,
-            "state_deposit_per_byte",
-            params.authority_policy().deposit_rate + 1,
-        )])
+        .with_values(&[(7, "BaseInitial", 15_626)])
         .unwrap();
     let other_params =
         SettlementParameters::from_checked_table(&other_table.encode_to_vec()).unwrap();
+    assert_eq!(
+        other_params.authority_policy().deposit_rate,
+        params.authority_policy().deposit_rate + 1
+    );
     refuse(&GrantJournal::open(&reviewed, &other_params, block).unwrap());
 }
 
@@ -542,7 +547,11 @@ fn fund_sessions(
         (author.id, 1, 7, &proposed)
     );
     let (reserve, deposit, fee) = review.costs();
-    assert_eq!((reserve, fee), (u128::from(TX_RESERVE), PAID));
+    let rate = parent.state().base_rate;
+    assert_eq!(
+        (reserve, fee),
+        (nacre_ledger::base_fee(rate, TX_RESERVE).unwrap(), PAID)
+    );
     assert_eq!(deposit, locked);
     let required = reserve + deposit + fee;
     for available in [required - 1, required, required + 1] {

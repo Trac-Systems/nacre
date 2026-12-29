@@ -2443,24 +2443,46 @@ impl ReviewedCatalog<'_> {
         suites: Vec<SuiteProblem<'_>>,
         limits: &mut CatalogLimits,
     ) -> std::result::Result<BuiltCatalog, ReviewError> {
+        self.build_for(0, suites, limits)
+    }
+
+    /// Pack the stored Pool 2 under one policy's quotas: 0 for the stored
+    /// base (also the base of the policy 2 founding form) or 3 for the text
+    /// founding base, whose quota-0 buckets stay empty. A policy 3 build is
+    /// staged through its Pool 4 founding form.
+    pub(crate) fn build_for(
+        &self,
+        policy: u16,
+        suites: Vec<SuiteProblem<'_>>,
+        limits: &mut CatalogLimits,
+    ) -> std::result::Result<BuiltCatalog, ReviewError> {
+        if !matches!(policy, 0 | nacre_codec::exam::TEXT_POLICY) {
+            return Err(Error::Invalid("catalog build policy").into());
+        }
         let mut packing = Packing::new(self.preimages);
         let stage = self.visit_problems(suites, limits, |problem, wire, limits| {
             packing.add(problem, wire, limits)
         })?;
-        let built = packing.finish(limits)?;
+        let built = packing.finish(limits, policy)?;
         let mut admitted = *limits;
         admitted.tokenize(stage.bytes)?;
         admitted.retain::<u8>(stage.retained)?;
         *limits = admitted;
+        let founding = (policy == nacre_codec::exam::TEXT_POLICY)
+            .then(|| built.founding_pool())
+            .transpose()?;
         Catalog::stage(
             CatalogPins {
-                pool: built.commitments.pool(),
+                pool: founding
+                    .as_ref()
+                    .map_or(built.commitments.pool(), |(key, _)| key.id),
                 suites: built.commitments.guards(),
                 tokenizer: self.tokenizer.id(),
             },
             self.tokenizer,
             &mut StageInput {
                 objects: &built.objects,
+                founding: founding.as_ref(),
                 limits,
             },
         )?;
@@ -2470,12 +2492,18 @@ impl ReviewedCatalog<'_> {
 
 struct StageInput<'a> {
     objects: &'a Preimages,
+    /// The Pool 4 form staged in place of the stored Pool 2.
+    founding: Option<&'a (ObjectKey, Vec<u8>)>,
     limits: &'a mut CatalogLimits,
 }
 
 impl CatalogSource for StageInput<'_> {
     fn fetch(&mut self, key: ObjectKey, max_bytes: usize) -> Result<Option<Vec<u8>>> {
-        let Some(wire) = self.objects.get(&key) else {
+        let founding = self
+            .founding
+            .filter(|(founding, _)| *founding == key)
+            .map(|(_, wire)| wire);
+        let Some(wire) = founding.or_else(|| self.objects.get(&key)) else {
             return Ok(None);
         };
         if wire.len() > max_bytes {
@@ -2510,11 +2538,36 @@ pub(crate) struct BuiltCatalog {
     pub(crate) commitments: PoolCommitments,
     pub(crate) objects: Preimages,
     members: BTreeMap<Hash, Member>,
+    /// The quotas the stored Pool 2 was packed under: 0, or 3 for the text
+    /// founding base.
+    pub(crate) policy: u16,
 }
 
 const ADDITION_BYTES: usize = 67;
 
 impl BuiltCatalog {
+    /// The Pool 4 founding form of the stored Pool 2: policy 2 for a build
+    /// under the stored quotas and policy 3 for a text founding build, with
+    /// the same loss buckets and Suites, generator 1 and quota 8.
+    pub(crate) fn founding_pool(&self) -> Result<(ObjectKey, Vec<u8>)> {
+        let policy = match self.policy {
+            0 => nacre_codec::exam::SAFETY_POLICY,
+            policy => policy,
+        };
+        let stored = &self.objects[&ObjectKey::new(ObjectKind::Pool, self.commitments.pool())];
+        let pool = Pool::decode_exact(stored)?;
+        let safety = nacre_exam::SafetyPool {
+            loss: pool.loss,
+            suites: pool.suites,
+        };
+        let wire = match policy {
+            nacre_codec::exam::SAFETY_POLICY => safety.encode_to_vec(),
+            nacre_codec::exam::TEXT_POLICY => nacre_exam::TextPool(safety).encode_to_vec(),
+            _ => return Err(Error::Invalid("founding Pool policy")),
+        };
+        Ok((ObjectKey::from_wire(ObjectKind::Pool, &wire), wire))
+    }
+
     /// Stream embedded difference tuples from the empty genesis inventory.
     /// Discard the private output if writing or flushing fails.
     pub(crate) fn write_additions(&self, mut sink: impl io::Write) -> io::Result<()> {
@@ -2544,7 +2597,61 @@ pub(super) fn pack(
         let problem = decode_problem(&wire, &mut limits)?;
         packing.add(problem, Some(wire), &mut limits)?;
     }
-    packing.finish(&mut limits)
+    packing.finish(&mut limits, 0)
+}
+
+#[cfg(test)]
+#[test]
+fn text_policy_buckets_leave_quota_zero_kinds_empty() {
+    use nacre_codec::exam::{QUOTAS, TEXT_POLICY, TEXT_QUOTAS, quotas};
+    let mut limits = CatalogLimits {
+        rows: usize::MAX,
+        source_visits: usize::MAX,
+        bytes: usize::MAX,
+        tokenization_bytes: usize::MAX,
+        retained_bytes: usize::MAX,
+        output_bytes: usize::MAX,
+    };
+    let entries = |kind: u8, count: u32| -> Vec<Entry> {
+        (0..count)
+            .map(|i| {
+                let mut family = [kind; 32];
+                family[1..5].copy_from_slice(&i.to_be_bytes());
+                let mut problem = family;
+                problem[31] ^= 0xff;
+                Entry { family, problem }
+            })
+            .collect()
+    };
+    let mut objects = Preimages::new();
+    let text = quotas(TEXT_POLICY);
+    // Empty quota-0 buckets have count 0 and no shards.
+    for kind in [5u8, 7, 16, 24] {
+        let bucket = shard_bucket_for(kind, Vec::new(), &mut objects, &mut limits, text).unwrap();
+        assert_eq!((bucket.count, bucket.shards.as_slice().len()), (0, 0));
+        assert!(shard_bucket_for(kind, entries(kind, 1), &mut objects, &mut limits, text).is_err());
+    }
+    assert!(objects.is_empty());
+    for kind in [0u8, 1, 2, 3, 4, 6] {
+        let quota = TEXT_QUOTAS[usize::from(kind)];
+        let bucket =
+            shard_bucket_for(kind, entries(kind, quota), &mut objects, &mut limits, text).unwrap();
+        assert_eq!(bucket.count, quota);
+        assert!(
+            shard_bucket_for(
+                kind,
+                entries(kind, quota - 1),
+                &mut objects,
+                &mut limits,
+                text
+            )
+            .is_err()
+        );
+    }
+    // The stored quotas are unchanged: kind 5 and the suites stay required.
+    assert!(shard_bucket_for(5, Vec::new(), &mut objects, &mut limits, &QUOTAS).is_err());
+    assert!(shard_bucket_for(0, entries(0, 300), &mut objects, &mut limits, &QUOTAS).is_ok());
+    assert!(shard_bucket_for(0, entries(0, 300), &mut objects, &mut limits, text).is_err());
 }
 
 fn decode_problem(wire: &[u8], limits: &mut CatalogLimits) -> Result<Problem> {
@@ -2648,14 +2755,16 @@ impl<'a> Packing<'a> {
         Ok(())
     }
 
-    fn finish(mut self, limits: &mut CatalogLimits) -> Result<BuiltCatalog> {
+    fn finish(mut self, limits: &mut CatalogLimits, policy: u16) -> Result<BuiltCatalog> {
+        let quotas = nacre_codec::exam::quotas(policy);
         let mut buckets = limits.vec(QUOTAS.len())?;
         for (kind, entries) in self.entries.into_iter().enumerate() {
-            buckets.push(shard_bucket(
+            buckets.push(shard_bucket_for(
                 kind as u8,
                 entries,
                 &mut self.objects,
                 limits,
+                quotas,
             )?);
         }
         // Charge both lists and their fixed root fields before splitting or encoding.
@@ -2691,9 +2800,10 @@ impl<'a> Packing<'a> {
             ObjectKind::Pool,
             encode(&pool, pool_bytes)?,
         );
-        let commitments = PoolCommitments::from_raw(
+        let commitments = PoolCommitments::from_stored_raw(
             &self.objects[&ObjectKey::new(ObjectKind::Pool, pool_id)],
             &self.objects[&ObjectKey::new(ObjectKind::Suites, suites_id)],
+            policy,
         )?;
         if commitments.pool() != pool_id || commitments.guards() != suites_id {
             return Err(Error::Invalid("catalog root commitments"));
@@ -2709,6 +2819,7 @@ impl<'a> Packing<'a> {
             self.objects.insert(key, copy);
         }
         Ok(BuiltCatalog {
+            policy,
             commitments,
             objects: self.objects,
             members: self.members,
@@ -2742,17 +2853,28 @@ fn list_bytes(count: usize, element_bytes: usize) -> usize {
 
 pub(super) fn shard_bucket(
     kind: u8,
-    mut entries: Vec<Entry>,
+    entries: Vec<Entry>,
     objects: &mut Preimages,
     limits: &mut CatalogLimits,
 ) -> Result<Bucket> {
+    shard_bucket_for(kind, entries, objects, limits, &QUOTAS)
+}
+
+/// A bucket meets its quota; a quota-0 bucket (policy 3) must be empty.
+pub(super) fn shard_bucket_for(
+    kind: u8,
+    mut entries: Vec<Entry>,
+    objects: &mut Preimages,
+    limits: &mut CatalogLimits,
+    quotas: &[u32; 25],
+) -> Result<Bucket> {
     const SHARD_ENTRIES: usize = 1024;
-    let quota = QUOTAS
+    let quota = quotas
         .get(usize::from(kind))
         .ok_or(Error::Invalid("catalog bucket kind"))?;
     let count =
         u32::try_from(entries.len()).map_err(|_| Error::Limit("catalog bucket families"))?;
-    if count < *quota {
+    if count < *quota || (*quota == 0 && count != 0) {
         return Err(Error::Invalid("catalog bucket quota"));
     }
     if entries.len() > SHARD_ENTRIES * 1024 {

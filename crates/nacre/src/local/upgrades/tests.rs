@@ -16,6 +16,7 @@ fn row(bit: u8, id: Hash, yes: u128, total: u128) -> ProposalState {
         window_start: 6049,
         yes,
         total,
+        streak: 0,
         lock: None,
         activation: None,
         refunded: false,

@@ -866,42 +866,19 @@ fn refusal<T: std::fmt::Debug>(result: Result<T, Error>) -> String {
 }
 
 #[test]
-fn founding_production_profile_on_network_one_matches_in_both_verifiers() {
+fn founding_production_profile_refuses_the_full_policy_2_catalog() {
+    // The production founding uses Pool policy 3, the text founding base; the
+    // test catalog is the full policy 2 catalog of the tiny profile. A
+    // production round trip needs a policy 3 catalog, which the test traces
+    // do not hold (their buckets sit one family above the policy 2 quotas).
     let inputs = inputs_for(Profile::Nacre, 1);
     let dir = Temp::new("production");
     let definition = dir.0.join("definition");
-    let derived = generate::generate(&generate_args(&inputs, &definition)).unwrap();
-    let bundle = dir.0.join("founding");
-    let inventory = dir.0.join("founding.inventory.json");
-    let verified = export::export(&Export {
-        definition,
-        objects: inputs.objects.clone(),
-        tokenizer: tokenizer_dir(),
-        bundle: bundle.clone(),
-        inventory: inventory.clone(),
-    })
-    .unwrap();
-    assert_eq!(verified.derived.genesis_id(), derived.genesis_id());
-    let report = verify::verify(
-        &bundle,
-        &inventory,
-        &Expectations {
-            genesis: Some(derived.genesis_id()),
-            revision: Some(inputs.settings.revision),
-        },
-    )
-    .unwrap()
-    .report();
-    assert_eq!(line(&report, "network "), "1");
-    assert_eq!(line(&report, "profile "), "nacre");
-    assert_eq!(
-        line(&report, "id Manifest "),
-        "046941bc39e76d61c1ea2879d6c0afa04a71a82d04b19db05e50c30b384aede0"
+    let error = generate::generate(&generate_args(&inputs, &definition)).unwrap_err();
+    assert!(
+        error.to_string().contains("founds on Pool policy 3, not 2"),
+        "{error}"
     );
-    assert_eq!(line(&report, "state minimum "), "549913472");
-    println!("production-profile G {}", line(&report, "G "));
-    let python_report = text(&python(&bundle, &inventory, &[]));
-    assert_eq!(python_report, report);
 }
 
 #[test]

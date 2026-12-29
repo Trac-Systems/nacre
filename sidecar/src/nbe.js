@@ -132,8 +132,8 @@ const MIN_COMPARISON_PROOF_BYTES = 147n + 34n + 49n + 19n + 4n * 32n;
 const MIN_PREPARED_COMPARISON_BYTES = 132n + 1544n * (34n + 19n) + 54856n + 16936n * 32n;
 const BASE_DRAW_BYTES = 112780;
 const FOUNDING_DRAW_BYTES = 112783n;
-const PREPARED_PARAMETER_BYTES = 11911n;
-const FOUNDING_PARAMETER_BYTES = 12970n;
+const PREPARED_PARAMETER_BYTES = 11934n;
+const FOUNDING_PARAMETER_BYTES = 13137n;
 const MIN_POOL_PREFIX_BYTES = 5 + 1 + 7 * (1 + 4 + 1 + 32) + 32;
 const MAX_DRAW_FAMILIES = Math.floor((1048576 - MIN_POOL_PREFIX_BYTES - 18 - 3) / 12);
 // Complete logical objects. Never allocate from an inventory length.

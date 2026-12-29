@@ -115,11 +115,16 @@ fn value(at: At, core: &[u8], tx: &UnsignedTx<'_>, review: FilingReview) -> Valu
             ("score_deposit", amount(terms.deposit)),
             (
                 "equal_fee",
-                amount(fee.base_rate * u128::from(terms.equal_units)),
+                amount(
+                    nacre_ledger::base_fee(fee.base_rate, terms.equal_units).unwrap_or(u128::MAX),
+                ),
             ),
             (
                 "mismatch_fee",
-                amount(fee.base_rate * u128::from(terms.mismatch_units)),
+                amount(
+                    nacre_ledger::base_fee(fee.base_rate, terms.mismatch_units)
+                        .unwrap_or(u128::MAX),
+                ),
             ),
             ("reporter_credit", amount(terms.reporter_credit)),
             (

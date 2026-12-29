@@ -364,7 +364,7 @@ fn closure_matches_reference_and_rechecks_custody() {
     assert_eq!(visits.len(), 7_341);
     assert_eq!(
         visits.iter().map(|(_, length)| length).sum::<u64>(),
-        24_316_587
+        24_321_678
     );
     assert_eq!(
         visits
@@ -382,7 +382,7 @@ fn closure_matches_reference_and_rechecks_custody() {
     assert_eq!(
         h(HashContext::UpgradeSpec, &encoded),
         nacre_replay::parse_hash(
-            "5292bcf516a87b678fd2ad89440493a875b7b1c633aeb0a60e767077aa4417cc"
+            "197f08ba934f7fcb52cc92dc192e52dd8af4afd93cfbf1ee5c1a6cc427e58585"
         )
         .unwrap(),
     );

@@ -53,7 +53,8 @@ pub use commitments::{
 pub use genesis::{
     FOUNDING_FORMAT_VERSION, FOUNDING_TYPED_INPUTS, FoundingBundle, FoundingDocuments,
     FoundingPool, FoundingProfile, GENESIS_BYTES, Genesis, GenesisBundle, GenesisError,
-    STATE_BYTES, State, founding, genesis_scorer, is_founding_document_name, verify_founding,
+    STATE_BYTES, State, founding, founding_policy, genesis_scorer, is_founding_document_name,
+    verify_founding,
 };
 pub use inventory::{
     FOUNDING_ADDITIONS, FOUNDING_VERSION, MONEY_RANGES, PARAMETER_DEFINITIONS, ParameterDefinition,
@@ -67,7 +68,7 @@ pub use parameters::{
 pub use pool::PoolCommitments;
 pub use proposal::{
     Migration, PROPOSAL_PRINCIPAL, Proposal, ProposalKind, SAFETY_STANDALONE_UNITS, UPGRADE_WINDOW,
-    check_founding_rules, check_founding_successor,
+    UpgradeTerms, check_founding_rules, check_founding_successor,
 };
 pub use work::{
     WORK_LIGHT_CACHE_BYTES, WORK_LIGHT_VM_BYTES, WORK_UNAVAILABLE, WorkKeyObservation,

@@ -294,7 +294,8 @@ fn python_first_use_deposit_and_both_rotation_paths() {
         base_rate: 1,
     };
     let mut ledger = Ledger::new();
-    let required = 4_189_000 + 400_011;
+    // The rule deposit at one unit per byte plus the reserve: one unit and tip 11.
+    let required = 4_189 + 12;
     add(&mut ledger, id, required - 1, None);
     let root = ledger.root();
     assert!(request.prepare_inclusion(&ledger, 101, policy()).is_err());
@@ -303,7 +304,7 @@ fn python_first_use_deposit_and_both_rotation_paths() {
         .update_account(id, Account::with_balance(required))
         .unwrap();
     let (included, tx) = request.prepare_inclusion(&ledger, 101, policy()).unwrap();
-    assert_eq!(tx.fee_reserve(), 400_011);
+    assert_eq!(tx.fee_reserve(), 12);
     let account = included.account(id).unwrap().unwrap();
     assert_eq!(account.auth, Some(recovery.clone()));
     assert_eq!(
@@ -313,7 +314,7 @@ fn python_first_use_deposit_and_both_rotation_paths() {
             account.auth_deposit,
             account.locked_deposit
         ),
-        (400_011, 1000, 4_189_000, 4_189_000)
+        (12, 1, 4_189, 4_189)
     );
     assert_eq!(account.lanes[0], 1);
     assert_eq!(included.holdings().unwrap(), ledger.holdings().unwrap());
@@ -367,7 +368,7 @@ fn python_sponsored_transaction_keeps_independent_lanes() {
     let (included, checked) = req.prepare_inclusion(&ledger, 101, policy()).unwrap();
     assert_eq!(
         (checked.sender(), checked.payer(), checked.fee_reserve()),
-        (A, C, 400_011)
+        (A, C, 12)
     );
     assert_eq!(included.account(A).unwrap().unwrap().lanes[0], 1);
     assert_eq!(included.account(C).unwrap().unwrap().lanes[0], 1);
@@ -458,7 +459,7 @@ fn funded_grant_session_fees_and_epoch_reclamation() {
     );
     assert_eq!(
         entry.deposit,
-        (32 + fixture!("session-entry").len()) as u128 * 1000
+        (32 + fixture!("session-entry").len()) as u128
     );
     let membership = journal.ledger().prove(&session_key).unwrap();
     assert_eq!(
@@ -480,7 +481,7 @@ fn funded_grant_session_fees_and_epoch_reclamation() {
         ),
         (1, 1, entry.deposit)
     );
-    assert_eq!(owner.balance, 100_000_000 - 100_000 - entry.deposit);
+    assert_eq!(owner.balance, 100_000_000 - 1 - entry.deposit);
 
     let mut wrong_lane = TxCase::session(0, 0);
     wrong_lane.lane = 4;
@@ -497,18 +498,12 @@ fn funded_grant_session_fees_and_epoch_reclamation() {
             .include_transaction(&prohibited.signed(3, None).request())
             .is_err()
     );
-    let mut excessive_fee = TxCase::session(0, 0);
-    excessive_fee.unit_limit = 1_000_001;
-    assert!(
-        journal
-            .include_transaction(&excessive_fee.signed(3, None).request())
-            .is_err()
-    );
 
     let session = TxCase::session(0, 0).signed(3, None);
     journal.include_transaction(&session.request()).unwrap();
     let included_root = journal.ledger().root();
-    for (recipient, debit) in [(B, 1), (C, 600_001)] {
+    // B is no allowed recipient; C is, but 1_000_000 exceeds the 999_999 left.
+    for (recipient, debit) in [(B, 1), (C, 1_000_000)] {
         assert!(
             journal
                 .apply_transaction_effects(100_000, |ledger, tx, policy| tx.charge_action(
@@ -533,7 +528,7 @@ fn funded_grant_session_fees_and_epoch_reclamation() {
     assert_eq!(journal.ledger().root(), included_root);
     journal.finish_work(100_000).unwrap();
     let after_revert = journal.ledger().session(A, 0).unwrap().unwrap();
-    assert_eq!(after_revert.remaining(144, Z).unwrap(), 900_000);
+    assert_eq!(after_revert.remaining(144, Z).unwrap(), 999_999);
     assert_eq!(journal.ledger().account(A).unwrap().unwrap().lanes[3], 1);
 
     let mut sponsored_case = TxCase::session(1, 0);
@@ -574,7 +569,7 @@ fn funded_grant_session_fees_and_epoch_reclamation() {
             .unwrap()
             .remaining(144, Z)
             .unwrap(),
-        779_800
+        999_999 - 1 - 200
     );
 
     // Lane zero follows lane three only in the next block.
@@ -661,7 +656,7 @@ fn recovery_exclusive_roles_cancellation_and_completion() {
             body.pending_deposit,
             body.locked_deposit
         ),
-        (1, 1000, 0, 0, 0)
+        (1, 1, 0, 0, 0)
     );
     assert_eq!(body.balance, initial.balance + initial.auth_deposit);
     assert_eq!(body.lanes[0], 1);
@@ -697,7 +692,7 @@ fn mixed_rotation_refunds_and_retains_rate_across_epochs() {
             body.auth_rate,
             body.auth_deposit
         ),
-        (100_000_000 - 4_189_000, 1, 1000, 4_189_000)
+        (100_000_000 - 4_189, 1, 1, 4_189)
     );
     let mut down =
         TxCase::master(A, 1, AuthorityAction::SetAuth(single(fixture!("a-key")))).signed(1, None);
@@ -715,7 +710,7 @@ fn mixed_rotation_refunds_and_retains_rate_across_epochs() {
             body.auth_rate,
             body.auth_deposit
         ),
-        (100_000_000, 2, 1000, 0)
+        (100_000_000, 2, 1, 0)
     );
     let up = TxCase::master(A, 2, AuthorityAction::SetAuth(mixed)).signed(1, None);
     let changed_rate = AuthorityPolicy {
@@ -735,7 +730,7 @@ fn mixed_rotation_refunds_and_retains_rate_across_epochs() {
             body.auth_epoch,
             body.lanes[0]
         ),
-        (1000, 4_189_000, 3, 3)
+        (1, 4_189, 3, 3)
     );
 }
 
@@ -1016,7 +1011,7 @@ fn paid_registration_and_reveal_use_parent_session_once() {
     assert_eq!(registered.burned, 1100);
     assert_eq!(
         registered.settled.state().supply,
-        before.state().supply + 100000 - 1100
+        before.state().supply + nacre_rewards::BLOCK_PAY - 1100
     );
     let session = |ledger: &Ledger| ledger.session(A, 0).unwrap().unwrap();
     let spending = session(registered.settled.ledger()).spent;
@@ -1370,7 +1365,7 @@ fn first_use_is_retained_on_revert_and_close_sweeps_fee_return() {
     journal.finish_work(100_000).unwrap();
     let installed = journal.ledger().account(A).unwrap().unwrap();
     assert_eq!(installed.auth, Some(single(fixture!("a-key"))));
-    assert_eq!((installed.balance, installed.lanes[0]), (900_000, 1));
+    assert_eq!((installed.balance, installed.lanes[0]), (999_999, 1));
     let close = TxCase::master(A, 1, AuthorityAction::CloseAccount { to: C }).signed(1, None);
     journal.include_transaction(&close.request()).unwrap();
     journal.execute_authority_action(100_000).unwrap();
@@ -1381,7 +1376,7 @@ fn first_use_is_retained_on_revert_and_close_sweeps_fee_return() {
         (closed.balance, closed.lanes[0], closed.auth),
         (0, 2, installed.auth)
     );
-    assert_eq!(journal.ledger().spendable(C).unwrap(), 800_100);
+    assert_eq!(journal.ledger().spendable(C).unwrap(), 999_999 - 1 + 100);
     assert_eq!(
         parent.ledger().account(A).unwrap(),
         Some(Account::with_balance(1_000_000))
@@ -1394,7 +1389,8 @@ fn first_use_sponsor_funds_its_rule_and_fee_separately() {
     let payer = h(HashContext::Account, &rule.encode_to_vec());
     let mut ledger = Ledger::new();
     add(&mut ledger, B, 100, None);
-    add(&mut ledger, payer, 4_189_000 + 400_000 - 1, None);
+    // The rule deposit at one unit per byte and the one-unit reserve, short by one.
+    add(&mut ledger, payer, 4_189 + 1 - 1, None);
     let mut case = TxCase::session(0, 0);
     case.sender = B;
     case.lane = 2;
@@ -1415,7 +1411,7 @@ fn first_use_sponsor_funds_its_rule_and_fee_separately() {
             .is_err()
     );
     ledger
-        .update_account(payer, Account::with_balance(4_189_000 + 400_000))
+        .update_account(payer, Account::with_balance(4_189 + 1 + 10_000))
         .unwrap();
     let parent = snapshot(ledger, 143);
     let params = parameters(&[]);
@@ -1428,7 +1424,7 @@ fn first_use_sponsor_funds_its_rule_and_fee_separately() {
     assert_eq!(sponsor.auth, Some(rule));
     assert_eq!(
         (sponsor.balance, sponsor.auth_deposit, sponsor.lanes[7]),
-        (10_000, 4_189_000, 1)
+        (10_000, 4_189, 1)
     );
     let sender = journal.ledger().account(B).unwrap().unwrap();
     assert_eq!(sender.auth, Some(single(fixture!("b-key"))));
@@ -1467,7 +1463,7 @@ fn cancelling_pending_recovery_prefunds_rotation_on_the_action_copy() {
             pending.auth_deposit,
             pending.pending_deposit
         ),
-        (900_000, 1_991_000, 1_994_000)
+        (2_994_000 - 1_994 - 1, 1_991, 1_994)
     );
     let rotation = TxCase::master(
         owner,
@@ -1476,8 +1472,8 @@ fn cancelling_pending_recovery_prefunds_rotation_on_the_action_copy() {
     )
     .signed(1, None);
     journal.include_transaction(&rotation.request()).unwrap();
-    // The increase is 2,198,000, so the 500,000 post-fee-reserve balance
-    // must use the exact prior cancellation refund to finance rotation.
+    // The increase is 2,198 at one unit per byte; the cancellation first
+    // refunds the pending 1,994, and the bill is one unit.
     journal.execute_authority_action(200_000).unwrap();
     journal.finish_work(200_000).unwrap();
     let rotated = journal.ledger().account(owner).unwrap().unwrap();
@@ -1488,7 +1484,7 @@ fn cancelling_pending_recovery_prefunds_rotation_on_the_action_copy() {
             rotated.auth_epoch,
             rotated.pending_deposit
         ),
-        (496_000, 4_189_000, 1, 0)
+        (2_992_005 + 1_994 - 2_198 - 1, 4_189, 1, 0)
     );
     assert!(rotated.pending_recovery.is_none());
 }

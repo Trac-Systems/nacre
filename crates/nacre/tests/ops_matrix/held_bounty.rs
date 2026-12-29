@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 use super::{
     Clients, binaries,
     checked_archive::traces,
-    checked_payments::short_definition_with,
+    checked_payments::short_definition,
     clients::{Fixture, Identity},
     fixture::{atomic_write, copy_tokenizer, hash_text, write_node_definition},
     foreground::{point, start_finalized},
@@ -97,7 +97,7 @@ fn seed(fixture: &Fixture<'_>) -> (At, u64, Hash, Hash, Hash) {
     let data = fixture.data();
     write_node_definition(&data);
     copy_tokenizer(&data);
-    let (bundle, table) = short_definition_with(&data, &[(8, "state_deposit_per_byte", 64)]);
+    let (bundle, table) = short_definition(&data);
     let source = |key: ObjectKey, _| {
         Ok(traces()
             .get(nacre_replay::Stage::Genesis, key.kind.name(), &key.id)

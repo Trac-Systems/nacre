@@ -72,6 +72,22 @@ fn trusted_rows_bind_the_header_count_in_both_columns() {
     }
     assert_eq!(ScoreRows::MIGRATION.item_count(Active), Ok(1544));
     assert_eq!(ScoreRows::MIGRATION.item_count(Prepared), Ok(1544));
+    // A founding comparison has its Pool policy's width, 1552 or 1008,
+    // also below the 1544 stored rows; no other narrower width.
+    for rows in [1552, 1008] {
+        let migration = ScoreRows {
+            rows_per_comparison: rows,
+            ..ScoreRows::MIGRATION
+        };
+        assert_eq!(migration.item_count(Active), Ok(rows));
+        assert_eq!(ScoreRows::regular(rows, 3).item_count(Active), Ok(3 * rows));
+    }
+    for rows in [1007, 1009, 1000] {
+        assert_eq!(
+            ScoreRows::regular(rows, 1).item_count(Active),
+            Err(GrantError::Shape)
+        );
+    }
     for wrong in [
         ScoreRows {
             rows_per_comparison: WIDE,

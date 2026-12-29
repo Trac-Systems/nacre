@@ -1,6 +1,6 @@
 # 06 Work chain and improvements
 
-Status: draft v8 (conditional draft, inactive)
+Status: v8 (conditional exam profile inactive)
 
 One work solution makes one block. Every block settles a transaction list,
 possibly empty. Each checked non-genesis block pays BlockPay.
@@ -8,7 +8,7 @@ Only an accepted regular improvement advances the improvement
 reward schedule.
 Neither training, an opening, coins nor a score bond are prerequisites for
 extending the chain. Compare checked histories by accumulated work.
-Launch depends on the measurements below.
+The network measurements below remain open on the running network.
 
 Apply 00 and 10 for the conditional exam profile. Under policy 1
 the following supplements replace fixed 1544-row, version and
@@ -17,6 +17,9 @@ denotes evidence scale, distinct from r(X). R in row and proof
 formulas denotes logical draw length, distinct from 07 reward R.
 For the separate founding policy 2 use the version, settlement,
 capacity and evidence rules marked below with [16](16-safety.md).
+Policy 3, the 05 text founding base and the production founding, uses
+every policy 2 rule here with 1008 logical rows and 1000 stored rows
+in place of 1552 and 1544, and positions 1000+i in place of 1544+i.
 In ordinary award and demand rules Some refers to improvement only.
 Apply common opening, prefix and registration-root checks also to
 repair. Earlier numerical examples retain their original profiles.
@@ -190,7 +193,7 @@ scheduled block has transition and then neither registrations nor
 coverage. Ordinary blocks may carry coverage with or without edits.
 The empty body is `08 00 00 00 00 00 00 00 00`. Count a standalone
 repair as n=1. Before allocation require item_count=len(items)=
-1552×(m+n) in u64, including migration comparison 0 even on measured
+R×(m+n) in u64 with R=1552 under policy 2 and R=1008 under policy 3, including migration comparison 0 even on measured
 failure. Use ordered 05 result IDs of version 4. With no comparison
 require an empty list and root, zero bond and absent score_auth.
 Append the coverage supplement below after all ordered edit payloads,
@@ -1010,8 +1013,8 @@ is detached. At settlement charge only performed jobs including the
 positions and bytes of a scored loss. Apply both sets of ceilings on
 a switch. See 10 for 4095 and 16983 position vectors.
 
-For policy 2 keep version 8 and the predecessor base draw with all
-1552 rows on both measured paths. Preflight parent coverage and
+For policies 2 and 3 keep version 8 and the predecessor base draw with
+all 1552 or 1008 rows on both measured paths. Preflight parent coverage and
 the entire permanent roster under 10 §6. A measured test failure
 costs the full attempted work and retains the old status. Only a
 passing installation records coverage and clears outstanding tests,
@@ -1170,7 +1173,7 @@ loss unit is 1600 ticks, with no credit and all guards passing. A takes
 96 after A, so A,B fails. Omit B. C takes 94 to 89. At se=640 and
 450 respectively A and C earn 9600 and 8000, clearing 9415 and 7895.
 A alone falls short of 17180. A,C earns 17600. For illustrative
-R=385802 with zero tips pay 148225 to the producer and split 337577
+R=385802 with zero tips pay 25048225 to the producer and split 337577
 in ratio 6 to 5 as 184133 and 153444. Under policy 2 the fund levy
 d=3858 leaves an author pool of 333719, split as 182029 and 151690. At se=2 the boundary is 4311 inclusive. This checks
 arithmetic separately from an integrated network trace.
@@ -1207,13 +1210,15 @@ After complete inputs, mined ID, capacity reservation and durable
 intent, draw q offsets without replacement using the private method
 below. In increasing offset order draw 30, 2, 16, 1 and 1 from
 0..939, 940..999, 1000..1511, 1512..1543 and
-{1544,1545,1548,1549,1550,1551} respectively. Persist strictly
+{1544,1545,1548,1549,1550,1551} respectively. Under policy 3 draw 30,
+3, 0, 0 and 1 from 0..931, 932..999, the two empty strata and
+{1000,1001,1004,1005,1006,1007}. An empty stratum draws nothing. Persist strictly
 increasing flat indices privately by mined ID before checks. Verify
 q, groups, sizes, membership and capacity on reuse. Never reroll
 or disclose choices through retrieval. Interrupted intent, unusable
 state or randomness failure requires full replay or waiting.
 
-Use ItemDispute 4 at index `1552×(comparison+m−1)+position`, adding
+Use ItemDispute 4 at index `R×(comparison+m−1)+position` (R as above), adding
 before subtracting. Limit to 64 siblings and 2654 bytes. Verify mined
 ancestry, selectors, trial or migration, delay, View, draw, endpoint
 IDs, bytes and path before replay of the exact job on both layouts.
@@ -1279,7 +1284,8 @@ independently within short loss, long loss, graded and generation
 min(z,max(SampleMin,ceil(z × SampleNumerator / SampleDenominator)))
 ```
 
-At defaults this gives 30,2,16,1. Compute pair reservations by 03
+At defaults this gives 30,2,16,1, and 30,3,0,0 for the policy 3
+strata (932,68,0,0). An empty stratum has no draw and no requirement. Compute pair reservations by 03
 before sampling. Sum the q **largest** reservations plus the local
 price of every mandatory auxiliary job including reverts. Choose the
 largest q≤min(N,SamplePairs) fitting CheckBudget. A full validator
@@ -2412,12 +2418,12 @@ requirement and independent hardware and coverage needs before signing.
 Remove the last funded scorer at 10B. Even with work-only author fees,
 require continued rowless payment blocks if remaining operators can
 check history and due work. Reject keyless 10B scoring. At peak without
-tips accumulate 10000200000 free principal for one lock plus separate
-08 funding and fees. At 100000 per BlockPay the principal alone takes
-100002 matured payments to that owner. For a fresh payout with
+tips accumulate 10050000000 free principal for one lock plus separate
+08 funding and fees. At 25000000 per BlockPay the principal alone takes
+402 matured payments to that owner. For a fresh payout with
 no installed auth use 08 §6.7's 404096 first-use limit and reserve,
-B=1 and no tip. With 2172000 storage the total is 10002776096.
-100028 matured payments leave 23904. One fewer is short by 76096.
+B=1 and no tip. With 2172000 storage the total is 10052576096.
+403 matured payments leave 22423904. One fewer is short by 2576096.
 Test a final payment still immature, its unlock, a funded grant
 included then, and earliest use in its child. Check zero or insufficient backing on either snapshot
 and later return, independently of actually finding an improving edit.
@@ -2574,13 +2580,16 @@ retain full replay inputs. Pruned nodes must reacquire missing data before
 child validation, undo or replay. Bind snapshots and model requests to
 height and ID. A puzzle and a path alone cannot establish settlement.
 
-## Launch gate
+## Network measurements
 
-Before tests publish network and hardware assumptions, tail percentiles,
+The founding network started without devnet or public testnet results,
+so these measurements are open and are made on the running network.
+Before each test publish network and hardware assumptions, tail percentiles,
 stale rate, backlog, independent participation, coverage, inclusion,
-profitability and storage criteria. Report distributions including failures.
-Require devnet and testnet results without project operators. An unmeasured
-or failed gate blocks launch. No measurement changes block validity.
+profitability and storage criteria. Report distributions including failures
+and measure without project operators. An unmeasured or failed measurement
+is an open risk, and any change it calls for goes through 10 within the
+parameter ranges. No measurement changes block validity.
 
 1. Test blocks 1..240, each subsequent WorkWindow of 120 blocks at
    defaults, key changes, bursts, droughts and peak rewards. Group
@@ -2595,8 +2604,8 @@ or failed gate blocks launch. No measurement changes block validity.
    second on this configuration. Compare its credible redirectable
    capacity with the independently controlled honest rate excluding
    those same machines. Count unknown control and equipment
-   adversely in upper bounds. Hold launch if outside dedicated hardware
-   reaches half the work in any test window, could match independent
+   adversely in upper bounds. Report a dominance risk if outside dedicated hardware
+   reaches half the work in any measured window, could match independent
    honest capacity on redirection, or evidence cannot exclude dominance.
    Require independent production, contribution, checking and drought
    profitability under the published 15 assumptions. Compare payment,
@@ -2610,10 +2619,9 @@ or failed gate blocks launch. No measurement changes block validity.
    Include light and full checks, peak memory, energy,
    cache and dataset rebuilds, reorgs across keys and cold sync. Publish
    minimum independent participation and laptop/desktop ratio thresholds
-   before tests (calibrate before freeze). Require both to pass.
-   InitialWork, WorkMin and WorkMax are test settings. Calibrate before
-   freeze. Start near measured aggregate hashes per second times
-   BlockMillis/1000 (6000000 at an assumed 10000/s). Check exact success
+   before tests and report whether both pass.
+   InitialWork, WorkMin and WorkMax are set at genesis. InitialWork starts
+   at an assumed aggregate rate times BlockMillis/1000 (6000000 at 10000/s). Check exact success
    probability `floor(2^64/W)/2^64`. Test the floor after departures and
    the ceiling on influx. Require recovery with the actual retarget lag.
    Publish final settings and pins before open mining with no privileged
@@ -2637,8 +2645,8 @@ or failed gate blocks launch. No measurement changes block validity.
    alone in 120 s needs about 143.17 million/s aggregate. Test actual
    gaps, private leads, speculative work and a distinct or malformed
    sibling. Two such proofs in that allowance need about 286.34 million/s.
-   Calibrate delay and ScoreUnit before freeze. Require 03's complete
-   cold replay gate on every launch machine.
+   Delay and ScoreUnit are set at genesis. Run 03's complete
+   cold replay on every class of producing machine.
 3. Test sampled, full and auditor paths, migration, maximal auxiliary
    jobs, late failures and proof relay before pinning. Measure effective
    independent checkers c and collection probability q conditional on
@@ -2706,7 +2714,7 @@ Exercise unequal peaks, old terms during a cut and simultaneous sibling
 retrieval. A cut cannot erase old obligations. Require measured recovery
 of service at the stated load and report any inability to keep up.
 Run the bounded sampler and archive-disagreement tests independently.
-These are launch and deployment gates. No measured result sets a chain cap.
+These are deployment measurements. No measured result sets a chain cap.
 
 ## Parameters
 
@@ -2716,11 +2724,13 @@ For policy 2 start from the 174-row inventory below with all fourteen
 answer rows inactive and applicable tiny overrides. Set the single
 06.Version triple to (8,8,8). Require Pool.policy=2 and
 OutcomeEnabled=0 together instead of equality. Fix SampleNumerator=1,
-SampleDenominator=32 and SampleMin=1. Add exactly fifteen fixed
+SampleDenominator=32 and SampleMin=1. Add exactly seventeen fixed
 rows with value=low=high. Bind the six monetary values under 07
-before publication. Require 189 distinct entries in complete encoded
-order with prefix `01 00 bd 01` and verify all joint predicates.
-AuthorVesting and the other fourteen rows occur only in this founding
+before publication. Require 191 distinct entries in complete encoded
+order with prefix `01 00 bf 01` and verify all joint predicates.
+The tiny founding profile, for test networks only, binds
+UpgradeBootstrap=0 and UpgradeStreak=1 instead of the two 10 values.
+AuthorVesting and the other sixteen rows occur only in this founding
 table, never as an optional row. The optional 175-row AuthorVesting
 variant and its `author_vesting` definition flag are superseded by
 founding safety and retired. No prepared or earlier table carries the
@@ -2736,6 +2746,8 @@ row, and no upgrade adds, drops or changes it.
 | 07 | FinderMinimum, RepairPayment, AuthorPledge, ReporterPrincipal | units |
 | 08 | SafetyCommits=4, SafetyOpens=1 | transactions |
 | 08 | SafetyLifetime=32 | blocks |
+| 10 | UpgradeBootstrap=52560 | blocks |
+| 10 | UpgradeStreak=3 | windows |
 | 14 | StableMax=4032 | blocks |
 
 On prepared networks include the [additional rows](#policy-1-registry-delta)
@@ -2761,8 +2773,9 @@ nonempty case-sensitive ASCII tokens of at most Label bytes each. Do
 not encode file prefixes in name. Use plain integers (no separators,
 expressions or annotations). Use the exact unit tokens in the inventory.
 Here ms means milliseconds, units means NACRE base units, 07 and 08 work means
-08 transaction units, units-per-work means base units per transaction
-unit, raw-work means 03 units, ticks05 means 05 raw gain ticks, percent
+08 transaction units, units-per-million-work means base units per
+1000000 transaction units, work-per-byte means transaction units per
+byte, raw-work means 03 units, ticks05 means 05 raw gain ticks, percent
 means integer hundredths of one whole. Only 06 InitialWork, WorkMin and
 WorkMax use work for block puzzle difficulty. Neither is 03 raw-work.
 08 work-per-byte and fuel-per-work also refer to transaction units.
@@ -2938,10 +2951,10 @@ The seven shares sum to 100. A change requires a new 05 policy through
 
 ### 06 parameters
 
-For InitialWork, WorkMin and WorkMax use the RandomX test settings below.
-Calibrate before freeze under Launch gate. At the proposed limits the
+InitialWork, WorkMin and WorkMax take the RandomX settings below, set at
+genesis without testnet calibration (see Network measurements). At these limits the
 target interval corresponds to about 1.71 to 469124961184 hashes per
-second. These are implied rates at the clamps. Measure actual capacity on testnet.
+second. These are implied rates at the clamps. Measure actual capacity on the running network.
 
 | Name | Value | Range | Unit | Applies to |
 |---|---:|---|---|---|
@@ -3060,12 +3073,12 @@ verbatim.
 | Unit | Names and proposed values |
 |---|---|
 | version | Version 2 |
-| units | BlockPay 100000, Coin 100000000, Peak 5000000000, CommitBase 1000, CommitUse 100, CommitStructure 100000, ScoreBond 1000000 |
+| units | BlockPay 25000000, Coin 100000000, Peak 5000000000, CommitBase 1000, CommitUse 100, CommitStructure 100000, ScoreBond 1000000 |
 | blocks | Ramp 12960, HalfLife 210000, Epoch 2016, Year 52560, Maturity 100 |
 | ratio | ProducerDivisor 8, TailNumerator 1, TailDenominator 100, Adjustment 8, BondFactor 2, ReporterNumerator 1, ReporterDenominator 4 |
 | entries | Rates 3358, Checks 7 |
 | bytes | TableBytes 65536 |
-| units-per-work | BaseInitial 1, BaseMin 1, BaseMax 1000000000000 |
+| units-per-million-work | BaseInitial 1, BaseMin 1, BaseMax 1000000000000 |
 | work | FeeTarget 8388608, FeeLimit 16777216 |
 | trials | FreeTrial 3 |
 
@@ -3076,8 +3089,8 @@ Maturity counts all blocks.
 
 - Verify RandomXRelease and RandomXCommit. Compare known keys, full header
   bytes, all 32 output bytes and boundary verdicts across engines.
-  Run the launch gate and calibrate work, delay, coverage and economics
-  before freezing. Include cold verification, late failure and rollback.
+  Run the network measurements of work, delay, coverage and economics
+  on the running network. Include cold verification, late failure and rollback.
 - Independently reproduce the complete table, genesis and traces with
   consecutive payments, success, retry, malformed objects, changed
   views, branch mismatches, missing data and both kinds of proof.

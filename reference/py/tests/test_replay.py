@@ -12,6 +12,7 @@ from reference.py.nacre_ref.consensus import (
 )
 from reference.py.nacre_ref.crypto import TestKey, parse_address
 from reference.py.nacre_ref.exam import stage_fixture
+from reference.py.nacre_ref.fees import base_fee
 from reference.py.nacre_ref.model import Model, TINY, TOKENIZER
 from reference.py.nacre_ref.nbe import EMPTY, H, NONE, Reader, V1, V2, Z, root, seq, u8, u32, u64, u128, verify_list
 from reference.py.nacre_ref.network import Parent
@@ -285,8 +286,8 @@ class TraceReplay(TestCase):
             summary = row["settlement"]
             assert summary["closing_supply"] == child.supply == child.book.total
             assert summary["mint"] == result.minted and result.burned == child.header.bond == 0
-            assert summary["gross"] == result.gross and summary["block_pay"] == result.block_pay == 100000
-            assert summary["producer_pay"] == 100000+result.gross//8
+            assert summary["gross"] == result.gross and summary["block_pay"] == result.block_pay == rewards.BLOCK_PAY
+            assert summary["producer_pay"] == rewards.BLOCK_PAY+result.gross//8
             assert summary["payout"] == result.payout
             assert child.leaves[ledger.state_key(23, u64(h))] == V1 + u64(child.header.gain) + child.model.id
             paths = row["proofs"]
@@ -303,7 +304,7 @@ class TraceReplay(TestCase):
                 self.check_success(store, row, result, header, data, payloads)
             else:
                 assert child.model.id == p.model.id and child.minimum == p.minimum
-                assert len(header) == 591 and not result.checked and result.minted == 100000
+                assert len(header) == 591 and not result.checked and result.minted == rewards.BLOCK_PAY
                 assert (row["status"] == "expired-unopened") == (h >= 18)
             p = child
         assert p.id == store.tip
@@ -384,7 +385,7 @@ class TraceReplay(TestCase):
         one = self.read_stage(stage, zero)
         two = self.read_stage(self.stores["02.json"], one)
         retry = self.read_stage(self.stores["01-retry.json"], zero)
-        assert (one.supply, two.supply, retry.supply) == (2185802, 4757406, 3985802)
+        assert (one.supply, two.supply, retry.supply) == (450385802, 901157406, 900385802)
         assert two.improvements == 2 and retry.improvements == 1
         assert one.model.id == retry.model.id and one.id != retry.id
         assert two.ids[:18] == retry.ids[:18] and two.ids[18] != retry.ids[18]
@@ -422,10 +423,10 @@ class TraceReplay(TestCase):
             assembled = replay(self.net, p, body, producer=producer)
             checked = replay(self.net, p, body, header=assembled.child.header.encode())
             p = checked.child
-            assert p.supply == h*100000 + 1157406 - (units if h >= 136 else 0)
-            assert p.improvements == 2 and p.target == 17180 and checked.minted == 100000
+            assert p.supply == h*rewards.BLOCK_PAY + 1157406 - (base_fee(1, units) if h >= 136 else 0)
+            assert p.improvements == 2 and p.target == 17180 and checked.minted == rewards.BLOCK_PAY
             assert p.book.spendable(producer.account) == (
-                max(0, h-100)*100000 + 48225*(h >= 118) + 96450*(h >= 136) + 11*(h == 236))
+                max(0, h-100)*rewards.BLOCK_PAY + 48225*(h >= 118) + 96450*(h >= 136) + 11*(h == 236))
             if h == 117:
                 assert set(p.book.accounts) == {producer.account}
             if h == 118:

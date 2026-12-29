@@ -293,9 +293,8 @@ pub(super) fn authorize(
     let id = nacre_codec::h(nacre_codec::HashContext::Tx, &core);
     let spend = funding(tag, &fields.action, policy)?;
     let payout = TrainingPolicy::payout(&node.13)?;
-    let fee = fields
-        .max_base_fee
-        .checked_mul(u128::from(fields.unit_limit))
+    let fee = nacre_ledger::base_fee(fields.max_base_fee, fields.unit_limit)
+        .ok()
         .and_then(|reserve| reserve.checked_add(fields.tip))
         .ok_or(Code::LimitExceeded)?;
     let mut debit = Debit::default();
@@ -347,10 +346,8 @@ fn reserve(pin: &ReadPin<'_>, tx: &UnsignedTx<'_>, fields: &Submission) -> Resul
     if tx.sponsor().is_some() {
         return Ok(0);
     }
-    pin.ledger()
-        .state()
-        .base_rate
-        .checked_mul(u128::from(fields.unit_limit))
+    nacre_ledger::base_fee(pin.ledger().state().base_rate, fields.unit_limit)
+        .ok()
         .and_then(|amount| amount.checked_add(fields.tip))
         .ok_or(Code::LimitExceeded)
 }

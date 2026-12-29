@@ -1280,15 +1280,15 @@ impl<R: Read> RecordReader<R> {
         // checks the exact shape and detached occurrences.
         let supplement = u64::from(version == BlockVersion::Founding);
         require(
-            count <= header.item_count / crate::shape::STORED_ROWS + supplement
+            count <= header.item_count / crate::shape::min_comparison_rows(version) + supplement
                 && count <= self.0.limit() / 33,
             "archive payload count",
         )?;
         Ok(count)
     }
 
-    fn models(&mut self, header: &BlockHeader) -> Result<Vec<Hash>> {
-        let count = self.model_count(header)?;
+    fn models(&mut self, header: &BlockHeader, version: BlockVersion) -> Result<Vec<Hash>> {
+        let count = self.model_count(header, version)?;
         let mut models = Vec::new();
         models
             .try_reserve_exact(count as usize)
@@ -1299,10 +1299,10 @@ impl<R: Read> RecordReader<R> {
         Ok(models)
     }
 
-    fn model_count(&mut self, header: &BlockHeader) -> Result<u64> {
+    fn model_count(&mut self, header: &BlockHeader, version: BlockVersion) -> Result<u64> {
         let count = self.count()?;
         require(
-            count <= 1 + header.item_count / crate::shape::STORED_ROWS
+            count <= 1 + header.item_count / crate::shape::min_comparison_rows(version)
                 && count <= self.0.limit() / 32,
             "journal model inventory",
         )?;
@@ -3183,9 +3183,12 @@ pub(super) fn capacity_records(
                             reader.skip(bytes)?;
                         }
                         let limit = reader.0.limit() / 32;
-                        let maximum = limit.min(1 + header.item_count / crate::shape::STORED_ROWS);
+                        let maximum = limit.min(
+                            1 + header.item_count
+                                / crate::shape::min_comparison_rows(envelope.version()),
+                        );
                         allowance.check(u128::from(maximum) * 32)?;
-                        reader.models(header)
+                        reader.models(header, envelope.version())
                     })();
                     match measured {
                         Err(error @ Failure::CapacityPending(_)) => return Err(error),
@@ -6336,7 +6339,7 @@ impl Archive {
                     require(payloads.insert(id, raw).is_none(), "archive payload")?;
                 }
                 if sealed {
-                    models = Some(r.models(decoded)?);
+                    models = Some(r.models(decoded, envelope.version())?);
                 }
                 let proof = r.blob(proof_limit(envelope.version()))?;
                 let input = BlockInput {
@@ -6838,7 +6841,7 @@ fn check_legacy_frame(path: &Path, number: u64, sealed: bool) -> Result<(InputLo
                 room -= payload;
             }
             if sealed {
-                let models = r.model_count(header)?;
+                let models = r.model_count(header, envelope.version())?;
                 r.skip(models * 32)?;
             }
             let proof = r.blob_length(proof_limit(envelope.version()))?;

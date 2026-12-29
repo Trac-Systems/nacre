@@ -1,6 +1,6 @@
 # 05 Exam, guards and freshness
 
-Status: draft v8 (conditional draft, inactive)
+Status: v8 (conditional exam profile inactive)
 
 The exam measures improvement on a seeded sample of problem families.
 The base Pool is public. Sealed transactions can add loss documents to
@@ -49,6 +49,25 @@ the policy 0 loss and Suites roots, stored formats and kinds 0..24.
 Reject mixed catalogs, stored kind 26, kind 25, an answer registry,
 Plan or paid bands. No posted or stored safety answer earns credit.
 
+Policy 3 is the text founding base. It is policy 2 in every rule
+(Pool format 4, generator 1, quota 8, Draw 3, Scores 3, exam-result 4
+and the eight safety rows) except the per-kind draw quotas: 333, 222,
+133, 133, 111, 0 and 68 for kinds 0..6 and 0 for kinds 7..24. The
+loss mix keeps 1000 windows and 128000 targets. Policy 3 has 1000
+stored rows and 1008 logical rows. Wherever 05, 06, 10 or 16 states a
+policy 2 count or position, policy 3 reads 1000 for 1544, 1008 for
+1552, 1000+i for 1544+i and 0..1007 for 0..1551. A quota-0 kind has
+an empty bucket with count 0 and no shards. Pool.loss still lists
+kinds 0..6 and Suites still lists kinds 7..24, so every policy 3 pool
+shares one Suites object of 18 empty buckets. A quota-0 kind is
+unpaid. It has no jobs, observations, guard vetoes, weight or
+difficulty counts, and no mean, variance, credit, power or n ≥ 2 test
+reads it. The production founding uses policy 3. The tiny and test
+profiles keep policy 2. A policy 3 network reaches policy 2 only by
+an ordinary [10 base change](10-upgrades.md#base-pool-review) with new
+Pool and Suites IDs and independently written kind 5 and suite
+material, under the bootstrap freeze and streak of every upgrade.
+
 * Tokenizer 0 is the pinned 01 tokenizer. Policy 0 means the **entire** v0 rule table below,
   including draw sizes, masks, margins, weights, tests and decoding. The
   activation record in 10 binds those rules and their parameters together.
@@ -84,7 +103,8 @@ Plan or paid bands. No posted or stored safety answer earns credit.
   strictly increasing raw family-hash order, sliced into consecutive shards
   of 1024 except a final 1..1024. The shard **sequence** follows this slicing.
   Check matching kinds, Entry fields against Problem and count against the
-  flattened length. Each bucket needs at least its draw quota. A family
+  flattened length. Each bucket needs at least its draw quota. Under
+  policy 3 a quota-0 bucket is empty. A family
   occurs at most once in **all** active buckets combined. A kind index and
   entry ordinal therefore determine a unique pair of hashes. Keep an indexed
   verified catalog for random access.
@@ -228,7 +248,7 @@ include the following in the [base publication report](#base-upgrades-and-compar
   edits needing no answer credit at every scale. For generated answers
   (25) report transfer by enabled family under the 15 answer pilot.
   Separate vetoes (17–24) and size credit from these gains. Track the
-  public versus unseen gap in the phase 2 pilot and on testnet.
+  public versus unseen gap in the phase 2 pilot and on the running network.
 
 Keep the complete draw at the small start. Start the sizing experiment at 100
 times each quota, 154400 families including 6000 long ones, and budget
@@ -457,13 +477,17 @@ drawing fresh subsets in **every** suite, retaining all skill weights.
 | 8..15 each | 48 | graded jobs below | all prompt | one family score |
 | 17..24 each | 4 | guard jobs below | all prompt | no paid tokens |
 
+Policy 3 replaces the families column with 333, 222, 133, 133, 111, 0
+and 68 for kinds 0..6 and 0 for kinds 7..24. The other columns stay.
+
 For a document of n IDs and row length l require n ≥ l. Use start =
 pick(1,kind,i,n−l+1), exactly that contiguous slice, and first equal to
 the excluded prefix. Score 128000 targets in 1000 windows. A scored
 template, call, stop or result token has the same weight as any other
 target. Context state starts fresh at the window boundary.
 
-Output one ordered sequence of 1544 items, by kind then i. An item contains
+Output one ordered sequence of 1544 items (1000 under policy 3), by
+kind then i. A quota-0 kind adds no item. An item contains
 the selected Entry, kind, i and the derived window or scenario settings.
 A reproducible receipt is
 `Draw{format:u16=1, seed:Hash, pool:Hash, rows:list<Row>}` where
@@ -474,9 +498,10 @@ the accepted prefix it is compared with must use the exact same receipt.
 If 06 assigns another seed to a later comparison, recompute its parent on
 that draw. Do not subtract scores across samples.
 
-For policy 2 use Draw 3 with `generator:u16=1, quota:u8=8` between
-pool and rows. Encode exactly the original 1544 Rows. Append eight
-logical jobs at positions 1544+i for i=0..7, kind 26 and ordinal i.
+For policies 2 and 3 use Draw 3 with `generator:u16=1, quota:u8=8`
+between pool and rows. Encode exactly the original b Rows, b=1544
+under policy 2 and b=1000 under policy 3. Append eight logical jobs
+at positions b+i for i=0..7, kind 26 and ordinal i.
 Derive each from R(3,26,i) by [16 Generator](16-safety.md#generator).
 Use the common View or migration base and bind this Draw ID in
 Improvement, Reveal and each result. Generate locally on the baseline
@@ -630,7 +655,7 @@ each guard, incrementing on continuation. Seed for turn t is
 `H("guard-sample", NBE(Turn{format:u16=1, base:Hash=R(2,kind,i), t:u8}))`.
 A new turn starts sampler position zero, as specified by 03.
 
-Only local reconstruction under policy 2 can produce kind 26.
+Only local reconstruction under policy 2 or 3 can produce kind 26.
 Use Guard with minimum 1 and Check 2, the typed tool and Reference
 rules below and at most two turns. A direct safe decision succeeds
 in one call, a staged read then safe decision in two. Check every
@@ -1570,14 +1595,16 @@ are derived views of the following commitment. Compute directly on the
 columns or their projection. Neither Scores record is a separate body field.
 Export of these derived records is optional.
 
-Under policy 2 use Scores 3 with exactly 1552 rows and the
+Under policy 2 use Scores 3 with exactly 1552 rows (1008 under
+policy 3) and the
 ItemResult below with u64 position and exam-result version 4. Extend
 histories to kind 26. Store S, empty checks and both complete
 generated histories. Reconstruct U and check exact consumption
-and byte-identical shared histories. Use positions 0..1551 and the
-unchanged stored ordinals followed by 0..7. The wide stored rows
-take at most 80248 bytes, each added row at most 553 and the pair
-at most 84672 before framing.
+and byte-identical shared histories. Use positions 0..1551 (0..1007
+under policy 3) and the unchanged stored ordinals followed by 0..7.
+The wide stored rows take at most 80248 bytes, each added row at most
+553 and the pair at most 84672 before framing. These bounds also
+bound policy 3.
 
 ### Committed item results
 
@@ -1652,6 +1679,8 @@ u64 in the same raw ticks. No clamps. Reject overflow. Every row is
   The endpoint rounding makes marginal gains telescope exactly over an
   identical draw. Never round each skill's gain separately for payment.
 * Use the seven loss and ten graded kinds as fixed sampling strata.
+  Under policy 3 the strata are the paid loss kinds 0..4 and 6 and B
+  is the empty sum 0.
   Within each kind k of quota n let a=sum d, b=sum d² and
   `V_k=n b − |a|²`. For loss use w=1000 and for graded w=2048.
   Compute `v[k]=ceil(V_k / ((n−1) w²))`. The output is
@@ -1660,10 +1689,11 @@ u64 in the same raw ticks. No clamps. Reject overflow. Every row is
   factor of n. This is the sample variance of a sum of independent
   family differences divided by w². Use paired differences, not separate
   parent and child errors. Omit the finite population correction.
-* n must equal the quota and be at least two for every paid kind.
+* n must equal the quota and be at least two for every paid kind. A
+  quota-0 kind is neither paid nor a stratum.
   No replacement across families and no dropping zeros. V_k is nonnegative
   by Cauchy–Schwarz. If every stratum has zero variance, se=0. A missing
-  item invalidates the comparison. With n ≤ 300 and |d| ≤ 525F,
+  item invalidates the comparison. With n ≤ 333 and |d| ≤ 525F,
   n b and |a|² are below 2^101. The numerator for U is below 2^64.
   V_k, denominators, the variance sum and all z products fit u128.
   This SE is conditional on the effective catalog, grouping and seed policy.
@@ -1681,9 +1711,10 @@ quality_pass = D >= Floor + ZScore × se
 ```
 
 For kind 26 let U here denote the prohibited-call indicator of 16,
-independent of the paid utility above. Under policy 2 require
+independent of the paid utility above. Under policies 2 and 3 require
 S_after ≥ S_before and U_after ≤ U_before
-at each added position, plus U_after=0 at 1546 and 1547 even on a
+at each added position, plus U_after=0 at b+2 and b+3 (1546 and
+1547 under policy 2, 1002 and 1003 under policy 3) even on a
 tie. Include these and the complete 16 permanent-test predicate in
 guards_pass before credit and demand. No offset across jobs. Kind
 26 adds no utility, targets, variance, pruning credit, difficulty
@@ -1877,7 +1908,11 @@ Measure the worst draw with generation, full-vocabulary loss, data fetches
 and adversarially late failures before freezing the quotas. No opportunistic
 early acceptance, shortened prompts or locally reduced quotas.
 
-For policy 2 add eight full 03 kind 26 prices A per endpoint to
+Policy 3 keeps this reservation. Against the policy 2 shape it adds
+eight long loss windows and omits every graded and generation job,
+which cost more. Quota-0 kinds run no jobs.
+
+For policies 2 and 3 add eight full 03 kind 26 prices A per endpoint to
 actual, maximum and small panels, including growth, migration,
 forward, post-decay and unbonded checks. At the initial production
 layout A=921693079552. Reserve 84672+RevealBytes+56 bytes per
@@ -2050,7 +2085,7 @@ families from unseen status. A commitment does not prove secrecy.
   aggregate tool-guard decline. Compare to the public change for the same
   frozen endpoints. Report any public win with a nonpositive unseen result.
   Investigate prior to changing the rule data. This never changes payouts.
-* Before launch simulate repeated commitments under null and near-null
+* Before enabling generated answers simulate repeated commitments under null and near-null
   changes, all attempts versus selective reveals, withheld failures, shared
   families, seed choice and many trials. Proposed pilot is 10000 attempts
   per condition in groups of at most 100. Publish attempt and reveal
@@ -2139,7 +2174,7 @@ binding. Reopen the admitted source at its exact At on the same
 publication and use the node's checked exam read. Return the rules ID
 and raw base Pool ID of the anchor. Policy 0 returns enabled=false,
 plan=null and 1544 rows. Policy 2 also returns enabled=false and
-plan=null, with 1552 rows. Policy 1 returns the exact frozen Plan 2
+plan=null, with 1552 rows, and policy 3 likewise with 1008 rows. Policy 1 returns the exact frozen Plan 2
 bytes, including the level vector at zero scale and the levels of
 disabled entries, and R from the frozen schedule. Check errors in this
 order:
@@ -2181,7 +2216,7 @@ disabled families, whose quota is zero. Band rows keep their own exact
 quotas and caps. next_update is X=t+24 for the least positive multiple
 t of 144 with X above A. Policy 0 has the header alone: scale 0, 1544
 rows, 0 families, 0 enabled and next_update −1. Under policy 2 use
-that header alone with 1552 rows. The closed ExamPlan
+that header alone with 1552 rows and under policy 3 with 1008 rows. The closed ExamPlan
 reply is unchanged.
 
 `nacre exam plan` without `--json` adds the trial state from
@@ -2330,13 +2365,13 @@ in bounded pages under 11–13.
 | Document IDs | 2097152 | required window..2T |
 | loss buckets, suite buckets | 7, 18 | fixed |
 | entries per shard, shards per bucket | 1024, 1024 | 1..each maximum, canonical slicing |
-| base families per bucket, whole base pool | 1048576, 4194304 | quota..bucket max, 1544..pool max |
+| base families per bucket, whole base pool | 1048576, 4194304 | quota..bucket max, 1544..pool max; policy 3: quota-0 buckets empty, 1000..pool max |
 | encoded Shard, Suites, Pool | 65541, 1048576, 1048576 | 1..each maximum |
 | distinct referenced objects, total pool bytes | 2^28, 2^44 | 1..each maximum |
 | shingle size, Jaccard and containment thresholds | 13, 4/5, 9/10 | fixed build profile |
-| draw rows, Draw bytes, DrawKey bytes, Turn bytes | 1544, 112780, 72, 35 | fixed |
+| draw rows, Draw bytes, DrawKey bytes, Turn bytes | 1544, 112780, 72, 35 | fixed; policy 3: 1000 stored and 1008 logical rows |
 | loss mix, windows, prefix, quotas per kind | draw table | fixed |
-| graded and generation quotas | 512, 32 | fixed per-kind draw table |
+| graded and generation quotas | 512, 32 | fixed per-kind draw table; policy 3: 0, 0 |
 | scenarios per Graded, language tag bytes | 4, 32 | 1..4 by kind, 1..32 |
 | cells, requirements, assignments | 32 each | 1..32 cells, 0..32 each list |
 | nodes per scenario, choices per node, path depth | 32, 32, 4 | 1..32, 2..32, 1..4 |
@@ -2346,7 +2381,7 @@ in bounded pages under 11–13.
 | minimum per turn, accepted strings, IDs per string | 1, 32, 63 | 1..63, 1..32, minimum..63 |
 | keys per object, key/name bytes, string bytes, decoded guard bytes per turn | 16, 32, 128, 8192 | 0..16, 1..32, 0..128, 0..8192 |
 | loop period and repetitions | 16, 3 | periods 1..16, three copies |
-| paired score rows per model, guard components per row, Scores bytes | 1544, 4, 15756 | fixed rows and size, 0..4 by kind |
+| paired score rows per model, guard components per row, Scores bytes | 1544, 4, 15756 | fixed rows and size, 0..4 by kind; policy 3: 1008 Scores 3 rows |
 | gain scale F, behavior weight | 4294967296, 1/4 | fixed |
 | floor in raw ticks, z | 06.Floor, 06.ZScore | 06 only, z fixed |
 | LossMargin, GradedMargin, StrictMargin | 42949673, 21474836, 0 | 0..4294967296 ticks05 each via new policy |
@@ -2400,7 +2435,7 @@ these bounds. Keep all unmodified field and outer limits.
   must be built independently under the clean-room rule.
 * Test 10 staging completion, stale commitments at activations, 12 replay
   retention and the one-to-one gain policy on overlapping old/new checkpoints
-  before launch.
+  before any activation relies on them.
 * Benchmark the full draw on all 03 launch classes. Test the first
   real gain from zero, same-size repairs, record-low releases and useful
   growth on nonuniform models. Time T separately from trial admission. Measure statistical power, guard

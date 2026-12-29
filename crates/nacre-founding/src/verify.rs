@@ -23,8 +23,8 @@ use sha2::{Digest, Sha256};
 use crate::{
     Error, Result,
     bundle::{
-        Inventory, LICENSE, MAX_CATALOG_BYTES, MAX_CATALOG_OBJECTS, Role, TOKENIZER_DIR,
-        catalog_kind,
+        Entry as InventoryEntry, Inventory, LICENSE, MAX_CATALOG_BYTES, MAX_CATALOG_OBJECTS, Role,
+        TOKENIZER_DIR, catalog_kind,
     },
     derive::{self, Derived, Settings, Sources},
     files, hex,
@@ -60,9 +60,19 @@ struct Contents {
     spec: Option<(String, Vec<u8>)>,
     definitions: [Option<Vec<u8>>; 16],
     typed: BTreeMap<&'static str, Vec<u8>>,
-    objects: BTreeMap<Hash, (ObjectKind, Vec<u8>)>,
+    objects: BTreeMap<Hash, Listed>,
     artifacts: [Option<Vec<u8>>; 3],
     license: Option<Vec<u8>>,
+}
+
+/// A catalog object checked against the inventory when it was listed. Its
+/// bytes stay on disk and are read again only when staging reaches it, so
+/// verification never holds the whole catalog in memory.
+struct Listed {
+    kind: ObjectKind,
+    length: u64,
+    sha256: String,
+    name: String,
 }
 
 fn missing(name: &str) -> Error {
@@ -70,7 +80,8 @@ fn missing(name: &str) -> Error {
 }
 
 impl Contents {
-    fn insert(&mut self, name: &str, role: Role, kind: &str, raw: Vec<u8>) -> Result<()> {
+    fn insert(&mut self, entry: &InventoryEntry, role: Role, raw: Vec<u8>) -> Result<()> {
+        let (name, kind) = (entry.name.as_str(), entry.kind.as_str());
         match role {
             Role::Genesis => self.genesis = Some(raw),
             Role::Parameters => self.parameters = Some(raw),
@@ -88,7 +99,15 @@ impl Contents {
             }
             Role::Object(id) => {
                 let kind = catalog_kind(kind).expect("checked catalog kind");
-                self.objects.insert(id, (kind, raw));
+                self.objects.insert(
+                    id,
+                    Listed {
+                        kind,
+                        length: entry.length,
+                        sha256: entry.sha256.clone(),
+                        name: entry.name.clone(),
+                    },
+                );
             }
             Role::Artifact(i) => self.artifacts[i] = Some(raw),
             Role::License => self.license = Some(raw),
@@ -136,30 +155,47 @@ impl Contents {
     }
 }
 
-/// Serve the bundle objects by bare ID and record each reached object.
+/// Serve the bundle objects by bare ID from disk and record each reached
+/// object. Each read is checked again against its inventory entry.
 struct BundleCatalog<'a> {
-    objects: &'a BTreeMap<Hash, (ObjectKind, Vec<u8>)>,
+    bundle: &'a Path,
+    objects: &'a BTreeMap<Hash, Listed>,
     retained: BTreeMap<Hash, StagedObject>,
     bytes: u64,
 }
 
+impl BundleCatalog<'_> {
+    fn read(&self, listed: &Listed) -> Result<Vec<u8>> {
+        let raw = files::read(&files::join(self.bundle, &listed.name), listed.length)?;
+        if raw.len() as u64 != listed.length || sha256(&raw) != listed.sha256 {
+            return Err(Error::refused(format!(
+                "{} differs from its inventory length or SHA-256",
+                listed.name
+            )));
+        }
+        Ok(raw)
+    }
+}
+
 impl CatalogSource for BundleCatalog<'_> {
     fn fetch(&mut self, key: ObjectKey, max_bytes: usize) -> nacre_exam::Result<Option<Vec<u8>>> {
-        let Some((kind, raw)) = self.objects.get(&key.id) else {
+        let Some(listed) = self.objects.get(&key.id) else {
             return Ok(None);
         };
-        if *kind != key.kind {
+        if listed.kind != key.kind {
             return Err(nacre_exam::Error::Storage(format!(
                 "objects/{} is listed as {} but reached as {}",
                 hex::encode(&key.id),
-                kind.name(),
+                listed.kind.name(),
                 key.kind.name()
             )));
         }
-        if raw.len() > max_bytes.min(key.kind.max_bytes()) {
+        if listed.length > max_bytes.min(key.kind.max_bytes()) as u64 {
             return Err(nacre_exam::Error::WrongCopy(key));
         }
-        Ok(Some(raw.clone()))
+        self.read(listed)
+            .map(Some)
+            .map_err(|error| nacre_exam::Error::Storage(error.to_string()))
     }
 
     fn retain(&mut self, object: StagedObject, _raw: &[u8]) -> nacre_exam::Result<()> {
@@ -239,7 +275,7 @@ pub fn verify_with(
             )));
         }
         bytes += entry.length;
-        contents.insert(&entry.name, role, &entry.kind, raw)?;
+        contents.insert(entry, role, raw)?;
     }
 
     let (genesis_raw, spec, sources) = contents.sources()?;
@@ -267,8 +303,14 @@ pub fn verify_with(
         spec,
         calibration: None,
     };
+    let mut catalog = BundleCatalog {
+        bundle,
+        objects: &contents.objects,
+        retained: BTreeMap::new(),
+        bytes: 0,
+    };
     let root = |id: &Hash, kind: ObjectKind| match contents.objects.get(id) {
-        Some((listed, raw)) if *listed == kind => Ok(raw.as_slice()),
+        Some(listed) if listed.kind == kind => catalog.read(listed),
         _ => Err(missing(&format!(
             "{} objects/{}",
             kind.name(),
@@ -278,8 +320,8 @@ pub fn verify_with(
     let derived = derive::derive(
         &settings,
         &sources,
-        root(&genesis.pool, ObjectKind::Pool)?,
-        root(&genesis.guards, ObjectKind::Suites)?,
+        &root(&genesis.pool, ObjectKind::Pool)?,
+        &root(&genesis.guards, ObjectKind::Suites)?,
     )?;
     if derived.pins[5] != genesis_raw {
         return Err(Error::refused(
@@ -307,20 +349,15 @@ pub fn verify_with(
     let tokenizer =
         nacre_text::Tokenizer::load_files(|name| fs::File::open(tokenizer_dir.join(name)))?;
 
-    let mut catalog = BundleCatalog {
-        objects: &contents.objects,
-        retained: BTreeMap::new(),
-        bytes: 0,
-    };
     let pins = CatalogPins {
         pool: genesis.pool,
         suites: genesis.guards,
         tokenizer: genesis.tokenizer,
     };
     Catalog::stage(pins, &tokenizer, &mut catalog)?;
-    for (id, (kind, raw)) in &contents.objects {
+    for (id, listed) in &contents.objects {
         match catalog.retained.get(id) {
-            Some(object) if object.key.kind == *kind && object.bytes == raw.len() as u64 => {}
+            Some(object) if object.key.kind == listed.kind && object.bytes == listed.length => {}
             Some(_) => {
                 return Err(Error::refused(format!(
                     "objects/{} differs in kind or length from the catalog",
@@ -480,6 +517,7 @@ mod tests {
     fn bundle_catalog_refuses_beyond_the_installer_bounds_and_id_collisions() {
         let objects = BTreeMap::new();
         let mut catalog = BundleCatalog {
+            bundle: Path::new("."),
             objects: &objects,
             retained: BTreeMap::new(),
             bytes: 0,
@@ -493,6 +531,7 @@ mod tests {
         ));
 
         let mut catalog = BundleCatalog {
+            bundle: Path::new("."),
             objects: &objects,
             retained: BTreeMap::new(),
             bytes: 0,
@@ -503,6 +542,7 @@ mod tests {
         assert!(catalog.retain(object(1, ObjectKind::Blob, 1), &[]).is_err());
 
         let mut catalog = BundleCatalog {
+            bundle: Path::new("."),
             objects: &objects,
             retained: BTreeMap::new(),
             bytes: 0,
@@ -516,9 +556,23 @@ mod tests {
 
     #[test]
     fn bundle_catalog_refuses_a_kind_other_than_listed() {
+        let bundle = std::env::temp_dir().join(format!("nacre-verify-read-{}", std::process::id()));
+        fs::create_dir_all(bundle.join("objects")).unwrap();
+        let raw = vec![1, 0, 0];
+        let name = format!("objects/blob-{}", hex::encode(&[3; 32]));
+        fs::write(files::join(&bundle, &name), &raw).unwrap();
         let mut objects = BTreeMap::new();
-        objects.insert([3; 32], (ObjectKind::Blob, vec![1, 0, 0]));
+        objects.insert(
+            [3; 32],
+            Listed {
+                kind: ObjectKind::Blob,
+                length: 3,
+                sha256: sha256(&raw),
+                name: name.clone(),
+            },
+        );
         let mut catalog = BundleCatalog {
+            bundle: &bundle,
             objects: &objects,
             retained: BTreeMap::new(),
             bytes: 0,
@@ -545,5 +599,13 @@ mod tests {
                 .fetch(ObjectKey::new(ObjectKind::Blob, [3; 32]), 2)
                 .is_err()
         );
+        // A copy changed on disk after listing is refused when it is read.
+        fs::write(files::join(&bundle, &name), [1, 0, 1]).unwrap();
+        assert!(
+            catalog
+                .fetch(ObjectKey::new(ObjectKind::Blob, [3; 32]), 16)
+                .is_err()
+        );
+        fs::remove_dir_all(&bundle).unwrap();
     }
 }

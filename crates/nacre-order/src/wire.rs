@@ -297,10 +297,8 @@ impl BlockHeader {
         receipts: bool,
     ) -> Result<(), Error> {
         if table.is_founding() {
-            if !self
-                .item_count
-                .is_multiple_of(nacre_codec::exam::SAFETY_ROWS as u64)
-            {
+            // The founding Pool policy's width: 1552 or 1008 rows.
+            if !self.item_count.is_multiple_of(table.safety_rows()) {
                 return Err(Error::InvalidValue("block header counts"));
             }
         } else {
@@ -388,8 +386,13 @@ impl BlockHeader {
     }
 }
 
+/// Framing before the rules are selected admits whole founding comparisons
+/// of either founding width (1552 or 1008 rows); validation under the
+/// selected rules requires the active Pool policy's width.
 fn check_prepared_framing(count: u64) -> Result<(), Error> {
-    if count.is_multiple_of(nacre_codec::exam::SAFETY_ROWS as u64) {
+    if count.is_multiple_of(nacre_codec::exam::SAFETY_ROWS as u64)
+        || count.is_multiple_of(nacre_codec::exam::TEXT_ROWS as u64)
+    {
         Ok(())
     } else {
         check_prepared_count(count)
@@ -1298,6 +1301,34 @@ pub mod founding {
             );
             assert_eq!(block_bytes(100, 7, true), 107);
             assert_eq!(block_bytes(100, 7, false), 100);
+        }
+
+        #[test]
+        fn founding_header_counts_follow_the_pool_policy() {
+            let money = nacre_rules::SafetyMoney::default();
+            let founding = |table: nacre_rules::ParameterTable| {
+                crate::OrderParameters::from_founding(&table).unwrap()
+            };
+            let production = founding(nacre_rules::ParameterTable::founding(money).unwrap());
+            let tiny = founding(nacre_rules::ParameterTable::founding_tiny(money).unwrap());
+            let with = |count: u64| BlockHeader {
+                item_count: count,
+                item_root: [1; 32],
+                ..header()
+            };
+            for (table, rows, other) in [(&production, 1008, 1552), (&tiny, 1552, 1008)] {
+                assert_eq!(table.safety_rows(), rows);
+                with(2 * rows).validate_with(table, false).unwrap();
+                assert_eq!(
+                    with(other).validate_with(table, false),
+                    Err(Error::InvalidValue("block header counts"))
+                );
+            }
+            // Framing before the rules admits whole comparisons of either width.
+            for count in [1008, 1552, 3 * 1008, 1544] {
+                crate::wire::check_prepared_framing(count).unwrap();
+            }
+            assert!(crate::wire::check_prepared_framing(1009).is_err());
         }
 
         #[test]

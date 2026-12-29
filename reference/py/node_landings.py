@@ -90,7 +90,7 @@ def exam_post(parent):
     source = Source("synthetic", "urn:t2:exam", "1", "CC0-1.0", "urn:t2:license", blob_id(notice),
                     blob_id(provenance), blob_id(text), "verbatim")
     post = ExamPost(parent.column.pool, 0, source, text, notice, provenance, synthetic_tokens(text.decode()), 0)
-    return post.priced(parent.book.parameter(8, "state_deposit_per_byte"), parent.book.parameter(8, "ExamDeposit"))
+    return post.priced(parent.book.deposit_rate(), parent.book.parameter(8, "ExamDeposit"))
 
 
 def migration_inputs(parent, candidate, transform):

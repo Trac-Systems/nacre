@@ -1,6 +1,6 @@
 # 05 Exam, guards and freshness
 
-Status: draft v8 (conditional draft, inactive)
+Status: v8 (conditional exam profile inactive)
 
 The exam measures improvement on a seeded sample of problem families.
 The base Pool is public. Sealed transactions can add loss documents to
@@ -200,7 +200,7 @@ public versus unseen gains. For n draws per panel from M families, a family
 has expected exposure Bn/M in B independent uniform panels (up to finite
 grid bias). Increase breadth and rotation when repeated fitting separates
 from general training. Even at the catalog caps no secrecy follows from
-pool size. Track this gap in the phase 2 pilot and testnet.
+pool size. Track this gap in the phase 2 pilot and on the running network.
 
 Keep the complete draw at the small start. As a sizing test use 100
 times each quota, 154400 families including 6000 long ones, and budget
@@ -1914,7 +1914,7 @@ families from unseen status. A commitment does not prove secrecy.
   aggregate tool-guard decline. Compare to the public change for the same
   frozen endpoints. Report any public win with a nonpositive unseen result.
   Investigate prior to changing the rule data. This never changes payouts.
-* Before launch simulate repeated commitments under null and near-null
+* Before enabling generated answers simulate repeated commitments under null and near-null
   changes, all attempts versus selective reveals, withheld failures, shared
   families, seed choice and many trials. Proposed pilot is 10000 attempts
   per condition in groups of at most 100. Publish attempt and reveal
@@ -2032,7 +2032,7 @@ these bounds. Keep all unmodified field and outer limits.
   must be built independently under the clean-room rule.
 * Test 10 staging completion, stale commitments at activations, 12 replay
   retention and the one-to-one gain policy on overlapping old/new checkpoints
-  before launch.
+  before any activation relies on them.
 * Benchmark the full draw on all 03 launch classes. Test the first
   real gain from zero, same-size repairs, record-low releases and useful
   growth on nonuniform models. Time T separately from trial admission. Measure statistical power, guard

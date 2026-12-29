@@ -26,11 +26,11 @@ fn full_default_and_private_inventory_matches_independent_reference() {
     let expected = include_str!("fixtures/default-parameters.hex");
     let bytes = table.encode_to_vec();
     assert_eq!(bytes, hex(expected));
-    assert_eq!(bytes.len(), 11_911);
+    assert_eq!(bytes.len(), 11_934);
     assert_eq!(&bytes[..4], &[1, 0, 0xae, 1]);
     assert_eq!(
         table.hash().as_slice(),
-        hex("fbee5e0b421cf6084938f7f6423f3d480d9351a5afe00f68a3dfb5cfbee56c42")
+        hex("6e2473fd84b6cbfb0bb223399520644a2bb7e694dedab47f67aa378b0a1c4c1f")
     );
     assert_eq!(ParameterTable::decode_exact(&bytes).unwrap(), table);
     assert_eq!(PARAMETER_DEFINITIONS.len(), 174);
@@ -67,7 +67,7 @@ fn full_default_and_private_inventory_matches_independent_reference() {
     assert_eq!(private.encode_to_vec(), expected_private);
     assert_eq!(
         private.hash().as_slice(),
-        hex("c5cd867737183299828f89e71291620c2e6d77c7c7057ccdc24ce199a01a06b4")
+        hex("b41e2254753e8b143813659970c994195213ee7d877e4a2da4f594c74f1f50f0")
     );
     assert_eq!(
         ParameterTable::decode_exact(expected_private).unwrap(),
@@ -127,13 +127,13 @@ fn python_subtable_diagnostics_use_complete_nbe_order() {
         ),
         (
             7,
-            1930,
-            "e7c75a4cbc78e64e04766f16e19950b5efafbd9cd9126fcf854f584f42852446",
+            1954,
+            "a7a577207d6acb7d2dc372e1d2b5bcc02aa95b142e6dd8ba024845b8ffa339f5",
         ),
         (
             8,
-            2017,
-            "a265eb4b007df17cf4195d38385aa0e56d1e0d22397c5cb23d08b4c8b74d7650",
+            2016,
+            "48b275b8fb7218b288796eb7d62072cf708fce99cddacf0d0c9575f585bb36e0",
         ),
     ] {
         let rows: Vec<_> = table
@@ -154,11 +154,11 @@ fn python_subtable_diagnostics_use_complete_nbe_order() {
         .cloned()
         .collect::<Vec<_>>();
     let wire = encode_rows(&partial);
-    assert_eq!(wire.len(), 8194);
+    assert_eq!(wire.len(), 8218);
     assert_eq!(&wire[..3], &[1, 0, 0x79]);
     assert_eq!(
         h(HashContext::Parameters, &wire).as_slice(),
-        hex("f46cadbf216a98755cc097a4686a023d37b7f11dff55ba015fdc584bb91bab41")
+        hex("ebe863500ee384a1e80ec5ac1cfc9057d400b6b642c1ebe89ff053fdb5a534a3")
     );
     assert!(ParameterTable::decode_exact(&wire).is_err());
 }
@@ -377,11 +377,11 @@ fn prepared_and_active_profiles_match_the_python_wire() {
     assert!(active.outcome_enabled());
     let wire = active.encode_to_vec();
     assert_eq!(wire, hex(include_str!("fixtures/active-parameters.hex")));
-    assert_eq!(wire.len(), 11_911);
+    assert_eq!(wire.len(), 11_934);
     assert_eq!(&wire[..4], &[1, 0, 0xae, 1]);
     assert_eq!(
         active.hash().as_slice(),
-        hex("a70a7438da211be1c41a654e83a447c998f51d2a9b0accb35431daa15f63f4fb")
+        hex("9b1a16ad879046755794c7ebd7c90fd5c84ee7e9c882fe0c1aef3ff54b81d1aa")
     );
     assert_eq!(ParameterTable::decode_exact(&wire).unwrap(), active);
     assert_eq!(
@@ -406,7 +406,7 @@ fn prepared_and_active_profiles_match_the_python_wire() {
         .unwrap();
     assert_eq!(
         tiny_active.hash().as_slice(),
-        hex("8c283c58a9fcf35cb85badd88fb4b5f26ae8adea2ed0d062a68e05e3203c58b7")
+        hex("f250336782781c3055f382320c14ae64e5751115338a7ee596ba6edbbeb11742")
     );
     assert!(prepared.with_values(&[(5, "OutcomeEnabled", 1)]).is_err());
     assert!(active.with_values(&[(5, "OutcomeEnabled", 0)]).is_err());
@@ -476,7 +476,7 @@ fn first_enablement_keeps_all_unrelated_values() {
 }
 
 /// Every table shape the three selectors accept: legacy 160 rows, plain
-/// 174 rows (prepared, active or tiny) and founding 189 rows (production or
+/// 174 rows (prepared, active or tiny) and founding 191 rows (production or
 /// tiny). AuthorVesting and the money rows exist only in the founding table,
 /// so no plain or legacy table carries any of them.
 #[test]
@@ -564,13 +564,13 @@ fn each_selector_takes_exactly_its_table_shapes() {
             "founding",
             founding.encode_to_vec(),
             [false, false, true],
-            189,
+            191,
         ),
         (
             "tiny founding",
             tiny_founding.encode_to_vec(),
             [false, false, true],
-            189,
+            191,
         ),
         (
             "plain with AuthorVesting",
@@ -618,19 +618,19 @@ fn each_selector_takes_exactly_its_table_shapes() {
             "plain with every founding row",
             with(prepared.rows(), &additions),
             [false; 3],
-            189,
+            191,
         ),
         (
             "founding without AuthorVesting",
             sorted(without_vesting.clone()),
             [false; 3],
-            188,
+            190,
         ),
         (
             "founding with ranged AuthorVesting",
             with(&without_vesting, std::slice::from_ref(&vesting)),
             [false; 3],
-            189,
+            191,
         ),
     ];
     for (case, bytes, accepted, rows) in cases {
@@ -651,9 +651,9 @@ fn each_selector_takes_exactly_its_table_shapes() {
         }
     }
     // The plain and legacy tables keep their exact sizes and prefixes.
-    assert_eq!(sorted(legacy_rows).len(), 10_888);
-    assert_eq!(prepared.encode_to_vec().len(), 11_911);
-    assert_eq!(&founding.encode_to_vec()[..4], &[1, 0, 0xbd, 1]);
+    assert_eq!(sorted(legacy_rows).len(), 10_911);
+    assert_eq!(prepared.encode_to_vec().len(), 11_934);
+    assert_eq!(&founding.encode_to_vec()[..4], &[1, 0, 0xbf, 1]);
     assert!(
         PARAMETER_DEFINITIONS
             .iter()
@@ -736,8 +736,43 @@ fn founding_rows_use_the_money_bounds() {
             (8, "SafetyCommits", 4, 4, 4, "transactions"),
             (8, "SafetyOpens", 1, 1, 1, "transactions"),
             (8, "SafetyLifetime", 32, 32, 32, "blocks"),
+            (10, "UpgradeBootstrap", 52_560, 52_560, 52_560, "blocks"),
+            (10, "UpgradeStreak", 3, 3, 3, "windows"),
             (14, "StableMax", 4_032, 4_032, 4_032, "blocks"),
         ]
+    );
+    let founding = ParameterTable::founding(nacre_rules::SafetyMoney::default()).unwrap();
+    assert_eq!(
+        founding.upgrade_terms(),
+        nacre_rules::UpgradeTerms::FOUNDING
+    );
+    assert_eq!(
+        ParameterTable::private_tiny().upgrade_terms(),
+        nacre_rules::UpgradeTerms::default()
+    );
+    // The tiny founding profile serves test networks without either period.
+    let tiny = ParameterTable::founding_tiny(nacre_rules::SafetyMoney::default()).unwrap();
+    assert_eq!(tiny.upgrade_terms(), nacre_rules::UpgradeTerms::default());
+    assert!(tiny.check_founding_profile(true).is_ok());
+    assert!(tiny.check_founding_profile(false).is_err());
+    assert!(founding.check_founding_profile(true).is_err());
+    let decoded = ParameterTable::decode_founding(&tiny.encode_to_vec()).unwrap();
+    assert_eq!(decoded, tiny);
+    // Any other upgrade value is refused by the founding schema.
+    let mut rows = founding.rows().to_vec();
+    let streak = rows
+        .iter_mut()
+        .find(|row| row.name.as_str() == "UpgradeStreak")
+        .unwrap();
+    (streak.value, streak.low, streak.high) = (2, 2, 2);
+    let mut odd = vec![1, 0];
+    VarU64(rows.len() as u64).encode(&mut odd);
+    for row in &rows {
+        row.encode(&mut odd);
+    }
+    assert_eq!(
+        ParameterTable::decode_founding(&odd),
+        Err(nacre_codec::Error::InvalidValue("founding upgrade row"))
     );
     for (bound, name) in [
         (nacre_rewards::REVIEW_BLOCKS, "ReviewBlocks"),

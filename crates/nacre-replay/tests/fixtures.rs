@@ -73,10 +73,10 @@ fn authenticate_all_traces_and_install_patches() {
                 72,
                 [7349, 444, 458, 765],
                 [
-                    "c6da0fabd3da154c117f650857bb1b2602a3c71ffbeea6402f1857d5b416b8e5",
-                    "ddf99636266bde7a9b8eafe230f1af0836137eaa2fe6ddd5d281ba0de032dc40",
-                    "544a4a9176f1c41fd185e32be9f5186bf0703e180a38d70bd6446eeef0098480",
-                    "d7585908d0f6cf5f6698166ebfb136d185a6572967a0507e2ae581f84e85d45c",
+                    "f8807b0bdb9498ba60cbb21cddb7e8288a04bd9054b3b0f99fd62f434b8c4938",
+                    "482d3c64e4aba767c9cd2dc79eef2d1f48ff524dce5afef51ec4f1aabd8d5af8",
+                    "18aa8fbff52d9967b723e48baba1a5924b46349a8797ea2b5784d8f19cb937ee",
+                    "111625d2fee28fdc14ccbf85df44a87f699653985f04b14260ac995d9a7e4a87",
                 ],
             ),
         };
@@ -324,7 +324,7 @@ fn source_revision_must_agree_with_the_pinned_genesis() {
     let revision = fs::read_to_string(input.join("SOURCE_REVISION")).unwrap();
     let wrong =
         if revision.trim() == "c7075513bac81226c5540477a9eedf60065c18ef60652a50eff4568b4bdcff72" {
-            "ee040acac30ca96eb664283c1ec256fd2a9076755974ff016948a07f3e6f2be9"
+            "561ede8f900a34b45d45d2a80701a8853ed9f18ebd65608f203cb9a8f60a4527"
         } else {
             "c7075513bac81226c5540477a9eedf60065c18ef60652a50eff4568b4bdcff72"
         };

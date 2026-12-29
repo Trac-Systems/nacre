@@ -329,11 +329,12 @@ def _possible_length(kind, length):
                 return True
         return False
     if kind == 31:
-        from .catalog import SAFETY_DRAW_BYTES
+        from .catalog import SAFETY_DRAW_BYTES, TEXT_DRAW_BYTES
 
-        return length in (BASE_DRAW_BYTES, SAFETY_DRAW_BYTES) or OutcomeDraw.possible_wire_length(length)
+        return (length in (BASE_DRAW_BYTES, SAFETY_DRAW_BYTES, TEXT_DRAW_BYTES)
+                or OutcomeDraw.possible_wire_length(length))
     if kind == 32:
-        return length in (11911, SAFETY_PARAMETER_BYTES)
+        return length in (11934, SAFETY_PARAMETER_BYTES)
     if kind == 35:
         return length in (761, 10950, 20217442)
     if kind == 38:
@@ -353,13 +354,14 @@ def _check_historical_length(inv, policy):
     require(policy in (0, 1, 2) and enabled(inv.kind, policy=policy)
             and _possible_length(inv.kind, inv.length), "object inventory")
     if inv.kind == 31:
-        from .catalog import SAFETY_DRAW_BYTES
+        from .catalog import SAFETY_DRAW_BYTES, TEXT_DRAW_BYTES
 
-        valid = (inv.length == BASE_DRAW_BYTES if policy == 0 else inv.length == SAFETY_DRAW_BYTES if policy == 2
+        valid = (inv.length == BASE_DRAW_BYTES if policy == 0
+                 else inv.length in (SAFETY_DRAW_BYTES, TEXT_DRAW_BYTES) if policy == 2
                  else OutcomeDraw.possible_wire_length(inv.length))
         require(valid, "historical draw size")
     if inv.kind == 32:
-        require(inv.length == (SAFETY_PARAMETER_BYTES if policy == 2 else 11911), "historical parameter size")
+        require(inv.length == (SAFETY_PARAMETER_BYTES if policy == 2 else 11934), "historical parameter size")
     if inv.kind == 70 and policy == 2:
         require(inv.length <= 2654, "safety dispute size")
     if policy == 0 and inv.kind == 70:

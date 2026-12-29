@@ -3,6 +3,7 @@ from dataclasses import dataclass, replace
 from hashlib import sha256
 import re
 
+from .fees import MIN_ACCOUNT_BALANCE, NEW_ACCOUNT_WORK
 from .nbe import H, Reader, Z, option, require, string, u8, u64, u128
 
 OPEN = {9: 4, 10: 4, 13: 5, 16: 6, 19: 18}
@@ -127,6 +128,11 @@ class Step:
         self.book, self.sender, self.grant, self.spent = book, sender, grant, spent
         self.opening = book.spendable(sender)
         self.debits = {}
+        self.created = []
+
+    def creation_work(self):
+        """NEW_ACCOUNT_WORK once per absent native recipient this step creates."""
+        return NEW_ACCOUNT_WORK * len(self.created)
 
     def scope(self, *accounts):
         require(not self.grant or self.grant.permits(self.sender, *accounts), "recipient scope")
@@ -150,7 +156,9 @@ class Step:
         book, who = self.book, self.sender
         if to is not None:
             self.scope(to)
-            require(to in book.accounts or (voluntary and asset == Z and amount >= 200000))
+            require(to in book.accounts or (voluntary and asset == Z and amount >= MIN_ACCOUNT_BALANCE))
+            if to not in book.accounts and to not in self.created:
+                self.created.append(to)
         if source:
             self.spend(asset, amount)
         if asset == Z:
@@ -293,7 +301,7 @@ class Step:
                 target = dest
         body = string(name)+owner+target+u64(expiry)
         if old and tag == 28:
-            rate = book.parameter(8, "state_deposit_per_byte")
+            rate = book.deposit_rate()
             require(book.spendable(sender) >= rate*(98+len(body)))
             book.remove(9, key)
         book.store(9, key, body, owner=sender if tag == 28 else None)

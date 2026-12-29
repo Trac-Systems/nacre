@@ -169,7 +169,11 @@ impl SampleShape {
             items.is_safety() && (1..=items.comparisons()).contains(&q),
             "safety sample shape",
         )?;
-        let safety = super::sample::Strata::safety()?;
+        let safety = super::sample::Strata::safety(
+            items
+                .safety_policy()
+                .ok_or(Failure::Invalid("safety sample shape"))?,
+        )?;
         let strata: Vec<_> = safety
             .strata()
             .iter()
@@ -267,7 +271,11 @@ impl SampleShape {
         // the raw record and the decoded choices. A quota
         // mismatch is reported after every structural check has passed.
         if self.items.is_safety() {
-            let strata = super::sample::Strata::safety().map_err(|_| "safety sample shape")?;
+            let strata = self
+                .items
+                .safety_policy()
+                .and_then(|policy| super::sample::Strata::safety(policy).ok())
+                .ok_or("safety sample shape")?;
             if !positions.windows(2).all(|pair| pair[0] < pair[1]) {
                 return Err("sample position order");
             }
@@ -908,7 +916,7 @@ fn safety_record_preserves_flat_choices() {
     let rows = Rows::new(items).unwrap();
     let indices = sample::draw(
         rows,
-        &Strata::safety().unwrap(),
+        &Strata::safety(2).unwrap(),
         1,
         &mut |bound| Some(bound - 1),
         MemoryAllowance::new(Some(u128::MAX)),

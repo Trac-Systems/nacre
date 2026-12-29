@@ -122,7 +122,8 @@ impl<'a> FilingEvidence<'a> {
     }
 
     /// `width` is R of a single comparison under the target's origin
-    /// terms: 1552 for the founding profile, 1544 for a historical
+    /// terms: the founding Pool policy's rows for the founding profile
+    /// (1552 under policy 2, 1008 under policy 3), 1544 for a historical
     /// migration. A measured migration and a standalone repair each have
     /// exactly one comparison; only an improvement may have several.
     fn matches_target(&self, target: &MinedSibling, width: u64) -> bool {
@@ -156,7 +157,9 @@ impl<'a> FilingEvidence<'a> {
         };
         let header = target.score.template();
         let rows = target.score.rows_per_comparison();
-        rows >= STORED_ROWS
+        // A founding comparison has exactly the founding width, which is
+        // narrower than the 1544 stored rows under policy 3.
+        (rows >= STORED_ROWS || rows == width)
             && header.item_count.is_multiple_of(rows)
             && (target.improvement || (rows == width && header.item_count == rows))
             && path.verify(
@@ -303,11 +306,7 @@ impl HeightJournal<'_> {
     ) -> bool {
         let header = target.score.template();
         let parent = self.parent.ledger.root();
-        let width = if terms.safety().is_some() {
-            nacre_codec::exam::SAFETY_ROWS as u64
-        } else {
-            STORED_ROWS
-        };
+        let width = terms.founding_rows().unwrap_or(STORED_ROWS);
         evidence.block() == target.score.block_id(target.nonce)
             && header.height == self.height
             && header.parent == self.block.parent

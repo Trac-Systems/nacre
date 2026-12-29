@@ -1,6 +1,6 @@
 # 00 Conventions
 
-Status: draft v8 (conditional draft, inactive)
+Status: v8 (conditional exam profile inactive)
 
 Every other spec file uses these rules. Where a file needs an exception, it says so.
 

@@ -120,10 +120,7 @@ fn exam_view(fixture: &mut Fixture<'_>, inventory: &Value) -> Outcome {
     let data = fixture.data();
     provision(&data);
     copy_node_catalog(&data);
-    let (bundle, table) = payments::short_definition_with(
-        &data,
-        &[(8, "ExamDeposit", 1), (8, "state_deposit_per_byte", 1)],
-    );
+    let (bundle, table) = payments::short_definition_with(&data, &[(8, "ExamDeposit", 1)]);
     let (head, finalized) = {
         let mut node = checked_archive::open(&data, &bundle, &table);
         // Recreate the empty draw at height six from plan_visibility.
@@ -331,8 +328,7 @@ fn seed_accrual(fixture: &Fixture<'_>) -> (At, u64, Hash, Hash, Hash) {
     const FUNDING: u64 = 56;
     let data = fixture.data();
     provision(&data);
-    let (bundle, table) =
-        payments::short_definition_with(&data, &[(8, "state_deposit_per_byte", 64)]);
+    let (bundle, table) = payments::short_definition(&data);
     let mut node = checked_archive::open(&data, &bundle, &table);
     let at = node.read(Select::Head).unwrap().at();
     let owner = fixture_owner();
@@ -503,8 +499,7 @@ fn mining_templates(fixture: &mut Fixture<'_>, inventory: &Value) -> Outcome {
     let data = fixture.data();
     provision(&data);
     copy_node_catalog(&data);
-    let (bundle, table) =
-        payments::short_definition_with(&data, &[(8, "state_deposit_per_byte", 1)]);
+    let (bundle, table) = payments::short_definition(&data);
     let open = || checked_archive::open(&data, &bundle, &table);
     let grants = payments::seed_at(&mut open(), 76, 0);
     let payout = hash_text(grants.payout);

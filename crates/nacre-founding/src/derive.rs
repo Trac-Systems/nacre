@@ -11,9 +11,9 @@ use serde::Deserialize;
 
 use crate::{Error, Result, hex};
 
-/// The 189-row founding table: `01 00 bd 01` and 12970 bytes.
-pub const TABLE_BYTES: usize = 12_970;
-pub const TABLE_ROWS: u64 = 189;
+/// The 191-row founding table: `01 00 bf 01` and 13137 bytes.
+pub const TABLE_BYTES: usize = 13_137;
+pub const TABLE_ROWS: u64 = 191;
 const COEFFICIENT_BYTES: usize = 218;
 const REWARD_TABLE_MAX: usize = 65_536;
 
@@ -190,6 +190,38 @@ pub fn report_roots(spec: &[u8]) -> Result<ReportRoots> {
     })
 }
 
+/// Check the Pool 4 and Suites roots, bind the profile to its founding
+/// policy (production: 3, tiny: 2) and require the report to name the
+/// roots with the policy's draw rows: 1008 under policy 3, 1552 under 2.
+pub fn catalog_roots(
+    profile: Profile,
+    spec: &[u8],
+    pool: &[u8],
+    suites: &[u8],
+) -> Result<FoundingPool> {
+    check_length("pool", pool.len(), 1, MAX_DOCUMENT_BYTES)?;
+    check_length("suites", suites.len(), 1, MAX_DOCUMENT_BYTES)?;
+    let roots = FoundingPool::from_raw(pool, suites)?;
+    if roots.policy() != nacre_rules::founding_policy(profile) {
+        return Err(Error::refused(format!(
+            "the {} profile founds on Pool policy {}, not {}",
+            profile_name(profile),
+            nacre_rules::founding_policy(profile),
+            roots.policy()
+        )));
+    }
+    let report = report_roots(spec)?;
+    if report.pool != roots.pool()
+        || report.suites != roots.guards()
+        || report.draw_rows != roots.rows()
+    {
+        return Err(Error::refused(
+            "the founding catalog report differs from the Pool and Suites inputs",
+        ));
+    }
+    Ok(roots)
+}
+
 fn check_length(name: &str, actual: usize, min: usize, max: usize) -> Result<()> {
     if !(min..=max).contains(&actual) {
         return Err(Error::refused(format!(
@@ -234,7 +266,7 @@ fn initial_work(rate: Rate) -> Result<u64> {
     Ok(work)
 }
 
-/// The exact founding table for this profile: the 189-row shape with the
+/// The exact founding table for this profile: the 191-row shape with the
 /// table's own six bound money values and nothing else changed.
 fn founding_table(
     raw: &[u8],
@@ -245,7 +277,7 @@ fn founding_table(
     let mut reader = Reader::new(raw);
     if u16::decode(&mut reader)? != 1 || VarU64::decode(&mut reader)?.0 != TABLE_ROWS {
         return Err(Error::refused(
-            "parameters.nbe is not a 189-row version 1 table",
+            "parameters.nbe is not a 191-row version 1 table",
         ));
     }
     let actual = ParameterTable::decode_founding(raw)?;
@@ -299,18 +331,7 @@ pub fn derive(
     let documents = FoundingDocuments::from_raw(&sources.spec, definitions)?;
     documents.verify_source_revision(settings.revision)?;
 
-    check_length("pool", pool.len(), 1, MAX_DOCUMENT_BYTES)?;
-    check_length("suites", suites.len(), 1, MAX_DOCUMENT_BYTES)?;
-    let roots = FoundingPool::from_raw(pool, suites)?;
-    let report = report_roots(&sources.spec)?;
-    if report.pool != roots.pool()
-        || report.suites != roots.guards()
-        || report.draw_rows != nacre_codec::exam::SAFETY_ROWS
-    {
-        return Err(Error::refused(
-            "the founding catalog report differs from the Pool and Suites inputs",
-        ));
-    }
+    catalog_roots(settings.profile, &sources.spec, pool, suites)?;
 
     let table = founding_table(&sources.parameters, settings.profile, settings.calibration)?;
 
@@ -424,4 +445,191 @@ pub fn derive(
         pins,
         ids,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use nacre_codec::{Encode, List, exam};
+    use nacre_exam::{Bucket, SafetyPool, Suites, TextPool};
+
+    use super::*;
+
+    /// Structural Pool 4 roots: loss buckets at `counts` with distinct
+    /// shard IDs. Root checks read no shard contents.
+    fn roots(counts: [u32; 7], suites: &Suites, text: bool) -> (Vec<u8>, Vec<u8>) {
+        let loss = counts
+            .iter()
+            .enumerate()
+            .map(|(kind, &count)| Bucket {
+                kind: kind as u8,
+                count,
+                shards: List::new(
+                    (0..count.div_ceil(1024))
+                        .map(|shard| {
+                            [kind as u8 + 1, shard as u8, 0x5a, 7]
+                                .repeat(8)
+                                .try_into()
+                                .unwrap()
+                        })
+                        .collect(),
+                )
+                .unwrap(),
+            })
+            .collect();
+        let suites_raw = suites.encode_to_vec();
+        let pool = SafetyPool {
+            loss: List::new(loss).unwrap(),
+            suites: h(HashContext::ExamSuites, &suites_raw),
+        };
+        let pool_raw = if text {
+            TextPool(pool).encode_to_vec()
+        } else {
+            pool.encode_to_vec()
+        };
+        (pool_raw, suites_raw)
+    }
+
+    fn document(pool: &[u8], suites: &[u8], draw_rows: usize) -> Vec<u8> {
+        format!(
+            "# Founding{REPORT_START}{{\"version\":1,\"pool\":\"{}\",\"suites\":\"{}\",\"draw_rows\":{draw_rows}}}{REPORT_END}",
+            hex::encode(&h(HashContext::ExamPool, pool)),
+            hex::encode(&h(HashContext::ExamSuites, suites)),
+        )
+        .into_bytes()
+    }
+
+    #[test]
+    fn text_founding_roots_take_their_rows_from_the_policy() {
+        let counts = exam::TEXT_QUOTAS[..7].try_into().unwrap();
+        let (pool, suites) = roots(counts, &Suites::text(), true);
+        let checked = catalog_roots(
+            Profile::Nacre,
+            &document(&pool, &suites, 1008),
+            &pool,
+            &suites,
+        )
+        .unwrap();
+        assert_eq!(
+            (checked.policy(), checked.rows()),
+            (exam::TEXT_POLICY, 1008)
+        );
+        assert_eq!(checked.pool(), h(HashContext::ExamPool, &pool));
+        for rows in [1552, 1544, 1000] {
+            assert!(
+                catalog_roots(
+                    Profile::Nacre,
+                    &document(&pool, &suites, rows),
+                    &pool,
+                    &suites
+                )
+                .is_err()
+            );
+        }
+        // Policy 3 requires empty quota-0 buckets and its paid quotas.
+        let mut with_kind5 = counts;
+        with_kind5[5] = 100;
+        let mut short = counts;
+        short[6] = 60;
+        for counts in [with_kind5, short] {
+            let (pool, suites) = roots(counts, &Suites::text(), true);
+            assert!(
+                catalog_roots(
+                    Profile::Nacre,
+                    &document(&pool, &suites, 1008),
+                    &pool,
+                    &suites
+                )
+                .is_err()
+            );
+        }
+        // The same empty Suites cannot back a policy 2 founding.
+        let (pool, suites) = roots(counts, &Suites::text(), false);
+        for profile in [Profile::Nacre, Profile::NacreTiny] {
+            assert!(
+                catalog_roots(profile, &document(&pool, &suites, 1552), &pool, &suites).is_err()
+            );
+        }
+        // The tiny profile keeps policy 2, so it refuses the text founding base.
+        let (pool, suites) = roots(counts, &Suites::text(), true);
+        let refused = catalog_roots(
+            Profile::NacreTiny,
+            &document(&pool, &suites, 1008),
+            &pool,
+            &suites,
+        );
+        assert!(matches!(refused, Err(Error::Refused(_))), "{refused:?}");
+    }
+
+    #[test]
+    fn full_founding_roots_keep_1552_rows() {
+        let suites = Suites {
+            buckets: List::new(
+                (7u8..25)
+                    .map(|kind| {
+                        let count = exam::QUOTAS[usize::from(kind)];
+                        Bucket {
+                            kind,
+                            count,
+                            shards: List::new(vec![[kind, 9, 9, 9].repeat(8).try_into().unwrap()])
+                                .unwrap(),
+                        }
+                    })
+                    .collect(),
+            )
+            .unwrap(),
+        };
+        let counts = exam::QUOTAS[..7].try_into().unwrap();
+        let (pool, raw_suites) = roots(counts, &suites, false);
+        let checked = catalog_roots(
+            Profile::NacreTiny,
+            &document(&pool, &raw_suites, 1552),
+            &pool,
+            &raw_suites,
+        )
+        .unwrap();
+        assert_eq!(
+            (checked.policy(), checked.rows()),
+            (exam::SAFETY_POLICY, 1552)
+        );
+        assert!(
+            catalog_roots(
+                Profile::NacreTiny,
+                &document(&pool, &raw_suites, 1008),
+                &pool,
+                &raw_suites
+            )
+            .is_err()
+        );
+        // The production profile founds only on policy 3.
+        assert!(
+            catalog_roots(
+                Profile::Nacre,
+                &document(&pool, &raw_suites, 1552),
+                &pool,
+                &raw_suites
+            )
+            .is_err()
+        );
+        // Policy 3 over the full quotas refuses the nonempty kind 5 bucket.
+        let (pool, raw_suites) = roots(counts, &suites, true);
+        assert!(
+            catalog_roots(
+                Profile::NacreTiny,
+                &document(&pool, &raw_suites, 1008),
+                &pool,
+                &raw_suites
+            )
+            .is_err()
+        );
+        // The production profile founds only on policy 3.
+        assert!(
+            catalog_roots(
+                Profile::Nacre,
+                &document(&pool, &raw_suites, 1552),
+                &pool,
+                &raw_suites
+            )
+            .is_err()
+        );
+    }
 }

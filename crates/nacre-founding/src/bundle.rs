@@ -29,10 +29,12 @@ pub const OBJECTS_DIR: &str = "objects";
 pub const TOKENIZER_DIR: &str = "tokenizer";
 pub const LICENSE: &str = "TOKENIZER-LICENSE";
 /// The installer bounds for the initial catalog.
-pub const MAX_CATALOG_OBJECTS: u64 = 16_384;
-pub const MAX_CATALOG_BYTES: u64 = 128 * 1024 * 1024;
+pub const MAX_CATALOG_OBJECTS: u64 = 262_144;
+pub const MAX_CATALOG_BYTES: u64 = 1024 * 1024 * 1024;
 pub const INVENTORY_VERSION: u8 = 1;
-const MAX_INVENTORY_BYTES: u64 = 16 << 20;
+/// The release inventory bound: room for a catalog at the object bound
+/// (about 232 bytes per listed object).
+pub const MAX_INVENTORY_BYTES: u64 = 64 << 20;
 
 pub const CATALOG_KINDS: [ObjectKind; 7] = [
     ObjectKind::Blob,
@@ -192,4 +194,50 @@ pub fn catalog_kind(name: &str) -> Option<ObjectKind> {
 
 pub fn object_name(id: &Hash) -> String {
     format!("{OBJECTS_DIR}/{}", hex::encode(id))
+}
+
+#[cfg(test)]
+mod inventory_bounds {
+    use super::*;
+
+    fn inventory(files: usize) -> Inventory {
+        let hash = |i: usize| format!("{i:064x}");
+        Inventory {
+            version: INVENTORY_VERSION,
+            genesis: hash(1),
+            source_revision: hash(2),
+            files: (0..files)
+                .map(|i| Entry {
+                    name: format!("{OBJECTS_DIR}/document-{}", hash(i)),
+                    kind: "Document".into(),
+                    length: 16_777_216,
+                    sha256: hash(i),
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn inventory_bound_admits_a_catalog_at_the_object_bound() {
+        let raw = inventory(MAX_CATALOG_OBJECTS as usize).to_bytes();
+        assert!(raw.len() as u64 <= MAX_INVENTORY_BYTES, "{}", raw.len());
+        assert!(raw.len() as u64 > 16 << 20);
+        assert_eq!(
+            Inventory::parse(&raw).unwrap().files.len(),
+            MAX_CATALOG_OBJECTS as usize
+        );
+    }
+
+    #[test]
+    fn inventory_bound_edges() {
+        let mut raw = inventory(1).to_bytes();
+        raw.resize(MAX_INVENTORY_BYTES as usize, b' ');
+        assert!(Inventory::parse(&raw).is_ok());
+        raw.push(b' ');
+        let error = Inventory::parse(&raw).unwrap_err();
+        assert!(
+            error.to_string().contains("inventory is too large"),
+            "{error}"
+        );
+    }
 }

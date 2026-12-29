@@ -87,9 +87,9 @@ fn exam_actions(node: &Node, at: Hash) -> (Vec<u8>, Vec<u8>) {
     List::<u32, 4096>::new(ids).unwrap().encode(&mut committed);
     let length = 1 + Hash::MIN_ENCODED_LEN + committed.len() + u128::MIN_ENCODED_LEN;
     assert!(length <= nacre_ledger::EXAM_POST_BYTES);
-    let rules = &parent.rules.order;
-    let deposit =
-        rules.value(8, "ExamDeposit") + rules.value(8, "state_deposit_per_byte") * length as u128;
+    // The per-byte price is the first-use deposit at the parent rate.
+    let rate = nacre_ledger::first_use_deposit_rate(parent.ledger.state().base_rate).unwrap();
+    let deposit = parent.rules.order.value(8, "ExamDeposit") + rate * length as u128;
     deposit.encode(&mut committed);
 
     let mut seal = vec![56];

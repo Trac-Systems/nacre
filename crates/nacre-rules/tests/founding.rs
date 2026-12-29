@@ -36,6 +36,54 @@ fn pool4(policy: u16) -> Vec<u8> {
     raw
 }
 
+/// The empty Suites 2 of the text founding base: buckets 7..24, each empty.
+fn text_suites() -> &'static [u8] {
+    static SUITES: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    SUITES.get_or_init(|| {
+        let mut suites = 2u16.encode_to_vec();
+        nacre_codec::VarU64(18).encode(&mut suites);
+        for kind in 7u8..25 {
+            kind.encode(&mut suites);
+            0u32.encode(&mut suites);
+            nacre_codec::VarU64(0).encode(&mut suites);
+        }
+        suites
+    })
+}
+
+/// A synthetic Pool 4 under policy 3 over the empty Suites: kinds 0..4
+/// and 6 at their quotas with distinct shard IDs, kind 5 empty. Only the
+/// direct roots are read here, never the shards.
+fn text_pool() -> Vec<u8> {
+    let quotas = nacre_codec::exam::TEXT_QUOTAS;
+    let mut raw = vec![4, 0, 0];
+    raw.extend(nacre_codec::exam::TEXT_POLICY.to_le_bytes());
+    nacre_codec::VarU64(7).encode(&mut raw);
+    for kind in 0u8..7 {
+        let count = quotas[usize::from(kind)];
+        kind.encode(&mut raw);
+        count.encode(&mut raw);
+        let shards = count.div_ceil(1024);
+        nacre_codec::VarU64(u64::from(shards)).encode(&mut raw);
+        for shard in 0..shards {
+            raw.extend([kind, shard as u8, 3].repeat(10));
+            raw.extend([kind, 3]);
+        }
+    }
+    nacre_codec::h(nacre_codec::HashContext::ExamSuites, text_suites()).encode(&mut raw);
+    raw.extend([1, 0, 8]);
+    raw
+}
+
+/// The founding Pool of a model profile: policy 3 for production and the
+/// policy 2 form of the stored fixture for tiny.
+fn founding_pool(model: Profile) -> Vec<u8> {
+    match model {
+        Profile::Nacre => text_pool(),
+        Profile::NacreTiny => pool4(2),
+    }
+}
+
 fn network() -> Network {
     Network::from_id(u32::from_le_bytes(*b"NT1\0")).unwrap()
 }
@@ -46,7 +94,12 @@ fn profile(model: Profile, pool: &[u8]) -> FoundingProfile<'_> {
         time_ms: 1_800_000_000_000,
         model,
         pool,
-        suites: SUITES,
+        // The Suites follow the Pool's policy.
+        suites: if pool.get(3..5) == Some(&[3, 0][..]) {
+            text_suites()
+        } else {
+            SUITES
+        },
     }
 }
 
@@ -78,8 +131,8 @@ fn set(rows: &mut [ParameterRow], file: u8, name: &str, triple: (u128, u128, u12
 fn reject_partial_founder() {
     let table = ParameterTable::founding(SafetyMoney::default()).unwrap();
     let wire = table.encode_to_vec();
-    assert_eq!(&wire[..4], &[1, 0, 0xbd, 1]);
-    assert_eq!(table.rows().len(), 189);
+    assert_eq!(&wire[..4], &[1, 0, 0xbf, 1]);
+    assert_eq!(table.rows().len(), 191);
     assert!(table.is_founding());
     assert_eq!(ParameterTable::decode_founding(&wire).unwrap(), table);
     // The prepared decoder never selects the founding schema from the bytes.
@@ -175,7 +228,8 @@ fn reject_partial_founder() {
     let (document, definitions) = sources();
     let raw = definitions.each_ref().map(Vec::as_slice);
     let pool = pool4(2);
-    let bundle = founding(&document, raw, &table, profile(Profile::Nacre, &pool)).unwrap();
+    let text = text_pool();
+    let bundle = founding(&document, raw, &table, profile(Profile::Nacre, &text)).unwrap();
     let formats = bundle.formats();
     assert_eq!(formats.catalog().len(), 16);
     assert!(formats.catalog().iter().all(|format| format.version == 10));
@@ -189,8 +243,12 @@ fn reject_partial_founder() {
     assert_eq!(bundle.rules.parameters, table.hash());
     assert_eq!(
         bundle.rules.guards,
-        FoundingPool::from_raw(&pool, SUITES).unwrap().guards()
+        FoundingPool::from_raw(&text, text_suites())
+            .unwrap()
+            .guards()
     );
+    let roots = FoundingPool::from_raw(&text, text_suites()).unwrap();
+    assert_eq!((roots.policy(), roots.rows()), (3, 1008));
     assert_eq!(bundle.upgrade.active, bundle.genesis.rules);
     assert!(bundle.upgrade.proposals().is_empty());
     assert_eq!(
@@ -209,8 +267,9 @@ fn reject_partial_founder() {
         *formats
     );
 
-    // Pool policy 0 or 1, a stored Pool 2 or a changed generator.
-    for bad in [pool4(0), pool4(1), POOL.to_vec(), {
+    // Pool policy 0 or 1, policy 2 under production, a stored Pool 2 or a
+    // changed generator.
+    for bad in [pool4(0), pool4(1), pool4(2), POOL.to_vec(), {
         let mut raw = pool4(2);
         let at = raw.len() - 3;
         raw[at] = 2;
@@ -224,7 +283,7 @@ fn reject_partial_founder() {
             &document,
             raw,
             &ParameterTable::default(),
-            profile(Profile::Nacre, &pool)
+            profile(Profile::Nacre, &text)
         )
         .is_err()
     );
@@ -244,6 +303,20 @@ fn reject_partial_founder() {
     founding(&document, raw, &tiny_table, mainnet).unwrap();
     mainnet.network = Network::Mainnet;
     assert!(founding(&document, raw, &tiny_table, mainnet).is_err());
+    // Tiny founds only on policy 2.
+    assert!(
+        founding(
+            &document,
+            raw,
+            &tiny_table,
+            profile(Profile::NacreTiny, &text)
+        )
+        .is_err()
+    );
+    // The tiny table, without the upgrade bootstrap, never founds the main network.
+    let mut production = profile(Profile::Nacre, &text);
+    production.network = Network::Mainnet;
+    assert!(founding(&document, raw, &tiny_table, production).is_err());
 
     // A seventeenth Format entry.
     let mut extra = formats.catalog().to_vec();
@@ -261,7 +334,7 @@ fn reject_partial_founder() {
         &document,
         longer.each_ref().map(Vec::as_slice),
         &table,
-        profile(Profile::Nacre, &pool),
+        profile(Profile::Nacre, &text),
     )
     .unwrap();
     assert_ne!(
@@ -287,7 +360,7 @@ fn reject_partial_founder() {
     );
     let mut doc = document.clone();
     doc.push(b'\n');
-    let changed = founding(&doc, raw, &table, profile(Profile::Nacre, &pool)).unwrap();
+    let changed = founding(&doc, raw, &table, profile(Profile::Nacre, &text)).unwrap();
     assert_ne!(changed.rules.spec_hash, bundle.rules.spec_hash);
     assert_ne!(changed.genesis.hash(), bundle.genesis.hash());
 
@@ -302,7 +375,7 @@ fn reject_partial_founder() {
     assert_ne!(tiny.rules.scorer, bundle.rules.scorer);
     assert_ne!(tiny.genesis.hash(), bundle.genesis.hash());
     assert_eq!(tiny_table.value(6, "Steps"), Some(32));
-    assert_eq!(tiny_table.rows().len(), 189);
+    assert_eq!(tiny_table.rows().len(), 191);
 }
 
 /// A founding genesis accepts only the starting inventory of its own model
@@ -320,13 +393,14 @@ fn founding_table_matches_its_profile() {
         (production.value(6, "Steps"), tiny.value(6, "Steps")),
         (Some(16_777_216), Some(32))
     );
-    assert_eq!((production.rows().len(), tiny.rows().len()), (189, 189));
+    assert_eq!((production.rows().len(), tiny.rows().len()), (191, 191));
     for (table, model, accepted) in [
         (&tiny, Profile::NacreTiny, true),
         (&production, Profile::NacreTiny, false),
         (&production, Profile::Nacre, true),
         (&tiny, Profile::Nacre, false),
     ] {
+        let pool = founding_pool(model);
         assert_eq!(
             founding(&document, raw, table, profile(model, &pool)).is_ok(),
             accepted

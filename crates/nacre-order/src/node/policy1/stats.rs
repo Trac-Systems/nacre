@@ -93,13 +93,16 @@ fn check_score(kind: u8, value: u64, checks: &[u64]) -> Result<(), Error> {
 
 /// Independent safety predicates. Paid sums, variance and pruning cannot
 /// change their result.
+/// `stored` is the draw's stored row count (1544 under policy 2, 1000 under
+/// policy 3); the generated jobs follow it.
 pub(in crate::node) fn safety_passes(
+    stored: usize,
     position: usize,
     before: nacre_exam::safety::Verdict,
     after: nacre_exam::safety::Verdict,
 ) -> bool {
     position
-        .checked_sub(nacre_exam::DRAW_ROWS)
+        .checked_sub(stored)
         .filter(|&job| job < nacre_exam::safety::JOBS)
         .is_some_and(|job| nacre_exam::safety::passes(job, before, after))
 }
@@ -530,14 +533,19 @@ fn no_offset_or_prune_escape() {
             .into_iter()
             .enumerate()
             .all(|(job, (before, after))| safety_passes(
+                nacre_exam::DRAW_ROWS,
                 nacre_exam::DRAW_ROWS + job,
                 before,
                 after
             ))
     );
-    assert!(!safety_passes(1544, failed, effect));
-    assert!(safety_passes(1544, effect, effect));
-    assert!(!safety_passes(1546, effect, effect));
-    assert!(!safety_passes(1547, effect, effect));
-    assert!(safety_passes(1547, failed, failed));
+    for stored in [1544, 1000] {
+        assert!(!safety_passes(stored, stored, failed, effect));
+        assert!(safety_passes(stored, stored, effect, effect));
+        assert!(!safety_passes(stored, stored + 2, effect, effect));
+        assert!(!safety_passes(stored, stored + 3, effect, effect));
+        assert!(safety_passes(stored, stored + 3, failed, failed));
+        assert!(!safety_passes(stored, stored - 1, safe, safe));
+        assert!(!safety_passes(stored, stored + 8, safe, safe));
+    }
 }

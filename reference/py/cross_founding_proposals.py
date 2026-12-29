@@ -43,6 +43,7 @@ from reference.py.nacre_ref import consensus, parameters, upgrade
 from reference.py.nacre_ref import replay as replay_module
 from reference.py.nacre_ref.consensus import SAFETY_ROWS, SafetyBody, SafetyHeader
 from reference.py.nacre_ref.exam import BASE_ROWS, generated_ids, score_item
+from reference.py.nacre_ref.fees import base_fee
 from reference.py.nacre_ref.replay import SafetyItem, SafetyItemTable, checked_activation, domain, landing, migration_outcome
 from reference.py.nacre_ref.crypto import SAFETY_POLICY, TestKey
 from reference.py.nacre_ref.model import PINS, TINY, Model
@@ -310,7 +311,7 @@ class ProposalProducer(Producer):
 
     def posting_debit(self, p, raw):
         """The units a posting of `raw` debits beyond its fee reservation."""
-        return p.book.parameter(8, "state_deposit_per_byte") * (146 + len(raw)) + upgrade.PRINCIPAL
+        return p.book.deposit_rate() * (146 + len(raw)) + upgrade.PRINCIPAL
 
     def run(self):
         with unscripted():
@@ -330,7 +331,7 @@ class ProposalProducer(Producer):
         # Heights 3-6: the later proposal posted from an account funded one
         # unit short of its fee reservation, deposit and principal fails; with
         # that unit and the spent fee it posts.
-        needed = LIMIT * p.base + self.posting_debit(p, later)
+        needed = base_fee(p.base, LIMIT) + self.posting_debit(p, later)
         p = self.produce(p, SafetyBody(transactions=(transfer(p, FUNDER, 2, SHORT.account, needed - 1, reveal=False),)),
                          case="fund-short")
         p = self.produce(p, SafetyBody(transactions=(posting(p, SHORT, 0, later),)), case="short-posting",

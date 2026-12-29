@@ -267,16 +267,18 @@ impl<'a, D> ReadPin<'a, D> {
         })
     }
 
-    /// A founding comparison of 1552 rows (16 Rows and evidence): the draw
+    /// A founding comparison of the Pool policy's rows, 1552 under policy 2
+    /// and 1008 under policy 3 (16 Rows and evidence): the draw
     /// replay checked, rebuilt by the retained row context from the
     /// founding start's View and seed without a Plan, or the safety
     /// migration draw from the predecessor base, with the endpoint chain.
     fn safety_comparison(&self, offset: u64, work: &mut u128) -> Result<Comparison<'_>> {
-        let rows = nacre_codec::exam::SAFETY_ROWS as u64;
         let block = self.entry.block.as_ref().ok_or(Failure::NotFound)?;
         let header = block.header();
-        let range = rows_of(rows, header.item_count, offset)?;
         let panel = self.entry.panel.as_ref().ok_or(Failure::MissingData)?;
+        require(panel.is_safety(), "founding comparison context")?;
+        let rows = panel.rows_per_comparison();
+        let range = rows_of(rows, header.item_count, offset)?;
         let migration = block.scheduled_transition();
         require(
             !migration || header.item_count == rows,
@@ -322,7 +324,7 @@ impl<'a, D> ReadPin<'a, D> {
                     .all(|(id, model)| *id == model.model_hash()),
             "comparison endpoints",
         )?;
-        let pair = range.start / nacre_codec::exam::SAFETY_ROWS;
+        let pair = range.start / rows as usize;
         for (position, item) in panel.items[range.clone()].iter().enumerate() {
             if let Some(&entry) = entries.get(position) {
                 require((item.kind, item.ordinal) == entry, "comparison draw row")?;

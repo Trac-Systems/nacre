@@ -109,6 +109,8 @@ impl Overlay {
         };
         for (i, post) in overlay.posts.iter().enumerate() {
             let kind = post.problem.kind;
+            // A quota-0 kind is unpaid and never drawn, so it takes no post.
+            crate::require(base.quotas()[usize::from(kind)] > 0, "opening bucket")?;
             let bucket = base.bucket(kind).ok_or(Error::Invalid("opening bucket"))?;
             let position = bucket.partition_point(|entry| entry.entry.family < post.problem.family);
             overlay.additions[usize::from(kind)].push((position as u32, i));

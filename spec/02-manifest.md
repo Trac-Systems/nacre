@@ -1,6 +1,6 @@
 # 02 Manifest and model versions
 
-Status: draft v5
+Status: v5
 
 Use 00 and 01. Hash means exactly 32 raw bytes. Top-level
 objects begin with format:u16, 1 except where specified. Structs used as fields have no implicit
@@ -345,7 +345,7 @@ Only a protocol migration uses 10 staging. Mapping 1 stays reserved.
 Model version h is the state after work block h on the chosen branch.
 Use the zero model and Genesis ID at h=0. Issue a distinct Release at
 every height, binding Net, block ID, height and resulting manifest ID.
-Carry the manifest unchanged unless an improvement, policy 2 standalone
+Carry the manifest unchanged unless an improvement, policy 2 or 3 standalone
 repair or successful migration changes it. Competing blocks at one height can have different models.
 Check the 06 header including RandomX under the appropriate work
 definition and re-resolve by block ID on reorg. Use the block ID in

@@ -403,17 +403,20 @@ impl HeightJournal<'_> {
                     let mut next = state.clone();
                     let mut step =
                         Step::new(&mut next, sender, self.block.net, self.terms.deposit_rate)?;
-                    let Ok(burn) = step
+                    let applied = step
                         .apply(tag, fields, self.height, tx.id(), i as u16)
                         .and_then(|burn| {
                             step.check(tx, tag)?;
                             Ok(burn)
-                        })
-                    else {
+                        });
+                    let Ok(burn) = applied else {
                         return self
                             .complete(units, failed, self.ledger.clone(), 0)
                             .map(|()| None);
                     };
+                    // Each absent native recipient created by this step,
+                    // after its funding and recipient checks, before writes.
+                    units = units.saturating_add(step.creation_work());
                     units += writes(&state, step.ledger, &step.keys, false)?;
                     if units > limit {
                         return self
@@ -468,17 +471,20 @@ impl HeightJournal<'_> {
                     let mut next = state.clone();
                     let mut step =
                         Step::new(&mut next, sender, self.block.net, self.terms.deposit_rate)?;
-                    let Ok(fungible) = step
+                    let transferred = step
                         .transfer(transfer.asset, to, amount, tx.session_id().is_some())
                         .and_then(|fungible| {
                             step.check(tx, tag)?;
                             Ok(fungible)
-                        })
-                    else {
+                        });
+                    let Ok(fungible) = transferred else {
                         return self
                             .complete(units, failed, self.ledger.clone(), 0)
                             .map(|()| None);
                     };
+                    // Each absent native recipient created by this step,
+                    // after its funding and recipient checks, before writes.
+                    units = units.saturating_add(step.creation_work());
                     units += writes(&state, step.ledger, &step.keys, false)?;
                     if units > limit {
                         return self

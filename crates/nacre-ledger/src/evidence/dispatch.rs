@@ -419,11 +419,8 @@ impl<L: SafetyLedger, E: SafetyEvidence> Run<'_, '_, L, E> {
         units: u64,
         safety: Option<SafetyOutcome>,
     ) -> Result<Dispatched, Error> {
-        let fee_burned = self
-            .terms
-            .base_rate
-            .checked_mul(u128::from(units))
-            .ok_or(Error::InvalidValue("fee overflow"))?;
+        let fee_burned = nacre_rewards::base_fee(self.terms.base_rate, units)
+            .map_err(|_| Error::InvalidValue("fee overflow"))?;
         Ok(Dispatched::Done(SafetyReceipt {
             tx_id: self.tx.id,
             outcome,

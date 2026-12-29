@@ -5,7 +5,7 @@
 
 import { call, collect, current, propose, served } from '/api.js';
 import { h, fill, icon } from '/dom.js';
-import { NACRE, address, blocks, clock, count, money, until, words } from '/format.js';
+import { NACRE, address, baseFee, blocks, clock, count, money, until, words } from '/format.js';
 import { move } from '/money.js';
 import { ACTIONS } from '/nbe.js';
 import { node } from '/state.js';
@@ -159,7 +159,7 @@ function limits(sent, leaves, network) {
   const at = submit?.at ?? sent.agent?.source.at;
   // A payment is bound by what is signed. A job is bound by its budget, which
   // also counts what the same approval was used for before.
-  const fees = submit ? BigInt(submit.unit_limit) * BigInt(submit.max_base_fee) + BigInt(submit.tip) : BigInt(budget.fee_cap);
+  const fees = submit ? baseFee(submit.max_base_fee, submit.unit_limit) + BigInt(submit.tip) : BigInt(budget.fee_cap);
   return [
     kv('Paid by', h('code', { class: 'full' }, address(budget.account, network))),
     kv('Highest fees', money(fees), !submit && BEFORE),

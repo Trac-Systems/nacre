@@ -983,12 +983,28 @@ pub(crate) struct Build<'a> {
     pub(crate) verification: &'a mut CatalogLimits,
 }
 
+/// The quotas of a build: 0, or 3 for the text founding base.
+pub(crate) const STORED_BUILD: u16 = 0;
+
 impl Reopened {
     /// Rebuild with the review and publication checks. Only the public
     /// catalog, report and typed inventory are returned to staging. The
     /// additions sink stays with the custodian and is discarded on any error.
     pub(crate) fn build<R: Read>(
         &self,
+        replay: Replay<'_, '_>,
+        open_object: impl FnMut(ObjectKey) -> io::Result<R>,
+        limits: &mut Limits,
+        build: Build<'_>,
+        additions: impl Write,
+    ) -> std::result::Result<ReportedCatalog, ReviewError> {
+        self.build_for(STORED_BUILD, replay, open_object, limits, build, additions)
+    }
+
+    /// [`Self::build`] under one policy's quotas.
+    pub(crate) fn build_for<R: Read>(
+        &self,
+        policy: u16,
         replay: Replay<'_, '_>,
         open_object: impl FnMut(ObjectKey) -> io::Result<R>,
         limits: &mut Limits,
@@ -1002,7 +1018,8 @@ impl Reopened {
             open_object,
             limits,
             |inventory, lineage, approval, tokenizer| {
-                let (publication, _) = report::rebuild(
+                let (publication, _) = report::rebuild_for(
+                    policy,
                     ReportInput {
                         inventory,
                         lineage,
@@ -1013,8 +1030,7 @@ impl Reopened {
                     tokenizer,
                     scratch,
                     budget,
-                    build.packing,
-                    build.verification,
+                    (build.packing, build.verification),
                     additions,
                 )?;
                 Ok(publication)

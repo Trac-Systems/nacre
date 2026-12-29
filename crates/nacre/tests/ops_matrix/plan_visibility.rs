@@ -71,8 +71,11 @@ fn post(
         .unwrap()
         .encode(&mut committed);
     let length = 1 + 32 + committed.len() as u128 + 16;
-    let deposit = table.value(8, "ExamDeposit").unwrap()
-        + table.value(8, "state_deposit_per_byte").unwrap() * length;
+    // The fixture's parent rate stays at BaseInitial, and the per-byte
+    // price is the first-use deposit at that rate.
+    let rate =
+        nacre_ledger::first_use_deposit_rate(table.value(7, "BaseInitial").unwrap()).unwrap();
+    let deposit = table.value(8, "ExamDeposit").unwrap() + rate * length;
     deposit.encode(&mut committed);
 
     let mut seal = vec![56];
@@ -94,10 +97,7 @@ fn archive(data: &Path) -> (Genesis, At, u64, [Hash; 2]) {
     write_node_definition(data);
     copy_tokenizer(data);
     copy_node_catalog(data);
-    let (bundle, table) = short_definition_with(
-        data,
-        &[(8, "ExamDeposit", 1), (8, "state_deposit_per_byte", 1)],
-    );
+    let (bundle, table) = short_definition_with(data, &[(8, "ExamDeposit", 1)]);
     let mut node = checked_archive::open(data, &bundle, &table);
     let genesis = bundle.genesis;
     let origin = node.read(Select::Head).unwrap().at();

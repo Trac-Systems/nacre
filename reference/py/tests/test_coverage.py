@@ -500,7 +500,7 @@ class Wire(TestCase):
         completion = book.staged[pid]
         assert len(completion.visits) == 7334
         visits = b"".join(u8(kind) + digest + u64(length) for (kind, digest), length in completion.visits)
-        assert H("upgrade-spec", visits).hex() == "442f0131cfd34decda2f72bd707b0df1d6fd3d018d68a279b13e55f115b110f6"
+        assert H("upgrade-spec", visits).hex() == "134fc9db1f191e699c9eeab4b4dde834b2f6aedda25cc610247b935f5d40e9b8"
         assert len(completion.catalog.entries[0]) == 300
         removed = p.book.exams.base.entries[0][-1]
         assert list(completion.difference()) == [(removed.family, (0, removed.problem), None)]
@@ -554,7 +554,7 @@ class Wire(TestCase):
             active = activate(boundary, 0)
         assert active.header.pool == base and active.rules == rid and not active.book.staged
         assert active.book.active_data[33, reward_id] == reward
-        assert active.supply == boundary.supply + 100000
+        assert active.supply == boundary.supply + rewards.BLOCK_PAY
         assert active.book.total == active.supply and active.book.accounts[self.a.account].locked == 0
         recovered = book.copy()
         del recovered.staged[pid]

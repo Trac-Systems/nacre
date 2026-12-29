@@ -660,16 +660,16 @@ fn fixture_verification_reports_completed_checks() {
             "02.json at height 26 has chainwork 208 and closing supply 3757406",
             "01-retry.json at height 26 has chainwork 208 and closing supply 2985802",
         ],
-        "ee040acac30ca96eb664283c1ec256fd2a9076755974ff016948a07f3e6f2be9" => {
+        "561ede8f900a34b45d45d2a80701a8853ed9f18ebd65608f203cb9a8f60a4527" => {
             assert!(
                 stdout.contains("capacity and delivery summaries"),
                 "{stdout}"
             );
             [
                 "9016 record occurrences (64 types)",
-                "01.json at height 18 has chainwork 144 and closing supply 2185802",
-                "02.json at height 36 has chainwork 288 and closing supply 4757406",
-                "01-retry.json at height 36 has chainwork 288 and closing supply 3985802",
+                "01.json at height 18 has chainwork 144 and closing supply 450385802",
+                "02.json at height 36 has chainwork 288 and closing supply 901157406",
+                "01-retry.json at height 36 has chainwork 288 and closing supply 900385802",
             ]
         }
         revision => panic!("unexpected fixture source revision {revision}"),

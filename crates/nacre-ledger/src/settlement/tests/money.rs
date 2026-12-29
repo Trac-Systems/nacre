@@ -135,7 +135,7 @@ fn founding_rows_select_the_money_profile() {
         .filter(|row| !prepared.iter().any(|plain| plain.name == row.name))
         .cloned()
         .collect();
-    assert_eq!(added.len(), 15);
+    assert_eq!(added.len(), 17);
     let sevens: Vec<_> = added.iter().filter(|row| row.file == 7).cloned().collect();
     assert_eq!(sevens.len(), 10);
     for extra in [sevens, added] {
@@ -440,11 +440,11 @@ fn first_and_peak_preserve_producer() {
         (closed.subsidy, closed.fund, closed.payouts.clone()),
         (385_802, 3_858, vec![333_719])
     );
-    assert_eq!(closed.awards.producer, 148_225);
-    assert_eq!(walk.state.supply, supply + 485_802);
+    assert_eq!(closed.awards.producer, 25_048_225);
+    assert_eq!(walk.state.supply, supply + 25_385_802);
     assert_eq!(
         walk.ledger.immature_credits(A).unwrap(),
-        BTreeMap::from([(300, 148_225)])
+        BTreeMap::from([(300, 25_048_225)])
     );
     let lot = walk.ledger.author_lot(C, 0).unwrap().unwrap();
     assert_eq!(
@@ -1023,13 +1023,14 @@ fn sole_miner_funds_the_first_pledge() {
         spendable.insert(walk.height, walk.ledger.spendable(PRODUCER).unwrap());
     }
     assert_eq!(spendable[&100], 0);
-    assert_eq!(spendable[&101], 100_000);
-    assert_eq!(spendable[&139], 3_900_000);
-    assert_eq!(spendable[&140], 4_000_000);
-    // The pledge alone fits; any self-paid fee needs separate funds.
+    assert_eq!(spendable[&101], BLOCK_PAY);
+    assert_eq!(spendable[&139], 39 * BLOCK_PAY);
+    assert_eq!(spendable[&140], 40 * BLOCK_PAY);
+    // The first matured block pay alone funds the pledge.
+    const { assert!(BLOCK_PAY >= PLEDGE) };
     let mut ledger = walk.ledger.clone();
     assert!(ledger.enroll_pledge(C, PRODUCER, 200, PLEDGE).is_ok());
-    assert_eq!(ledger.spendable(PRODUCER).unwrap(), 0);
+    assert_eq!(ledger.spendable(PRODUCER).unwrap(), 40 * BLOCK_PAY - PLEDGE);
     assert!(walk.ledger.immature_credits(PRODUCER).unwrap().len() == 100);
 }
 
@@ -1156,7 +1157,7 @@ fn collection_supply_reconciles_with_burns_only() {
         (SafetyOutcome::FirstWin, 3_250_290)
     );
     let closed = journal.close_fixture(closing(&[], PRODUCER)).unwrap();
-    assert_eq!(closed.settled.state().supply, 6_849_710);
+    assert_eq!(closed.settled.state().supply, 31_749_710);
     assert_eq!(closed.burned, 3_250_290);
     let ledger = closed.settled.ledger();
     assert_eq!(ledger.spendable(REPORTER).unwrap(), PRINCIPAL);
@@ -1828,7 +1829,7 @@ fn zero_gain_standalone_repair_settles_and_restores() {
         }))
         .unwrap();
     assert_eq!(reader.remaining(), 0);
-    assert_eq!(immature(ledger, PRODUCER), 100_011);
+    assert_eq!(immature(ledger, PRODUCER), 25_000_011);
     assert_eq!(ledger.accepted_commit(C).unwrap().unwrap().gain, 0);
     assert!(ledger.author_lot(C, 0).unwrap().is_none());
     assert!(ledger.pledge(C).unwrap().unwrap().landed);

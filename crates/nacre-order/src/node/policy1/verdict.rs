@@ -128,13 +128,16 @@ impl Evidence {
 
 /// `ItemDispute = 4:u16, block:Hash, item:SafetyItem, path:ListProof` of
 /// the founding profile, decided from its bytes alone: one wide row of a
-/// 1552-row comparison and its path. Binding uses the installed founding
-/// target's retained rows, so a complaint about another target waits.
+/// founding comparison (1552 rows under policy 2, 1008 under policy 3) and
+/// its path. Binding uses the installed founding target's retained rows and
+/// their width, so a complaint about another target waits.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::node) struct SafetyEvidence {
     pub target: Hash,
     pub index: u64,
     pub count: u64,
+    comparison: u64,
+    position: u64,
 }
 
 impl SafetyEvidence {
@@ -148,14 +151,23 @@ impl SafetyEvidence {
         require(proof.len() <= SAFETY_DISPUTE_BYTES, "proof length")?;
         let dispute = SafetyDispute::decode_exact(proof)?;
         let (index, count) = (dispute.path.index(), dispute.path.count());
+        let (comparison, position) = (dispute.item.comparison, dispute.item.position);
+        // The target's policy is known only at binding: here the
+        // coordinates fit one founding width.
         require(
-            safety_coordinates_fit(dispute.item.comparison, dispute.item.position, index, count),
+            [nacre_codec::exam::SAFETY_ROWS, nacre_codec::exam::TEXT_ROWS]
+                .into_iter()
+                .any(|rows| {
+                    safety_coordinates_fit(comparison, position, index, count, rows as u64)
+                }),
             BOUNDS,
         )?;
         Ok(Some(Self {
             target: dispute.block,
             index,
             count,
+            comparison,
+            position,
         }))
     }
 
@@ -165,7 +177,14 @@ impl SafetyEvidence {
         require(
             panel.is_safety()
                 && header.id_for(BlockVersion::Founding) == self.target
-                && header.item_count == self.count,
+                && header.item_count == self.count
+                && safety_coordinates_fit(
+                    self.comparison,
+                    self.position,
+                    self.index,
+                    self.count,
+                    panel.rows_per_comparison(),
+                ),
             "proof target",
         )?;
         let index = panel.authenticate(header, proof)?;
@@ -174,10 +193,15 @@ impl SafetyEvidence {
     }
 }
 
-/// `index = 1552 × (comparison + m − 1) + position`, with `m = 1` only for
+/// `index = rows × (comparison + m − 1) + position`, with `m = 1` only for
 /// the measured migration comparison 0 of a single-comparison list.
-fn safety_coordinates_fit(comparison: u64, position: u64, index: u64, count: u64) -> bool {
-    let rows = nacre_codec::exam::SAFETY_ROWS as u64;
+fn safety_coordinates_fit(
+    comparison: u64,
+    position: u64,
+    index: u64,
+    count: u64,
+    rows: u64,
+) -> bool {
     if position >= rows || count == 0 || !count.is_multiple_of(rows) || index >= count {
         return false;
     }
@@ -290,23 +314,26 @@ fn coordinates_fit(comparison: u64, position: u64, index: u64, count: u64) -> bo
 #[cfg(test)]
 #[test]
 fn safety_dispute_coordinates() {
-    let rows = nacre_codec::exam::SAFETY_ROWS as u64;
-    assert!(safety_coordinates_fit(1, 0, 0, rows));
-    assert!(safety_coordinates_fit(1, rows - 1, rows - 1, rows));
-    assert!(safety_coordinates_fit(3, 7, 2 * rows + 7, 3 * rows));
-    assert!(safety_coordinates_fit(0, 9, 9, rows));
-    for (comparison, position, index, count) in [
-        (0, 9, 9, 2 * rows),
-        (1, rows, rows, 2 * rows),
-        (2, 0, 0, 2 * rows),
-        (3, 0, 2 * rows, 2 * rows),
-        (1, 0, 0, crate::shape::STORED_ROWS),
-        (1, 0, 0, 0),
-    ] {
-        assert!(
-            !safety_coordinates_fit(comparison, position, index, count),
-            "{comparison} {position} {index} {count}"
-        );
+    for (rows, other) in [(1552, 1008), (1008, 1552)] {
+        let fit = |c, p, i, n| safety_coordinates_fit(c, p, i, n, rows);
+        assert!(fit(1, 0, 0, rows));
+        assert!(fit(1, rows - 1, rows - 1, rows));
+        assert!(fit(3, 7, 2 * rows + 7, 3 * rows));
+        assert!(fit(0, 9, 9, rows));
+        for (comparison, position, index, count) in [
+            (0, 9, 9, 2 * rows),
+            (1, rows, rows, 2 * rows),
+            (2, 0, 0, 2 * rows),
+            (3, 0, 2 * rows, 2 * rows),
+            (1, 0, 0, crate::shape::STORED_ROWS),
+            (1, 0, 0, other),
+            (1, 0, 0, 0),
+        ] {
+            assert!(
+                !fit(comparison, position, index, count),
+                "{comparison} {position} {index} {count}"
+            );
+        }
     }
 }
 

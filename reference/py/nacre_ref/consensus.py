@@ -23,7 +23,9 @@ HEADER_BYTES = 591
 BONDED_HEADER_BYTES = 3997
 MIN_BODY_BYTES = 7
 SAFETY_BODY_BYTES = 9
-SAFETY_ROWS = 1552
+SAFETY_ROWS = 1552  # rows of one founding comparison under Pool policy 2
+TEXT_ROWS = 1008    # under the text Pool policy 3: 1000 stored rows and the eight safety jobs
+FOUNDING_ROWS = (SAFETY_ROWS, TEXT_ROWS)
 SAFETY_PAIR_BYTES = 84672
 
 
@@ -326,7 +328,8 @@ class Header:
         elif self._version == V7:
             _isolated_net(self.net)
         else:
-            require(self.item_count % SAFETY_ROWS == 0, "item count")
+            rows = getattr(self, "draw_rows", SAFETY_ROWS)
+            require(rows in FOUNDING_ROWS and self.item_count % rows == 0, "item count")
         return (self._version + checked_net(self.net) + self.genesis + u64(self.height) + self.parent
                 + u64(self.time_ms) + u64(self.work) + b"".join(ids) + u32(self.tx_count)
                 + self.tx_root + self.witness_root + self.receipt_root + u64(self.item_count)
@@ -354,7 +357,7 @@ class Header:
         return cls._read(r, filing=filing)
 
     @classmethod
-    def _read(cls, r, *, filing=False):
+    def _read(cls, r, *, filing=False, **context):
         from .grants import MiningProof
 
         start = r.pos
@@ -362,7 +365,7 @@ class Header:
         out = cls(r.take(8), r.take(32), r.uint(8), r.take(32), r.uint(8), r.uint(8),
                   *(r.take(32) for _ in range(7)), r.uint(4), r.take(32), r.take(32), r.take(32),
                   r.uint(8), r.take(32), r.uint(8), r.uint(8), r.uint(8), r.take(32),
-                  *cls._package_and_bond(r), r.option(lambda: MiningProof.read(r)), r.uint(16))
+                  *cls._package_and_bond(r), r.option(lambda: MiningProof.read(r)), r.uint(16), **context)
         require(out.encode() == r.data[start:r.pos])
         out.check_empty_roots(receipts=not filing)
         return out
@@ -380,10 +383,10 @@ class Header:
         require(self.tx_count or roots == (empty,)*len(roots), "empty transaction roots")
 
     @classmethod
-    def decode(cls, raw, settings=None, *, filing=False):
+    def decode(cls, raw, settings=None, *, filing=False, **context):
         cap, = rule_values(settings, 6, "HeaderBytes")
         r = Reader(raw, cap)
-        h = cls.read(r, filing=filing)
+        h = cls.read(r, filing=filing, **context)
         r.finish()
         return h
 
@@ -601,6 +604,8 @@ class SafetyHeader(Header):
     _version: ClassVar[bytes] = V8
     package_bytes: int = SAFETY_BODY_BYTES
     part_root: bytes = root((V8 + bytes(7),))
+    # Not encoded: the installed Pool policy fixes the rows of one comparison, 1552 or 1008 under policy 3.
+    draw_rows: int = field(default=SAFETY_ROWS, compare=False, repr=False)
 
     @property
     def core(self):
@@ -609,8 +614,8 @@ class SafetyHeader(Header):
         return super().core
 
     @classmethod
-    def read(cls, r, *, filing=False):
-        return cls._read(r, filing=filing)
+    def read(cls, r, *, filing=False, rows=SAFETY_ROWS):
+        return cls._read(r, filing=filing, draw_rows=rows)
 
 
 @dataclass(frozen=True)
@@ -644,6 +649,7 @@ class CoveragePage:
 class SafetyBody(Body):
     repair: Improvement | None = None
     coverage: CoveragePage | None = None
+    draw_rows: int = field(default=SAFETY_ROWS, compare=False, repr=False)  # 1552, or 1008 under Pool policy 3
 
     @property
     def landing(self):
@@ -660,11 +666,13 @@ class SafetyBody(Body):
         self._check_shape()
         require(all(raw[:2] == V8 for raw in self.registrations)
                 and all(raw[:4] == u16(3) * 2 for raw in self.transactions), "founding record version")
+        rows = self.draw_rows
+        require(rows in FOUNDING_ROWS, "draw rows")
         if self.landing:
             require(all(edit.opening[:2] == V8 for edit in self.landing.edits)
-                    and len(self.items) == len(self.landing.edits) * SAFETY_ROWS, "landing framing")
+                    and len(self.items) == len(self.landing.edits) * rows, "landing framing")
         else:
-            require(not self.items or (self.transition is not None and len(self.items) == SAFETY_ROWS),
+            require(not self.items or (self.transition is not None and len(self.items) == rows),
                     "measurement framing")
         return (V8 + seq(self.registrations, MAX_U64) + seq(self.transactions, 65536) + option(self.transition)
                 + option(self.improvement.encode() if self.improvement else None)
@@ -674,7 +682,8 @@ class SafetyBody(Body):
 
     @classmethod
     def decode(cls, raw, *, migration=False, contexts=None, height=None, settings=None, admission_rules=None,
-               slots=0, segments=PUZZLE["Segments"], header=None, body_limit=68157440, read_item=None):
+               slots=0, segments=PUZZLE["Segments"], header=None, body_limit=68157440, read_item=None,
+               rows=SAFETY_ROWS):
         from .admission import AdmissionRules, read_registration_list
         from .transactions import ExamLimits, read_signed
 
@@ -720,10 +729,11 @@ class SafetyBody(Body):
 
         improvement = r.option(lambda: landing(slots))
         repair = r.option(lambda: landing(1))
-        body = cls(regs, tuple(txs), transition, improvement, (), registrations, repair)
+        require(rows in FOUNDING_ROWS, "draw rows")
+        body = cls(regs, tuple(txs), transition, improvement, (), registrations, repair, draw_rows=rows)
         body._check_shape(migration=migration)
         regular = len(body.landing.edits) if body.landing else 0
-        total = item_total(SAFETY_ROWS, regular, int(migration))
+        total = item_total(rows, regular, int(migration))
         if header is not None:
             require(header.item_count == total, "item count")
         require(r.count(total, 31) == total, "item count")
@@ -732,7 +742,7 @@ class SafetyBody(Body):
         items = []
         for comparison in range(0 if migration else 1, regular + 1):
             start = r.pos
-            for position in range(SAFETY_ROWS):
+            for position in range(rows):
                 item = read_item(r, comparison, position)
                 require(item.comparison == comparison and item.position == position, "item order")
                 items.append(item)

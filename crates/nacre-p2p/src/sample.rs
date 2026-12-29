@@ -492,10 +492,17 @@ pub(crate) const SAFETY_PAGE_BYTES: u64 =
     COMPARISON_PAGE_PREFIX + COMPARISON_PAGE_ROWS * nacre_codec::exam::SAFETY_DISPUTE_BYTES as u64;
 
 impl SafetyComparisonContext<'_> {
+    /// The founding comparison width of the draw's stored rows: 1552 after
+    /// 1544 stored rows (policy 2) and 1008 after 1000 (policy 3).
+    pub fn rows(&self) -> Result<u64, Error> {
+        nacre_codec::exam::safety_policy_by_stored_rows(self.stored.len())
+            .map(|policy| nacre_codec::exam::rows(policy) as u64)
+            .ok_or(BAD)
+    }
+
     fn check(&self, header: &SampleHeader) -> Result<(), Error> {
-        let rows = nacre_codec::exam::SAFETY_ROWS as u64;
+        let rows = self.rows()?;
         if self.block != header.block
-            || self.stored.len() != ROWS as usize
             || header.item_count == 0
             || !header.item_count.is_multiple_of(rows)
             || self.endpoints.len().saturating_sub(1) as u64 != header.item_count / rows
@@ -511,7 +518,7 @@ impl SafetyComparisonContext<'_> {
         dispute: &nacre_codec::exam::SafetyDispute,
         leaf: u64,
     ) -> Result<(), Error> {
-        let rows = nacre_codec::exam::SAFETY_ROWS as u64;
+        let rows = self.rows()?;
         let offset = leaf / rows;
         let item = &dispute.item;
         let models = self.endpoints.windows(2).nth(offset as usize).ok_or(BAD)?;
@@ -570,9 +577,9 @@ pub fn verify_safety_page(
     bytes: &[u8],
     context: &SafetyComparisonContext<'_>,
 ) -> Result<Vec<nacre_codec::exam::SafetyDispute>, Error> {
-    use nacre_codec::exam::{SAFETY_ROWS, SafetyDispute};
+    use nacre_codec::exam::SafetyDispute;
 
-    let rows = SAFETY_ROWS as u64;
+    let rows = context.rows()?;
     let page = ComparisonPage::for_find(query, rows, header.item_count)?;
     let limit =
         COMPARISON_PAGE_PREFIX + page.count * nacre_codec::exam::SAFETY_DISPUTE_BYTES as u64;
@@ -637,7 +644,7 @@ impl<'a> SafetyComparisonPages<'a> {
         allowed_bytes: u64,
     ) -> Result<Self, Error> {
         context.check(&header)?;
-        let rows = nacre_codec::exam::SAFETY_ROWS as u64;
+        let rows = context.rows()?;
         if first_leaf >= header.item_count || !first_leaf.is_multiple_of(rows) {
             return Err(BAD);
         }
@@ -677,9 +684,17 @@ impl<'a> SafetyComparisonPages<'a> {
     }
 }
 
-pub fn safety_comparison_sample_bound(item_count: u64) -> Result<u128, Error> {
-    let rows = nacre_codec::exam::SAFETY_ROWS as u64;
-    if item_count == 0 || !item_count.is_multiple_of(rows) {
+/// The sample bound of a founding comparison list of `rows`-wide
+/// comparisons (1552 under policy 2, 1008 under policy 3). The policy 2
+/// pair bytes bound either policy's pair.
+pub fn safety_comparison_sample_bound(item_count: u64, rows: u64) -> Result<u128, Error> {
+    if usize::try_from(rows)
+        .ok()
+        .and_then(nacre_codec::exam::safety_policy_by_rows)
+        .is_none()
+        || item_count == 0
+        || !item_count.is_multiple_of(rows)
+    {
         return Err(BAD);
     }
     let depth = u64::BITS - (item_count - 1).leading_zeros();
@@ -830,9 +845,17 @@ fn page_ends_at_1551() {
     let page = ComparisonPage::for_find(query, rows, 2 * rows).unwrap();
     assert_eq!((page.offset, page.first, page.count), (1, 0, 31));
     assert_eq!(
-        safety_comparison_sample_bound(2 * rows).unwrap(),
+        safety_comparison_sample_bound(2 * rows, rows).unwrap(),
         147 * 51 + 84_672 + 1552 * (53 + 32 * 12)
     );
+    // Policy 3 comparisons have 1008 rows; 1008 pages of 31 rows end at 32.
+    assert_eq!(
+        safety_comparison_sample_bound(2 * 1008, 1008).unwrap(),
+        147 * 33 + 84_672 + 1008 * (53 + 32 * 11)
+    );
+    for (count, width) in [(1552, 1008), (2016, 1552), (2 * 1544, 1544)] {
+        assert!(safety_comparison_sample_bound(count, width).is_err());
+    }
 }
 
 #[cfg(test)]

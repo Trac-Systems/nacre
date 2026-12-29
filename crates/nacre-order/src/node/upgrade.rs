@@ -16,7 +16,7 @@ use nacre_ledger::ProposalClose;
 use nacre_rules::{
     ARTIFACTS, FORMAT_VERSIONS, Formats, Migration, ParameterTable, Proposal, ProposalKind,
     ProposalState, ProposalStatus, RuleSet, ScorerBundle, TokenizerBundle, UPGRADE_WINDOW,
-    UpgradeState,
+    UpgradeState, UpgradeTerms,
     outcome::{Plan, Registry, Schedule},
 };
 use nacre_store::{BudgetLimits, ChargePlan, Chunk};
@@ -2412,6 +2412,9 @@ pub(super) struct Book {
     registry: Option<Arc<Registry>>,
     // Policy-1 Plan and evidence clock, absent under policy 0.
     outcome: close::OutcomeClock,
+    // The 10 §3 bootstrap period and sustained-support count. Both are
+    // fixed founding rows, so they hold for the whole network.
+    terms: UpgradeTerms,
 }
 
 impl Book {
@@ -2524,7 +2527,11 @@ impl Book {
         (pools, migration)
     }
 
-    pub fn genesis<D>(catalog: &Catalog<D>, visits: Vec<StagedObject>) -> Self {
+    pub fn genesis<D>(
+        catalog: &Catalog<D>,
+        visits: Vec<StagedObject>,
+        terms: UpgradeTerms,
+    ) -> Self {
         let inventory = visits
             .iter()
             .map(|object| ((object.key.kind as u8, object.key.id), object.bytes))
@@ -2536,6 +2543,7 @@ impl Book {
                 visits: Arc::new(visits),
                 rebound_pool: None,
             })),
+            terms,
             ..Self::default()
         }
     }
@@ -2629,6 +2637,7 @@ impl Book {
                     window_start: proposal.start,
                     yes: 0,
                     total: 0,
+                    streak: 0,
                     lock: None,
                     activation: None,
                     refunded: false,
@@ -2652,7 +2661,7 @@ impl Book {
     }
 
     pub fn can_post(&self, proposal: &Proposal, active: Hash, height: u64) -> bool {
-        proposal.check_posting(active, height).is_ok()
+        proposal.check_posting(active, height, self.terms).is_ok()
             && !self.seen.contains(&proposal.hash())
             && !self.live.contains_key(&proposal.bit)
             && !self
@@ -2727,11 +2736,17 @@ impl Book {
             }),
             "proposal vote boundary",
         )?;
+        for live in self.live.values_mut() {
+            if live.row.status == ProposalStatus::Started {
+                live.row.close_window();
+            }
+        }
+        let terms = self.terms;
         let winner = self
             .live
             .values()
             .map(|l| &l.row)
-            .filter(|r| r.status == ProposalStatus::Started && r.lock_qualifies())
+            .filter(|r| r.locks(terms))
             .min_by_key(|r| (std::cmp::Reverse(r.yes), r.id))
             .map(|r| r.id);
         let mut retire = vec![];

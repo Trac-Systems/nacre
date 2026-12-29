@@ -35,7 +35,7 @@ def run(label, before, height, *actions, key=A, limit=800_000, status=0, partici
         **context):
     participant = participant or Participant(key.account, nonce=before.accounts[key.account].lanes[0])
     payer = Participant(sponsor.account, nonce=before.accounts[sponsor.account].lanes[0]) if sponsor else None
-    tx = Tx(NET, participant, actions, limit, 0, height, sponsor=payer)
+    tx = Tx(NET, participant, actions, limit, 0, height, sponsor=payer, max_base=context.get("base", 1))
     signed = tx.signed(key, sponsor)
     try:
         after, result = settle(before, [signed], NET, height, **context)
@@ -50,7 +50,8 @@ def run(label, before, height, *actions, key=A, limit=800_000, status=0, partici
               for _, (space, ident), value in before.indexed()]
     pool = before.exams.base.id if before.exams else Z
     rules = context["parent"].rules if "parent" in context else Z
-    rows.append(string(label) + u64(height) + u128(before.parameter(8, "state_deposit_per_byte"))
+    # The parent base rate B; settlement derives the deposit rate from it.
+    rows.append(string(label) + u64(height) + u128(context.get("base", 1))
                 + u128(before.parameter(8, "ExamDeposit")) + u32(before.parameter(6, "HeaderBytes"))
                 + u32(before.parameter(6, "AuthorityBytes")) + u32(before.parameter(6, "RevealBytes"))
                 + pool + rules + u128(before.total) + before.committed_root()
@@ -62,6 +63,36 @@ def run(label, before, height, *actions, key=A, limit=800_000, status=0, partici
 
 def obj(tx, space, index=0):
     return H("object-id", tx.id + u16(index) + u32(0) + u8(space))
+
+
+# Parent base rate at which the deposit rate is 2 units per byte:
+# max(1, ceil(64 x 31250 / 1000000)) = 2.
+ACTIVE_BASE = 31_250
+
+
+def status_of(before, height, *actions, key=A, limit=800_000, **context):
+    tx = Tx(NET, Participant(key.account, nonce=before.accounts[key.account].lanes[0]), actions, limit, 0, height,
+            max_base=context.get("base", 1))
+    try:
+        _, result = settle(before, [tx.signed(key)], NET, height, **context)
+    except ValueError:
+        return None
+    return result["bills"][0]["status"]
+
+
+def least_funding(book, account, height, *actions, **context):
+    """The least balance of `account` with which the step succeeds."""
+    low, high = 0, book.accounts[account].balance
+    assert status_of(book, height, *actions, **context) == 0
+    while low < high:
+        middle = (low + high) // 2
+        trial = book.copy()
+        trial.accounts[account] = replace(trial.accounts[account], balance=middle)
+        if status_of(trial, height, *actions, **context) == 0:
+            high = middle
+        else:
+            low = middle + 1
+    return low
 
 
 def setting(book, file, name, value):
@@ -181,16 +212,18 @@ run("22_allowance_before_write_budget", sponsored, 2, bounties.BountyOpen(400_00
 
 one, _ = run("33_fund_last_unit", book, 4, payments.Payment(33, asset+A.account+u128(1)+option(None)))
 one, _ = run("34_remove_recipient_balance", one, 5, payments.Payment(34, asset+u128(10)), key=B)
-setting(one, 8, "state_deposit_per_byte", 2000)
 pay = payments.Payment(0, B.account+asset+u128(11))
-run("00_active_storage_rate", one, 6, pay)
-one.accounts[A.account] = replace(one.accounts[A.account], balance=914_000)
-run("00_active_storage_rate_before_return", one, 6, pay, status=1)
+run("00_active_storage_rate", one, 6, pay, base=ACTIVE_BASE)
+# One unit short of the deposit at the active rate before the return.
+short = least_funding(one, A.account, 6, pay, base=ACTIVE_BASE) - 1
+one.accounts[A.account] = replace(one.accounts[A.account], balance=short)
+run("00_active_storage_rate_before_return", one, 6, pay, status=1, base=ACTIVE_BASE)
 name = ok.copy()
-setting(name, 8, "state_deposit_per_byte", 2000)
-name.accounts[A.account] = replace(name.accounts[A.account], balance=1_977_000)
-run("28_active_storage_rate_before_return", name, 2+payments.YEAR+payments.GRACE,
-    payments.Payment(28, string("abcdef")+u8(1)), status=1)
+renewal = payments.Payment(28, string("abcdef")+u8(1))
+short = least_funding(name, A.account, 2+payments.YEAR+payments.GRACE, renewal, base=ACTIVE_BASE) - 1
+name.accounts[A.account] = replace(name.accounts[A.account], balance=short)
+run("28_active_storage_rate_before_return", name, 2+payments.YEAR+payments.GRACE, renewal, status=1,
+    base=ACTIVE_BASE)
 
 authority = funded()
 setting(authority, 6, "HeaderBytes", 16_384)
@@ -205,21 +238,23 @@ run("02_active_authority_cap_checks_recovery_path", limited, 2, ChangeAuthority(
 limited = funded()
 setting(limited, 6, "RevealBytes", 16_384)
 run("02_active_reveal_cap", limited, 2, ChangeAuthority(2, slh_threshold), status=1)
-authority = funded(4_800_000)
-setting(authority, 8, "state_deposit_per_byte", 2000)
+authority = funded()
 keys = sorted(key.public for key in (A, B, C))
-run("02_active_authority_rate", authority, 2, ChangeAuthority(2, u8(1)+u16(3)+seq(k+u16(1) for k in keys)), status=1)
+threshold_rule = ChangeAuthority(2, u8(1)+u16(3)+seq(k+u16(1) for k in keys))
+# One unit short of the rule deposit at the active rate.
+short = least_funding(authority, A.account, 2, threshold_rule, base=ACTIVE_BASE) - 1
+authority.accounts[A.account] = replace(authority.accounts[A.account], balance=short)
+run("02_active_authority_rate", authority, 2, threshold_rule, status=1, base=ACTIVE_BASE)
 grant = ChangeAuthority(3, C.public+option(None)+u64(10)+seq([])+option(None)+u64(1)+u16(0)+seq([]))
 authority.accounts[A.account] = replace(authority.accounts[A.account], balance=20_000_000)
-run("03_active_grant_rate", authority, 2, grant)
+run("03_active_grant_rate", authority, 2, grant, base=ACTIVE_BASE)
 slh = TestKey(b"x"*48, b"y"*32)
 authority.accounts[A.account] = Account(40_000_000, u8(2)+slh.rule+slh.rule+u32(1))
 run("05_active_recovery_rate", authority, 2, ChangeAuthority(5, A.rule), key=slh,
-    participant=Participant(A.account, recovery=True))
+    participant=Participant(A.account, recovery=True), base=ACTIVE_BASE)
 
 mining = funded()
-setting(mining, 8, "state_deposit_per_byte", 2000)
-run("42_active_mining_grant_rate", mining, 2, MiningGrantAction(C.public, 1_000_000))
+run("42_active_mining_grant_rate", mining, 2, MiningGrantAction(C.public, 1_000_000), base=ACTIVE_BASE)
 
 service, bond_tx = run("25_provider_stake", funded(500_000_000_000), 2,
                        market.MarketAction(25, u8(1) + u128(market.BOND) + u64(2)))
@@ -268,6 +303,7 @@ run("50_empty_title", book, 3000, action, parent=parent,
     postings=upgrade.Postings(network(), objects | tokenizer_objects()))
 
 setting(book, 8, "ExamDeposit", 2_000_000)
-run("56_active_seal_minimum", book, 2, ExamSeal(book.exams.base.id, 0, Z, 34_768_000))
+# ExamDeposit plus 32768 opening bytes at deposit rate 1.
+run("56_active_seal_minimum", book, 2, ExamSeal(book.exams.base.id, 0, Z, 2_000_000 + 32_768))
 
 Path(__file__).with_name("transaction-parity.nbe").write_bytes(seq(rows))

@@ -367,7 +367,8 @@ fn alternatives_bind_bodies_rows_and_roots() {
         assert_eq!(sibling.envelope.id(), hash(&record["id"]), "{name}");
         assert_eq!(
             (header.parent, header.height, header.item_count, header.bond),
-            (parent, height, ROWS, 1_000_000),
+            // Twice the block pay and the ordinal-1 reward.
+            (parent, height, ROWS, 50_771_604),
             "{name}"
         );
         assert!(

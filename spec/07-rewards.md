@@ -1,6 +1,6 @@
 # 07 Rewards, supply and fees
 
-Status: draft v8 (conditional draft, inactive)
+Status: v8 (conditional exam profile inactive)
 
 Amounts are u128 base units, 100000000 per NACRE. Genesis creates zero.
 There is no premine, founder allocation or reserved award. Every unit
@@ -135,24 +135,24 @@ land in the new pipeline. Actual openings use branch history. Keep
 this monetary fixture unchanged. A steady 144 successes per nominal day
 would consume the ramp in 90 days after filling, versus 1080 at 12/day.
 At 52560 work blocks per nominal year the fixed payment still adds
-52.56 NACRE before burns. Neither cadence is guaranteed.
+13140 NACRE before burns. Neither cadence is guaranteed.
 
 | height (ordinal) | reward | closing_supply |
 |---:|---:|---:|
-| 1 | 385802 | 1585802 |
-| 12960 | 5000000000 | 32418051993600 |
-| 14977 | 4966839386 | 42505439232986 |
-| 52560 | 4406178967 | 218682773559024 |
-| 887905 | 279432892 | 1468699563974140 |
-| 1051200 | 288175870 | 1515235754399136 |
-| 5256000 | 642789623 | 3379429605854112 |
+| 1 | 385802 | 300385802 |
+| 12960 | 5000000000 | 36290499993600 |
+| 14977 | 4966839386 | 46980566832986 |
+| 52560 | 4406178967 | 234387701559024 |
+| 841537 | 324599784 | 1706096815870632 |
+| 1051200 | 349764749 | 1839673175939808 |
+| 5256000 | 1146014682 | 6025535155148928 |
 
 The complete object has 54118 bytes. Genesis MUST commit
 `H("reward-table", NBE(RewardTable))` in 00 derive-key mode, context
 `nacre/v1/reward-table`. In output byte order its lowercase hex is
 
 ```text
-3665b6b48b4b6ebdb6f409abc0113997a404c2c099b9eee8b6d422073f19f28f
+69932cb070cb8ddf4b0138e7d831b7dcb4931f97e6451eff7691da60ec65873a
 ```
 
 Reject a different object, mismatched digest, wrong check or alternate
@@ -164,10 +164,10 @@ reproduce the full digest and all seven checkpoints from reward() in Rust.
 
 ### Reproduction checks
 
-On the check path epoch 433 opens with 1468131747364736 units.
-A is 280316407 and F is 279324913. Epoch 434 opens with 1468699284441248
-at ordinal 887905. A is 278457314 and F is 279432892. This is the first
-tail payment. A drought of 52560 blocks alone issues 52.56 NACRE and
+On the check path epoch 410 opens with 1704833089408352 units.
+A is 326675031 and F is 324359415. Epoch 411 opens with 1706096466270848
+at ordinal 841537. A is 324508482 and F is 324599784. This is the first
+tail payment. A drought of 52560 blocks alone issues 13140 NACRE and
 does not advance the ordinal or reset an opening.
 At twelve blocks per improvement the ramp spans 155520 work blocks.
 Voting, payment maturity and dispute windows count all work blocks.
@@ -180,13 +180,13 @@ supply, rounded once to the nearest 0.01 percentage point for display.
 
 | Table year | Last R in NACRE | Closing NACRE | Gross growth |
 |---:|---:|---:|---:|
-| 1 | 44.06178967 | 2186827.73559024 | undefined |
-| 2 | 37.06167524 | 4311583.50890400 | 97.16% |
-| 4 | 26.22109792 | 7600051.51439424 | 24.63% |
-| 10 | 9.22440713 | 12730409.41691040 | 4.35% |
-| 20 | 2.88175870 | 15152357.54399136 | 1.01% |
-| 50 | 3.89522510 | 20474428.41913920 | 1.01% |
-| 100 | 6.42789623 | 33794296.05854112 | 1.01% |
+| 1 | 44.06178967 | 2343877.01559024 | undefined |
+| 2 | 37.06167524 | 4625682.06890400 | 97.35% |
+| 4 | 26.22109792 | 8228248.63439424 | 25.26% |
+| 10 | 9.22440713 | 14300902.21691040 | 5.05% |
+| 20 | 3.49764749 | 18396731.75939808 | 1.88% |
+| 50 | 5.77328555 | 30346912.85723808 | 1.53% |
+| 100 | 11.46014682 | 60255351.55148928 | 1.27% |
 
 ## Payout split
 
@@ -246,7 +246,7 @@ floors are 1, 1, 1 with equal remainders. Pay 2, 2, 1. With gains
 and 253182. Pay 84394 and 253183. In 06's arithmetic example with gains
 9600 and 8000, floors are 184132 and 153444, remainders 16000 and
 1600 over 17600. Pay 184133 and 153444. With zero tips the producer
-gets 148225 including the 48225 cut.
+gets 25048225 including the 48225 cut.
 
 ### Policy 1 answer payments
 
@@ -264,7 +264,7 @@ For the 05 retrieval-only 33-win change at r=1 with all families
 enabled take G=4325376 and a second qualifying loss-only marginal
 G=2162688, no credit, enough backing,
 slots and demand met. At Peak with zero tips the producer receives
-625100000. Divide 4375000000 in ratio 2:1. Floors 2916666666 and
+650000000. Divide 4375000000 in ratio 2:1. Floors 2916666666 and
 1458333333 leave one unit for the larger remainder. Pay 2916666667
 and 1458333333. The 32-win case fails its own threshold even paired
 with the second edit. On mismatch reverse awards and descendants.
@@ -296,10 +296,12 @@ no regular gain, size payment, signal or new issuance.
 
 ### Transaction base rate
 
-Use B=P.base_rate for every transaction in this block. Genesis uses
-BaseInitial=1. The producer receives the tips. Burn the base fees.
-No zero-rate exception applies. Each unit of billed work is one 08 tx
-unit, distinct from 03 raw work and 05 gain. For each included SignedTx
+Use B=P.base_rate for every transaction in this block. B is an integer
+number of base units per 1000000 billed work, for the parent rate and
+the signed Tx.max_base_fee alike. Genesis uses BaseInitial=1. The
+producer receives the tips. Burn the base fees. No zero-rate exception
+applies. Each unit of billed work is one 08 tx unit, distinct from 03
+raw work and 05 gain. For each included SignedTx
 let `u:u64` be final positive billed units, including encoded bytes,
 validation, dispatched actions and metered execution. Require B ≤
 Tx.max_base_fee and intrinsic ≤ unit_limit ≤ 08.TxUnits. Check
@@ -307,12 +309,24 @@ funds and any 08 session budgets before execution. Use the same signed
 terms for an authorized sponsor.
 
 ```text
+base(x)  = ceil(B × x / 1000000)          (x div and remainder, u128)
 tip      = Tx.tip                         (u128 total base units)
-reserve  = B × Tx.unit_limit + tip
-burn     = B × u
+reserve  = base(Tx.unit_limit) + tip
+burn     = base(u)
 charged  = burn + tip
 returned = reserve − charged
 ```
+
+For nonnegative x and positive d, ceil(x/d) is x div d plus one when
+the remainder is nonzero. Round each bill once: never round individual
+actions or the unused work separately. A positive bill burns at least
+one unit. With limit 400000, u = 346128 and tip 11 at B=1 the reserve,
+charge and return are 12, 12 and 0. At B=3 the reserve and charge are
+both 13. The block burns the sum of its transaction burns, which can
+exceed base(U) by at most the transaction count minus one. Wallets
+quote the largest base charge with the same ceiling at the smaller of
+the signed cap and BaseMax. With B ≤ 10^12 and unit_limit ≤ 08.TxUnits
+every product fits a u128.
 
 Reserve from the payer outside the action copy. That balance cannot fund
 action effects. On exhaustion u = unit_limit, on another execution failure
@@ -350,8 +364,8 @@ rate applies on the next child.
 
 Assign T once to this block's producer, including on blocks without an
 improvement. At B=1 the 08 Transfer billed at 346128 with tip 11 burns
-346128. Without an improvement this gives the producer 100011 immature
-units. With neither tips nor an improvement the producer gets 100000.
+1. Without an improvement this gives the producer 25000011 immature
+units. With neither tips nor an improvement the producer gets 25000000.
 
 ### Commitment fees and recovery
 
@@ -452,18 +466,18 @@ For migration R=0. For a disputed sibling use its own R, tips and
 origin terms. Check a dispute target the same way before branching on
 its bond, so an overflow fails it even at zero bond. Compare only a
 positive bond with the signed amount. With no tips at the first
-improvement twice exposure is 971604, so required=1000000. At Peak with no tips the producer gets
-625100000 and authors 4375000000. Required is 10000200000, share
-2500050000 and destruction 7500150000 even on self-report.
+improvement twice exposure is 50771604, so required=50771604. At Peak with no tips the producer gets
+650000000 and authors 4375000000. Required is 10050000000, share
+2512500000 and destruction 7537500000 even on self-report.
 This bound covers direct block awards only. Test external
 gain, censorship and detection probability separately under 15.
 
 The header fixes producer as the payout account. All current awards
 stay locked beyond finality. They cannot secure a collectible penalty.
-At zero tips the first producer award is 148225 and even **all**
-direct awards total 485802 against 1000000 required. At Peak the
-corresponding amounts are 625100000 and 5000100000 against
-10000200000. Even with tips, required is at least twice gross awards.
+At zero tips the first producer award is 25048225 and even **all**
+direct awards total 25385802 against 50771604 required. At Peak the
+corresponding amounts are 650000000 and 5025000000 against
+10050000000. Even with tips, required is at least twice gross awards.
 Upon reversal all those awards vanish. Paying a reporter from them
 would issue money against an orphan. Keep the existing 06 keyless
 full-check exception and require no deposit on blocks without rows.
@@ -481,14 +495,14 @@ The full-check route and funded route earn identical 06 delivery
 points for the same qualifying regular edit. Only funding allows
 sampling and collection. Neither migration outcome earns points.
 
-At zero-tip Peak one lock is 100.002 NACRE. Twenty-five successive
-wins tie up 2500.05. Before a 26th, P still shows all 25 locked.
+At zero-tip Peak one lock is 100.5 NACRE. Twenty-five successive
+wins tie up 2512.5. Before a 26th, P still shows all 25 locked.
 Even if the oldest returns at height start, uninterrupted use by that
-owner needs 2600.052 in the grant to cover both checks. A smaller
+owner needs 2613 in the grant to cover both checks. A smaller
 grant may wait for a later parent. Test one unit short and exact.
-Fees and refundable storage are separate. A 20000400000 grant covers
+Fees and refundable storage are separate. A 20100000000 grant covers
 two peak locks. After one collected loss and one honest return it
-has only 10000200000 free. It never restores the loss from income.
+has only 10050000000 free. It never restores the loss from income.
 
 A proven false item removes the entire reversible block under 06.
 Undo its lock and matching event update first, preserving any unrelated
@@ -575,13 +589,13 @@ duplicates. A completed negative burns it. At reservation expiry
 refund only if the corresponding 31 already exists at that start.
 
 For an original-profile example with no burns or tips height 1
-pays 100000, spendable at 101. A first
-improvement at 18 adds 485802 including BlockPay, spendable at 118,
-closing at 2185802. A second at 19 adds 871604, spendable at 119,
-closing at 3057406. Both scored blocks have zero collateral and require
+pays 25000000, spendable at 101. A first
+improvement at 18 adds 25385802 including BlockPay, spendable at 118,
+closing at 450385802. A second at 19 adds 25771604, spendable at 119,
+closing at 476157406. Both scored blocks have zero collateral and require
 full checks within 06's fallback. Use disjoint qualifying writes or
 explicit permission on the second trial. Without improvements the close
-at 19 is 1900000. Unlock does not require another improvement.
+at 19 is 475000000. Unlock does not require another improvement.
 
 Let X sum burned base and registration fees, destroyed score penalties,
 exam mismatches and non-openings, name burns, due proposal forfeitures
@@ -613,20 +627,21 @@ paid trial. Use 8192 billed units and 11 tips to isolate the arithmetic
 A carries improvement 12961 and registers a new one-use attempt
 for a later landing with fee 1100. Epoch zero
 opens at S. With no other burns supply becomes
-`S − 9292 + 5000100000`. Pay 625100011 immature units to A's producer.
+`S − 9292 + 5025000000`. Pay 650000011 immature units to A's producer.
 Undo A's awards, lock, events, fees, nonces, rate, flag and opening.
 Branch B at the same h omits the new registration and settles the
-same transactions without an improvement. Pay 100011 to B's producer, burn 8192, retain I=12960 and
+same transactions without an improvement. Pay 25000011 to B's producer, burn 8192, retain I=12960 and
 the prior epoch state. With no intervening changes the next carrying
-block opens epoch zero at S−8192+100000.
+block opens epoch zero at S−8192+25000000.
 
 ## Parameters
 
 For the founding policy 2 fix AuthorVesting=1, ReviewBlocks=2016
 greater than Finality, VestStep=4383 and VestSteps=6. No other table
-carries these rows, and the optional AuthorVesting row is retired. Before publication
-pin one measured value in each inclusive range with low=high=value.
-The following defaults are for disposable networks only.
+carries these rows, and the optional AuthorVesting row is retired. The founding
+table binds each money row below to one value with low=high=value under
+[16 Founding amounts](16-safety.md#founding-amounts). Other profiles use
+the default and may select any value in the range.
 
 | Key | Unit | Default | Range |
 |---|---|---:|---:|
@@ -642,10 +657,12 @@ These founding monetary terms and allocation rules are immutable under 10.
 
 06 uses file number 7. The prefix `07.` in references is never encoded.
 Unit tokens are in the shared index.
-Intervals are inclusive. Fixed means a singleton range. The fixed issuance
-constants and selector have no 10 upgrade path. BlockPay and
-ProducerDivisor are test values. Calibrate before freeze and regenerate
-the fixed rows, checks and table digest together.
+Intervals are inclusive. Fixed means a singleton range. The founding
+genesis binds every fixed row below. The fixed issuance constants and
+selector have no 10 upgrade path. Rows with a wider range stay
+changeable under 10 within that range. BlockPay is 0.25 NACRE
+and ProducerDivisor is 8 on every network. Together with the other fixed
+rows they determine the checks and table digest above.
 
 | Name | Value | Range | Application |
 |---|---:|---|---|
@@ -658,15 +675,15 @@ the fixed rows, checks and table digest together.
 | Year | 52560 | fixed | improvements per nominal year |
 | TailNumerator | 1 | fixed | tail share numerator |
 | TailDenominator | 100 | fixed | tail share denominator |
-| BlockPay | 100000 | fixed | units per non-genesis work block |
+| BlockPay | 25000000 | fixed | units per non-genesis work block |
 | ProducerDivisor | 8 | fixed | divisor of gross improvement reward |
 | Rates | 3358 | fixed | decay entries including zero |
 | Checks | 7 | fixed | ordered check entries |
 | TableBytes | 65536 | fixed | maximum encoded table bytes |
 | Maturity | 100 | 6–4096 | work blocks before spend |
-| BaseInitial | 1 | 1–1000000000000 | initial units per billed work |
-| BaseMin | 1 | 1–1000000000000 | minimum units per work |
-| BaseMax | 1000000000000 | 1–1000000000000 | maximum units per work |
+| BaseInitial | 1 | 1–1000000000000 | initial units per 1000000 billed work |
+| BaseMin | 1 | 1–1000000000000 | minimum units per 1000000 work |
+| BaseMax | 1000000000000 | 1–1000000000000 | maximum units per 1000000 work |
 | FeeTarget | 8388608 | 1024–1073741824 | desired billed work per block |
 | FeeLimit | 16777216 | 2048–2147483648 | maximum billed work per block |
 | Adjustment | 8 | 2–64 | base rate adjustment divisor |
@@ -689,8 +706,8 @@ If B leaves the proposed range before activation, 10 §4 records Failed
 and this height uses the predecessor bounds. Do not apply a second rate
 adjustment at activation. Changes cannot retroactively alter credit locks
 or bond windows. Record unlock heights at creation and never
-rewrite them on a rule change. Keep the bounded keyless full-check path. Recalibrate the minimum, multiplier and reporter fraction on
-testnet against exposure, coverage and collection rates.
+rewrite them on a rule change. Keep the bounded keyless full-check path. A change to the minimum, multiplier or reporter fraction
+goes through 10 within its range, measured against exposure, coverage and collection rates.
 
 ## Open
 

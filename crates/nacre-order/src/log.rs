@@ -845,7 +845,12 @@ impl BlockHistory {
             } else {
                 u64::from(transition.is_none() && header.item_count != 0)
             };
-            ComparisonShape::safety_header(transition.is_some(), gain, header.item_count)?
+            let rows = if transition.is_some() {
+                self.active().parameters.safety_rows()
+            } else {
+                table.safety_rows()
+            };
+            ComparisonShape::safety_header(rows, transition.is_some(), gain, header.item_count)?
         } else if receipts {
             ComparisonShape::for_header(
                 version,

@@ -8,12 +8,12 @@ const FORMAT_VERSIONS = [8, 3, 5, 6, 7, 8, 8, 8, 8, 8, 9, 8, 8, 8, 5, 8];
 const FOUNDING_FORMAT_VERSION = 10;
 const FOUNDING_FORMAT_VERSIONS = FORMAT_VERSIONS.map(() => FOUNDING_FORMAT_VERSION);
 const MAX_LABEL_BYTES = 64;
-const PARAMETER_TABLE_BYTES = 11911;
-const FOUNDING_TABLE_BYTES = 12970;
+const PARAMETER_TABLE_BYTES = 11934;
+const FOUNDING_TABLE_BYTES = 13137;
 const REWARD_TABLE_BYTES = 54118;
 const RATE_COUNT = 3358;
 const CHECK_COUNT = 7;
-const REWARD_TABLE_ID = b4a.from('3665b6b48b4b6ebdb6f409abc0113997a404c2c099b9eee8b6d422073f19f28f', 'hex');
+const REWARD_TABLE_ID = b4a.from('69932cb070cb8ddf4b0138e7d831b7dcb4931f97e6451eff7691da60ec65873a', 'hex');
 const MINING_PROOF_BYTES = 32 + 3374;
 const ROWS_PER_COMPARISON = 1544n;
 const SAFETY_ROWS = 1552n;
@@ -1147,7 +1147,7 @@ function compareKeys(a, b) {
   return a.file - b.file || a.name.length - b.name.length || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
 }
 
-// The 189-row founding table in canonical order: the inventory with 06
+// The 191-row founding table in canonical order: the inventory with 06
 // Version (8,8,8), the fixed founding rows and the bound money rows.
 const foundingSchema = [
   ...parameterSchema.map(([file, name, low, high, unit]) => file === 6 && name === 'Version'
@@ -1161,18 +1161,28 @@ function bp(amount, basisPoints) {
   return (amount / 10000n) * basisPoints + (amount % 10000n) * basisPoints / 10000n;
 }
 
+// The tiny founding profile, for test networks only, binds these two 10
+// rows to 0 and 1 (value = low = high) instead of the production values.
+const tinyUpgradeTerms = new Map([[paramKey(10, 'UpgradeBootstrap'), 0n], [paramKey(10, 'UpgradeStreak'), 1n]]);
+
 function checkFoundingRows(rows) {
   if (!Array.isArray(rows) || rows.length !== foundingSchema.length) throw invalid();
   const values = new Map();
+  let tinyUpgrade = 0;
   for (const [i, { file, name, low, high, unit, money }] of foundingSchema.entries()) {
     const row = rows[i];
+    const tiny = tinyUpgradeTerms.get(paramKey(file, name));
+    const bound = money || tiny !== undefined;
     if (row.file !== file || row.name !== name || row.unit !== unit || typeof row.value !== 'bigint' ||
-        !inRange(row.value, low, high) ||
-        (money ? row.low !== row.value || row.high !== row.value : row.low !== low || row.high !== high)) {
+        !(inRange(row.value, low, high) || (tiny !== undefined && row.value === tiny)) ||
+        (bound ? row.low !== row.value || row.high !== row.value : row.low !== low || row.high !== high)) {
       throw invalid();
     }
+    if (tiny !== undefined && row.value === tiny) tinyUpgrade += 1;
     values.set(paramKey(file, name), row.value);
   }
+  // Both upgrade rows come from one profile.
+  if (tinyUpgrade !== 0 && tinyUpgrade !== tinyUpgradeTerms.size) throw invalid();
   checkParameterConstraints(values);
   // OutcomeEnabled 0 with the fixed 1/32 sample, W > Finality and the
   // self-report bound on the bound money.
@@ -1185,7 +1195,7 @@ function checkFoundingRows(rows) {
       finder + r('RepairPayment') >= pledge) throw invalid();
 }
 
-// The 174-row table, or the exact 189-row founding table.
+// The 174-row table, or the exact 191-row founding table.
 export function decodeParameterTable(bytes) {
   const founding = bytes.length === FOUNDING_TABLE_BYTES;
   if (!founding && bytes.length !== PARAMETER_TABLE_BYTES) throw invalid();

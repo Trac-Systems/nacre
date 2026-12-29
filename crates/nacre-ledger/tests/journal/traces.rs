@@ -430,13 +430,13 @@ fn replay_postings_and_balance_paths() {
     )
     .unwrap();
     let (one, n1) = replay(&traces, Stage::MainOne, &terms, zero.clone());
-    assert_eq!(one.state().supply, 2_185_802);
+    assert_eq!(one.state().supply, 450_385_802);
     let (two, n2) = replay(&traces, Stage::MainTwo, &terms, one);
     let (retry, n3) = replay(&traces, Stage::Retry, &terms, zero.clone());
     assert_eq!([1, n1, n2, n3], [1, 75, 75, 147]);
     assert_eq!(
         (two.state().supply, retry.state().supply),
-        (4_757_406, 3_985_802)
+        (901_157_406, 900_385_802)
     );
     assert_ne!(two.ledger().root(), retry.ledger().root());
     ordinary::extend(&traces, terms, two);

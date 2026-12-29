@@ -140,6 +140,47 @@ pub(in crate::node) struct ItemRow<'a> {
     pub raw: &'a [u8],
 }
 
+/// Fixed bytes of one wide row: comparison, position, kind, ordinal and the
+/// two empty check lists.
+pub(in crate::node) const ROW_FIXED_BYTES: u128 = 8 + 8 + 1 + 4 + 2 * (8 + 1);
+/// A founding safety row (kind 26) has one history entry on each side.
+pub(in crate::node) const SAFETY_ROW_MIN_BYTES: u128 = ROW_FIXED_BYTES + 2 * (1 + 4);
+
+/// Least and greatest bytes of one comparison's stored rows under the
+/// per-kind `quotas`: kinds 9 and 15 carry one check per side and kind 16
+/// two; kinds 17 and above carry 1..=64 history entries per side.
+pub(in crate::node) fn stored_pair_bytes(quotas: &[u32; 25]) -> (u128, u128) {
+    quotas
+        .iter()
+        .enumerate()
+        .fold((0, 0), |(min, max), (kind, &quota)| {
+            let checks = match kind {
+                9 | 15 => 1,
+                16 => 2,
+                _ => 0,
+            };
+            let base = ROW_FIXED_BYTES + 2 * 8 * checks;
+            let (low, high) = if kind >= 17 {
+                (base + 2 * (1 + 4), base + 2 * (1 + 64 * 4))
+            } else {
+                (base, base)
+            };
+            let quota = u128::from(quota);
+            (min + quota * low, max + quota * high)
+        })
+}
+
+/// Least and greatest bytes of one founding comparison under `policy`: its
+/// stored rows, then one minimal or maximal kind 26 row per safety job.
+pub(in crate::node) fn safety_pair_bytes(policy: u16) -> (u128, u128) {
+    let (min, max) = stored_pair_bytes(nacre_codec::exam::quotas(policy));
+    let jobs = u128::from(nacre_codec::exam::SAFETY_QUOTA);
+    (
+        min + SAFETY_ROW_MIN_BYTES * jobs,
+        max + nacre_codec::exam::SAFETY_ITEM_BYTES as u128 * jobs,
+    )
+}
+
 /// The stored ordinals come from local draw selection, before bucket swaps.
 /// The stored kinds follow the fixed quotas in both historical versions.
 #[derive(Clone, Copy)]
@@ -169,8 +210,9 @@ impl<'a> RowLayout<'a> {
         })
     }
 
+    /// The stored ordinals of a policy 2 (1544) or policy 3 (1000) draw.
     pub fn safety(version: BlockVersion, ordinals: &'a [u32]) -> Result<Self, Error> {
-        if ordinals.len() != STORED as usize {
+        if nacre_codec::exam::safety_policy_by_stored_rows(ordinals.len()).is_none() {
             return Err(BINDING);
         }
         Ok(Self {
@@ -199,20 +241,33 @@ impl<'a> RowLayout<'a> {
         }
     }
 
-    fn rows(self) -> u64 {
+    /// The founding Pool policy, read from the stored row count.
+    fn safety_policy(self) -> Option<u16> {
+        if !self.safety {
+            return None;
+        }
+        nacre_codec::exam::safety_policy_by_stored_rows(self.ordinals.len())
+    }
+
+    fn stored(self) -> u64 {
         if self.safety {
-            nacre_codec::exam::SAFETY_ROWS as u64
+            self.ordinals.len() as u64
+        } else {
+            STORED
+        }
+    }
+
+    pub fn rows(self) -> u64 {
+        if self.safety {
+            (self.ordinals.len() + nacre_codec::exam::SAFETY_QUOTA as usize) as u64
         } else {
             self.schedule.map_or(STORED, Schedule::rows)
         }
     }
 
     pub fn pair_bounds(self) -> (u128, u128) {
-        if self.safety {
-            return (
-                64_120 + 8 * 49,
-                nacre_codec::exam::SAFETY_PAIR_BYTES as u128,
-            );
+        if let Some(policy) = self.safety_policy() {
+            return safety_pair_bytes(policy);
         }
         let Some(schedule) = self.schedule else {
             return (54_856, 70_984);
@@ -229,9 +284,13 @@ impl<'a> RowLayout<'a> {
     }
 
     fn recipe(self, position: u64) -> Result<(u8, u32, usize), Error> {
-        if position < STORED {
+        let stored = self.stored();
+        if position < stored {
+            let quotas = self
+                .safety_policy()
+                .map_or(&QUOTAS, nacre_codec::exam::quotas);
             let mut end = 0;
-            let kind = QUOTAS
+            let kind = quotas
                 .iter()
                 .position(|&quota| {
                     end += u64::from(quota);
@@ -242,7 +301,7 @@ impl<'a> RowLayout<'a> {
             return Ok((kind, ordinal, if kind >= 17 { 64 } else { 0 }));
         }
         if self.safety && position < self.rows() {
-            return Ok((nacre_exam::safety::KIND, (position - STORED) as u32, 64));
+            return Ok((nacre_exam::safety::KIND, (position - stored) as u32, 64));
         }
         let schedule = self
             .schedule
@@ -615,3 +674,23 @@ impl<'draw, W: Write> ItemWriter<'draw, W> {
 #[cfg(test)]
 #[path = "../tests/suite/row_codec.rs"]
 mod r12;
+
+#[cfg(test)]
+#[test]
+fn pair_bytes_follow_the_policy_quotas() {
+    use nacre_codec::exam::{SAFETY_ITEM_BYTES, SAFETY_PAIR_BYTES, TEXT_QUOTAS};
+    // Policy 2 keeps the stored and founding pair bounds of the wire.
+    assert_eq!(stored_pair_bytes(&QUOTAS), (64_120, 80_248));
+    assert_eq!(
+        80_248 + SAFETY_ITEM_BYTES as u128 * 8,
+        SAFETY_PAIR_BYTES as u128
+    );
+    assert_eq!(SAFETY_ROW_MIN_BYTES, 49);
+    assert_eq!(
+        safety_pair_bytes(2),
+        (64_120 + 8 * 49, SAFETY_PAIR_BYTES as u128)
+    );
+    // Policy 3 stores 1000 loss rows of kinds 0..4 and 6 only.
+    assert_eq!(stored_pair_bytes(&TEXT_QUOTAS), (39_000, 39_000));
+    assert_eq!(safety_pair_bytes(3), (39_000 + 8 * 49, 39_000 + 8 * 553));
+}

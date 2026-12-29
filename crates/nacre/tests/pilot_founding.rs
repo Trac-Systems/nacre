@@ -86,7 +86,7 @@ fn founding_parameter_table_passes_inventory_and_transfer() {
         .encode_to_vec();
     let protocols = [DataProtocol::Origin, DataProtocol::Founding];
     for (index, raw) in [&prepared, &founding].into_iter().enumerate() {
-        assert_eq!(raw.len(), [11_911, 12_970][index]);
+        assert_eq!(raw.len(), [11_934, 13_137][index]);
         let inv = owner_inventory(32, HashContext::Parameters, raw);
         Control::Inv(inv).check_protocol(protocols[index]).unwrap();
         assert!(

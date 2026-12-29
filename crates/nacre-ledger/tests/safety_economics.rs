@@ -49,7 +49,7 @@ fn fixed_split_collection_and_money_bounds() {
             11,
             48_225,
             3858,
-            148_236,
+            25_048_236,
             &[182_029, 151_690][..],
         ),
         (
@@ -58,7 +58,7 @@ fn fixed_split_collection_and_money_bounds() {
             0,
             48_225,
             3858,
-            148_225,
+            25_048_225,
             &[333_719][..],
         ),
         (
@@ -67,10 +67,10 @@ fn fixed_split_collection_and_money_bounds() {
             0,
             625_000_000,
             50_000_000,
-            625_100_000,
+            650_000_000,
             &[4_325_000_000][..],
         ),
-        (0, &[][..], 11, 0, 0, 100_011, &[][..]),
+        (0, &[][..], 11, 0, 0, 25_000_011, &[][..]),
     ] {
         let split = TERMS
             .split(gross, tips, gains, gains.iter().sum(), 12)
@@ -381,12 +381,12 @@ fn wallet_obligations_at_each_due_boundary() {
     let (closed, _, commit) = landing(&parameters(), 0, false);
     assert_eq!(
         (closed.subsidy, closed.fund, closed.awards.producer),
-        (385_802, 3858, 148_225)
+        (385_802, 3858, 25_048_225)
     );
     let mut ledger = closed.settled.ledger().clone();
     assert_eq!(
         ledger.immature_credits(AUTHOR).unwrap().get(&300),
-        Some(&148_225)
+        Some(&25_048_225)
     );
     assert!(ledger.roles(AUTHOR).unwrap().blocks_close());
     assert_eq!(ledger.safety_obligations(AUTHOR).unwrap().len(), 2);

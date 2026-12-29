@@ -6,7 +6,7 @@ use nacre_codec::{Decode, Encode, Hash, HashContext, List, Reader, VarU64, hash_
 use nacre_rules::outcome::{GenerationKey, OutcomeDraw, Plan, Schedule};
 
 use crate::{
-    Catalog, CatalogSource, DRAW_ROWS, Error, Public, QUOTAS, Result, TrialView, View,
+    Catalog, CatalogSource, Error, Public, Result, TrialView, View,
     catalog::load_document,
     require, valid_ids, version,
     view::{Location, Overlay},
@@ -44,13 +44,19 @@ impl Decode for DrawKey {
             kind: u8::decode(reader)?,
             i: u32::decode(reader)?,
         };
+        // The key carries no policy: accept an ordinal below the quota of
+        // its kind under any policy.
         let valid = if key.kind == crate::safety::KIND {
             matches!(key.purpose, 2 | 3) && key.i < crate::safety::JOBS as u32
         } else {
-            key.purpose <= 2
-                && QUOTAS
+            let below = |policy| {
+                nacre_codec::exam::quotas(policy)
                     .get(usize::from(key.kind))
                     .is_some_and(|&n| key.i < n)
+            };
+            key.purpose <= 2
+                && (below(nacre_codec::exam::SAFETY_POLICY)
+                    || below(nacre_codec::exam::TEXT_POLICY))
         };
         if !valid {
             return Err(nacre_codec::Error::InvalidValue("DrawKey selector"));
@@ -128,7 +134,8 @@ pub struct Draw<D = Public> {
     domain: PhantomData<D>,
     overlay: Arc<Overlay>,
     outcome: Option<(crate::Policy1, Plan, Schedule)>,
-    safety: bool,
+    /// Pool.policy of the drawn catalog.
+    policy: u16,
     seed: Hash,
     pool: Hash,
     items: Vec<DrawItem>,
@@ -145,18 +152,17 @@ impl<D> Draw<D> {
         &self.items
     }
     pub fn is_safety(&self) -> bool {
-        self.safety
+        nacre_codec::exam::is_safety_policy(self.policy)
+    }
+
+    /// Pool.policy of the drawn catalog.
+    pub fn policy(&self) -> u16 {
+        self.policy
     }
 
     pub fn rows(&self) -> usize {
         self.schedule().map_or_else(
-            || {
-                if self.safety {
-                    nacre_codec::exam::SAFETY_ROWS
-                } else {
-                    DRAW_ROWS
-                }
-            },
+            || nacre_codec::exam::rows(self.policy),
             |schedule| schedule.rows() as usize,
         )
     }
@@ -165,7 +171,7 @@ impl<D> Draw<D> {
         &self,
         tokenizer: &'a nacre_text::Tokenizer,
     ) -> Result<[crate::safety::Job<'a>; crate::safety::JOBS]> {
-        require(self.safety, "safety draw required")?;
+        require(self.is_safety(), "safety draw required")?;
         crate::safety::Generator::new(tokenizer)?.draw(self.seed, self.pool)
     }
 
@@ -196,7 +202,7 @@ impl<D> Draw<D> {
             let receipt = OutcomeDraw::decode_exact(raw, policy.registry())?;
             return Ok(receipt.verify(&self.receipt(), plan)?);
         }
-        let receipt = if self.safety {
+        let receipt = if self.is_safety() {
             SafetyDrawReceipt::decode_exact(raw)?.0
         } else {
             DrawReceipt::decode_exact(raw)?
@@ -285,7 +291,7 @@ impl<D> Draw<D> {
 
 impl<D> Encode for Draw<D> {
     fn encode(&self, out: &mut Vec<u8>) {
-        if self.safety {
+        if self.is_safety() {
             SafetyDrawReceipt(self.receipt()).encode(out);
             return;
         }
@@ -342,8 +348,10 @@ impl<D> Catalog<D> {
             (None, None) => None,
             _ => return Err(Error::Invalid("draw plan policy")),
         };
-        let mut items = Vec::with_capacity(DRAW_ROWS);
-        for (kind, &quota) in QUOTAS.iter().enumerate() {
+        let quotas = self.quotas();
+        let mut items = Vec::with_capacity(nacre_codec::exam::stored_rows(self.policy()));
+        // A quota-0 kind draws nothing and never reads its (empty) bucket.
+        for (kind, &quota) in quotas.iter().enumerate() {
             let kind = kind as u8;
             let count = overlay
                 .count(self, kind)
@@ -408,7 +416,7 @@ impl<D> Catalog<D> {
             domain: PhantomData,
             overlay,
             outcome,
-            safety: self.is_safety(),
+            policy: self.policy(),
             seed,
             pool,
             items,

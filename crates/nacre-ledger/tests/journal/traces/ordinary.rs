@@ -268,13 +268,10 @@ pub(super) fn extend(traces: &Traces, terms: SettlementParameters, mut parent: S
         let payout = row.summary["settlement"]["payout"]["pay"][0]
             .as_u64()
             .unwrap();
-        let producer_bonus = row.summary["settlement"]["producer_pay"].as_u64().unwrap() - 100_000;
-        (
-            row.height + 100,
-            author,
-            u128::from(payout),
-            u128::from(producer_bonus),
-        )
+        let producer_bonus =
+            u128::from(row.summary["settlement"]["producer_pay"].as_u64().unwrap())
+                - nacre_rewards::BLOCK_PAY;
+        (row.height + 100, author, u128::from(payout), producer_bonus)
     });
     let initial_supply = parent.state().supply;
     let initial_height = parent.height();
@@ -285,9 +282,9 @@ pub(super) fn extend(traces: &Traces, terms: SettlementParameters, mut parent: S
         assert_eq!(parent.improvements(), 2);
         assert_eq!(
             parent.state().supply,
-            initial_supply + u128::from(height - initial_height) * 100_000
+            initial_supply + u128::from(height - initial_height) * nacre_rewards::BLOCK_PAY
         );
-        let mut unlocked = u128::from(height.saturating_sub(100)) * 100_000;
+        let mut unlocked = u128::from(height.saturating_sub(100)) * nacre_rewards::BLOCK_PAY;
         for (maturity, author, ..) in awards {
             let expected: u128 = awards
                 .iter()

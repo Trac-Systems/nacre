@@ -51,16 +51,16 @@ FROZEN: exam
 
 ## Money
 
-Use W=2016, Maturity=100, BlockPay=100000, no tips unless specified, and the bound founding amounts in table order (100,2500,1000000,2000000,4000000,1000000). Accept each bound value and reject one unit below and one unit above it with the other rows bound. Inject the joint constraint directly with FinderMinimum=2000000 and the bound values otherwise. Equality rejects. Decrease it by one and the constraint holds, while the table still rejects the unbound value.
+Use W=2016, Maturity=100, BlockPay=25000000, no tips unless specified, and the bound founding amounts in table order (100,2500,1000000,2000000,4000000,1000000). Accept each bound value and reject one unit below and one unit above it with the other rows bound. Inject the joint constraint directly with FinderMinimum=2000000 and the bound values otherwise. Equality rejects. Decrease it by one and the constraint holds, while the table still rejects the unbound value.
 
 | Input | Expected |
 |---|---|
-| R=385802, g=[9600] | cut 48225, d 3858, producer 148225, p 333719, gross mint 485802 |
-| Same R, g=[9600,8000], tips=11 | shares [182029,151690], producer 148236, unchanged d |
+| R=385802, g=[9600] | cut 48225, d 3858, producer 25048225, p 333719, gross mint 25385802 |
+| Same R, g=[9600,8000], tips=11 | shares [182029,151690], producer 25048236, unchanged d |
 | Author pool 5, g=[1,1,1] at division boundary | [2,2,1] |
 | R=5000000000, g=[1] | cut 625000000, d 50000000, p 4325000000 |
-| No improvement, tips=11 | producer 100011, d=R=0, no regular lot |
-| Same producer and author at H=200, first R | 17 at 300 for 148225 and distinct 27 kind 0, no author payment at 300 |
+| No improvement, tips=11 | producer 25000011, d=R=0, no regular lot |
+| Same producer and author at H=200, first R | 17 at 300 for 25048225 and distinct 27 kind 0, no author payment at 300 |
 | p=0,1,4,11 | no lot, only last part 1, parts [1,0,0,0,0,0,3], parts [2,1,1,1,1,1,4] |
 | p=2^128−1 | q=2^126−1, six parts of 2^125, exact sum without direct multiplication overflow |
 | b=2^64−1−28315 then b+1 at trial headroom check | fits then fails |
@@ -150,11 +150,11 @@ FROZEN: evidence
 
 ## Landing
 
-Build separate tiny and production input catalogs using their original profile pairs, 174-row inventory with the six tiny overrides only on tiny, 06.Version=(8,8,8), inactive answers and the fifteen fixed additions under Landing. Use one complete nonempty founding document with report and sixteen definition byte strings in file order. Reproduce every input byte and its length, the external source digest, catalog, ParameterTable, RuleSet, UpgradeState, Genesis, State and first work header. Keep legacy fixtures on their own pins.
+Build separate tiny and production input catalogs using their original profile pairs, 174-row inventory with the six tiny overrides and UpgradeBootstrap=0 and UpgradeStreak=1 only on tiny (test networks only), 06.Version=(8,8,8), inactive answers and the seventeen fixed additions under Landing. Use one complete nonempty founding document with report and sixteen definition byte strings in file order. Reproduce every input byte and its length, the external source digest, catalog, ParameterTable, RuleSet, UpgradeState, Genesis, State and first work header. Keep legacy fixtures on their own pins.
 
 | Input | Expected |
 |---|---|
-| Exactly 189 rows sorted by NBE, all additions fixed, no VM or retirement | prefix 01 00 bd 01, catalog count 16, all file versions 10, Genesis 274 bytes, State 131 |
+| Exactly 191 rows sorted by NBE, all additions fixed, no VM or retirement | prefix 01 00 bf 01, catalog count 16, all file versions 10, Genesis 274 bytes, State 131 |
 | Remove any one row, make AuthorVesting optional, set Pool policy 0 or 1, enable answers, add Format 16, repeat Version, change sample numerator or denominator | reject profile |
 | Same files with one extra final newline | different source and document pins, reject original roots |
 | Reuse old genesis with new split via tag 50, or indirect change to dates or filing capacity | reject even with otherwise valid vote |

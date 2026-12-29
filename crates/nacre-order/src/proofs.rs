@@ -323,9 +323,8 @@ impl Inclusion<'_> {
         require(
             receipt.units <= self.limit
                 && units != 0
-                && receipt.fee_burned >= units
-                && receipt.fee_burned.is_multiple_of(units)
-                && receipt.fee_burned / units <= self.max_base
+                && nacre_ledger::fee_rate(receipt.fee_burned, receipt.units)
+                    .is_some_and(|rate| rate <= self.max_base)
                 && receipt.tip == self.signed.tip,
             "receipt fee",
         )?;

@@ -7,7 +7,7 @@ use super::*;
 use body::{Accepted, Item, Score};
 use nacre_codec::{
     ListProof,
-    exam::{SAFETY_ROWS, SafetyDispute, SafetyItem, ScoreRow as WireScore},
+    exam::{SafetyDispute, SafetyItem, ScoreRow as WireScore},
     merkle_root,
 };
 use nacre_exam::{
@@ -70,8 +70,8 @@ impl Item {
         let item = self;
         let selected = if let Some(selected) = draw.items().get(pos) {
             (selected.row.kind, selected.ordinal)
-        } else if draw.is_safety() && (DRAW_ROWS..SAFETY_ROWS).contains(&pos) {
-            (nacre_exam::safety::KIND, (pos - DRAW_ROWS) as u32)
+        } else if draw.is_safety() && (draw.items().len()..draw.rows()).contains(&pos) {
+            (nacre_exam::safety::KIND, (pos - draw.items().len()) as u32)
         } else {
             return Err(Failure::Invalid("draw row position"));
         };
@@ -260,9 +260,30 @@ pub(super) fn statistics(
     Ok((stats.delta, stats.se, stats.guards_pass, stats.quality_pass))
 }
 
+/// The policy of a validated comparison from its row count: only policy 3
+/// has 1008 rows. Every other count uses the stored quotas.
+fn comparison_policy(rows: usize) -> u16 {
+    if rows == nacre_codec::exam::TEXT_ROWS {
+        nacre_codec::exam::TEXT_POLICY
+    } else {
+        0
+    }
+}
+
 /// The one implementation of the 05 statistics and guards. Every
 /// acceptance, replay and local explanation reads these values.
 pub(super) fn paired_statistics(
+    items: &[Item],
+    params: &OrderParameters,
+) -> Result<PairedStatistics> {
+    paired_statistics_for(comparison_policy(items.len()), items, params)
+}
+
+/// The statistics under one policy's quotas. A quota-0 kind is unpaid: it
+/// has no rows, guard, veto, utility or variance stratum, so nothing reads
+/// or divides by it.
+pub(super) fn paired_statistics_for(
+    policy: u16,
     mut items: &[Item],
     params: &OrderParameters,
 ) -> Result<PairedStatistics> {
@@ -270,7 +291,11 @@ pub(super) fn paired_statistics(
     let mut guards_pass = true;
     let mut guards = Vec::new();
     let mut tally = RowTally::default();
-    for (kind, n) in QUOTAS.into_iter().enumerate() {
+    for (kind, &n) in nacre_codec::exam::quotas(policy).iter().enumerate() {
+        if n == 0 {
+            continue;
+        }
+        require(n >= 2 && items.len() >= n as usize, "paid kind rows")?;
         let (group, rest) = items.split_at(n as usize);
         items = rest;
         let rows = u64::from(n);
@@ -444,6 +469,72 @@ fn paired_statistics_are_available_after_a_guard_veto() {
     );
 }
 
+#[cfg(test)]
+#[test]
+fn text_policy_statistics_skip_quota_zero_kinds() {
+    use nacre_codec::exam::{TEXT_POLICY, TEXT_QUOTAS, TEXT_ROWS};
+    let row = |position: usize, kind: u8, ordinal: u32, baseline: u64| Item {
+        comparison: 1,
+        position: position as u16,
+        kind,
+        ordinal,
+        baseline: Score {
+            value: baseline,
+            checks: nacre_codec::List::new(vec![]).unwrap(),
+        },
+        child: Score {
+            value: 0,
+            checks: nacre_codec::List::new(vec![]).unwrap(),
+        },
+        histories: None,
+    };
+    let mut items = Vec::new();
+    for (kind, quota) in TEXT_QUOTAS.into_iter().enumerate() {
+        for i in 0..quota {
+            let extra = if kind == 0 { u64::from(i % 3) } else { 0 };
+            items.push(row(items.len(), kind as u8, i, (4295 + extra) * 128));
+        }
+    }
+    for i in 0..8 {
+        items.push(row(items.len(), nacre_exam::safety::KIND, i, 0));
+    }
+    assert_eq!(items.len(), TEXT_ROWS);
+    let rules = Rules::new(&nacre_rules::ParameterTable::private_tiny()).unwrap();
+    let stats = paired_statistics(&items, &rules.order).unwrap();
+    assert_eq!(
+        paired_statistics_for(TEXT_POLICY, &items, &rules.order).unwrap(),
+        stats
+    );
+    // Only the six paid loss kinds have a guard; kind 5 and 7..24 have none.
+    let kinds: Vec<u8> = stats.guards.iter().map(|guard| guard.kind).collect();
+    assert_eq!(kinds, [0, 1, 2, 3, 4, 6]);
+    assert!(stats.guards_pass);
+    assert_eq!(stats.tally.wins, 1000);
+    // The paired SE runs over kinds 0..4 and 6 with w=1000; only kind 0 varies.
+    let n = i128::from(TEXT_QUOTAS[0]);
+    let d: Vec<i128> = (0..TEXT_QUOTAS[0])
+        .map(|i| 4295 + i128::from(i % 3))
+        .collect();
+    let (a, b) = (
+        d.iter().sum::<i128>(),
+        d.iter().map(|x| x * x).sum::<i128>(),
+    );
+    let v = ((n * b - a * a) as u128).div_ceil(((n - 1) * 1000 * 1000) as u128);
+    let floor = v.isqrt();
+    assert!(v > 0);
+    assert_eq!(stats.se, floor + u128::from(floor * floor != v));
+    let total: i128 = 2048
+        * (TEXT_QUOTAS.iter().map(|&q| i128::from(q)).sum::<i128>() * 4295
+            + (0..333).map(|i| i % 3).sum::<i128>());
+    assert_eq!(
+        stats.delta,
+        rn(0, 2048000).unwrap() - rn(-total, 2048000).unwrap()
+    );
+
+    // The stored quotas would need graded and suite rows these items lack.
+    assert!(paired_statistics_for(0, &items, &rules.order).is_err());
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub(super) enum CheckPlan {
     All,
@@ -493,7 +584,16 @@ impl CheckPricing {
                     sum.checked_add(price.mandatory_side())
                 })
                 .ok_or(Failure::Invalid("safety sample work overflow"))?;
-            return Self::for_endpoints(shape, budget, Strata::safety()?, &endpoint, mandatory);
+            let policy = shape
+                .safety_policy()
+                .ok_or(Failure::Invalid("safety sample shape"))?;
+            return Self::for_endpoints(
+                shape,
+                budget,
+                Strata::safety(policy)?,
+                &endpoint,
+                mandatory,
+            );
         }
         let strata = Strata::stored(budget.rate)?;
         let quotas = strata.quotas();
@@ -816,7 +916,7 @@ impl Panel {
         measured_migration: bool,
         tokenizer: Option<&Tokenizer>,
     ) -> Result<Self> {
-        let shape = ComparisonShape::safety(measured_migration, accepted)?;
+        let shape = ComparisonShape::safety_rows(draw.rows() as u64, measured_migration, accepted)?;
         let ordinals: Vec<_> = draw.items().iter().map(|item| item.ordinal).collect();
         let layout = policy1::row::RowLayout::safety(header.version(), &ordinals)?;
         // BlockBody 8 ends with its coverage option after the rows. A
@@ -855,14 +955,16 @@ impl Panel {
         measured_migration: bool,
         tokenizer: Option<&Tokenizer>,
     ) -> Result<Self> {
-        require(draw.is_safety() && jobs.len() == DRAW_ROWS, "safety draw")?;
+        let (stored, rows) = (draw.items().len(), draw.rows());
+        require(draw.is_safety() && jobs.len() == stored, "safety draw")?;
         require(
-            !items.is_empty() && items.len().is_multiple_of(SAFETY_ROWS),
+            !items.is_empty() && items.len().is_multiple_of(rows),
             "safety comparison count",
         )?;
-        let pairs = items.len() / SAFETY_ROWS;
+        let pairs = items.len() / rows;
         require(models.len() == pairs + 1, "safety endpoint count")?;
-        let shape = ComparisonShape::safety(
+        let shape = ComparisonShape::safety_rows(
+            rows as u64,
             measured_migration,
             (pairs - usize::from(measured_migration)) as u64,
         )?;
@@ -872,8 +974,8 @@ impl Panel {
         let mut safety_vetoes = vec![true; pairs];
         let draw_id = draw.hash();
         for (index, item) in items.iter().enumerate() {
-            let pair = index / SAFETY_ROWS;
-            let position = index % SAFETY_ROWS;
+            let pair = index / rows;
+            let position = index % rows;
             let (comparison, _) = shape.locate(index as u64)?;
             item.validate(
                 draw,
@@ -882,7 +984,7 @@ impl Panel {
                 position,
             )?;
             if pair > 0 {
-                let previous = &items[index - SAFETY_ROWS];
+                let previous = &items[index - rows];
                 require(
                     previous.child == item.baseline
                         && previous.histories.as_ref().map(|histories| &histories[1])
@@ -890,7 +992,7 @@ impl Panel {
                     "shared score endpoint",
                 )?;
             }
-            if position < DRAW_ROWS {
+            if position < stored {
                 require(
                     (item.kind >= 17) == item.histories.is_some(),
                     "stored item histories",
@@ -916,7 +1018,8 @@ impl Panel {
                     item.child.value,
                     tokenizer,
                 )?;
-                safety_vetoes[pair] &= policy1::stats::safety_passes(position, before, after);
+                safety_vetoes[pair] &=
+                    policy1::stats::safety_passes(stored, position, before, after);
             }
             ids.push(item.safety_record().result_id(
                 draw_id,
@@ -927,7 +1030,7 @@ impl Panel {
         require(merkle_root(&ids) == commitments.1, "safety item root")?;
         let endpoint_work = models
             .iter()
-            .map(|model| panel_cost(model, &jobs[..DRAW_ROWS], true))
+            .map(|model| panel_cost(model, &jobs[..stored], true))
             .collect::<Result<Vec<_>>>()?;
         Ok(Self {
             items,

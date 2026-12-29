@@ -27,13 +27,13 @@ fn settle(height: u64, parent: MonetaryState, burns: u128) -> (u128, MonetarySta
 fn reproduce_no_burn_schedule_through_year_100() {
     // Gross issuance in basis points, rounded directly from integer units.
     let years = [
-        (1, 4_406_178_967, 218_682_773_559_024, None),
-        (2, 3_706_167_524, 431_158_350_890_400, Some(9_716)),
-        (4, 2_622_109_792, 760_005_151_439_424, Some(2_463)),
-        (10, 922_440_713, 1_273_040_941_691_040, Some(435)),
-        (20, 288_175_870, 1_515_235_754_399_136, Some(101)),
-        (50, 389_522_510, 2_047_442_841_913_920, Some(101)),
-        (100, 642_789_623, 3_379_429_605_854_112, Some(101)),
+        (1, 4_406_178_967, 234_387_701_559_024, None),
+        (2, 3_706_167_524, 462_568_206_890_400, Some(9_735)),
+        (4, 2_622_109_792, 822_824_863_439_424, Some(2_526)),
+        (10, 922_440_713, 1_430_090_221_691_040, Some(505)),
+        (20, 349_764_749, 1_839_673_175_939_808, Some(188)),
+        (50, 577_328_555, 3_034_691_285_723_808, Some(153)),
+        (100, 1_146_014_682, 6_025_535_155_148_928, Some(127)),
     ];
     let table = canonical_reward_table().unwrap();
     let mut checks = table.checks.as_slice().iter().peekable();
@@ -51,21 +51,21 @@ fn reproduce_no_burn_schedule_through_year_100() {
         }
         if (epoch_start(0)..epoch_start(1)).contains(&height) {
             assert_eq!(subsidy, PEAK);
-            assert_eq!(next.epoch_supply, 32_418_053_093_600);
+            assert_eq!(next.epoch_supply, 36_290_774_993_600);
         }
-        if height == epoch_start(433) {
-            assert_eq!(next.epoch_supply, 1_468_131_747_364_736);
-            assert_eq!(decay_rate(433).unwrap(), 280_316_407);
-            assert_eq!(parent.supply / TAIL_DIVISOR, 279_324_913);
-            assert_eq!(subsidy, 280_316_407);
+        if height == epoch_start(410) {
+            assert_eq!(next.epoch_supply, 1_704_833_089_408_352);
+            assert_eq!(decay_rate(410).unwrap(), 326_675_031);
+            assert_eq!(parent.supply / TAIL_DIVISOR, 324_359_415);
+            assert_eq!(subsidy, 326_675_031);
             assert_eq!(next.tail, 0);
         }
-        if height == epoch_start(434) {
-            assert_eq!(height, 887_905);
-            assert_eq!(next.epoch_supply, 1_468_699_284_441_248);
-            assert_eq!(decay_rate(434).unwrap(), 278_457_314);
-            assert_eq!(parent.supply / TAIL_DIVISOR, 279_432_892);
-            assert_eq!(subsidy, 279_432_892);
+        if height == epoch_start(411) {
+            assert_eq!(height, 841_537);
+            assert_eq!(next.epoch_supply, 1_706_096_466_270_848);
+            assert_eq!(decay_rate(411).unwrap(), 324_508_482);
+            assert_eq!(parent.supply / TAIL_DIVISOR, 324_599_784);
+            assert_eq!(subsidy, 324_599_784);
             assert_eq!(next.tail, 1);
         }
         if next.tail == 1 && first_tail.is_none() {
@@ -94,15 +94,15 @@ fn reproduce_no_burn_schedule_through_year_100() {
         }
         parent = next;
     }
-    assert_eq!(first_tail, Some(887_905));
+    assert_eq!(first_tail, Some(841_537));
     assert!(checks.next().is_none());
     assert!(years.next().is_none());
 }
 
 #[test]
 fn burn_dependent_opening_tie_sticky_switch_and_rollback() {
-    let h = epoch_start(434);
-    let a = decay_rate(434).unwrap();
+    let h = epoch_start(411);
+    let a = decay_rate(411).unwrap();
     let tie = a * TAIL_DIVISOR;
     let parent = MonetaryState {
         supply: tie,
@@ -300,10 +300,11 @@ fn base_rate_and_transaction_fee() {
     );
     assert_eq!(
         transaction_fee(1, 8192, 11),
+        // One ceiling per bill: ceil(1 x 8192 / 1000000) = 1.
         Ok(TransactionFee {
-            burned: 8192,
+            burned: 1,
             tip: 11,
-            total: 8203
+            total: 12
         })
     );
     assert_eq!(transaction_fee(1, 0, 0), Err(Error::InvalidBilledWork));
@@ -324,38 +325,38 @@ fn all_work_blocks_pay_and_tips_are_transfers() {
             parent.supply = closing_supply(parent.supply, 0, BLOCK_PAY).unwrap();
         }
         if height == 9 {
-            assert_eq!(parent.supply, 1_285_802);
+            assert_eq!(parent.supply, 225_385_802);
         }
     }
-    assert_eq!(parent.supply, 3_757_406);
+    assert_eq!(parent.supply, 651_157_406);
     assert_eq!(
         block_awards(0, 11).unwrap(),
         BlockAwards {
-            producer: 100_011,
+            producer: 25_000_011,
             authors: 0,
-            mint: 100_000
+            mint: 25_000_000
         }
     );
     assert_eq!(
         block_awards(7, 0).unwrap(),
         BlockAwards {
-            producer: 100_000,
+            producer: 25_000_000,
             authors: 7,
-            mint: 100_007
+            mint: 25_000_007
         }
     );
     assert_eq!(
         block_awards(8, 0).unwrap(),
         BlockAwards {
-            producer: 100_001,
+            producer: 25_000_001,
             authors: 7,
-            mint: 100_008
+            mint: 25_000_008
         }
     );
     assert_eq!(block_awards(u128::MAX, 0), Err(Error::Arithmetic));
     assert_eq!(block_awards(0, u128::MAX), Err(Error::Arithmetic));
     let fee = transaction_fee(1, 346128, 11).unwrap();
-    assert_eq!((fee.burned, fee.tip, fee.total), (346128, 11, 346139));
+    assert_eq!((fee.burned, fee.tip, fee.total), (1, 11, 12));
 }
 
 #[test]
@@ -413,13 +414,13 @@ fn commitment_fees_bonds_and_maturity() {
 fn required_score_bond_prices_full_exposure() {
     let parameters = BondParameters::default();
     for (subsidy, tips, required) in [
-        (0, 0, SCORE_BOND),
-        (385802, 11, SCORE_BOND),
-        (771604, 11, 1_743_230),
-        (0, 1_000_011, 2_200_022),
-        (PEAK, 0, 10_000_200_000),
-        (PEAK, 11, 10_000_200_022),
-        (100_000_000_001, 0, 200_000_200_002),
+        (0, 0, 50_000_000),
+        (385802, 11, 50_771_626),
+        (771604, 11, 51_543_230),
+        (0, 1_000_011, 52_000_022),
+        (PEAK, 0, 10_050_000_000),
+        (PEAK, 11, 10_050_000_022),
+        (100_000_000_001, 0, 200_050_000_002),
     ] {
         assert_eq!(required_score_bond(parameters, subsidy, tips), Ok(required));
     }
@@ -435,7 +436,7 @@ fn required_score_bond_prices_full_exposure() {
     };
     assert_eq!(
         required_score_bond(changed, 10_000_000_000, 0),
-        Ok(160_001_600_000)
+        Ok(160_400_000_000)
     );
     for (score_bond, bond_factor) in [(0, 2), (100_000_000_001, 2), (1, 1), (1, 17)] {
         assert_eq!(
@@ -462,16 +463,16 @@ fn reorganization_accounting_example() {
     let fee_a = commitment_fee(RAMP + 1, 0, 1, false).unwrap();
     let prefix = transaction_fee(1, 8192, 11).unwrap();
     let (_, a) = settle(RAMP + 1, parent, fee_a + prefix.burned);
-    assert_eq!(a.supply, parent.supply - 9292 + PEAK + BLOCK_PAY);
+    assert_eq!(a.supply, parent.supply - 1101 + PEAK + BLOCK_PAY);
     assert_eq!(a.epoch_supply, parent.supply);
     let b = MonetaryState {
         supply: closing_supply(parent.supply, prefix.burned, BLOCK_PAY).unwrap(),
         ..parent
     };
-    assert_eq!(b.supply, parent.supply - 8192 + BLOCK_PAY);
+    assert_eq!(b.supply, parent.supply - 1 + BLOCK_PAY);
     assert_eq!(b.epoch_supply, 0);
     let (_, next) = settle(RAMP + 1, b, 0);
-    assert_eq!(next.epoch_supply, parent.supply - 8192 + BLOCK_PAY);
+    assert_eq!(next.epoch_supply, parent.supply - 1 + BLOCK_PAY);
 }
 
 #[test]
@@ -506,10 +507,7 @@ fn successor_fee_rate_requires_valid_incoming_rate_and_one_adjustment() {
             successor.next_base_rate(incoming, successor.target),
             Ok(incoming)
         );
-        assert_eq!(
-            successor.transaction_fee(incoming, 1, 0).unwrap().burned,
-            incoming
-        );
+        assert_eq!(successor.transaction_fee(incoming, 1, 0).unwrap().burned, 1);
     }
     // Activation checks the parent B=12. All transactions at this height
     // use 12; the full block consumes 2048 work, so the next B is 18.
@@ -517,7 +515,7 @@ fn successor_fee_rate_requires_valid_incoming_rate_and_one_adjustment() {
     assert_eq!(successor.validate_rate(incoming), Ok(()));
     assert_eq!(
         successor.transaction_fee(incoming, 1024, 0).unwrap().burned,
-        12 * 1024
+        (12 * 1024u128).div_ceil(1_000_000)
     );
     assert_eq!(successor.next_base_rate(incoming, 2048), Ok(18));
     assert_eq!(successor.next_base_rate(18, 2048), Ok(20));

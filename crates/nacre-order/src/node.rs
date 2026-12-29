@@ -365,6 +365,21 @@ struct Rules {
     registrations: RegistrationParameters,
 }
 impl Rules {
+    /// The terms settlement applies to a child of a parent at rate `base`:
+    /// the same derivation as height begin, with the first-use deposit
+    /// max(1, ceil(64 x B / 1000000)) per byte. Every node pre-check of a
+    /// child uses these terms, never the table's BaseInitial deposit.
+    fn terms_at(&self, base: u128) -> Result<SettlementParameters> {
+        self.terms
+            .at_base_rate(base)
+            .map_err(|error| nacre_ledger::SettlementError::Rewards(error).into())
+    }
+
+    /// The authority policy of [`Rules::terms_at`].
+    fn policy_at(&self, base: u128) -> Result<nacre_ledger::AuthorityPolicy> {
+        Ok(self.terms_at(base)?.authority_policy())
+    }
+
     fn scaled_limits(&self, frozen: Exponents) -> nacre_edit::Limits {
         self.limits.scale_delivery(nacre_edit::DeliveryExponents {
             data: frozen.data,

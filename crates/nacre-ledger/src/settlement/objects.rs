@@ -77,6 +77,7 @@ pub(super) struct Step<'a> {
     pub(super) payment_funding: Option<(WalletKind, Hash, u128)>,
     debits: Vec<(Hash, u128)>,
     recipients: Vec<Hash>,
+    created: Vec<Hash>,
     net: Net,
     deposit_rate: u128,
 }
@@ -98,6 +99,7 @@ impl<'a> Step<'a> {
             payment_funding: None,
             debits: Vec::new(),
             recipients: Vec::new(),
+            created: Vec::new(),
             net,
             deposit_rate,
         })
@@ -139,12 +141,19 @@ impl<'a> Step<'a> {
     }
 
     fn recipient(&mut self, account: Hash, can_create: bool) -> Result<(), Error> {
-        require(
-            can_create || self.ledger.account(account)?.is_some(),
-            "missing recipient",
-        )?;
+        let absent = self.ledger.account(account)?.is_none();
+        require(can_create || !absent, "missing recipient")?;
+        if absent && !self.created.contains(&account) {
+            self.created.push(account);
+        }
         self.recipients.push(account);
         Ok(())
+    }
+
+    /// Work for the absent native recipients this step creates by a first
+    /// voluntary credit: NEW_ACCOUNT_WORK once per identity.
+    pub(super) fn creation_work(&self) -> u64 {
+        nacre_rewards::NEW_ACCOUNT_WORK.saturating_mul(self.created.len() as u64)
     }
 
     fn deposit(&mut self, owner: Hash, prior: u128, next: u128) -> Result<(), Error> {
@@ -203,7 +212,10 @@ impl<'a> Step<'a> {
     ) -> Result<(), Error> {
         require(amount > 0, "positive payment")?;
         if let Some(to) = to {
-            self.recipient(to, voluntary && asset == NACRE && amount >= 200_000)?;
+            self.recipient(
+                to,
+                voluntary && asset == NACRE && amount >= nacre_rewards::MIN_ACCOUNT_BALANCE,
+            )?;
         }
         if asset == NACRE {
             if source {

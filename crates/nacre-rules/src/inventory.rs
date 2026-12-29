@@ -179,21 +179,35 @@ pub const PARAMETER_DEFINITIONS: &[ParameterDefinition] = &[
     fixed(7, "Year", 52_560, "blocks"),
     fixed(7, "TailNumerator", 1, "ratio"),
     fixed(7, "TailDenominator", 100, "ratio"),
-    fixed(7, "BlockPay", 100_000, "units"),
+    fixed(7, "BlockPay", 25_000_000, "units"),
     fixed(7, "ProducerDivisor", 8, "ratio"),
     fixed(7, "Rates", 3358, "entries"),
     fixed(7, "Checks", 7, "entries"),
     fixed(7, "TableBytes", 65_536, "bytes"),
     ranged(7, "Maturity", 100, 6, 4096, "blocks"),
-    ranged(7, "BaseInitial", 1, 1, 1_000_000_000_000, "units-per-work"),
-    ranged(7, "BaseMin", 1, 1, 1_000_000_000_000, "units-per-work"),
+    ranged(
+        7,
+        "BaseInitial",
+        1,
+        1,
+        1_000_000_000_000,
+        "units-per-million-work",
+    ),
+    ranged(
+        7,
+        "BaseMin",
+        1,
+        1,
+        1_000_000_000_000,
+        "units-per-million-work",
+    ),
     ranged(
         7,
         "BaseMax",
         1_000_000_000_000,
         1,
         1_000_000_000_000,
-        "units-per-work",
+        "units-per-million-work",
     ),
     ranged(7, "FeeTarget", 8_388_608, 1024, 1_073_741_824, "work"),
     ranged(7, "FeeLimit", 16_777_216, 2048, 2_147_483_648, "work"),
@@ -206,16 +220,10 @@ pub const PARAMETER_DEFINITIONS: &[ParameterDefinition] = &[
     ranged(7, "BondFactor", 2, 2, 16, "ratio"),
     ranged(7, "ReporterNumerator", 1, 1, 100, "ratio"),
     ranged(7, "ReporterDenominator", 4, 2, 100, "ratio"),
-    // 08 §10.
-    ranged(
-        8,
-        "state_deposit_per_byte",
-        1000,
-        1,
-        1_000_000,
-        "units-per-byte",
-    ),
-    fixed(8, "min_account_balance", 200_000, "units"),
+    // 08 §10. First-use deposits are max(1, ceil(64 x B / 1000000)) per
+    // byte at the parent rate B; the row fixes the 64 work per byte.
+    fixed(8, "state_deposit_per_byte", 64, "work-per-byte"),
+    fixed(8, "min_account_balance", 2, "units"),
     fixed(8, "TxUnits", 8_000_000, "work"),
     ranged(8, "ScoreDeposit", 100_000, 1, 1_000_000_000, "units"),
     fixed(8, "ExamPosts", 4, "transactions"),
@@ -308,10 +316,10 @@ const fn money_fixed(bound: MoneyBound) -> ParameterDefinition {
     fixed(7, bound.name, bound.default, bound.unit)
 }
 
-/// The fifteen fixed rows the founding catalog adds to the 174-row inventory.
+/// The seventeen fixed rows the founding catalog adds to the 174-row inventory.
 /// The six monetary rows carry their bound values, as in [`MONEY_RANGES`].
 /// AuthorVesting exists only as this fixed founding row.
-pub const FOUNDING_ADDITIONS: [ParameterDefinition; 15] = [
+pub const FOUNDING_ADDITIONS: [ParameterDefinition; 17] = [
     fixed(6, "CoveragePage", 4, "entries"),
     fixed(7, "AuthorVesting", 1, "flag"),
     money_fixed(REVIEW_BLOCKS),
@@ -326,6 +334,8 @@ pub const FOUNDING_ADDITIONS: [ParameterDefinition; 15] = [
     fixed(8, "SafetyCommits", 4, "transactions"),
     fixed(8, "SafetyOpens", 1, "transactions"),
     fixed(8, "SafetyLifetime", 32, "blocks"),
+    fixed(10, "UpgradeBootstrap", 52_560, "blocks"),
+    fixed(10, "UpgradeStreak", 3, "windows"),
     fixed(14, "StableMax", 4032, "blocks"),
 ];
 

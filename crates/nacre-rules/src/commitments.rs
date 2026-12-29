@@ -39,8 +39,8 @@ definitions![
 ];
 pub const FORMAT_VERSIONS: [u16; 16] = [8, 3, 5, 6, 7, 8, 8, 8, 8, 8, 9, 8, 8, 8, 5, 8];
 pub const SOURCE_REVISION: Hash = [
-    0xee, 0x04, 0x0a, 0xca, 0xc3, 0x0c, 0xa9, 0x6e, 0xb6, 0x64, 0x28, 0x3c, 0x1e, 0xc2, 0x56, 0xfd,
-    0x2a, 0x90, 0x76, 0x75, 0x59, 0x74, 0xff, 0x01, 0x69, 0x48, 0xa0, 0x7f, 0x3e, 0x6f, 0x2b, 0xe9,
+    0x56, 0x1e, 0xde, 0x8f, 0x90, 0x0a, 0x34, 0xb4, 0x5d, 0x45, 0xd2, 0xa8, 0x07, 0x01, 0xa8, 0x85,
+    0x3e, 0xd9, 0xf1, 0x8e, 0xbd, 0x65, 0x60, 0x8f, 0x20, 0x3c, 0xb9, 0xa8, 0xf6, 0x0a, 0x45, 0x27,
 ];
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -302,6 +302,8 @@ pub struct ProposalState {
     pub window_start: u64,
     pub yes: u128,
     pub total: u128,
+    /// Consecutive complete windows of this proposal with sustained support.
+    pub streak: u8,
     pub lock: Option<u64>,
     pub activation: Option<u64>,
     pub refunded: bool,
@@ -314,6 +316,7 @@ impl_nbe_struct!(ProposalState {
     window_start: u64,
     yes: u128,
     total: u128,
+    streak: u8,
     lock: Option<u64>,
     activation: Option<u64>,
     refunded: bool,
@@ -321,6 +324,9 @@ impl_nbe_struct!(ProposalState {
 
 impl ProposalState {
     /// `100 × yes ≥ 90 × total` over a complete window with positive total.
+    /// A lock needs this in [`UpgradeTerms::streak`] consecutive windows.
+    ///
+    /// [`UpgradeTerms::streak`]: crate::UpgradeTerms
     pub fn lock_qualifies(&self) -> bool {
         self.total > 0 && self.yes >= self.total - self.total / 10
     }
@@ -328,6 +334,103 @@ impl ProposalState {
     /// `10 × yes ≥ total` over a complete window with positive total.
     pub fn refund_qualifies(&self) -> bool {
         self.total > 0 && self.yes >= self.total.div_ceil(10)
+    }
+
+    /// Close one complete window of a Started proposal: sustained support
+    /// in this window extends the streak and any other window ends it.
+    pub fn close_window(&mut self) {
+        self.streak = if self.lock_qualifies() {
+            self.streak.saturating_add(1)
+        } else {
+            0
+        };
+    }
+
+    /// 10 §3 lock qualification after [`Self::close_window`]: a Started
+    /// proposal whose last `terms.streak` complete windows all qualified.
+    pub fn locks(&self, terms: crate::UpgradeTerms) -> bool {
+        self.status == ProposalStatus::Started && self.streak >= terms.streak.max(1)
+    }
+}
+
+#[cfg(test)]
+mod streak_tests {
+    use super::*;
+    use crate::UpgradeTerms;
+
+    fn started() -> ProposalState {
+        ProposalState {
+            id: [7; 32],
+            bit: 1,
+            status: ProposalStatus::Started,
+            window_start: 56_449,
+            yes: 0,
+            total: 0,
+            streak: 0,
+            lock: None,
+            activation: None,
+            refunded: false,
+        }
+    }
+
+    fn close(row: &mut ProposalState, yes: u128, total: u128) {
+        (row.yes, row.total) = (yes, total);
+        row.close_window();
+        (row.yes, row.total) = (0, 0);
+    }
+
+    #[test]
+    fn a_window_below_ninety_percent_resets_sustained_support() {
+        let founding = UpgradeTerms::FOUNDING;
+        let mut row = started();
+        close(&mut row, 90_000, 100_000);
+        close(&mut row, 90_000, 100_000);
+        assert_eq!(row.streak, 2);
+        assert!(!row.locks(founding));
+        close(&mut row, 89_999, 100_000);
+        assert_eq!(row.streak, 0);
+        assert!(!row.locks(founding));
+        // A window without accepted gain does not qualify either.
+        close(&mut row, 90_000, 100_000);
+        close(&mut row, 0, 0);
+        assert_eq!(row.streak, 0);
+        // Three further qualifying windows are needed after the reset.
+        for _ in 0..2 {
+            close(&mut row, 90_000, 100_000);
+            assert!(!row.locks(founding));
+        }
+        close(&mut row, 90_000, 100_000);
+        assert!(row.locks(founding));
+
+        // Small nonzero terms: two windows, reset by one missed window.
+        let short = UpgradeTerms {
+            bootstrap: 2_016,
+            streak: 2,
+        };
+        let mut row = started();
+        close(&mut row, 90_000, 100_000);
+        close(&mut row, 89_999, 100_000);
+        close(&mut row, 90_000, 100_000);
+        assert!(!row.locks(short));
+        close(&mut row, 90_000, 100_000);
+        assert!(row.locks(short));
+    }
+
+    #[test]
+    fn three_consecutive_qualifying_windows_lock_a_founding_proposal() {
+        let founding = UpgradeTerms::FOUNDING;
+        let mut row = started();
+        for window in 1..=3 {
+            assert!(!row.locks(founding));
+            close(&mut row, 90_000, 100_000);
+            assert_eq!(row.streak, window);
+            // Without the founding rows the first qualifying window locks.
+            assert!(row.locks(UpgradeTerms::default()));
+        }
+        assert!(row.locks(founding));
+        let mut defined = row.clone();
+        defined.status = ProposalStatus::Defined;
+        assert!(!defined.locks(founding));
     }
 }
 

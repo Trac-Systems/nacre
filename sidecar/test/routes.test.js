@@ -153,7 +153,7 @@ for (const name of ['order/ticks', 'order/registrations', 'order/headers', 'orde
   rejects(() => decodeSidecar(rawFrame(name, 1, 0, gossip())), name);
 }
 
-const validLength = kind => BigInt(({ 0: 274, 5: 591, 16: 7, 18: 82, 23: 131, 31: 112780, 32: 11911, 33: 54118,
+const validLength = kind => BigInt(({ 0: 274, 5: 591, 16: 7, 18: 82, 23: 131, 31: 112780, 32: 11934, 33: 54118,
   34: 123, 35: 761, 36: 70, 37: 218, 38: 26, 41: 291, 49: 116, 50: 285, 65: 43, 71: 61, 72: 377, 73: 100 })[kind] ?? 1);
 const families = {
   blocks: [5, 6], headers: [5], commits: [8], reveals: [9], txs: [13],
@@ -506,7 +506,7 @@ rejectStaged(changed(formats, 2, 15), 42, 'formats', 'short catalog');
 
 const reward = traceBytes.get('RewardTable');
 check(reward.length === 54118 &&
-  hex(gossipId(route, 33, reward)) === '3665b6b48b4b6ebdb6f409abc0113997a404c2c099b9eee8b6d422073f19f28f',
+  hex(gossipId(route, 33, reward)) === '69932cb070cb8ddf4b0138e7d831b7dcb4931f97e6451eff7691da60ec65873a',
   'immutable RewardTable');
 for (const [offset, value, name] of [[0, 1, 'old reward version'], [2, 1, 'old reward formula'],
   [109, reward[109] ^ 1, 'altered reward rate'], [reward.length - 1, 1, 'altered reward check']]) {
@@ -516,8 +516,8 @@ for (const [offset, value, name] of [[0, 1, 'old reward version'], [2, 1, 'old r
 const tiny = traceBytes.get('ParameterTable');
 const defaults = b4a.from(fs.readFileSync(new URL('../../spec/parameters-v1.hex', import.meta.url), 'utf8').replace(/\s/g, ''), 'hex');
 rejectStaged(defaults, 32, 'parameters', 'historical parameter fixture');
-check(tiny.length === 11911 && hex(gossipId(route, 32, tiny)) ===
-  'c5cd867737183299828f89e71291620c2e6d77c7c7057ccdc24ce199a01a06b4', 'prepared parameter fixture');
+check(tiny.length === 11934 && hex(gossipId(route, 32, tiny)) ===
+  'b41e2254753e8b143813659970c994195213ee7d877e4a2da4f594c74f1f50f0', 'prepared parameter fixture');
 const tinyRows = decodeParameterTable(tiny);
 check(tinyRows.length === 174, 'prepared parameter row count');
 let rowOffset = 4;
@@ -548,7 +548,7 @@ rejectStaged(swappedRows, 32, 'parameters', 'noncanonical parameter order');
 rejectStaged(b4a.concat([tiny.subarray(0, firstRowEnd), tiny.subarray(4, firstRowEnd),
   tiny.subarray(secondRowEnd)]), 32, 'parameters', 'duplicate parameter key');
 
-// The 189-row founding table: 06 Version (8,8,8), the fifteen founding rows
+// The 191-row founding table: 06 Version (8,8,8), the seventeen founding rows
 // with the bound money values, canonical key order. Same ID as the
 // Rust founding tiny table.
 const foundingRow = (file, name, value, unit) => ({ file, name, value, low: value, high: value, unit });
@@ -560,6 +560,7 @@ const foundingAdded = [
   foundingRow(7, 'RepairPayment', 2000000n, 'units'), foundingRow(7, 'AuthorPledge', 4000000n, 'units'),
   foundingRow(7, 'ReporterPrincipal', 1000000n, 'units'), foundingRow(8, 'SafetyCommits', 4n, 'transactions'),
   foundingRow(8, 'SafetyOpens', 1n, 'transactions'), foundingRow(8, 'SafetyLifetime', 32n, 'blocks'),
+  foundingRow(10, 'UpgradeBootstrap', 0n, 'blocks'), foundingRow(10, 'UpgradeStreak', 1n, 'windows'),
   foundingRow(14, 'StableMax', 4032n, 'blocks'),
 ];
 const byKey = (a, b) => a.file - b.file || a.name.length - b.name.length || (a.name < b.name ? -1 : 1);
@@ -568,9 +569,9 @@ const foundingRows = [
   ...foundingAdded,
 ].sort(byKey);
 const founding = encodeParameterTable(foundingRows);
-check(founding.length === 12970 && hex(gossipId(route, 32, founding)) ===
-  '62715af4a3ac0a0ac4482d94280d97d66b9f22dbfef74b80d60dfeab37de6e2f', 'founding parameter table');
-check(decodeParameterTable(founding).length === 189, 'founding parameter row count');
+check(founding.length === 13137 && hex(gossipId(route, 32, founding)) ===
+  'bab548030816d1ed78d362f28437d36cdf900cd95688efff831d96f10a144f60', 'founding parameter table');
+check(decodeParameterTable(founding).length === 191, 'founding parameter row count');
 const foundingChange = (change) => foundingRows.map(row => change(row) ?? row);
 for (const [rows, name] of [
   [foundingChange(row => row.name === 'Version' && row.file === 6 ? { ...row, value: 7n, low: 7n, high: 7n } : undefined),
@@ -586,11 +587,20 @@ for (const [rows, name] of [
     'repair payment other than its bound value'],
   [foundingChange(row => row.name === 'SampleDenominator' ? { ...row, value: 16n } : undefined), 'founding sample'],
   [foundingChange(row => row.name === 'StableMax' ? { ...row, value: 4031n } : undefined), 'fixed founding row'],
+  [foundingChange(row => row.name === 'UpgradeStreak' ? foundingRow(10, 'UpgradeStreak', 3n, 'windows') : undefined),
+    'upgrade rows from two profiles'],
+  [foundingChange(row => row.name === 'UpgradeBootstrap' ? foundingRow(10, 'UpgradeBootstrap', 100n, 'blocks') : undefined),
+    'upgrade bootstrap other than its bound values'],
 ]) rejects(() => encodeParameterTable(rows), name);
+// The production founding table binds the bootstrap period and three windows.
+const productionUpgrade = foundingChange(row => row.name === 'UpgradeBootstrap'
+  ? foundingRow(10, 'UpgradeBootstrap', 52560n, 'blocks')
+  : row.name === 'UpgradeStreak' ? foundingRow(10, 'UpgradeStreak', 3n, 'windows') : undefined);
+check(decodeParameterTable(encodeParameterTable(productionUpgrade)).length === 191, 'production founding upgrade rows');
 // Plain tables with founding rows are no founding table.
 const plainWithVesting = [...tinyRows, foundingRow(7, 'AuthorVesting', 1n, 'flag')].sort(byKey);
 rejects(() => encodeParameterTable(plainWithVesting), 'plain table with a founding row');
-rejectStaged(b4a.concat([founding.subarray(0, 2), b4a.from([0xbc, 0x01]), founding.subarray(4)]), 32, 'parameters',
+rejectStaged(b4a.concat([founding.subarray(0, 2), b4a.from([0xbe, 0x01]), founding.subarray(4)]), 32, 'parameters',
   'founding table row count');
 const missing = foundingRows.filter(row => row.name !== 'CoveragePage');
 rejects(() => encodeParameterTable(missing), 'founding table without one row');
@@ -613,7 +623,7 @@ rejects(() => gossipId(route, 19, changed(patchV2, 166, 1)), 'old embedded Manif
 rejects(() => gossipId(route, 36, changed(scorerV2, 68, 1)), 'mixed scorer versions');
 rejects(() => gossipId(route, 38, inverseV2.subarray(0, 26)), 'short InverseRoot 2');
 rejects(() => gossipId(route, 38, changed(inverseV2, 0, 1)), 'long InverseRoot 1');
-for (const [kind, cap] of [[32, 11911n], [33, 54118n], [38, 34n]]) {
+for (const [kind, cap] of [[32, 11934n], [33, 54118n], [38, 34n]]) {
   check(readGossip(channel('proposals'), gossip(null, kind, cap)).inline === null, 'inventory at the byte cap for kind ' + kind);
   rejects(() => readGossip(channel('proposals'), gossip(null, kind, cap + 1n)), 'inventory over the byte cap for kind ' + kind);
 }

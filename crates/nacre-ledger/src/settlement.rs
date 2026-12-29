@@ -308,7 +308,8 @@ impl SettledLedger {
             .height
             .checked_add(1)
             .ok_or(rewards::Error::Arithmetic)?;
-        let terms = *parameters;
+        // First-use deposits follow the parent rate for the whole height.
+        let terms = parameters.at_base_rate(self.state.base_rate)?;
         if matches!(block.kind, BlockKind::StandaloneRepair { .. }) {
             terms.require_safety()?;
         }
@@ -527,9 +528,8 @@ impl WorkReservation {
         if work < self.authority.intrinsic + dispatch || work > self.unit_limit {
             return Err(rewards::Error::InvalidBilledWork.into());
         }
-        let fee = base
-            .checked_mul(u128::from(work))
-            .and_then(|n| n.checked_add(self.tip))
+        let fee = rewards::base_fee(base, work)?
+            .checked_add(self.tip)
             .ok_or(rewards::Error::Arithmetic)?;
         let returned = self
             .amount
@@ -1068,10 +1068,15 @@ impl HeightJournal<'_> {
     pub fn score_rows(&self, rows_per_comparison: u64) -> Result<ScoreRows, SettlementError> {
         let founding = self.terms.safety().is_some();
         let safety = self.block.kind.scored() && founding;
-        let safety_rows = nacre_codec::exam::SAFETY_ROWS as u64;
+        // The founding Pool policy's width: 1552 rows under policy 2 and
+        // 1008 under policy 3.
+        let safety_rows = self
+            .terms
+            .founding_rows()
+            .unwrap_or(nacre_codec::exam::SAFETY_ROWS as u64);
         // The founding column keeps the active training rules with the
-        // safety flag: exactly its scored blocks use 1552 rows. Earlier
-        // profiles never use them outside an answer schedule.
+        // safety flag: exactly its scored blocks use the founding width.
+        // Earlier profiles never use 1552 rows outside an answer schedule.
         let refused = if founding {
             safety != (rows_per_comparison == safety_rows)
         } else {
@@ -1112,10 +1117,9 @@ impl HeightJournal<'_> {
         if self.terms.is_active() {
             return Err(Error::InvalidValue("active settlement needs trusted rows").into());
         }
-        let rows = if self.block.kind.scored() && self.terms.safety().is_some() {
-            nacre_codec::exam::SAFETY_ROWS as u64
-        } else {
-            STORED_ROWS
+        let rows = match self.terms.founding_rows() {
+            Some(rows) if self.block.kind.scored() => rows,
+            _ => STORED_ROWS,
         };
         self.close_with_rows(input, header, score, nonce, rows)
     }
@@ -1171,7 +1175,8 @@ impl HeightJournal<'_> {
                     && proof.rows_per_comparison == rows_per_comparison
                     && proof.common_root == self.parent.ledger.root()
                     && proof.post_root == self.ledger.root()
-                    && proof.policy == self.terms.authority_policy()
+                    && proof.policy.at_base_rate(self.parent.state.base_rate)
+                        == Ok(self.terms.authority_policy())
                     && self.filed_against != Some(proof.block_id(nonce)) => {}
             None if header.bond == 0 => {}
             _ => return Err(Error::InvalidValue("score settlement snapshot or template").into()),

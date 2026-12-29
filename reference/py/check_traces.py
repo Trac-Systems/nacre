@@ -39,8 +39,8 @@ SCALE = 2**30
 VOCAB = 154880
 SEED = bytes(range(32))
 CELLS = 5020566
-MILESTONES = [1, 12960, 14977, 52560, 887905, 1051200, 5256000]
-BLOCK_PAY = 100000
+MILESTONES = [1, 12960, 14977, 52560, 841537, 1051200, 5256000]
+BLOCK_PAY = 25000000
 
 
 def pack(fmt, *args):
@@ -154,16 +154,16 @@ def parameters(*, active=False):
         return V1 + items(key + wide(n) + tail for key, (n, tail) in sorted(rows.items()))
 
     default = encode()
-    assert len(default) == 11911 and default[:4] == b"\x01\x00\xae\x01"
+    assert len(default) == 11934 and default[:4] == b"\x01\x00\xae\x01"
     if not active:
-        assert digest("parameters", default).hex() == "fbee5e0b421cf6084938f7f6423f3d480d9351a5afe00f68a3dfb5cfbee56c42"
+        assert digest("parameters", default).hex() == "6e2473fd84b6cbfb0bb223399520644a2bb7e694dedab47f67aa378b0a1c4c1f"
     for name, n in PUZZLE.items():
         key = b"\6" + field(name)
         rows[key] = (n, rows[key][1])
     tiny = encode()
     assert len(tiny) == len(default)
     if not active:
-        assert digest("parameters", tiny).hex() == "c5cd867737183299828f89e71291620c2e6d77c7c7057ccdc24ce199a01a06b4"
+        assert digest("parameters", tiny).hex() == "b41e2254753e8b143813659970c994195213ee7d877e4a2da4f594c74f1f50f0"
     return tiny, sorted(counts)
 
 
@@ -202,7 +202,7 @@ def rewards():
     raw = (pack("HB", 2, 2) + wide(10**8) + wide(peak) + pack("6Q", 12960, 210000, 2016, 52560, 1, 100)
            + wide(BLOCK_PAY) + pack("Q", 8) + items(rates) + items(checkpoints))
     assert len(raw) == 54118
-    assert digest("reward-table", raw).hex() == "3665b6b48b4b6ebdb6f409abc0113997a404c2c099b9eee8b6d422073f19f28f"
+    assert digest("reward-table", raw).hex() == "69932cb070cb8ddf4b0138e7d831b7dcb4931f97e6451eff7691da60ec65873a"
     return raw
 
 
@@ -530,7 +530,7 @@ def genesis():
         revision_input.update(pack("Q", len(raw)))
         revision_input.update(raw)
     revision = revision_input.digest()
-    assert revision.hex() == "ee040acac30ca96eb664283c1ec256fd2a9076755974ff016948a07f3e6f2be9"
+    assert revision.hex() == "561ede8f900a34b45d45d2a80701a8853ed9f18ebd65608f203cb9a8f60a4527"
     refs, _ = balances(out, parent, keys[0].account)
     trace = out.export(height=0, block=parent.id, network=NET, profile="T2 disposable nacre-tiny",
                        source_revision=revision, test_only_keys=[k.info for k in keys], puzzle=PUZZLE,
@@ -1300,7 +1300,8 @@ def main():
     mining_time(net, "01-retry")
     assert len(main_chain) == len(retry) == 37
     assert next(i for i, (x, y) in enumerate(zip(main_chain, retry)) if x.id != y.id) == 18
-    assert (main_chain[18].supply, main_chain[36].supply, retry[36].supply) == (2185802, 4757406, 3985802)
+    assert (main_chain[18].supply, main_chain[36].supply, retry[36].supply) == (
+        18*BLOCK_PAY + 385802, 36*BLOCK_PAY + 1157406, 36*BLOCK_PAY + 385802)
     assert main_chain[36].chainwork == retry[36].chainwork == 288
     assert main_chain[36].last_target == 17180 and retry[36].last_target == 8590
     winner, other = sorted([main_chain, retry], key=lambda chain: chain[-1].id)

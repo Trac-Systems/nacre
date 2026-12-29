@@ -462,8 +462,8 @@ impl Exchange {
         // Heights 3-6: the later proposal posted from an account funded one
         // unit short of its fee reservation, deposit and principal fails;
         // with that unit and the spent fee it posts.
-        let needed = u128::from(LIMIT) * this.store.node.tip().ledger.state().base_rate
-            + this.posting_debit(&later);
+        let base = this.store.node.tip().ledger.state().base_rate;
+        let needed = nacre_rewards::base_fee(base, LIMIT).unwrap() + this.posting_debit(&later);
         let head = this.height();
         let funding = funder.sign(
             &this.store.node,

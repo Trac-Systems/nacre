@@ -55,6 +55,11 @@ class SafetyHistory(TestCase):
             return bytes.fromhex(records.items[kind, digest]["nbe"])
 
         cls.catalog = SafetyCatalog.from_checked(stored, raw("Pool", stored.id), raw("Suites", stored.suites))
+        # The production founding takes the text Pool 4 policy 3, the tiny profile policy 2.
+        cls.text_catalog = SafetyCatalog.from_fixture(Catalog(Records(), policy=3))
+
+    def founding_catalog(self, profile):
+        return self.text_catalog if profile == PRODUCTION else self.catalog
 
     def test_founding_profiles(self):
         document = b"# Founding report\n"
@@ -68,11 +73,11 @@ class SafetyHistory(TestCase):
                 parameters.founding_table(tiny=profile == TINY, money=money | {'AuthorPledge': 4500000})
             table = parameters.founding_table(tiny=profile == TINY, money=money)
             settings = parameters.decode(table, founding=True)
-            self.assertEqual(len(settings), 189)
-            self.assertEqual(table[:4], bytes.fromhex("0100bd01"))
+            self.assertEqual(len(settings), 191)
+            self.assertEqual(table[:4], bytes.fromhex("0100bf01"))
             self.assertEqual(settings[parameters.OUTCOME_FLAG][0], 0)
             self.assertEqual(settings[parameters.BLOCK_VERSION][:3], (8, 8, 8))
-            network = Network.founding(document, definitions, table, profile, catalog=self.catalog,
+            network = Network.founding(document, definitions, table, profile, catalog=self.founding_catalog(profile),
                                        net=u32(profile.tag + 1) + u32(0), time_ms=1800000000000,
                                        source_revision=source)
             pins.add(network.id)
@@ -97,7 +102,7 @@ class SafetyHistory(TestCase):
             self.assertEqual(network.upgrade, H("upgrade-state", objects["UpgradeState"]))
             self.assertEqual(objects["UpgradeState"][2:34], network.rules)
             with self.assertRaisesRegex(ValueError, "source revision"):
-                Network.founding(document+b"\n", definitions, table, profile, catalog=self.catalog,
+                Network.founding(document+b"\n", definitions, table, profile, catalog=self.founding_catalog(profile),
                                  net=NET, time_ms=0, source_revision=source)
             for key, changed in ((parameters.OUTCOME_FLAG, (1, 0, 1, "flag")),
                                  ((6, "SampleDenominator"), (31, 32, 32, "units"))):
@@ -135,7 +140,8 @@ class SafetyHistory(TestCase):
         for profile in (TINY, PRODUCTION):
             network = Network.founding(document, definitions,
                                        parameters.founding_table(tiny=profile == TINY, money=parameters.FOUNDING_MONEY),
-                                       profile, catalog=self.catalog, net=u32(profile.tag + 1) + u32(0),
+                                       profile, catalog=self.founding_catalog(profile),
+                                       net=u32(profile.tag + 1) + u32(0),
                                        time_ms=1800000000000)
             parent = network.parent
             body = SafetyBody().encode()

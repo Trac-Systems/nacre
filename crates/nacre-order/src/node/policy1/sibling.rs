@@ -230,7 +230,11 @@ impl<'wire, 'context> Framed<'wire, 'context> {
                     merkle_root_iter(improvement.edits.iter().map(|edit| edit.opening.commit));
                 require(root == improvement.root, "sibling registration root")?;
                 (
-                    ComparisonShape::safety(false, improvement.edits.len() as u64)?,
+                    ComparisonShape::safety_rows(
+                        rules.order.safety_rows(),
+                        false,
+                        improvement.edits.len() as u64,
+                    )?,
                     None,
                     None,
                 )
@@ -284,20 +288,16 @@ impl<'wire, 'context> Framed<'wire, 'context> {
                     "sibling migration form",
                 )?;
                 (
-                    ComparisonShape::safety(true, 0)?,
+                    ComparisonShape::safety_rows(rules.order.safety_rows(), true, 0)?,
                     None,
                     Some((draw, candidate)),
                 )
             }
         };
         shape.check_counts(header.item_count, VarU64::decode(&mut rows)?.0)?;
-        let (mut min, mut max) = if shape.is_safety() {
-            (
-                64_120 + 49 * u128::from(nacre_exam::safety::JOBS as u32),
-                nacre_codec::exam::SAFETY_PAIR_BYTES as u128,
-            )
-        } else {
-            (64_120u128, 80_248u128)
+        let (mut min, mut max) = match shape.safety_policy() {
+            Some(policy) => super::row::safety_pair_bytes(policy),
+            None => super::row::stored_pair_bytes(&QUOTAS),
         };
         if let Some(schedule) = schedule {
             min += 49 * u128::from(schedule.rows() - crate::shape::STORED_ROWS);
@@ -407,7 +407,7 @@ impl<'wire, 'context> Framed<'wire, 'context> {
                 let row = read_row(
                     &mut rows,
                     self.schedule,
-                    self.shape.is_safety(),
+                    self.shape.safety_policy(),
                     comparison,
                     position,
                 )?;
@@ -504,7 +504,8 @@ impl<'wire, 'context> Framed<'wire, 'context> {
 fn read_row<'wire>(
     rows: &mut Reader<'wire>,
     schedule: Option<&Schedule>,
-    safety: bool,
+    // The founding Pool policy of a founding comparison.
+    safety: Option<u16>,
     comparison: u64,
     position: u64,
 ) -> Result<&'wire [u8]> {
@@ -515,9 +516,16 @@ fn read_row<'wire>(
     )?;
     let kind = u8::decode(rows)?;
     let ordinal = u32::decode(rows)?;
-    let cap = if position < crate::shape::STORED_ROWS {
+    let (quotas, stored) = match safety {
+        Some(policy) => (
+            nacre_codec::exam::quotas(policy),
+            nacre_codec::exam::stored_rows(policy) as u64,
+        ),
+        None => (&QUOTAS, crate::shape::STORED_ROWS),
+    };
+    let cap = if position < stored {
         let mut end = 0;
-        let expected = QUOTAS
+        let expected = quotas
             .iter()
             .position(|&quota| {
                 end += u64::from(quota);
@@ -526,11 +534,11 @@ fn read_row<'wire>(
             .expect("stored quotas cover the draw");
         require(usize::from(kind) == expected, "sibling stored kind")?;
         if kind >= 17 { 64 } else { 0 }
-    } else if safety {
+    } else if let Some(policy) = safety {
         // The founding safety rows follow the stored quotas in order.
         require(
-            u64::from(ordinal) == position - crate::shape::STORED_ROWS
-                && position < nacre_codec::exam::SAFETY_ROWS as u64
+            u64::from(ordinal) == position - stored
+                && position < nacre_codec::exam::rows(policy) as u64
                 && kind == nacre_exam::safety::KIND,
             "sibling safety location",
         )?;

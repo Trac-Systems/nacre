@@ -79,11 +79,9 @@ pub(in crate::local) fn serve(root: &Path, principals: [Invoker<'_>; 3]) {
     let path = root.join("data");
     let config = Root::test_approved(&root.join("account/.nacre"));
     let launcher = Launcher::from_config(&config, &path).unwrap();
-    // A small storage deposit lets block pay fund the session key.
-    let genesis =
-        super::grant_fixture::short_definition_with(&path, &[(8, "state_deposit_per_byte", 1)])
-            .0
-            .genesis;
+    // At the parent rate 1 the storage deposit is 1 per byte, so block pay
+    // funds the session key.
+    let genesis = super::grant_fixture::short_definition(&path).0.genesis;
     let net = Net::new(genesis.network.id(), 0).unwrap();
     let mut client = Party::new(key(CLIENT));
     let recipient = Party::new(key(RECIPIENT)).account;

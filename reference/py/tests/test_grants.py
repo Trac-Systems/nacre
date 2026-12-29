@@ -49,8 +49,8 @@ class GrantTests(unittest.TestCase):
         header = score_header(height, grant.owner, bond=required_bond(reward, tips))
         return header, self.proof(header, grant)
 
-    def founding_score(self, item_root=digest(9)):
-        bond = required_bond(385802, 0)
+    def founding_score(self, item_root=digest(9), reward=385802):
+        bond = required_bond(reward, 0)
         header = SafetyHeader(NET, digest(0), 200, digest(199), 120000000, 6000000, self.owner,
                               *(digest(i) for i in range(6)), 0, *(digest(i) for i in range(6, 9)),
                               1552, item_root, 9600, 17180, 1, digest(10), bond)
@@ -61,10 +61,13 @@ class GrantTests(unittest.TestCase):
     def test_founding_score_modes(self):
         header, grant = self.founding_score()
         score = ScoreHeader.decode(header.core, policy=2)
-        self.assertEqual((len(score.prefix), score.rows, score.bond, score.policy), (574, 1552, 1000000, 2))
+        self.assertEqual((len(score.prefix), score.rows, score.bond, score.policy), (574, 1552, 50771604, 2))
         self.assertEqual(score.signed_core(header.score_auth), header.core + grant.id)
         migration = MigrationCharge(10, ())
-        self.assertEqual(check_mode(score, header.score_auth, 0, 0, migration.work, migration=migration), 'backed')
+        # A migration has R=0, so its exact bond is twice BlockPay alone.
+        unrewarded, _ = self.founding_score(reward=0)
+        self.assertEqual(check_mode(ScoreHeader.decode(unrewarded.core, policy=2), unrewarded.score_auth, 0, 0,
+                                    migration.work, migration=migration), 'backed')
         self.assertEqual(check_mode(score, header.score_auth, 385802, 0, 10, comparisons=1,
                                     rows_per_comparison=1552), 'backed')
         with self.assertRaisesRegex(ValueError, 'score row count'):
@@ -114,12 +117,12 @@ class GrantTests(unittest.TestCase):
                                   (272179412334592, Usage(), 3088)):
             with self.assertRaises(ValueError):
                 check_mode(score_header(18, self.owner, rows=rows), None, 0, 0, cost, usage, one_unit_framing=True)
-        self.assertEqual((2 * (100000 + 385802), required_bond(385802, 0)), (971604, 1000000))
-        self.assertEqual((100000 + 385802 // 8, 100000 + 385802), (148225, 485802))
-        self.assertEqual((100000 + self.peak // 8, self.peak - self.peak // 8, 100000 + self.peak),
-                         (625100000, 4375000000, 5000100000))
-        self.assertEqual(self.peak_bond, 10000200000)
-        self.assertEqual(required_bond(self.peak, 11), 10000200022)
+        self.assertEqual((2 * (25000000 + 385802), required_bond(385802, 0)), (50771604, 50771604))
+        self.assertEqual((25000000 + 385802 // 8, 25000000 + 385802), (25048225, 25385802))
+        self.assertEqual((25000000 + self.peak // 8, self.peak - self.peak // 8, 25000000 + self.peak),
+                         (650000000, 4375000000, 5025000000))
+        self.assertEqual(self.peak_bond, 10050000000)
+        self.assertEqual(required_bond(self.peak, 11), 10050000022)
         grant = self.grant(self.peak_bond)
         header, proof = self.award_header(200, grant)
         self.assertEqual((len(header.signed_core(proof)), len(header.prefix + option(proof.encode()) + u128(0))),
@@ -168,7 +171,7 @@ class GrantTests(unittest.TestCase):
         header = score_header(302400001, self.owner)
         rowless = score_header(header.height, self.owner, rows=0)
         migration = MigrationCharge(1, ())
-        last_tip = (2**128 - 1) // 2 - 100000
+        last_tip = (2**128 - 1) // 2 - 25000000
         self.assertEqual(check_mode(header, None, 0, last_tip, 1, migration=migration), "full")
         for tip in (last_tip + 1, 2**127):
             with self.subTest(tip=tip):
@@ -213,7 +216,7 @@ class GrantTests(unittest.TestCase):
                 header, proof = self.award_header(height, grant)
                 current = Backing(grant, 0)
                 grant, events = lock(header, proof, self.peak, 0, current, current, events)
-            self.assertEqual((len(events), grant.locked), (25, 250005000000))
+            self.assertEqual((len(events), grant.locked), (25, 251250000000))
             next_header, proof = self.award_header(225, grant)
             post, after = mature_return(grant, events, events[0], 225)
             self.assertGreaterEqual(post.free, amount)
@@ -230,7 +233,7 @@ class GrantTests(unittest.TestCase):
                 self.assertEqual((len(next_events), locked.free), (25, amount))
         self.assertEqual((Fraction(amount, 100000000), Fraction(25 * amount, 100000000),
                           Fraction(26 * amount, 100000000)),
-                         (Fraction("100.002"), Fraction("2500.05"), Fraction("2600.052")))
+                         (Fraction("100.5"), Fraction("2512.5"), Fraction("2613")))
 
     def test_filing_collection_equality_undo_and_theft_bound(self):
         amount = self.peak_bond
@@ -248,14 +251,14 @@ class GrantTests(unittest.TestCase):
                          (grant, None, 0, 100000))
         loss = settle_filing(*args, True, origin, origin, ())
         self.assertEqual((loss.grant.free, loss.reporter_credit, loss.deposit_return, loss.burned),
-                         (amount, (300, self.owner, 2500050000), 100000, 7500150000))
+                         (amount, (300, self.owner, 2512500000), 100000, 7537500000))
         tipped, tipped_proof = self.award_header(201, self.grant(2 * amount), tips=11)
         tipped_alt = score_header(201, self.owner, rows=0)
         tipped_result = settle_filing(tipped, digest(92), tipped_proof, self.peak, 11, tipped_alt, digest(93),
                                       digest(94), True, origin, origin, ())
         self.assertEqual((tipped.bond, tipped_result.reporter_credit[-1], tipped_result.burned),
-                         (10000200022, 2500050005, 7500150017))
-        self.assertEqual(split_forfeiture(tipped.bond), (2500050005, 7500150017))
+                         (10050000022, 2512500005, 7537500017))
+        self.assertEqual(split_forfeiture(tipped.bond), (2512500005, 7537500017))
         short = Backing(self.grant(amount - 1), 0)
         with self.assertRaisesRegex(ValueError, "mining grant backing"):
             settle_filing(*args, True, origin, short, ())
@@ -283,7 +286,7 @@ class GrantTests(unittest.TestCase):
 
     def test_v6_migration_filing_credits_under_replacement_terms(self):
         height = 10081
-        grant = self.grant(2000000)
+        grant = self.grant(60000000)
         backing = Backing(grant, 0)
         target, proof = self.award_header(height, grant, reward=0)
         replacement = score_header(height, self.owner)
@@ -292,7 +295,7 @@ class GrantTests(unittest.TestCase):
                                origin=LiabilityRules(maturity=99),
                                current=LiabilityRules(reporter_denominator=5, filing_deposit=100001))
         self.assertEqual((target.bond, result.reporter_credit, result.deposit_return, result.burned),
-                         (1000000, (10181, self.owner, 250000), 100001, 750000))
+                         (50000000, (10181, self.owner, 12500000), 100001, 37500000))
 
     def test_setup_funding_revoke_return_close_and_maturity(self):
         amount = self.peak_bond
@@ -303,16 +306,16 @@ class GrantTests(unittest.TestCase):
         self.assertTrue(installed.units <= 400000 < first_use.units)
         deposit, fees = first_use.deposit, first_use.units
         target = amount + deposit + fees
-        self.assertEqual((payments_needed(amount), payments_needed(target)), (100002, 100028))
-        for matured in (100027, 100028):
-            self.assertEqual(matured * 100000 >= target, matured == 100028)
-        pay_at = 100028
+        self.assertEqual((payments_needed(amount), payments_needed(target)), (402, 403))
+        for matured in (402, 403):
+            self.assertEqual(matured * 25000000 >= target, matured == 403)
+        pay_at = 403
         self.assertEqual((maturity_height(1), maturity_height(18), maturity_height(19), maturity_height(pay_at)),
-                         (101, 118, 119, 100128))
-        prior = Account(balance=100027 * 100000, auth=self.master.rule, epoch=3, locked=5100)
+                         (101, 118, 119, 503))
+        prior = Account(balance=402 * 25000000, auth=self.master.rule, epoch=3, locked=5100)
         unlock = maturity_height(pay_at)
         entries = {state_key(1, self.owner): prior.encode()}
-        for space, key, value in schedule_credit(entries, unlock, self.owner, 100000):
+        for space, key, value in schedule_credit(entries, unlock, self.owner, 25000000):
             entries[state_key(space, key)] = value
         with self.assertRaisesRegex(ValueError, "credit not due"):
             mature(entries, unlock - 1, self.owner, prior)
@@ -320,11 +323,11 @@ class GrantTests(unittest.TestCase):
             open_grant(self.owner, digest(88), replace(prior, balance=prior.balance-fees),
                        self.miner.public, amount, 1000)
         ledger, account = mature(entries, unlock, self.owner, prior)
-        self.assertEqual((len(ledger), account.balance), (1, 100028 * 100000))
+        self.assertEqual((len(ledger), account.balance), (1, 403 * 25000000))
         after_fees = replace(account, balance=account.balance - fees)
         funded, grant = open_grant(self.owner, digest(88), after_fees, self.miner.public, amount, 1000)
         self.assertEqual((grant.deposit, len(grant.encode()), funded.balance, funded.locked, grant.free),
-                         (deposit, 2140, 23904, 2177100, amount))
+                         (deposit, 2140, 22423904, 2177100, amount))
         self.assertEqual(Grant.decode(self.owner, grant.encode()), grant)
         with self.assertRaisesRegex(ValueError, "grant depositor"):
             Grant.decode(digest(0), grant.encode())
@@ -335,38 +338,38 @@ class GrantTests(unittest.TestCase):
             open_grant(self.owner, grant.id, after_fees, self.master.public, amount, 1000)
         with self.assertRaisesRegex(ValueError, "grant setup"):
             open_grant(self.owner, grant.id, after_fees, self.miner.public, amount, 1000, grant)
-        header, proof = self.award_header(100128, grant)
+        header, proof = self.award_header(503, grant)
         ok = Backing(grant, 3)
         with self.assertRaisesRegex(ValueError, "mining grant backing"):
             lock(header, proof, self.peak, 0, Backing(None, 3), ok, ())
-        next_header, next_proof = self.award_header(100129, grant)
+        next_header, next_proof = self.award_header(504, grant)
         locked, events = lock(next_header, next_proof, self.peak, 0, ok, ok, ())
         updated, revoked = close_grant(locked, grant.id, funded, events)
         self.assertEqual((updated, revoked.revoked), (funded, True))
         with self.assertRaisesRegex(ValueError, "already revoked"):
             close_grant(revoked, grant.id, updated, events)
-        returned, remaining = mature_return(revoked, events, events[0], 100154)
+        returned, remaining = mature_return(revoked, events, events[0], 529)
         recovered, deleted = close_grant(returned, grant.id, replace(updated, epoch=4), remaining)
         self.assertEqual((recovered.balance, recovered.locked, recovered.epoch, deleted),
-                         (amount + deposit + 23904, 5100, 4, None))
+                         (amount + deposit + 22423904, 5100, 4, None))
         self.assertEqual(2000 + 16 * 5485 + 64 * (32 + 2211) + 64 * (32 + 2140), 372320)
         self.assertEqual(2000 + 16 * 3516 + 64 * (32 + 2211) + 64 * (32 + 2140), 340816)
         self.assertEqual(2000 + 16 * 3516 + 64 * (32 + 2140), 197264)
         self.assertEqual((64752 + 64*2172 + 8512, 64752 + 64*2243), (212272, 208304))
 
     def test_migration_lock_and_settlement_arithmetic(self):
-        grant = self.grant(1000000)
+        grant = self.grant(50000000)
         header, proof = self.award_header(10081, grant, reward=0)
         balance = Backing(grant, 0)
         locked, events = lock(header, proof, 0, 0, balance, balance, ())
         self.assertEqual((header.bond, header.height + LiabilityRules().finality, events[0].due),
-                         (1000000, 10105, 10106))
+                         (50000000, 10105, 10106))
         self.assertEqual(mature_return(locked, events, events[0], 10106), (grant, ()))
-        self.assertEqual((17 * 100000 + 485802, 17 * 100000 + 485802 + 871604, 19 * 100000),
-                         (2185802, 3057406, 1900000))
-        self.assertEqual((8192 + 1100, 100000 + self.peak // 8 + 11, 100000 + 11),
-                         (9292, 625100011, 100011))
-        self.assertEqual(block_awards(385802, 0), (148225, 337577, 485802))
+        self.assertEqual((17 * 25000000 + 25385802, 17 * 25000000 + 25385802 + 25771604, 19 * 25000000),
+                         (450385802, 476157406, 475000000))
+        self.assertEqual((8192 + 1100, 25000000 + self.peak // 8 + 11, 25000000 + 11),
+                         (9292, 650000011, 25000011))
+        self.assertEqual(block_awards(385802, 0), (25048225, 337577, 25385802))
         self.assertEqual(apportion(337577, (6, 5))["pay"], [184133, 153444])
         self.assertEqual(apportion(5, (1, 1, 2))["pay"], [1, 1, 3])
         self.assertEqual(apportion(5, (1, 1, 1, 1))["pay"], [2, 1, 1, 1])

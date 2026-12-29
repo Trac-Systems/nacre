@@ -7,6 +7,7 @@ from .consensus import HEADER_BYTES, V6, V7, V8, Header, Pending, SafetyHeader, 
 from .nbe import (H, MAX_U64, HashSink, Reader, SpanReader, V1, V2, blob, list_branch,
                   read_list_proof, require, root, seq, u8, u16, u32, u64, varint)
 from .node_stream import PART_BYTES, STREAM_MEMORY, _write, part_count
+from .fees import fee_rate
 from .parameters import defaults
 from .transactions import ExamLimits, ExamOpen, read_signed
 
@@ -405,7 +406,8 @@ class Settlement:
         failed = r.option(lambda: r.uint(2))
         require((failed is None) == (status == 0) and (failed is None or failed < len(tx.actions)))
         units, fee, tip = r.uint(8), r.uint(16), r.uint(16)
-        require(0 < units <= tx.limit and units <= fee <= tx.max_base * units and fee % units == 0)
+        rate = fee_rate(fee, units)
+        require(0 < units <= tx.limit and rate is not None and rate <= tx.max_base)
         require(tip == tx.tip and (status != 2 or units == tx.limit))
         if not status and isinstance(tx.actions[0], ExamOpen):
             require(r.varint() == 1 and r.take(32) == tx_id and r.blob(256) in (V1+b"\0", V1+b"\1"))

@@ -8,8 +8,8 @@ use std::{
 
 use nacre_codec::{Decode, Hash};
 use nacre_exam::{
-    Blob, Body, Bucket, Check, DRAW_ROWS, Document, Error, Member, ObjectKey, ObjectKind, Pool,
-    Problem, QUOTAS, Result, Shard, Source, StageUsage, StagedObject, Suites,
+    Blob, Body, Bucket, Check, Document, Error, Member, ObjectKey, ObjectKind, Pool, Problem,
+    QUOTAS, Result, Shard, Source, StageUsage, StagedObject, Suites,
     offline::{Family, FamilyRepresentative},
 };
 use nacre_model::Config;
@@ -150,6 +150,28 @@ pub(crate) fn rebuild<'a>(
     verification_limits: &mut CatalogLimits,
     additions: impl Write,
 ) -> std::result::Result<(ReportedCatalog, ReviewedInventory<'a>), ReviewError> {
+    rebuild_for(
+        0,
+        input,
+        tokenizer,
+        private_parent,
+        review_budget,
+        (build_limits, verification_limits),
+        additions,
+    )
+}
+
+/// [`rebuild`] under one policy's quotas: 0, or 3 for the text founding
+/// base with empty quota-0 buckets and 1000 stored draw rows.
+pub(crate) fn rebuild_for<'a>(
+    policy: u16,
+    input: ReportInput<'a, '_>,
+    tokenizer: &'a Tokenizer,
+    private_parent: &Path,
+    review_budget: InventoryBudget,
+    (build_limits, verification_limits): (&mut CatalogLimits, &mut CatalogLimits),
+    additions: impl Write,
+) -> std::result::Result<(ReportedCatalog, ReviewedInventory<'a>), ReviewError> {
     document_length(input.spec.len())?;
     let suites = input.inventory.catalog.suites;
     let reviewed = review_inventory(
@@ -160,7 +182,7 @@ pub(crate) fn rebuild<'a>(
         review_budget,
         private_parent,
     )?;
-    let built = build_reviewed(reviewed.catalog(), suites, build_limits)?;
+    let built = build_reviewed(policy, reviewed.catalog(), suites, build_limits)?;
     let publication = finish_report(
         built,
         reviewed.catalog().families(),
@@ -172,12 +194,14 @@ pub(crate) fn rebuild<'a>(
     Ok((publication, reviewed))
 }
 
+/// Build under one policy's quotas (0 or the text founding base 3).
 pub(super) fn build_reviewed(
+    policy: u16,
     reviewed: &super::build::ReviewedCatalog<'_>,
     suites: &[SuiteProblem<'_>],
     limits: &mut CatalogLimits,
 ) -> std::result::Result<BuiltCatalog, ReviewError> {
-    reviewed.build(copy_suites(suites, limits)?, limits)
+    reviewed.build_for(policy, copy_suites(suites, limits)?, limits)
 }
 
 fn finish_report(
@@ -352,20 +376,23 @@ pub(super) struct Checked {
     coverage: [Coverage; QUOTAS.len()],
     usage: StageUsage,
     full_context: u64,
+    policy: u16,
 }
 
 impl Checked {
-    fn new() -> Self {
+    fn new(policy: u16) -> Self {
+        let quotas = nacre_codec::exam::quotas(policy);
         Self {
             inventory: BTreeMap::new(),
             members: BTreeMap::new(),
             coverage: std::array::from_fn(|kind| Coverage {
                 kind: kind as u8,
-                draw_quota: QUOTAS[kind],
+                draw_quota: quotas[kind],
                 ..Coverage::default()
             }),
             usage: StageUsage::default(),
             full_context: 0,
+            policy,
         }
     }
 
@@ -426,7 +453,7 @@ impl Checked {
                 })
                 .transpose()?;
         }
-        let example_bytes = example_loss_bytes()?;
+        let example_bytes = example_loss_bytes(self.policy)?;
         let launch = ParameterTable::default();
         let within_staging = [
             ("StageBytes", self.usage.bytes),
@@ -454,7 +481,8 @@ impl Checked {
             families,
             shards,
             loss_id_bytes,
-            draw_rows: DRAW_ROWS,
+            // Stored rows: the founding form adds the eight safety rows.
+            draw_rows: nacre_codec::exam::stored_rows(self.policy),
             coverage: std::mem::take(&mut self.coverage),
             clean_room_inventory_review: "passed_for_the_authenticated_inventory",
             d3_replay: "passed_for_reviewed_documents_and_suite_prefixes",
@@ -485,9 +513,10 @@ impl Checked {
     }
 }
 
-fn example_loss_bytes() -> Result<u64> {
-    let short = QUOTAS[..6].iter().map(|&quota| u64::from(quota)).sum();
-    let long = product(100, u64::from(QUOTAS[6]))?;
+fn example_loss_bytes(policy: u16) -> Result<u64> {
+    let quotas = nacre_codec::exam::quotas(policy);
+    let short = quotas[..6].iter().map(|&quota| u64::from(quota)).sum();
+    let long = product(100, u64::from(quotas[6]))?;
     let short_ids = product(product(100, short)?, loss_window(0) as u64)?;
     let long_ids = product(long - FULL_CONTEXT_FAMILIES, loss_window(6) as u64)?;
     let full_ids = product(FULL_CONTEXT_FAMILIES, T as u64)?;
@@ -503,7 +532,7 @@ pub(super) fn inspect(built: &BuiltCatalog, limits: &mut CatalogLimits) -> Resul
     let mut walk = Walk {
         built,
         limits,
-        checked: Checked::new(),
+        checked: Checked::new(built.policy),
     };
     let pool_key = ObjectKey::new(ObjectKind::Pool, built.commitments.pool());
     let suites_key = ObjectKey::new(ObjectKind::Suites, built.commitments.guards());
@@ -523,7 +552,8 @@ pub(super) fn inspect(built: &BuiltCatalog, limits: &mut CatalogLimits) -> Resul
         retain::<u8>(walk.limits, raw.len())?;
     }
     if pool.suites != suites_key.id
-        || PoolCommitments::from_raw(pool_raw, suites_raw)? != built.commitments
+        || PoolCommitments::from_stored_raw(pool_raw, suites_raw, built.policy)?
+            != built.commitments
     {
         return Err(Error::Invalid("report direct catalog pins"));
     }

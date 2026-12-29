@@ -21,13 +21,8 @@ pub(in crate::local) fn serve(root: &Path, principals: [Invoker<'_>; 2], reads: 
     let path = root.join("data");
     let config = Root::test_approved(&root.join("account/.nacre"));
     let launcher = Launcher::from_config(&config, &path).unwrap();
-    let genesis = if reads {
-        super::grant_fixture::short_definition_with(&path, &[(8, "state_deposit_per_byte", 64)])
-            .0
-            .genesis
-    } else {
-        super::grant_fixture::short_definition(&path).0.genesis
-    };
+    // First-use deposits follow the parent rate; both variants share it.
+    let genesis = super::grant_fixture::short_definition(&path).0.genesis;
     let net = Net::new(genesis.network.id(), 0).unwrap();
     let mut creator = Party::new(key(30));
     let payee = Party::new(key(31));

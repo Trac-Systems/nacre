@@ -52,7 +52,7 @@ fn check_prepared<D>(pin: &ReadPin<'_, D>, query: Find) -> Result<(), Failure> {
 /// The locally checked comparison a requester binds a Find to. A prepared
 /// Find names the comparison; a founding Find names its first leaf of a
 /// ComparisonProof 3 page or, with the single-row key, one leaf of the
-/// 1552-row comparison that contains it.
+/// founding comparison (1552 or 1008 rows, by Pool policy) that contains it.
 fn requested<'a, D>(
     pin: &'a ReadPin<'_, D>,
     query: Find,
@@ -60,8 +60,7 @@ fn requested<'a, D>(
 ) -> Result<Comparison<'a>, Failure> {
     if pin.block_version() == BlockVersion::Founding {
         ComparisonPage::single(query)?;
-        let rows = nacre_codec::exam::SAFETY_ROWS as u64;
-        return pin.comparison(query.index / rows, work);
+        return pin.comparison(query.index / pin.safety_rows(), work);
     }
     check_prepared(pin, query)?;
     pin.comparison(query.index, work)
@@ -433,7 +432,7 @@ impl Request {
         // checked draw and endpoints, its stored kind and ordinal and its
         // path to the BlockHeader 8 item root.
         if let Some(context) = comparison.safety_context() {
-            let rows = nacre_codec::exam::SAFETY_ROWS as u64;
+            let rows = context.rows()?;
             let page = ComparisonPage::for_find(*query, rows, header.item_count)?;
             let depth = u64::BITS - (header.item_count - 1).leading_zeros();
             let demand = 2 * u128::from(inv.length)

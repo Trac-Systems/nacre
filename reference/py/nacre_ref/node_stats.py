@@ -36,10 +36,12 @@ def _row_stream(pair, recipes, items, *, check_histories=False):
 
 
 def safety_statistics(pair, items, settings=None):
-    """Policy 2: the policy 0 test on rows 0..1543, ANDed with the per-position safety veto and bait rule.
+    """Policy 2: the policy 0 test on the stored rows, ANDed with the per-position safety veto and bait rule.
 
-    Rows 1544..1551 add nothing to L, B, U, D, variance, margins or observations. Each side's
-    S and U come from replaying its committed history, so a reported pass bit never counts.
+    Pool policy 2 stores rows 0..1543, Pool policy 3 rows 0..999 with no kind 5 or suite rows; a quota-0
+    kind has no variance term, guard or margin. The eight generated rows after them add nothing to L, B,
+    U, D, variance, margins or observations. Each side's S and U come from replaying its committed
+    history, so a reported pass bit never counts.
     """
     draw = pair.draw
     require(isinstance(draw, SafetyDraw), "policy 2 statistics draw")
@@ -53,14 +55,14 @@ def safety_statistics(pair, items, settings=None):
             check_history(draw, item.position, item.after_ids, item.child)
         return item.baseline, item.child
 
-    loss, behavior, guards, variances = _stored_statistics(stored, settings)
+    loss, behavior, guards, variances = _stored_statistics(stored, settings, draw.quotas)
     verdicts = [], []
     for _ in range(SAFETY_JOBS):
         item = take(SAFETY_KIND)
         for side, row, ids in ((0, item.baseline, item.before_ids), (1, item.child, item.after_ids)):
             verdicts[side].append((row[0], check_safety_history(draw, item.position, ids, row)))
     finish()
-    safety, safety_pass = safety_veto(*verdicts)
+    safety, safety_pass = safety_veto(*verdicts, base=draw.base_rows)
     endpoints = tuple(_i64(rn(_base_utility(a, b), UTILITY_DIVISOR), "endpoint width")
                       for a, b in zip(loss, behavior))
     se = _standard_error(sum(variances))
@@ -85,7 +87,7 @@ def safety_rows_check(pair, items, settings=None):
 def safety_score_columns(pair, items):
     return tuple(Scores(pair.draw.id, model.id, [getattr(item, side) for item in items],
                         {item.position: getattr(item, history) for item in items if item.kind >= 17},
-                        version=SAFETY_SCORES)
+                        version=SAFETY_SCORES, pool_policy=pair.draw.pool_policy)
                  for model, side, history in ((pair.before, "baseline", "before_ids"),
                                                (pair.after, "child", "after_ids")))
 

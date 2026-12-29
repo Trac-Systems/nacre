@@ -613,7 +613,7 @@ fn archived_delay_draw() -> (OutcomeDraw, Registry) {
         .unwrap();
     // Check the committed trace against its own definitions and genesis.
     let genesis =
-        parse_hash("c6da0fabd3da154c117f650857bb1b2602a3c71ffbeea6402f1857d5b416b8e5").unwrap();
+        parse_hash("f8807b0bdb9498ba60cbb21cddb7e8288a04bd9054b3b0f99fd62f434b8c4938").unwrap();
     let traces = Traces::load_archived(repo, genesis).unwrap();
     let stage = Stage::MainOne;
     let landing = traces.file(stage).blocks().last().unwrap();

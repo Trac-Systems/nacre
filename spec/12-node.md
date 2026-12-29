@@ -1,6 +1,6 @@
 # 12 Node kinds, storage, sync and exports
 
-Status: draft v8 (conditional draft, inactive)
+Status: v8 (conditional exam profile inactive)
 
 ## 1. What a node verifies
 

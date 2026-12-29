@@ -155,7 +155,7 @@ impl<S: CatalogSource, D: Clone> Coordinator<S, D> {
                 &mut journal,
                 net,
                 parent.ledger.state().base_rate,
-                rules.terms.authority_policy(),
+                rules.policy_at(parent.ledger.state().base_rate)?,
                 room,
                 None,
                 Some(&mut execute_proposals),

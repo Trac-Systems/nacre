@@ -119,7 +119,7 @@ impl Fixture {
         Self::with_rows(profile, pool_wire, suites_wire, 1544, VERSIONS)
     }
 
-    /// A founding definition: selector 10 on every file, the 189-row
+    /// A founding definition: selector 10 on every file, the 191-row
     /// founding table, Pool 4 and its report with 1552 rows per draw.
     pub(crate) fn founding(profile: Profile) -> Self {
         let pool = pool4();

@@ -1,6 +1,6 @@
 # 10 Upgrades
 
-Status: draft v9 (conditional draft, inactive)
+Status: v9 (conditional exam profile inactive)
 
 ## 1. Scope
 
@@ -37,7 +37,7 @@ Proposal = v, kind:u8, title:string<120>, spec_hash:Hash, base_rules:Hash, next_
            timeout_height:u64, activation_delay:u32
 UpgradeState = v, active:Hash, proposals:list<ProposalState,32>
 ProposalState = id:Hash, bit:u8, status:u8, window_start:u64, yes:u128, total:u128,
-                lock:option<u64>, activation:option<u64>, refunded:bool
+                streak:u8, lock:option<u64>, activation:option<u64>, refunded:bool
 ```
 
 IDs are `H("rules", RuleSet)`, `H("formats", Formats)`, `H("proposal", Proposal)` and
@@ -221,7 +221,7 @@ of proposal principal once. Require first appearance on this branch, checking pa
 successful postings as well as current records. 12 retains the branch history for this
 check. Require one unused bit 0–31, no locked successor and active base. Keep proposal
 states in increasing numeric bit order. Defined=0, Started=1, LockedIn=2. Initialize
-window_start=start_height, yes=total=0, lock and activation absent, refunded=false.
+window_start=start_height, yes=total=streak=0, lock and activation absent, refunded=false.
 On terminal transition remove live state, free the bit and retain a replay receipt
 `UpgradeReceipt = v, height:u64, proposal:Hash, outcome:u8` where 0 Active, 1 Failed,
 2 Superseded, 3 Rejected. These are derived history, authenticated by replay of the
@@ -246,6 +246,15 @@ Compare in u128 even when h+27W exceeds u64. Require the stored dates
 and every possible posting, lock and activation height through
 timeout_height+W to fit u64. activation_delay=1 window.
 
+A table with the 10 rows UpgradeBootstrap and UpgradeStreak sets a
+bootstrap period and the number of consecutive windows of sustained
+support needed to lock. A table without them, and the tiny founding
+profile for test networks, uses UpgradeBootstrap=0 and UpgradeStreak=1. At submission h require `h ≥ UpgradeBootstrap+1`,
+so no proposal is posted or started during the bootstrap period, and
+`timeout_height−start_height ≥ UpgradeStreak×W`, so the proposal can
+complete UpgradeStreak windows before timeout. Either failure is an
+unmet action predicate, with no proposal, bit or principal posted.
+
 1. Count every work block. Snapshot P.supply for 07 before events.
    Resolve any transition, run 08 due entries including 10 postings,
    burn unresolved 05 deposits due at h and start Defined proposals with
@@ -264,16 +273,19 @@ timeout_height+W to fit u64. activation_delay=1 window.
    observable effects of this order. At the end of h after awards,
    if L=h+1 is a boundary evaluate the complete window
    for each Started proposal with window_start=L−W. Require total>0 for thresholds.
-   First `10 × yes ≥ total` schedules one refund for L. Lock qualification is
-   `100 × yes ≥ 90 × total`. Evaluate this final window **before** timeout.
+   First `10 × yes ≥ total` schedules one refund for L. A window with
+   `100 × yes ≥ 90 × total` adds one to streak and any other complete
+   window sets streak to zero. Lock qualification is streak ≥ UpgradeStreak,
+   sustained support in that many consecutive complete windows of the
+   proposal. Evaluate this final window **before** timeout.
 4. If any qualify choose highest yes, then least proposal ID bytes. Record LockedIn
    now with lock=L, activation=L+W. Reserve this one successor. Close all other live
    proposals on that base (even Defined) as Superseded in bit order and schedule
    refunds for L unless already refunded. Include postings in this block.
    Otherwise fail each proposal reaching timeout at L, forfeiting any principal
    without a qualifying refund. Advance remaining Started window_start to L. Clear
-   the closing counters including the winner's. A locked proposal retains the deciding
-   window_start and no longer votes.
+   yes and total including the winner's and keep streak. A locked proposal retains the
+   deciding window_start and streak and no longer votes.
 5. Record each posting decision once in closing State. Set refunded=true on scheduling
    a refund, not again on payment. Schedule 08 event 3 or 4 for L, amount equal to
    remaining principal. At L pay proposer or burn via 07 and zero remaining principal.
@@ -287,6 +299,14 @@ Count accepted gains at 6049..8064 inclusive. At 8064 a result of
 at 8065. With 10000/100000 refund without lock and fail at timeout.
 With 9000/100000 burn at 8065. With no improvements total=0. Neither
 threshold passes and the same forfeiture applies if still outstanding.
+
+Under UpgradeBootstrap=52560 and UpgradeStreak=3 the earliest posting
+is at 52561, with earliest start 56449 and earliest timeout 62497.
+With 90000/100000 in the windows from 56449, 58465 and 60481 it records
+lock=62497 and activation=64513. With 90000/100000, 90000/100000 and
+then 89999/100000 streak returns to zero at 62497 and three further
+windows must qualify. A posting at 52561 with start=56449 and
+timeout=60481 is refused, as is any posting at 52560 or earlier.
 
 ## 4. Activation and fail-stop
 
@@ -559,7 +579,7 @@ branch and bind by §4.
 **Off by rule.** This draft supplies no activation approval or
 measurement result. Run the 15 private pilot in shadow with no payment or effect
 on the active ledger, capacity, demand or votes. Repeat under
-independent testnet load. Require the complete 15 gate and existing
+independent load without project operators. Require the complete 15 gate and existing
 03 and 06 gates, including the comparison below. Publish the
 preregistered criteria, raw measurement references, failures, costs,
 uncertainty and independent review. Test the complete registry
@@ -751,14 +771,19 @@ changes. No qualifying difficulty observation or regular reward on either path.
 | StageObjects | 2000000 | 2000000–536870912 | objects |
 | StageParts | 2100000 | 2100000–570425344 | parts |
 
-Stage limits are test settings. Calibrate before freeze. Require the
+The founding table fixes UpgradeBootstrap=52560 blocks and
+UpgradeStreak=3 windows among the fixed rows of the 16 Founding catalog.
+Its tiny profile, for test networks only, fixes 0 and 1 instead.
+No other table carries them and no upgrade adds, drops or changes them.
+
+Each network fixes its stage limits at genesis within these ranges. Require the
 actual genesis inventory and a populated start candidate with active
 dependencies to fit together. Test live and reverted unions. Raise limits
 through a measured 10 upgrade before a larger closure needs them.
 
 ## Open
 
-- Measure staging, replay and rollback under publisher loss before devnet. Test first-seen
+- Measure staging, replay and rollback under publisher loss on the running network. Test first-seen
   indexing, simultaneous windows, reorgs across lock and rejection, and terminal deposits.
 - Larger migrations are deferred to phase 9. They require a prior Rules upgrade with
   authenticated checkpoints, per-block work and byte caps, rollback and atomic switch.

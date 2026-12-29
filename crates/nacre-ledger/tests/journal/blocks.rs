@@ -243,7 +243,8 @@ fn payment(j: &mut HeightJournal<'_>, nonce: u64) {
     100u128.encode(&mut action);
     let tx = include(j, nonce, &action, 400000, 11).unwrap();
     assert_eq!(tx.intrinsic(), 58024);
-    assert_eq!(tx.fee_reserve(), 400011);
+    // ceil(1 x 400000 / 1000000) + 11: one ceiling over the whole limit.
+    assert_eq!(tx.fee_reserve(), 12);
     j.apply_transaction_effects(346128, |ledger, _, _| {
         let mut a = ledger.account(A)?.unwrap();
         let mut c = ledger.account(C)?.unwrap();
@@ -277,20 +278,15 @@ fn block_pay_and_fee_tips_mature_and_adjust_rate_once() {
     bad.receipt_root = Z;
     assert!(j.clone().close(input, &bad, None, 0).is_err());
     let closed = close(&parent, j);
-    assert_eq!(
-        (closed.burned, closed.tips, closed.subsidy),
-        (346128, 11, 0)
-    );
+    assert_eq!((closed.burned, closed.tips, closed.subsidy), (1, 11, 0));
     assert_eq!(closed.receipts[0].encode_to_vec().len(), 77);
     assert_eq!(closed.settled.improvements(), 1);
-    assert_eq!(
-        closed.settled.state().supply,
-        22_000_000 - 346128 + BLOCK_PAY
-    );
+    assert_eq!(closed.settled.state().supply, 22_000_000 - 1 + BLOCK_PAY);
     let l = closed.settled.ledger();
-    assert_eq!(l.spendable(A).unwrap(), 2_000_000 - 346139 - 100);
+    // Reserve 12, charge 12, return 0.
+    assert_eq!(l.spendable(A).unwrap(), 2_000_000 - 12 - 100);
     assert_eq!(l.spendable(C).unwrap(), 100);
-    assert_eq!(credit(l, 201, B), 100_011);
+    assert_eq!(credit(l, 201, B), BLOCK_PAY + 11);
     assert_eq!(
         l.get(&LedgerKey::BlockFact { height: 101 }).unwrap(),
         Some(LedgerLeaf::BlockFact(BlockFact { model: Z, gain: 0 }))
@@ -304,7 +300,7 @@ fn block_pay_and_fee_tips_mature_and_adjust_rate_once() {
     state.base_rate = 80;
     let before = SettledLedger::from_state(200, 1, state, l.clone()).unwrap();
     let j = begin(&before, 201);
-    assert_eq!(j.ledger().spendable(B).unwrap(), 20_100_011);
+    assert_eq!(j.ledger().spendable(B).unwrap(), 20_000_011 + BLOCK_PAY);
     assert_eq!(credit(j.ledger(), 201, B), 0);
     let empty = close(&before, j);
     assert_eq!(empty.settled.state().base_rate, 70);
@@ -448,7 +444,7 @@ fn reveal(j: &mut HeightJournal<'_>, seed: u8, c: &VerifiedCommitment) {
 
 #[test]
 fn improvement_splits_awards_and_locks_exact_exposure_after_tx() {
-    let parent = with_mining(snapshot(107, 1, 10_000_000, 10_000_000), 2_000_000);
+    let parent = with_mining(snapshot(107, 1, 10_000_000, 70_000_000), 60_000_000);
     let a = attempt(91);
     let context = BlockContext {
         kind: BlockKind::Improvement {
@@ -525,13 +521,14 @@ fn improvement_splits_awards_and_locks_exact_exposure_after_tx() {
     assert_eq!(closed.payouts, [168_789, 506_365]);
     assert_eq!(
         (closed.tips, closed.burned, closed.subsidy),
-        (11, 346128, 771604)
+        // One ceiling per bill: 346128 work at B = 1 burns one unit.
+        (11, 1, 771604)
     );
     assert_eq!(closed.settled.improvements(), 2);
     let l = closed.settled.ledger();
     assert_eq!(credit(l, 208, A), 168_789);
     assert_eq!(credit(l, 208, C), 506_365);
-    assert_eq!(credit(l, 208, B), 196_461);
+    assert_eq!(credit(l, 208, B), 96_461 + BLOCK_PAY);
     assert_eq!(l.mining_grant(B).unwrap().unwrap().locked, header.bond);
     assert_eq!(
         l.spendable(B).unwrap(),
@@ -539,20 +536,20 @@ fn improvement_splits_awards_and_locks_exact_exposure_after_tx() {
     );
     assert_eq!(
         l.outstanding().unwrap(),
-        20_000_000 - 346128 + 771604 + BLOCK_PAY
+        80_000_000 - 1 + 771604 + BLOCK_PAY
     );
     let before =
         SettledLedger::from_state(132, 2, closed.settled.state().clone(), l.clone()).unwrap();
     let released = begin(&before, 133);
     assert_eq!(
         released.ledger().mining_grant(B).unwrap().unwrap().free,
-        2_000_000
+        60_000_000
     );
     assert_eq!(
         released.ledger().mining_grant(B).unwrap().unwrap().locked,
         0
     );
-    assert_eq!(credit(released.ledger(), 208, B), 196_461);
+    assert_eq!(credit(released.ledger(), 208, B), 96_461 + BLOCK_PAY);
 }
 
 #[test]
@@ -560,7 +557,7 @@ fn closing_proposal_storage_cannot_fund_the_score_bond() {
     use nacre_codec::{BoundedString, SortedSet};
     use nacre_rules::{Proposal, ProposalKind};
 
-    let parent = with_mining(snapshot(10_079, 1, 50_000_000_000, 10_000_000), 4_000_000);
+    let parent = with_mining(snapshot(10_079, 1, 50_000_000_000, 70_000_000), 60_000_000);
     let mut ledger = parent.ledger().clone();
     let mut proposer = ledger.account(B).unwrap().unwrap();
     let proposal = Proposal {
@@ -693,7 +690,9 @@ fn retiring_proposal_funds_next_transfer_and_records_storage_return() {
     let mut action = vec![0];
     C.encode(&mut action);
     Z.encode(&mut action);
-    (spendable - u128::from(limit) + 1).encode(&mut action);
+    // The one-ceiling reserve at B = 1 leaves one unit too few before release.
+    let reserve = nacre_rewards::base_fee(1, limit).unwrap();
+    (spendable - reserve + 1).encode(&mut action);
     let core = transfer_core(height, 0, &action, limit, 0);
     let tx = UnsignedTx::read(&core, policy).unwrap();
     let (unreleased, _) = parent.transaction_opening().unwrap();
@@ -704,7 +703,7 @@ fn retiring_proposal_funds_next_transfer_and_records_storage_return() {
     assert_eq!(next, height);
     assert_eq!(
         tx.quote(&opening, net(), next, 1, policy).unwrap().reserve,
-        u128::from(limit)
+        reserve
     );
     let mut journal = parent
         .begin_height_with_upgrades(&parameters(&[]), block(height), None, &[id])
@@ -869,7 +868,7 @@ fn proposal_closing_matches_reference_roots() {
 
 #[test]
 fn migration_has_block_pay_and_no_improvement_award() {
-    for balance in [0, 999999, 1_000_000] {
+    for balance in [0, 2 * BLOCK_PAY - 1, 2 * BLOCK_PAY] {
         let parent = snapshot(100, 1, 0, balance);
         let mut j = parent
             .begin_height(
@@ -880,12 +879,12 @@ fn migration_has_block_pay_and_no_improvement_award() {
                 },
             )
             .unwrap();
-        if balance == 1_000_000 {
+        if balance == 2 * BLOCK_PAY {
             j.burn_spendable(B, 1).unwrap();
         }
         let input = closing(&[]);
         let mut header = template(&parent, &j, input, 1);
-        assert_eq!(header.bond, 1_000_000);
+        assert_eq!(header.bond, 2 * BLOCK_PAY);
         header.bond = 0;
         let closed = j.close(input, &header, None, 0).unwrap();
         assert_eq!(closed.bond, 0);
@@ -933,7 +932,7 @@ fn keyless_migration_checks_liability_even_without_a_grant() {
                 credit(result.settled.ledger(), result.settled.height() + 100, B),
                 BLOCK_PAY + tip
             );
-            assert_eq!(result.settled.state().supply, supply - 246128);
+            assert_eq!(result.settled.state().supply, supply - 1 + BLOCK_PAY);
         } else {
             assert_eq!(
                 journal.preview_state(input),
@@ -944,7 +943,8 @@ fn keyless_migration_checks_liability_even_without_a_grant() {
     assert_eq!(parent.ledger().spendable(A).unwrap(), supply);
 }
 
-const DEPOSIT: u128 = 17_000_000;
+/// ExamDeposit 1_000_000 plus 16_000 opening bytes at deposit rate 1 (B = 1).
+const DEPOSIT: u128 = 1_016_000;
 fn counted(bytes: &[u8]) -> Vec<u8> {
     let mut out = VarU64(bytes.len() as u64).encode_to_vec();
     out.extend_from_slice(bytes);
@@ -1054,11 +1054,11 @@ fn seal_cap_eight_is_inclusion_before_fees_and_all_can_open() {
         assert_eq!(j.receipts().len(), 4);
         parent = close(&parent, j).settled;
     }
-    assert_eq!(parent.ledger().seal_principal().unwrap(), 136_000_000);
+    assert_eq!(parent.ledger().seal_principal().unwrap(), 8 * DEPOSIT);
     assert_eq!(initial.ledger().next_trial_seals(), 0);
     assert_eq!(
         parent.state().supply,
-        initial.state().supply - 1_620_736 + 2 * BLOCK_PAY
+        initial.state().supply - 8 + 2 * BLOCK_PAY
     );
 
     let mut next = begin(&parent, 500);
@@ -1107,7 +1107,8 @@ fn seal_cap_eight_is_inclusion_before_fees_and_all_can_open() {
         }
         assert_eq!(j.exam_openings_at(start), opened);
         let closed = close(&parent, j);
-        assert_eq!((closed.billed_work, closed.burned), (1288960, 1288960));
+        // Four opens, one ceiling per bill at B = 1.
+        assert_eq!((closed.billed_work, closed.burned), (1288960, 4));
         let returns: Vec<_> = closed
             .wallet_events
             .iter()
@@ -1118,14 +1119,14 @@ fn seal_cap_eight_is_inclusion_before_fees_and_all_can_open() {
             returns,
             ids[group * 4..group * 4 + 4]
                 .iter()
-                .map(|&id| (id, A, 17_000_000, Some(616 + group as u64)))
+                .map(|&id| (id, A, DEPOSIT, Some(616 + group as u64)))
                 .collect::<Vec<_>>(),
         );
         parent = closed.settled;
     }
     assert_eq!(parent.ledger().seal_principal().unwrap(), 0);
-    assert_eq!(credit(parent.ledger(), 616, A), 68_000_000);
-    assert_eq!(credit(parent.ledger(), 617, A), 68_000_000);
+    assert_eq!(credit(parent.ledger(), 616, A), 4 * DEPOSIT);
+    assert_eq!(credit(parent.ledger(), 617, A), 4 * DEPOSIT);
     assert_eq!(parent.ledger().holdings().unwrap(), parent.state().supply);
 }
 
@@ -1136,7 +1137,8 @@ fn exhausted_duplicate_and_mismatch_have_distinct_escrow_effects() {
     let one = post(&mut j, 0, b'A');
     let two = post(&mut j, 1, b'B');
     let mut bad = seal(b'Z');
-    bad[66] ^= 1; // not an integral per-byte price
+    // No opening bytes beyond ExamDeposit.
+    bad[66..82].copy_from_slice(&1_000_000u128.to_le_bytes());
     include(&mut j, 2, &bad, 500000, 0).unwrap();
     j.execute_seal().unwrap();
     assert_eq!(j.receipts()[2].outcome, Outcome::Reverted(0));
@@ -1169,7 +1171,12 @@ fn exhausted_duplicate_and_mismatch_have_distinct_escrow_effects() {
     assert_eq!(r.outcome, Outcome::Opened(PostVerdict::Mismatch));
     assert_eq!(&r.encode_to_vec()[110..], &[1, 0, 1]);
     let closed = close(&parent, j);
-    assert_eq!(closed.burned, DEPOSIT + u128::from(closed.billed_work));
+    let fees: u128 = closed
+        .receipts
+        .iter()
+        .map(|r| u128::from(r.units).div_ceil(1_000_000))
+        .sum();
+    assert_eq!(closed.burned, DEPOSIT + fees);
     assert_eq!(closed.settled.ledger().exam_openings().len(), 1);
     assert_eq!(credit(closed.settled.ledger(), 618, A), DEPOSIT);
     assert_eq!(parent.ledger().seal_principal().unwrap(), 2 * DEPOSIT);
@@ -1242,10 +1249,15 @@ impl DisputeChecks for Evidence {
     }
 }
 
+/// The target's lock: twice the second reward and BlockPay, zero tips.
+const FILED_BOND: u128 = 2 * (BLOCK_PAY + 771_604);
+/// The forfeiture net of the reporter's quarter.
+const FILED_BURN: u128 = FILED_BOND - FILED_BOND / 4;
+
 fn filing(parent: &SettledLedger, valid: bool, mismatch: bool) -> (Vec<u8>, Evidence) {
     let j = begin(parent, 501);
     let mut header = template(parent, &j, closing(&[]), 1);
-    header.bond = 1_743_208; // twice the second reward and BlockPay, zero tips
+    header.bond = FILED_BOND; // twice the second reward and BlockPay, zero tips
     header.gain = 17180;
     header.improvements += 1;
     if !valid {
@@ -1288,9 +1300,9 @@ fn filing(parent: &SettledLedger, valid: bool, mismatch: bool) -> (Vec<u8>, Evid
 
 #[test]
 fn same_height_filing_charges_only_the_completed_verdict_and_all_fees() {
-    let parent = with_mining(snapshot(508, 1, 4_000_000, 20_000_000), 2_000_000);
+    let parent = with_mining(snapshot(508, 1, 4_000_000, 80_000_000), 60_000_000);
     for (valid, mismatch, limit, outcome, units, burn, calls) in [
-        (true, true, 400000, Outcome::Success, 212272, 1_307_406, 1),
+        (true, true, 400000, Outcome::Success, 212272, FILED_BURN, 1),
         (true, false, 400000, Outcome::Success, 208304, 100000, 1),
         (true, false, 212271, Outcome::Exhausted(0), 212271, 0, 0),
         (false, true, 400000, Outcome::Reverted(0), 64752, 0, 0),
@@ -1306,23 +1318,29 @@ fn same_height_filing_charges_only_the_completed_verdict_and_all_fees() {
         assert_eq!(j.receipts()[0].units, units);
         assert!(include(&mut j, 1, &action, limit, 0).is_err());
         let closed = close(&parent, j);
-        assert_eq!(closed.burned, u128::from(units) + burn);
+        assert_eq!(closed.burned, u128::from(units).div_ceil(1_000_000) + burn);
         let l = closed.settled.ledger();
         assert_eq!(
             credit(l, 609, A),
-            if burn == 1_307_406 { 435802 } else { 0 }
+            if burn == FILED_BURN {
+                FILED_BOND / 4
+            } else {
+                0
+            }
         );
         assert_eq!(
             l.mining_grant(B).unwrap().unwrap().free,
-            if burn == 1_307_406 {
-                256_792
+            if burn == FILED_BURN {
+                60_000_000 - FILED_BOND
             } else {
-                2_000_000
+                60_000_000
             }
         );
         assert_eq!(
             l.spendable(A).unwrap(),
-            4_000_000 - u128::from(units) - if burn == 100000 { 100000 } else { 0 }
+            4_000_000
+                - u128::from(units).div_ceil(1_000_000)
+                - if burn == 100000 { 100000 } else { 0 }
         );
         assert_eq!(
             l.outstanding().unwrap() + closed.burned,
@@ -1330,7 +1348,7 @@ fn same_height_filing_charges_only_the_completed_verdict_and_all_fees() {
         );
         assert_eq!(
             parent.ledger().mining_grant(B).unwrap().unwrap().free,
-            2_000_000
+            60_000_000
         );
         assert_eq!(credit(parent.ledger(), 609, A), 0);
     }
@@ -1400,8 +1418,8 @@ fn mixed_block_reorg_restores_fee_reserves_mint_escrow_and_opening() {
     let signed = proof(&parent, j.ledger(), &header);
     let closed = j.close(input, &header, Some(&signed), 0).unwrap();
     assert_eq!(closed.subsidy, 5_000_000_000);
-    assert_eq!(closed.burned, 346128 + 202592);
-    assert_eq!(closed.bond, 10_000_200_022);
+    assert_eq!(closed.burned, 2);
+    assert_eq!(closed.bond, 2 * (5_000_000_000 + BLOCK_PAY + 11));
     assert_eq!(closed.settled.state().epoch_supply, parent.state().supply);
     let l = closed.settled.ledger();
     assert_eq!(l.next_trial_seals(), 1);
@@ -1436,10 +1454,10 @@ fn mixed_block_reorg_restores_fee_reserves_mint_escrow_and_opening() {
     assert_eq!(other.settled.state().epoch_supply, 0);
     assert_eq!(
         other.settled.state().supply,
-        parent.state().supply - 346128 + BLOCK_PAY
+        parent.state().supply - 1 + BLOCK_PAY
     );
-    assert_eq!(other.burned, 346128);
-    assert_eq!(credit(other.settled.ledger(), 200108, B), 100_011);
+    assert_eq!(other.burned, 1);
+    assert_eq!(credit(other.settled.ledger(), 200108, B), BLOCK_PAY + 11);
     assert_eq!(
         other
             .settled
@@ -1484,7 +1502,8 @@ fn signed_inclusion_bounds_and_dispatch_exhaustion_preserve_the_parent() {
     assert!(j.fail_work(59024, 0, true).is_err());
     j.fail_work(59024, 0, false).unwrap();
     assert_eq!(j.receipts()[1].outcome, Outcome::Reverted(0));
-    assert_eq!(j.ledger().spendable(A).unwrap(), 25_000_000 - 117048 - 7);
+    // Two bills of one unit each at B = 1, plus the tips.
+    assert_eq!(j.ledger().spendable(A).unwrap(), 25_000_000 - 2 - 7);
     let mut over = j.clone();
     include(&mut over, 2, &action, 400000, 0).unwrap();
     assert!(over.finish_work(59024).is_err());
@@ -1497,8 +1516,8 @@ fn signed_inclusion_bounds_and_dispatch_exhaustion_preserve_the_parent() {
     let closed = j.close(input, &t, None, 0).unwrap();
     assert_eq!(closed.billed_work, 117048);
     assert_eq!(closed.settled.state().base_rate, 2);
-    assert_eq!(closed.burned, 117048);
-    assert_eq!(credit(closed.settled.ledger(), 201, B), 100_007);
+    assert_eq!(closed.burned, 2);
+    assert_eq!(credit(closed.settled.ledger(), 201, B), BLOCK_PAY + 7);
     assert_eq!(parent.ledger().spendable(A).unwrap(), 25_000_000);
     assert_eq!(parent.ledger().account(A).unwrap().unwrap().lanes[0], 0);
 }
@@ -1683,7 +1702,9 @@ fn policy_one_transaction_versions_signing_and_receipt() {
     receipt_wire.extend(tx_id);
     receipt_wire.extend([0, 0]); // success, no failed action
     receipt.units.encode(&mut receipt_wire);
-    u128::from(receipt.units).encode(&mut receipt_wire);
+    u128::from(receipt.units)
+        .div_ceil(1_000_000)
+        .encode(&mut receipt_wire);
     3u128.encode(&mut receipt_wire);
     receipt_wire.push(0); // no events
     assert_eq!(receipt.encode_to_vec(), receipt_wire);
@@ -1980,7 +2001,7 @@ fn trial_window_and_proposed_inventory() {
     assert_eq!(
         params.hash(),
         nacre_replay::parse_hash(
-            "fbee5e0b421cf6084938f7f6423f3d480d9351a5afe00f68a3dfb5cfbee56c42"
+            "6e2473fd84b6cbfb0bb223399520644a2bb7e694dedab47f67aa378b0a1c4c1f"
         )
         .unwrap()
     );
@@ -2007,13 +2028,14 @@ fn trial_window_and_proposed_inventory() {
 #[test]
 fn seal_funding_and_frozen_maturity_survive_a_parameter_change() {
     // The reserve must fit separately even if most of it will be refunded.
-    let short = snapshot(499, 2, DEPOSIT + 499999, 0);
+    // DEPOSIT alone, one unit short of DEPOSIT and the one-unit reserve.
+    let short = snapshot(499, 2, DEPOSIT, 0);
     let mut j = begin(&short, 483);
     include(&mut j, 0, &seal(b'A'), 500000, 0).unwrap();
     j.execute_seal().unwrap();
     assert_eq!(j.receipts()[0].outcome, Outcome::Reverted(0));
     assert_eq!(j.ledger().next_trial_seals(), 0);
-    assert_eq!(close(&short, j).burned, 59040);
+    assert_eq!(close(&short, j).burned, 1);
 
     let origin = snapshot(499, 2, 60_000_000, 0);
     let mut j = begin(&origin, 500);
@@ -2032,7 +2054,8 @@ fn seal_funding_and_frozen_maturity_survive_a_parameter_change() {
     );
     let parent = close(&parent, j).settled;
 
-    let active = parameters(&[(7, "Maturity", 40), (8, "state_deposit_per_byte", 2000)]);
+    // The per-byte factor is fixed; the fixed part of new seal deposits changes.
+    let active = parameters(&[(7, "Maturity", 40), (8, "ExamDeposit", 2_000_000)]);
     let j = parent
         .begin_height(
             &active,
@@ -2077,15 +2100,16 @@ fn missing_tokenizer_leaves_the_same_opening_pending_for_retry() {
     assert!(j.preview_state(closing(&[])).is_err());
     j.execute_open(&Checks).unwrap();
     let closed = close(&parent, j);
-    assert_eq!(closed.burned, 322240);
+    assert_eq!(closed.burned, 1);
     assert_eq!(closed.receipts.len(), 1);
     assert_eq!(credit(closed.settled.ledger(), 618, A), DEPOSIT);
 }
 
 #[test]
 fn filing_requires_the_exact_item_path_and_separate_deposit_before_scoring() {
-    for (balance, damage_path) in [(499999, false), (500000, true)] {
-        let parent = with_mining(snapshot(508, 1, balance, 20_000_000), 2_000_000);
+    // The 100_000 filing deposit plus the one-unit reserve at B = 1.
+    for (balance, damage_path) in [(100_000, false), (100_001, true)] {
+        let parent = with_mining(snapshot(508, 1, balance, 80_000_000), 60_000_000);
         let mut j = begin(&parent, 501);
         let (mut action, mut checks) = filing(&parent, true, true);
         if damage_path {
@@ -2098,7 +2122,7 @@ fn filing_requires_the_exact_item_path_and_separate_deposit_before_scoring() {
         assert_eq!(checks.target.is_some(), !damage_path);
         assert_eq!(j.receipts()[0].outcome, Outcome::Reverted(0));
         let closed = close(&parent, j);
-        assert_eq!(closed.burned, 64752);
+        assert_eq!(closed.burned, 1);
         assert_eq!(
             closed
                 .settled
@@ -2107,7 +2131,7 @@ fn filing_requires_the_exact_item_path_and_separate_deposit_before_scoring() {
                 .unwrap()
                 .unwrap()
                 .free,
-            2_000_000
+            60_000_000
         );
         assert_eq!(credit(closed.settled.ledger(), 609, A), 0);
     }

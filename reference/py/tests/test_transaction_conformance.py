@@ -10,6 +10,7 @@ from reference.py.nacre_ref import bounties, market, parameters, payments, upgra
 from reference.py.nacre_ref.authority import ChangeAuthority
 from reference.py.nacre_ref.consensus import Bounty, Pending, Session
 from reference.py.nacre_ref.crypto import TestKey
+from reference.py.nacre_ref.fees import DEPOSIT_WORK, WORK_DIVISOR
 from reference.py.nacre_ref.ledger import Account, Ledger
 from reference.py.nacre_ref.model import Model, PINS
 from reference.py.nacre_ref.nbe import H, V1, Z, blob, option, root, seq, string, u8, u16, u32, u64, u128
@@ -21,18 +22,24 @@ NET = u32(1) + u32(0)
 A, B, C = (TestKey(bytes([i])*32, bytes([i+1])*32) for i in (1, 3, 5))
 
 
-def book_at(*, rate=1000, header=65536):
+def book_at(*, header=65536):
     book = Ledger({key.account: Account(40_000_000, key.rule) for key in (A, B, C)})
     book.settings = parameters.defaults().copy()
-    for key, value in (((8, "state_deposit_per_byte"), rate), ((6, "HeaderBytes"), header)):
-        book.settings[key] = (value, *book.settings[key][1:])
+    k = 6, "HeaderBytes"
+    book.settings[k] = (header, *book.settings[k][1:])
     return book
 
 
-def execute(book, action, height=2, *, key=A, sender=None, sponsor=None, limit=800_000, **context):
+def rate_base(rate):
+    """The parent rate B whose first-use deposit is `rate` per byte: ceil(64 B / 1000000) = rate."""
+    return rate * WORK_DIVISOR // DEPOSIT_WORK
+
+
+def execute(book, action, height=2, *, key=A, sender=None, sponsor=None, limit=800_000, base=1, **context):
     sender = sender or Participant(key.account, nonce=book.accounts[key.account].lanes[0])
-    tx = Tx(NET, sender, (action,), limit, 0, height, sponsor=Participant(sponsor.account) if sponsor else None)
-    after, result = settle(book, [tx.signed(key, sponsor)], NET, height, **context)
+    tx = Tx(NET, sender, (action,), limit, 0, height, sponsor=Participant(sponsor.account) if sponsor else None,
+            max_base=base)
+    after, result = settle(book, [tx.signed(key, sponsor)], NET, height, base, **context)
     return after, result["bills"][0], tx
 
 
@@ -104,32 +111,34 @@ class TransactionConformance(TestCase):
         book = book_at()
         idx = book.install_session(A.account, Session(C.public, 0, 10, 1, 1, lane=3,
                                                        recipients=(B.account,)), 1)
+        # At B = 1,000,000 one work costs one unit, so the unused 6,224 work returns 6,224.
         after, bill, _ = execute(book, (B.account, 2), key=C, sender=Participant(A.account, lane=3, session=0),
-                                 sponsor=B, limit=120_000)
+                                 sponsor=B, limit=120_000, base=WORK_DIVISOR)
         self.assertEqual((bill["status"], bill["units"], bill["returned"]), (1, 113_776, 6_224))
         self.assertEqual(after.sessions[idx], book.sessions[idx])
         self.assertEqual(after.spendable(A.account), book.spendable(A.account))
 
     def test_new_balance_uses_active_rate_before_deposit_return(self):
-        book, _, tx = execute(book_at(), payments.Payment(32, b"\0\2"+option(u128(100))+option(A.account)+Z))
+        old, new = rate_base(1000), rate_base(2000)
+        book, _, tx = execute(book_at(), payments.Payment(32, b"\0\2"+option(u128(100))+option(A.account)+Z),
+                              base=old)
         asset = object_id(tx, 10)
-        book, _, _ = execute(book, payments.Payment(33, asset+A.account+u128(1)+option(None)), 3)
-        book.settings = book_at(rate=2000).settings
+        book, _, _ = execute(book, payments.Payment(33, asset+A.account+u128(1)+option(None)), 3, base=old)
         payment = payments.Payment(0, B.account+asset+u128(1))
-        rich, bill, _ = execute(book, payment, 4)
+        rich, bill, _ = execute(book, payment, 4, base=new)
         self.assertEqual(bill["status"], 0)
         self.assertEqual(rich.values[2, B.account+asset][34:66], u128(2000)+u128(228_000))
-        book.accounts[A.account] = replace(book.accounts[A.account], balance=914_000)
-        poor, bill, _ = execute(book, payment, 4)
+        # The 25,000,000 reserve plus the 114,000 the stored leaf returns, short of 228,000.
+        book.accounts[A.account] = replace(book.accounts[A.account], balance=25_114_000)
+        poor, bill, _ = execute(book, payment, 4, base=new)
         self.assertEqual(bill["status"], 1)
         self.assertEqual(poor.values, book.values)
 
     def test_post_grace_name_needs_active_gross_funding(self):
         action = payments.Payment(28, string("abcdef")+u8(1))
-        old, _, _ = execute(book_at(), action)
-        old.settings = book_at(rate=2000).settings
-        old.accounts[A.account] = replace(old.accounts[A.account], balance=800_000+1_000_000+177_000)
-        after, bill, _ = execute(old, action, 2+payments.YEAR+payments.GRACE)
+        old, _, _ = execute(book_at(), action, base=rate_base(1000))
+        old.accounts[A.account] = replace(old.accounts[A.account], balance=25_000_000+1_000_000+177_000)
+        after, bill, _ = execute(old, action, 2+payments.YEAR+payments.GRACE, base=rate_base(2000))
         self.assertEqual(bill["status"], 1)
         self.assertEqual(after.values, old.values)
 
@@ -165,17 +174,19 @@ class TransactionConformance(TestCase):
                 self.assertEqual(after.accounts[A.account].epoch, 0)
 
     def test_first_authority_locks_and_session_use_active_rate(self):
-        book = book_at(rate=2000)
+        base = rate_base(2000)
+        book = book_at()
         keys = sorted(key.public for key in (A, B, C))
         rule = u8(1)+u16(3)+seq(key+u16(1) for key in keys)
-        book.accounts[A.account] = replace(book.accounts[A.account], balance=4_800_000)
+        # The 25,000,000 reserve plus 4,000,000 covers 3979 bytes at 1000 per byte, not at 2000.
+        book.accounts[A.account] = replace(book.accounts[A.account], balance=29_000_000)
         action = ChangeAuthority(2, rule)
-        self.assertEqual(execute(book, action)[1]["status"], 1)
+        self.assertEqual(execute(book, action, base=base)[1]["status"], 1)
         self.assertEqual(len(rule), 5965)
 
-        book = book_at(rate=2000)
+        book = book_at()
         grant = ChangeAuthority(3, C.public+option(None)+u64(10)+seq([])+option(None)+u64(1)+u16(0)+seq([]))
-        after, bill, _ = execute(book, grant)
+        after, bill, _ = execute(book, grant, base=base)
         self.assertEqual(bill["status"], 0)
         self.assertEqual(after.session_rates[A.account, 0][0], 2000)
 
@@ -184,7 +195,7 @@ class TransactionConformance(TestCase):
         recovery = u8(2)+slh.rule+slh.rule+u32(1)
         book.accounts[A.account] = Account(40_000_000, recovery)
         sender = Participant(A.account, recovery=True)
-        after, bill, _ = execute(book, ChangeAuthority(5, A.rule), key=slh, sender=sender)
+        after, bill, _ = execute(book, ChangeAuthority(5, A.rule), key=slh, sender=sender, base=base)
         self.assertEqual(bill["status"], 0)
         self.assertEqual(after.accounts[A.account].pending_deposit, 1994*2000)
 
@@ -246,36 +257,41 @@ class TransactionConformance(TestCase):
         self.assertNotIn((15, pid), after.values)
 
     def test_mining_grant_open_uses_effective_rate_and_close_refunds_stored_deposit(self):
-        book = book_at(rate=2000)
+        book = book_at()
         deposit, principal, limit = 4344000, 1000000, 400000
+        # At 2000 per byte B is 31,250,000: the reserve is 12,500,000 and the
+        # 89,760 and 372,320 work bills are 2,805,000 and 11,635,000.
+        base, reserve = rate_base(2000), 12_500_000
         miner = TestKey(b"m" * 32, b"k" * 32)
         action = MiningGrantAction(miner.public, principal)
-        exact = deposit + principal + limit
+        exact = deposit + principal + reserve
         book.accounts[A.account] = replace(book.accounts[A.account], balance=exact - 1)
-        short, bill, _ = execute(book, action, 10082, limit=limit)
-        self.assertEqual((bill["status"], bill["units"]), (1, 89760))
+        short, bill, _ = execute(book, action, 10082, limit=limit, base=base)
+        self.assertEqual((bill["status"], bill["units"], bill["burn"]), (1, 89760, 2_805_000))
         self.assertIsNone(short.mining_grant(A.account))
-        self.assertEqual(short.total, book.total - 89760)
+        self.assertEqual(short.total, book.total - 2_805_000)
 
         book.accounts[A.account] = replace(book.accounts[A.account], balance=exact)
-        opened, bill, tx = execute(book, action, 10082, limit=limit)
-        self.assertEqual((bill["status"], bill["units"]), (0, 372320))
+        opened, bill, tx = execute(book, action, 10082, limit=limit, base=base)
+        self.assertEqual((bill["status"], bill["units"], bill["burn"]), (0, 372320, 11_635_000))
         grant = opened.mining_grant(A.account)
         self.assertEqual((grant.rate, grant.deposit, grant.free), (2000, deposit, principal))
-        self.assertEqual(opened.spendable(A.account), limit - 372320)
+        self.assertEqual(opened.spendable(A.account), reserve - 11_635_000)
         self.assertEqual(opened.accounts[A.account].locked, deposit)
-        self.assertEqual(opened.total, book.total - 372320)
+        self.assertEqual(opened.total, book.total - 11_635_000)
 
-        opened.settings = book_at(rate=3000).settings
+        # At 3000 per byte B is 46,875,000: the reserve is 18,750,000 and the
+        # 340,816 work bill is 15,975,750. Close returns the deposit stored at 2000.
+        later, close_reserve = rate_base(3000), 18_750_000
         # A separate incoming transfer provides the fee reserve for close.
-        opened.debit(B.account, limit)
-        opened.credit(A.account, limit)
-        closed, bill, _ = execute(opened, MiningClose(tx.id), 10083, limit=limit)
-        self.assertEqual((bill["status"], bill["units"]), (0, 340816))
+        opened.debit(B.account, close_reserve)
+        opened.credit(A.account, close_reserve)
+        closed, bill, _ = execute(opened, MiningClose(tx.id), 10083, limit=limit, base=later)
+        self.assertEqual((bill["status"], bill["units"], bill["burn"]), (0, 340816, 15_975_750))
         self.assertIsNone(closed.mining_grant(A.account))
         self.assertEqual(closed.accounts[A.account].locked, 0)
-        self.assertEqual(closed.spendable(A.account), exact + limit - 372320 - 340816)
-        self.assertEqual(closed.total, opened.total - 340816)
+        self.assertEqual(closed.spendable(A.account), exact + close_reserve - 11_635_000 - 15_975_750)
+        self.assertEqual(closed.total, opened.total - 15_975_750)
 
     def test_invalid_staged_object_stops_before_missing_dependency(self):
         p = funded(amount=50_000_000_000)

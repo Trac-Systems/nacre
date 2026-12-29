@@ -151,7 +151,8 @@ fn unsigned_debit(pin: &ReadPin<'_>, tx: &UnsignedTx<'_>, session: Session) -> R
     let reserve = if tx.sponsor().is_some() {
         0
     } else {
-        rate.checked_mul(u128::from(tx.unit_limit()))
+        nacre_ledger::base_fee(rate, tx.unit_limit())
+            .ok()
             .and_then(|amount| amount.checked_add(tx.tip()))
             .ok_or(Code::LimitExceeded)?
     };

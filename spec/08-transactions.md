@@ -1,6 +1,6 @@
 # 08 Transactions, accounts and state
 
-Status: draft v8 (conditional draft, inactive)
+Status: v8 (conditional exam profile inactive)
 
 ## 1. Execution model
 
@@ -183,9 +183,12 @@ events](16-safety.md#vesting-and-due-events).
 
 ### 2.2 Funding and deposits
 
-At D creation lock `state_deposit_per_byte × (32 + encoded_value_bytes)`
-including the fixed envelope. Record the active rate for that leaf's
-lifetime. Use actual size except 7 prepays two full
+At D creation lock `d × (32 + encoded_value_bytes)` including the fixed
+envelope, where `d = max(1, ceil(state_deposit_per_byte × B / 1000000))`
+units per byte at the parent base rate B of 07. state_deposit_per_byte
+is the fixed 64 work per byte of one §7 write, so d is that write's base
+charge per byte with a one-unit minimum lock. Record the active rate for
+that leaf's lifetime. A later change of B never reprices a stored leaf. Use actual size except 7 prepays two full
 tags and gains, 8 a present release and 16 the largest enabled signing Key (1985 content bytes
 in this format). Bill actual writes under §7 separately. Resizing uses the stored rate and the
 same capacity rule. Debit or refund the exact difference. Increases require the depositor's
@@ -288,17 +291,22 @@ from that balance. This is the one prior cancellation, coalesced with
 the rotation for billing and undone on failure. FinishRecovery uses
 the already locked amounts under §2.3.
 
-At rate 1000 a space 2 value is 82 bytes and its deposit 114000.
+At d=1 (any B ≤ 15625) a space 2 value is 82 bytes and its deposit 114.
 Moving the last unit to an existing account with no such asset leaf
-fails at 113999 spendable after fees, even if the old deposit will
-return to sender. At 114000 it succeeds, locking 114000 then refunding
+fails at 113 spendable after fees, even if the old deposit will
+return to sender. At 114 it succeeds, locking 114 then refunding
 the old depositor. If sender deposited both, the balance is restored
-and gross session spend includes 114000 plus one asset unit.
+and gross session spend includes 114 plus one asset unit.
 
 ### 2.3 Account lifetime
 
 Account ID = `H("account", NBE(initial AuthRule))` except §9. A first voluntary NACRE transfer
-requires at least min_account_balance, credited in full. An asset-only recipient must exist.
+requires at least min_account_balance (2 units), credited in full. An asset-only recipient
+must exist. The first voluntary creation of each absent native recipient adds 1000000
+billed work (§7) once per identity, after that step's funding and recipient
+preconditions and before its writes. Each batch output is a separate step. Exhaustion and
+later reverts keep this work in the bill. Later credits, a retained identity and scheduled
+protocol payouts add no creation work.
 Protocol credits have no minimum. Use 07 to post BlockPay, the single producer
 cut and all tips to the producer. Divide R less the cut and any policy 2
 levy among authors by accepted G. Round first, even when producer and
@@ -312,8 +320,8 @@ installs auth. A training or announcement signature proves only that authority.
 Score proofs use a separate grant in 26, with no account powers.
 
 The base fields and up to the encoded length of Single(Hybrid) (1986 bytes) are exempt. Charge
-`A(rule) = max(0,len(NBE(rule))−1986) × auth_rate`. Set auth_rate to the active
-state_deposit_per_byte at first positive funded increment, retain it across rotations.
+`A(rule) = max(0,len(NBE(rule))−1986) × auth_rate`. Set auth_rate to the §2.2 rate d at
+the parent base rate at first positive funded increment, retain it across rotations.
 Charge increases to the account and refund decreases to it. StartRecovery additionally locks
 `max(len(NBE(PendingRecovery)) × auth_rate, max(0,A(new_auth)−auth_deposit))`, setting the
 rate first if necessary. For each positive difference `max(0,x−y)` compare before subtracting.
@@ -692,7 +700,7 @@ In this order, against the state immediately preceding the Tx at settlement heig
    sole recovery role. Verify proofs embedded in actions at dispatch under their own rules.
    Signer 3 is forbidden. Verify first-use funding and auth deposits separately for each.
 4. Require max_base_fee≥B (parent 07 base_rate), 0<unit_limit≤TxUnits and intrinsic≤unit_limit.
-   Require checked reserve `B × unit_limit + tip` available from payer after initial deposits
+   Require checked reserve `base(unit_limit) + tip` (07) available from payer after initial deposits
    and within its session allowance. Check the combined debits, including any payer install.
 
 This list is closed. For action **contents**, item 1 checks only the
@@ -746,8 +754,8 @@ Run actions in order on a copy of that state. Enforce dynamic state, ownership, 
 funding and arithmetic preconditions there. Charge §7 before each effect. On first failure
 discard the entire copy including events, action deposits and action ring changes. Keep
 inclusion effects and all consumed work. On exhaustion use unit_limit. On success install
-all action changes. Return `B × (unit_limit−units)`, burn `B × units` and assign the total tip
-under 07. Post actual session fee and release unused allowance. For close, precheck and meter
+all action changes. Burn `base(units)`, return `reserve − base(units) − tip` and assign the
+total tip under 07. Never round the unused work separately. Post actual session fee and release unused allowance. For close, precheck and meter
 the final sweep, then include returned reserve in it on success. Never let the action copy
 spend a reserve, even temporarily.
 
@@ -1471,11 +1479,12 @@ in addition to any fee reserve. Price the complete future tagged 57
 including seal ID, salt and embedded post. With L its NBE length require
 
 ```text
-deposit = ExamDeposit + state_deposit_per_byte × L
+deposit = ExamDeposit + d × L
 ```
 
-The amount declares L without exposing the post. Require deposit >
-ExamDeposit. Divide the difference by state_deposit_per_byte and require
+Here d is the §2.2 rate at the seal's parent base rate. The amount
+declares L without exposing the post. Require deposit >
+ExamDeposit. Divide the difference by d and require
 zero remainder and 1 ≤ L ≤ ExamPostBytes. Freeze the price and Maturity
 at seal height p. Require p+TrialBlocks+Maturity ≤ 2^64−1.
 Use that exact b=p+TrialBlocks even on interruption, with the schedule
@@ -1601,6 +1610,7 @@ including claims, grants, authorizations, provider and proposal actions.
 | Intrinsic, once for full NBE SignedTx including proofs, nonce, fee and inclusion bookkeeping | 1000 + 16 × bytes |
 | Each attempted outer or host action dispatch | 1000 |
 | Each attempted batch output in addition | 1000 |
+| Each absent native recipient created by a first voluntary credit (§2.3) | 1000000 |
 | Each attempted action state write | 64 × (32 + encoded value bytes) |
 | VM execution if enabled | ceil(total fuel consumed / 100) |
 
@@ -1666,26 +1676,27 @@ Take two distinct existing Single(Hybrid) accounts with no pending recovery, a p
 NACRE Transfer between them, empty memo, Master sender, no sponsor, installed rules and
 one Hybrid witness. Each account value is 2211 bytes. Tx is 186 bytes, SignedTx 3564,
 intrinsic 58024. Two account writes cost `2 × (32+2211) × 64 = 287104`. The successful
-bill is 346128 including dispatch. At B=1, tip=11 and unit_limit=400000, reserve 400011,
-return 53872, burn 346128 and credit the 11-unit tip. As the sole
-transaction on a block without an improvement this gives 100011 immature
-producer units with BlockPay and reduces supply by 246128.
+bill is 346128 including dispatch. At B=1, tip=11 and unit_limit=400000, reserve
+ceil(400000/1000000) + 11 = 12, burn ceil(346128/1000000) = 1, charge 12, return 0 and
+credit the 11-unit tip. Rounding the unused work separately would create a spurious
+unit. As the sole transaction on a block without an improvement this gives 25000011
+immature producer units with BlockPay and increases supply by 24999999.
 
 Now add a distinct established sponsor of the same kind with no initial reveal and
 one Hybrid payer witness. Tx grows by 43 bytes and SignedTx becomes 6982. Intrinsic
 is 112712. If sender lacks the transfer principal, fail at action 0 after dispatch,
 status 1, units=113712. Advance both lanes, retain both balances except sponsor fee
-113723 at the same B and tip. With sufficient principal but unit_limit=200000 the
-second case exhausts on the first write, status 2, sponsor pays 200011, no transfer.
+12 at the same B and tip. With sufficient principal but unit_limit=200000 the
+second case exhausts on the first write, status 2, sponsor pays 12, no transfer.
 
 For sole tag 8 with the same accounts replace the 81-byte Transfer
 by 33 bytes. Unsponsored size 3516, intrinsic 57256, total 345360.
-At B=1 and tip 11, starting with exactly 345371 and limit 345360
-succeeds with zero return and zero sweep. Limit 400000 with 400011
-starting returns and sweeps 54640. With 400018 it sweeps 54647. At
-345359 the second write exhausts and the sender retains the unswept
+At B=1 and tip 11, starting with exactly 12 and limit 345360
+succeeds with zero return and zero sweep. Limit 400000 with 12
+starting also returns and sweeps zero. With 19 it sweeps 7. At
+limit 345359 the second write exhausts and the sender retains the unswept
 remainder. With the same sponsor as above size 6934, intrinsic 111944,
-total 400048. Limit 400048 returns zero, limit 450000 returns 49952
+total 400048. Limits 400048 and 450000 both reserve 12 and return zero
 to sponsor. Sender sweeps exactly its opening 0 or 7 in either case.
 
 For 56 and 57 use the same installed unsponsored Master, B=1, no
@@ -1806,8 +1817,8 @@ No dependence on local archives, external calls or system randomness.
 
 | Name | Value | Range | Unit |
 |---|---:|---|---|
-| state_deposit_per_byte | 1000 | 1–1000000 | units-per-byte |
-| min_account_balance | 200000 | fixed | units |
+| state_deposit_per_byte | 64 | fixed | work-per-byte |
+| min_account_balance | 2 | fixed | units |
 | TxUnits | 8000000 | fixed | work |
 | ExamPosts | 4 | fixed | transactions |
 | ExamPostBytes | 32768 | fixed | bytes |
@@ -2443,4 +2454,4 @@ key and never sends an H operation.
   Check unlock at 101 for height 1, same-account author and producer shares,
   both sibling verdicts and undo across maturity and an epoch opening.
 - Measure sustained confirmed throughput at all joint caps, retained auth and permanent fact
-  growth, workload prices, score locks, sealed posts, tokenizer costs and bounty capacity before launch.
+  growth, workload prices, score locks, sealed posts, tokenizer costs and bounty capacity on the running network.

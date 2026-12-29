@@ -8,6 +8,12 @@ const BLOCKS_PER_DAY = 144;
 
 export const big = value => BigInt(value ?? 0);
 
+/** Base charge for `units` of work at `rate` units per million work, rounded up once. */
+export function baseFee(rate, units) {
+  const product = BigInt(rate) * BigInt(units);
+  return product / 1000000n + (product % 1000000n ? 1n : 0n);
+}
+
 export function count(value) {
   return BigInt(value).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 }

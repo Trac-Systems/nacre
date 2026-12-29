@@ -81,7 +81,14 @@ impl Proposal {
         Ok(())
     }
 
-    pub fn check_posting(&self, active: Hash, height: u64) -> Result<(), Error> {
+    /// The 10 §3 posting predicate at height `height` under the network's
+    /// bootstrap period and sustained-support count.
+    pub fn check_posting(
+        &self,
+        active: Hash,
+        height: u64,
+        terms: UpgradeTerms,
+    ) -> Result<(), Error> {
         let w = UPGRADE_WINDOW;
         if self.base != active
             || self.successor == active
@@ -94,6 +101,8 @@ impl Proposal {
             || self.start >= self.timeout
             || u128::from(self.timeout) > u128::from(height) + 27 * u128::from(w)
             || self.timeout.checked_add(w).is_none()
+            || height <= terms.bootstrap
+            || u128::from(self.timeout - self.start) < u128::from(terms.streak) * u128::from(w)
             || [Some(self.spec), Some(self.successor), self.artifact]
                 .into_iter()
                 .flatten()
@@ -105,10 +114,38 @@ impl Proposal {
     }
 }
 
+/// The 10 §3 bootstrap period and sustained-support count. The founding
+/// table fixes both as rows; a table without them keeps bootstrap 0 and
+/// streak 1, so a proposal may post from height 1 and lock after one window.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct UpgradeTerms {
+    /// No proposal is posted at or below this height.
+    pub bootstrap: u64,
+    /// Consecutive qualifying complete windows that lock a proposal.
+    pub streak: u8,
+}
+
+impl Default for UpgradeTerms {
+    fn default() -> Self {
+        Self {
+            bootstrap: 0,
+            streak: 1,
+        }
+    }
+}
+
+impl UpgradeTerms {
+    /// The founding values of the two fixed rows.
+    pub const FOUNDING: Self = Self {
+        bootstrap: 52_560,
+        streak: 3,
+    };
+}
+
 /// The conservative standalone bill of one sole safety action with sponsor.
 pub const SAFETY_STANDALONE_UNITS: u128 = 6_339_536;
 
-/// Rows of a founding table that no successor may change: the fifteen
+/// Rows of a founding table that no successor may change: the seventeen
 /// founding additions and producer maturity, which with the fixed finality
 /// fix every safety date and term.
 const FIXED_DATES: [(u8, &str); 1] = [(7, "Maturity")];
@@ -176,15 +213,139 @@ fn empty_proposal_title_is_canonical() {
         timeout: 8065,
         activation_delay: 1,
     };
-    assert!(proposal.check_posting(proposal.base, 3000).is_ok());
+    let plain = UpgradeTerms::default();
+    assert!(proposal.check_posting(proposal.base, 3000, plain).is_ok());
 
     let height = 18_446_744_073_709_542_529;
     let mut boundary = proposal;
     boundary.start = height + UPGRADE_WINDOW;
     boundary.timeout = height + 2 * UPGRADE_WINDOW;
-    assert!(boundary.check_posting(boundary.base, height).is_ok());
+    assert!(boundary.check_posting(boundary.base, height, plain).is_ok());
     boundary.timeout += 2 * UPGRADE_WINDOW;
-    assert!(boundary.check_posting(boundary.base, height).is_err());
+    assert!(
+        boundary
+            .check_posting(boundary.base, height, plain)
+            .is_err()
+    );
+}
+
+#[cfg(test)]
+fn founding_example() -> Proposal {
+    Proposal {
+        kind: ProposalKind::Rules,
+        title: BoundedString::new(String::new()).unwrap(),
+        spec: [1; 32],
+        base: [2; 32],
+        successor: [3; 32],
+        artifact: None,
+        roots: SortedSet::new(vec![[1; 32], [3; 32]]).unwrap(),
+        bit: 1,
+        start: 56_449,
+        timeout: 62_497,
+        activation_delay: 1,
+    }
+}
+
+#[test]
+fn founding_posting_is_refused_during_the_bootstrap_period() {
+    let founding = UpgradeTerms::FOUNDING;
+    let proposal = founding_example();
+    // The same dates are accepted without the founding rows.
+    assert!(
+        proposal
+            .check_posting(proposal.base, 52_560, UpgradeTerms::default())
+            .is_ok()
+    );
+    // No posting at the last bootstrap height or earlier.
+    for height in [1, 4_000, 52_559, 52_560] {
+        let mut early = proposal.clone();
+        early.start = (height + UPGRADE_WINDOW).next_multiple_of(UPGRADE_WINDOW) + 1;
+        early.timeout = early.start + 3 * UPGRADE_WINDOW;
+        assert!(
+            early.check_posting(early.base, height, founding).is_err(),
+            "{height}"
+        );
+        assert!(
+            early
+                .check_posting(early.base, height, UpgradeTerms::default())
+                .is_ok(),
+            "{height}"
+        );
+    }
+    assert!(
+        proposal
+            .check_posting(proposal.base, 52_561, founding)
+            .is_ok()
+    );
+    assert_eq!(
+        founding,
+        UpgradeTerms {
+            bootstrap: 52_560,
+            streak: 3
+        }
+    );
+
+    // Small nonzero terms: a one-window bootstrap period.
+    let short = UpgradeTerms {
+        bootstrap: UPGRADE_WINDOW,
+        streak: 2,
+    };
+    let mut early = proposal.clone();
+    early.start = 2 * UPGRADE_WINDOW + 1;
+    early.timeout = early.start + 2 * UPGRADE_WINDOW;
+    for height in [1, UPGRADE_WINDOW] {
+        assert!(
+            early.check_posting(early.base, height, short).is_err(),
+            "{height}"
+        );
+    }
+    assert!(
+        early
+            .check_posting(early.base, UPGRADE_WINDOW + 1, short)
+            .is_ok()
+    );
+}
+
+#[test]
+fn founding_posting_is_refused_when_the_timeout_cannot_fit_three_windows() {
+    let founding = UpgradeTerms::FOUNDING;
+    let mut proposal = founding_example();
+    proposal.timeout = 60_481;
+    assert!(
+        proposal
+            .check_posting(proposal.base, 52_561, founding)
+            .is_err()
+    );
+    assert!(
+        proposal
+            .check_posting(proposal.base, 52_561, UpgradeTerms::default())
+            .is_ok()
+    );
+    proposal.timeout = 62_497;
+    assert!(
+        proposal
+            .check_posting(proposal.base, 52_561, founding)
+            .is_ok()
+    );
+
+    // Small nonzero terms: two windows of sustained support.
+    let short = UpgradeTerms {
+        bootstrap: UPGRADE_WINDOW,
+        streak: 2,
+    };
+    proposal.start = 2 * UPGRADE_WINDOW + 1;
+    proposal.timeout = proposal.start + UPGRADE_WINDOW;
+    assert!(
+        proposal
+            .check_posting(proposal.base, UPGRADE_WINDOW + 1, short)
+            .is_err()
+    );
+    proposal.timeout += UPGRADE_WINDOW;
+    assert!(
+        proposal
+            .check_posting(proposal.base, UPGRADE_WINDOW + 1, short)
+            .is_ok()
+    );
 }
 
 /// The mapping-zero candidate commitment. Branch and inventory binding is

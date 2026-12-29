@@ -348,7 +348,8 @@ def stage(network, parent, end, *, retry=False, progress=lambda *_: None):
         blocks.append(row)
         p = child
     progress("01-retry" if retry else "02" if parent.height else "01", mining)
-    expected_supply = {18: 2185802, 36: 3985802 if retry else 4757406}
+    pay = rewards.BLOCK_PAY
+    expected_supply = {18: 18*pay + 385802, 36: 36*pay + (385802 if retry else 1157406)}
     require(p.chainwork == 8*end and p.supply == expected_supply[end])
     require(p.target == (8590 if retry else 17180))
     extra = dict(funded_exam=exam_vector(rec, network)) if parent.height else {}
@@ -365,7 +366,7 @@ def exam_vector(rec, network):
     text, notice, provenance = b"Q"*167, b"private test only", V1+u8(0)+string("offline synthetic")
     source = Source("synthetic", "urn:fixture", "1", "CC0-1.0", "urn:fixture", blob_id(notice),
                     blob_id(provenance), blob_id(text), "verbatim")
-    post = ExamPost(network.pool, 0, source, text, notice, provenance, synthetic_tokens(text.decode()), 0).priced()
+    post = ExamPost(network.pool, 0, source, text, notice, provenance, synthetic_tokens(text.decode()), 0).priced(book.deposit_rate())
     salt = fixture_hash("exam-salt", key.account)
     trial = window(500, 501)
     rows = []

@@ -12,7 +12,11 @@ use super::{super::*, row::ItemRow};
 pub(in crate::node) enum Form<'a> {
     Regular(&'a Schedule),
     Migration,
-    Safety { measured_migration: bool },
+    /// `rows`: the founding comparison width of the active Pool policy.
+    Safety {
+        measured_migration: bool,
+        rows: u64,
+    },
 }
 
 /// What the evidence claims for its row: the signed result ID of a compact
@@ -59,6 +63,7 @@ impl Target {
             let form = if parent.exams.active().is_safety() {
                 Form::Safety {
                     measured_migration: true,
+                    rows: parent.rules.order.safety_rows(),
                 }
             } else {
                 Form::Migration
@@ -75,6 +80,7 @@ impl Target {
             require(schedule.is_none(), "mixed filing exam policies")?;
             Form::Safety {
                 measured_migration: false,
+                rows: parent.rules.order.safety_rows(),
             }
         } else {
             Form::Regular(schedule.ok_or(Failure::Pending)?)
@@ -106,9 +112,10 @@ impl Target {
             )?;
         }
         let (shape, rows) = match form {
-            Form::Safety { measured_migration } => {
-                Self::safety_shape(measured_migration, path.count())?
-            }
+            Form::Safety {
+                measured_migration,
+                rows,
+            } => Self::safety_shape(rows, measured_migration, path.count())?,
             Form::Migration => (ComparisonShape::migration(), ScoreRows::MIGRATION),
             Form::Regular(schedule) => {
                 let accepted = path.count() / schedule.rows();
@@ -132,10 +139,11 @@ impl Target {
     }
 
     /// A public ItemDispute 4 naming a founding sibling, for kind 70
-    /// exclusion: its row and path under the 1552-row shape of the sibling
-    /// height, with or without backing. `measured_migration` is the checked
-    /// parent's schedule for that height.
-    pub fn safety_dispute(proof: &[u8], measured_migration: bool) -> Result<Self> {
+    /// exclusion: its row and path under the `rows`-wide shape of the
+    /// sibling height (the active Pool policy's rows), with or without
+    /// backing. `measured_migration` is the checked parent's schedule for
+    /// that height.
+    pub fn safety_dispute(proof: &[u8], rows: u64, measured_migration: bool) -> Result<Self> {
         use nacre_codec::exam::{SAFETY_DISPUTE_BYTES, SafetyDispute};
 
         require(proof.len() <= SAFETY_DISPUTE_BYTES, "proof length")?;
@@ -145,7 +153,7 @@ impl Target {
             .get(34..proof.len().saturating_sub(path_bytes))
             .ok_or(Failure::Invalid("item dispute row"))?
             .to_vec();
-        let (shape, rows) = Self::safety_shape(measured_migration, dispute.path.count())?;
+        let (shape, rows) = Self::safety_shape(rows, measured_migration, dispute.path.count())?;
         shape.check_counts(dispute.path.count(), dispute.path.count())?;
         let (comparison, position) = shape.locate(dispute.path.index())?;
         require(
@@ -164,10 +172,13 @@ impl Target {
         })
     }
 
-    /// The founding comparison list of `count` rows: one measured migration
-    /// comparison, or ordinary comparisons 1..n.
-    fn safety_shape(measured_migration: bool, count: u64) -> Result<(ComparisonShape, ScoreRows)> {
-        let rows_per_comparison = nacre_codec::exam::SAFETY_ROWS as u64;
+    /// The founding comparison list of `count` rows, `rows_per_comparison`
+    /// each: one measured migration comparison, or ordinary comparisons 1..n.
+    fn safety_shape(
+        rows_per_comparison: u64,
+        measured_migration: bool,
+        count: u64,
+    ) -> Result<(ComparisonShape, ScoreRows)> {
         let pairs = count / rows_per_comparison;
         if measured_migration {
             require(pairs == 1, "safety migration filing count")?;
@@ -176,7 +187,7 @@ impl Target {
             .checked_sub(u64::from(measured_migration))
             .ok_or(Failure::Invalid("safety filing count"))?;
         Ok((
-            ComparisonShape::safety(measured_migration, regular)?,
+            ComparisonShape::safety_rows(rows_per_comparison, measured_migration, regular)?,
             ScoreRows {
                 rows_per_comparison,
                 migration: measured_migration,

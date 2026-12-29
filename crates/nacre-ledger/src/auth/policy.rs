@@ -30,7 +30,7 @@ impl Default for AuthorityPolicy {
             large_tx_bytes: 196608,
             commit_bytes: 9 << 20,
             reveal_bytes: 65536,
-            deposit_rate: 1000,
+            deposit_rate: 1,
             safety: false,
         }
     }
@@ -93,7 +93,23 @@ impl AuthorityPolicy {
             large_tx_bytes: size(8, "LargeTxBytes")?,
             commit_bytes: size(6, "CommitBytes")?,
             reveal_bytes: size(6, "RevealBytes")?,
-            deposit_rate: value(8, "state_deposit_per_byte")?,
+            deposit_rate: {
+                // 08 §10 fixes one write's work per stored byte.
+                if value(8, "state_deposit_per_byte")? != nacre_rewards::DEPOSIT_WORK {
+                    return Err(Error::InvalidValue("deposit work per byte"));
+                }
+                nacre_rewards::deposit_rate(value(7, "BaseInitial")?)
+                    .map_err(|_| Error::InvalidValue("deposit rate"))?
+            },
+        })
+    }
+
+    /// The first-use deposit rate max(1, ceil(64 x B / 1000000)) at the
+    /// parent rate `base`.
+    pub fn at_base_rate(self, base: u128) -> Result<Self, nacre_rewards::Error> {
+        Ok(Self {
+            deposit_rate: nacre_rewards::deposit_rate(base)?,
+            ..self
         })
     }
 

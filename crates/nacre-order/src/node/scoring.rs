@@ -114,7 +114,7 @@ impl<D> DrawJobs<D> {
         let view_id = view.view().hash();
         require(draw.pool() == view_id, "draw View binding")?;
         require(
-            draw.items().len() == nacre_exam::DRAW_ROWS,
+            draw.items().len() == nacre_codec::exam::stored_rows(draw.policy()),
             "draw positions",
         )?;
         let jobs = items::load_jobs(&draw, view, source)?;
@@ -161,13 +161,14 @@ impl<D> DrawJobs<D> {
                     stored: None,
                 })
             });
+        let first_safety = self.draw.items().len() as u64;
         let safety = (0..if self.draw.is_safety() {
             nacre_exam::safety::JOBS as u32
         } else {
             0
         })
-            .map(|ordinal| DrawJob {
-                position: nacre_exam::DRAW_ROWS as u64 + u64::from(ordinal),
+            .map(move |ordinal| DrawJob {
+                position: first_safety + u64::from(ordinal),
                 kind: nacre_exam::safety::KIND,
                 ordinal,
                 stored: None,
@@ -303,7 +304,7 @@ impl ScoredColumn {
 
     pub fn safety_scores(&self) -> Result<nacre_codec::exam::SafetyScores> {
         require(
-            self.rows.len() == nacre_codec::exam::SAFETY_ROWS,
+            nacre_codec::exam::safety_policy_by_rows(self.rows.len()).is_some(),
             "safety score count",
         )?;
         Ok(nacre_codec::exam::SafetyScores {
@@ -331,22 +332,23 @@ impl ScoredColumn {
         comparison: u64,
         permanent_pass: bool,
     ) -> Result<(Vec<nacre_codec::exam::SafetyItem>, bool)> {
-        use nacre_codec::exam::{SAFETY_KIND, SAFETY_ROWS, SafetyItem, ScoreRow};
+        use nacre_codec::exam::{SAFETY_KIND, SafetyItem, ScoreRow};
 
         let draw_id = draw.hash();
+        let (stored, rows) = (draw.items().len(), draw.rows());
         require(
             draw.is_safety()
                 && self.draw == draw_id
                 && after.draw == draw_id
-                && self.rows.len() == SAFETY_ROWS
-                && after.rows.len() == SAFETY_ROWS,
+                && self.rows.len() == rows
+                && after.rows.len() == rows,
             "safety score column binding",
         )?;
         let mut guards_pass = permanent_pass;
-        let mut paired = Vec::with_capacity(SAFETY_ROWS);
+        let mut paired = Vec::with_capacity(rows);
         for (position, (before, after)) in self.rows.iter().zip(&after.rows).enumerate() {
             let (kind, ordinal) = draw.items().get(position).map_or_else(
-                || (SAFETY_KIND, (position - nacre_exam::DRAW_ROWS) as u32),
+                || (SAFETY_KIND, (position - stored) as u32),
                 |item| (item.row.kind, item.ordinal),
             );
             if kind == SAFETY_KIND {
@@ -356,8 +358,12 @@ impl ScoredColumn {
                     }
                     _ => Err(Failure::Invalid("safety guard diagnostics")),
                 };
-                guards_pass &=
-                    policy1::stats::safety_passes(position, verdict(before)?, verdict(after)?);
+                guards_pass &= policy1::stats::safety_passes(
+                    stored,
+                    position,
+                    verdict(before)?,
+                    verdict(after)?,
+                );
             }
             let score_row = |output: &JobOutput| ScoreRow {
                 value: output.0.value,

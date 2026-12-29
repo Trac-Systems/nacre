@@ -137,7 +137,7 @@ fn parameter_table_pins_and_counts() {
     ] {
         let raw = table.encode_to_vec();
         assert_eq!(&raw[..4], &[1, 0, 174, 1], "{name}");
-        assert_eq!(raw.len(), 11_911, "{name}");
+        assert_eq!(raw.len(), 11_934, "{name}");
         assert_eq!(table.hash().as_slice(), bytes(name), "{name}");
         assert_eq!(ParameterTable::decode_exact(&raw).unwrap(), *table);
         for entries in [173, 175] {

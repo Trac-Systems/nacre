@@ -54,10 +54,10 @@ fn net() -> Net {
 }
 
 /// The real founding table (16): Version 8 with answers disabled, the
-/// fifteen fixed rows and the money terms at their defaults, 189 rows.
+/// seventeen fixed rows and the money terms at their defaults, 191 rows.
 fn founding() -> SettlementParameters {
     let table = ParameterTable::founding(SafetyMoney::default()).unwrap();
-    assert_eq!(table.rows().len(), 189);
+    assert_eq!(table.rows().len(), 191);
     assert_eq!(table.value(5, "OutcomeEnabled"), Some(0));
     SettlementParameters::from_checked_table(&table.encode_to_vec()).unwrap()
 }

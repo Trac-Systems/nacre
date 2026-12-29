@@ -121,7 +121,7 @@ fn read_genesis(dir: &Root) -> Result<(Genesis, ParameterTable), Failure> {
 }
 
 /// Decode an installed table under the one schema that takes it: the
-/// prepared and active tables, or the 189-row founding table. The schemas
+/// prepared and active tables, or the 191-row founding table. The schemas
 /// are disjoint, so no table decodes under both.
 fn decode_table(raw: &[u8]) -> Result<ParameterTable, Failure> {
     ParameterTable::decode_exact(raw)

@@ -3,7 +3,7 @@ from hashlib import sha256
 from unittest import TestCase
 from unittest.mock import patch
 
-from reference.py.nacre_ref import parameters
+from reference.py.nacre_ref import parameters, rewards
 from reference.py.nacre_ref.consensus import (
     NET, WORK_PARAMETERS, Body, Bounty, Header, Pending, Transition, Trial, delay, difficulty, median,
     resolve_payload, solves, target, transition_field, window, work_hash, work_key, work_key_height,
@@ -85,9 +85,9 @@ class ConsensusVectors(TestCase):
             rows[6, name] = (value, low, high, unit)
         tiny = table(puzzle=PUZZLE)
         assert tiny == V1 + seq(encoded_rows(rows))
-        assert len(defaults) == len(tiny) == 11911
-        assert H("parameters", defaults).hex() == "fbee5e0b421cf6084938f7f6423f3d480d9351a5afe00f68a3dfb5cfbee56c42"
-        assert H("parameters", tiny).hex() == "c5cd867737183299828f89e71291620c2e6d77c7c7057ccdc24ce199a01a06b4"
+        assert len(defaults) == len(tiny) == 11934
+        assert H("parameters", defaults).hex() == "6e2473fd84b6cbfb0bb223399520644a2bb7e694dedab47f67aa378b0a1c4c1f"
+        assert H("parameters", tiny).hex() == "b41e2254753e8b143813659970c994195213ee7d877e4a2da4f594c74f1f50f0"
         for bad in (dict(Floor=1), dict(TickWork=8), dict(FreeBits=0), dict(InitialWork=8)):
             with self.assertRaises(ValueError):
                 table(puzzle=bad)
@@ -98,12 +98,12 @@ class ConsensusVectors(TestCase):
         prepared, active = (table(active=enabled) for enabled in (False, True))
         for raw, name in ((prepared, "default"), (active, "active")):
             assert raw == bytes.fromhex((fixtures / f"{name}-parameters.hex").read_text())
-            assert len(raw) == 11911 and raw[:4] == bytes.fromhex("0100ae01")
+            assert len(raw) == 11934 and raw[:4] == bytes.fromhex("0100ae01")
             assert len(settings(raw)) == 174
         before, after = settings(prepared), settings(active)
         assert {k for k in before if before[k] != after[k]} == {(5, "OutcomeEnabled"), (6, "Version")}
         tiny_active = table(puzzle=PUZZLE, active=True)
-        assert H("parameters", tiny_active).hex() == "8c283c58a9fcf35cb85badd88fb4b5f26ae8adea2ed0d062a68e05e3203c58b7"
+        assert H("parameters", tiny_active).hex() == "f250336782781c3055f382320c14ae64e5751115338a7ee596ba6edbbeb11742"
         assert settings(tiny_active)[5, "OutcomeEnabled"][0] == 1
         mixed = dict(after)
         mixed[5, "OutcomeEnabled"] = before[5, "OutcomeEnabled"]
@@ -178,9 +178,9 @@ class ConsensusVectors(TestCase):
         assert formats.take(2) == NONE * 2
         formats.finish()
         assert net.trace["source_revision"] == sha256(b"".join(u64(len(raw)) + raw for raw in sources)).hexdigest()
-        assert net.trace["source_revision"] == "ee040acac30ca96eb664283c1ec256fd2a9076755974ff016948a07f3e6f2be9"
-        assert net.id.hex() == "c6da0fabd3da154c117f650857bb1b2602a3c71ffbeea6402f1857d5b416b8e5"
-        assert net.rules.hex() == "1067378a698251a4e0a1829bb1d29713a07521885b93345ac2cb52214bd8dca4"
+        assert net.trace["source_revision"] == "561ede8f900a34b45d45d2a80701a8853ed9f18ebd65608f203cb9a8f60a4527"
+        assert net.id.hex() == "f8807b0bdb9498ba60cbb21cddb7e8288a04bd9054b3b0f99fd62f434b8c4938"
+        assert net.rules.hex() == "1e10e015364ffcd6ab68a712933336dcfa8295dbefd833a99d2158244bf76ec6"
         genesis = Reader(objects["Genesis", net.id.hex()])
         genesis.version()
         genesis.take(16 + 64)
@@ -428,7 +428,7 @@ class ConsensusVectors(TestCase):
             child = result.child
             assert child.rules == successor and child.model.id == candidate.id
             assert child.target == parent.target and child.successes == parent.successes
-            assert result.minted == 100000 and result.gross == child.header.gain == 0 and child.header.item_count == 1544
+            assert result.minted == rewards.BLOCK_PAY and result.gross == child.header.gain == 0 and child.header.item_count == 1544
             assert child.header.bond == 0 and child.reset == child.height
             assert result.checked == 1544 and result.work == 12017850915456
             if candidate is improved:
@@ -440,7 +440,7 @@ class ConsensusVectors(TestCase):
                 rows = ItemTable.build([pair], [columns])
                 body = Body(transition=H("transition", tx.encode()), items=tuple(rows.items))
                 r = fixture_replay(net, child, body.encode(), producer=key, fixture_activation=failure)
-                assert r.child.model.id == improved.id and r.work == result.work and r.minted == 100000
+                assert r.child.model.id == improved.id and r.work == result.work and r.minted == rewards.BLOCK_PAY
 
     def test_signaling(self):
         from reference.py.nacre_ref.upgrade import compatible_work, signal_mask, tally, threshold

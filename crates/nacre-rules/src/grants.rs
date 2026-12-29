@@ -68,12 +68,17 @@ impl ScoreRows {
 
     /// `R × (m + n)` in u128, required to fit u64. Under policy 0 R is 1544.
     /// Under policy 1 R is at least the 1544 stored positions. A migration
-    /// uses R=1544 and no transition has edits.
+    /// uses R=1544 and no transition has edits. A founding comparison has
+    /// its Pool policy's width: 1552 under policy 2 or 1008 under policy 3.
     pub fn item_count(self, version: TrainingVersion) -> Result<u64, GrantError> {
         let rows = self.rows_per_comparison;
         let stored_only = version == TrainingVersion::Prepared || self.migration;
-        if rows < STORED_ROWS
-            || (stored_only && rows != STORED_ROWS && rows != nacre_codec::exam::SAFETY_ROWS as u64)
+        let founding = usize::try_from(rows)
+            .ok()
+            .and_then(nacre_codec::exam::safety_policy_by_rows)
+            .is_some();
+        if (rows < STORED_ROWS && !founding)
+            || (stored_only && rows != STORED_ROWS && !founding)
             || (self.migration && self.regular != 0)
         {
             return Err(GrantError::Shape);

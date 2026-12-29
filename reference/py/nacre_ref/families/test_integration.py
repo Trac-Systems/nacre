@@ -246,7 +246,7 @@ class IntegrationTests(TestCase):
             self.assertEqual(profile[5, "OutcomeEnabled"][:3], (enabled, 0, 1))
             self.assertEqual(len(profile), 174)
             raw = table(active=bool(enabled))
-            self.assertEqual((raw[:4], len(raw)), (b"\x01\x00\xae\x01", 11911))
+            self.assertEqual((raw[:4], len(raw)), (b"\x01\x00\xae\x01", 11934))
             self.assertEqual(read_settings(raw), profile)
         self.assertNotEqual(H("parameters", table()), H("parameters", table(active=True)))
         version = (6, "Version")

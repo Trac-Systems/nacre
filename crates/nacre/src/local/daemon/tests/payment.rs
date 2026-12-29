@@ -30,19 +30,19 @@ fn party(seed: u8) -> (HybridSecretKey, TxParticipant) {
 }
 
 pub(in crate::local) fn funded() -> Funded {
-    funded_with_price(None)
+    funded_with_price(false)
 }
 
-pub(in crate::local) fn funded_with_price(rate: Option<u128>) -> Funded {
+/// `priced` pays every block to the sender over 48 heights for the storage
+/// price tests. First-use deposits follow the parent rate: the fixtures sign
+/// with a base fee cap of 1, so the rate stays at BaseInitial 1 and the
+/// deposit is max(1, ceil(64 x 1 / 1000000)) = 1 per byte.
+pub(in crate::local) fn funded_with_price(priced: bool) -> Funded {
     let (tree, launcher) = fixture();
     let path = launcher.data_path();
     copy_node_catalog(path);
     copy_tokenizer(path);
-    if let Some(rate) = rate {
-        grant_fixture::short_definition_with(path, &[(8, "state_deposit_per_byte", rate)]);
-    } else {
-        grant_fixture::short_definition(path);
-    }
+    grant_fixture::short_definition(path);
     let options = Options::from_fields(&object([])).unwrap();
     let (mut node, lock) = open(&launcher, &options, &Headroom(u128::MAX)).unwrap();
     let at = node.checked_head().unwrap();
@@ -50,8 +50,8 @@ pub(in crate::local) fn funded_with_price(rate: Option<u128>) -> Funded {
     let sender = party(1);
     let sponsor = party(3);
     let mut parent = at.block_id;
-    for height in 1..=if rate.is_some() { 48 } else { 64 } {
-        let payout = if rate.is_some() || height % 2 == 0 {
+    for height in 1..=if priced { 48 } else { 64 } {
+        let payout = if priced || height % 2 == 0 {
             sender.1.account
         } else {
             sponsor.1.account

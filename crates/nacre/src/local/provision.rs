@@ -29,8 +29,8 @@ use super::{
 
 use native::{create_private_dir, host_dir, names, remove, sync_dir};
 
-const MAX_CATALOG_BYTES: u64 = 128 * 1024 * 1024;
-const MAX_CATALOG_OBJECTS: u32 = 16_384;
+const MAX_CATALOG_BYTES: u64 = 1024 * 1024 * 1024;
+const MAX_CATALOG_OBJECTS: u32 = 262_144;
 
 pub(super) fn run(data: Option<&Path>, fields: &Value, json: bool) -> Result<ExitCode, Failure> {
     let bundle = fields

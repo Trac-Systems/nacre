@@ -1,6 +1,6 @@
 # 13 Interfaces, CLI, MCP, dashboard and AgentHub
 
-Status: draft v8 (conditional draft, inactive)
+Status: v8 (conditional exam profile inactive)
 
 ## 1. Local boundary
 
@@ -309,7 +309,7 @@ Use work heights for Budget.expiry, Entry.unlock, Payment.valid_until and Submit
 Both valid_until fields are inclusive. Count lag in work blocks.
 Budget.expiry is exclusive. Dashboard ticket and session lifetimes and wallet unlock durations use seconds.
 Fee.units and Submit.unit_limit count 08 transaction units. Fee.base_rate and
-Submit.max_base_fee are base units per transaction unit. Fee.reserve includes
+Submit.max_base_fee are base units per 1000000 transaction units. Fee.reserve includes
 the total tip once under 07. Budget.fee_cap and Budget.spend_cap are
 cumulative limits in NACRE base units for fees and other NACRE debits
 respectively, except that `serve/request` uses Budget.spend_cap as
@@ -1710,7 +1710,7 @@ bound components. Rebuild genesis and rules from `genesis.nbe` and
 `parameters.nbe` against the pinned documents. Verify the three
 01 artifacts under `tokenizer/` and retain the license. Check and copy
 reachable catalog objects under `objects/` by lowercase hex ID, at
-most 16384 objects and 128 MiB. Flush a private exclusive stage and
+most 262144 objects and 1 GiB. Flush a private exclusive stage and
 its contents, close its handles and publish as `initial-inputs` by one
 same-volume no-replace rename. Occupancy gives busy. Remove only the
 current failed attempt's stage. Leave abandoned stages for verified

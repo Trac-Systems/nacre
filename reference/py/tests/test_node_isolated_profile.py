@@ -179,13 +179,13 @@ class ProfileStaging(TestCase):
 
     def test_exact_profiles_and_genesis(self):
         self.assertEqual(self.unapproved.parent.id.hex(), TINY_GENESIS)
-        self.assertEqual(self.net.parent.id.hex(), "8bd50e049837ff3eec45ba0e26f7dca20f16a47f2916de3e6f57eb5fb9381eaa")
+        self.assertEqual(self.net.parent.id.hex(), "102545d65350a54766e91ca07005cac47fd67a7a4f5f4b301a26bbad4532f39c")
         for enabled, puzzle, digest in (
                 (False, None, parameters.DEFAULT_ID), (False, parameters.PUZZLE, parameters.TINY_ID),
-                (True, None, "a70a7438da211be1c41a654e83a447c998f51d2a9b0accb35431daa15f63f4fb"),
-                (True, parameters.PUZZLE, "8c283c58a9fcf35cb85badd88fb4b5f26ae8adea2ed0d062a68e05e3203c58b7")):
+                (True, None, "9b1a16ad879046755794c7ebd7c90fd5c84ee7e9c882fe0c1aef3ff54b81d1aa"),
+                (True, parameters.PUZZLE, "f250336782781c3055f382320c14ae64e5751115338a7ee596ba6edbbeb11742")):
             raw = parameters.table(puzzle=puzzle, active=enabled)
-            self.assertEqual((len(raw), raw[:4], H("parameters", raw).hex()), (11911, b"\x01\0\xae\x01", digest))
+            self.assertEqual((len(raw), raw[:4], H("parameters", raw).hex()), (11934, b"\x01\0\xae\x01", digest))
             self.assertEqual(len(parameters.decode(raw)), 174)
         p = self.net.parent
         pool = staging._active(self.net, p.book)[30, self.net.pool]
@@ -310,11 +310,11 @@ class ProfileStaging(TestCase):
         rebuilt = path_visits(staging._active(self.net, p.book) | objects, rid, prior=p.rules,
                               bridge=bridge, evidence=report)
         self.assertEqual(checked.visits, rebuilt)
-        self.assertEqual(checked.stage_usage, (24_316_587, 7_341, 7_360))
+        self.assertEqual(checked.stage_usage, (24_321_678, 7_341, 7_360))
         ordered = b"".join(u8(kind) + digest + u64(length) for (kind, digest), length in checked.visits)
         self.assertEqual(len(ordered), 300_981)
         self.assertEqual(H("upgrade-spec", ordered).hex(),
-                         "5292bcf516a87b678fd2ad89440493a875b7b1c633aeb0a60e767077aa4417cc")
+                         "197f08ba934f7fcb52cc92dc192e52dd8af4afd93cfbf1ee5c1a6cc427e58585")
         self.assertEqual(tuple(postings.stage.attempted.items()), rebuilt)
         self.assertEqual(checked.stage_usage, tuple(postings.stage.totals))
         with patch.object(staging.CatalogTraversal, "visit", side_effect=AssertionError("duplicate traversal")):

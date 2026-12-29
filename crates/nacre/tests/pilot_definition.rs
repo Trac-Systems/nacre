@@ -388,13 +388,13 @@ fn pinned_records(tiny: &mut Fixture, launch: &Fixture, tokenizer: &Path) {
     );
     tiny.raw.insert("parameters.nbe", TINY_TABLE.to_vec());
 
-    for bytes in [11_910, 11_911, 11_912] {
+    for bytes in [11_933, 11_934, 11_935] {
         let mut raw = TINY_TABLE.to_vec();
         raw.resize(bytes, 0);
         tiny.raw.insert("parameters.nbe", raw);
         assert_eq!(
             tiny.run(&definition, &pins, tokenizer).is_ok(),
-            bytes == 11_911
+            bytes == 11_934
         );
     }
     // The row count is the two-byte VarU64 `ae 01`. Each tested count has its
@@ -467,11 +467,11 @@ fn parameter_ranges(tiny: &Fixture, launch: &Fixture) {
     // spec/traces/00-genesis.json.
     assert_eq!(
         tiny.hash(),
-        id("c5cd867737183299828f89e71291620c2e6d77c7c7057ccdc24ce199a01a06b4")
+        id("b41e2254753e8b143813659970c994195213ee7d877e4a2da4f594c74f1f50f0")
     );
     assert_eq!(
         launch.hash(),
-        id("fbee5e0b421cf6084938f7f6423f3d480d9351a5afe00f68a3dfb5cfbee56c42")
+        id("6e2473fd84b6cbfb0bb223399520644a2bb7e694dedab47f67aa378b0a1c4c1f")
     );
     assert_eq!(tiny.rows().len(), 174);
     assert_eq!(launch.rows().len(), 174);
@@ -743,7 +743,7 @@ fn calibration(launch: &mut Fixture, tokenizer: &Path) {
 
 // The launch definition takes only the 174-row plain table. A plain table
 // with a 07 AuthorVesting row is no launch table; vesting exists only in the
-// 189-row founding table, which the founding catalog selects on its own.
+// 191-row founding table, which the founding catalog selects on its own.
 fn author_vesting_row_refused(launch: &mut Fixture, tokenizer: &Path) {
     let docs = files();
     let definition = definition(launch.profile, &docs);
@@ -767,13 +767,13 @@ fn author_vesting_row_refused(launch: &mut Fixture, tokenizer: &Path) {
             unit: nacre_codec::BoundedString::new("flag".to_owned()).unwrap(),
         });
         let raw = encode(rows);
-        assert_eq!(raw.len(), 11_979);
+        assert_eq!(raw.len(), 12_002);
         assert!(ParameterTable::decode_exact(&raw).is_err());
         launch.raw.insert("parameters.nbe", raw);
         let vesting = launch.reference(NETWORK, TIME);
         assert_refusal(
             launch.run(&definition, &vesting.pins(launch.profile), tokenizer),
-            "parameters.nbe has length 11979",
+            "parameters.nbe has length 12002",
         );
     }
     let founding = ParameterTable::founding(nacre_rules::SafetyMoney::default())
@@ -790,7 +790,7 @@ fn author_vesting_row_refused(launch: &mut Fixture, tokenizer: &Path) {
 }
 
 // The founding catalog is its own launch: selector 10 on every file, the
-// exact 189-row founding table, Pool 4 and the published SHA-256 source
+// exact 191-row founding table, Pool 4 and the published SHA-256 source
 // revision. The checked genesis opens its history on the founding rules.
 // A founding definition with an opaque revision, a mixed selector, a plain
 // table or a changed founding row is refused.
@@ -814,7 +814,7 @@ fn founding_definition(tokenizer: &Path) {
     let checked = founding.run(&definition, &pins, tokenizer).unwrap();
     assert_checked(&checked, &pins);
     assert!(checked.parameters.is_founding());
-    assert_eq!(checked.parameters.rows().len(), 189);
+    assert_eq!(checked.parameters.rows().len(), 191);
     assert_eq!(
         checked.bundle.genesis.pool,
         h(HashContext::ExamPool, &fixture::pool4())
@@ -845,7 +845,7 @@ fn founding_definition(tokenizer: &Path) {
     founding.raw.insert("parameters.nbe", TINY_TABLE.to_vec());
     assert_refusal(
         founding.run(&definition, &pins, tokenizer),
-        "parameters.nbe has length 11911",
+        "parameters.nbe has length 11934",
     );
     let mut changed = table.clone();
     *changed.last_mut().unwrap() ^= 1;
@@ -1052,7 +1052,7 @@ fn budgets(tiny: &mut Fixture, tokenizer: &Path) {
     let expected = Bytes {
         input,
         output,
-        scratch: input + output + 2 * 11_911 + r.model.len() as u64 + CHUNK_BYTES as u64,
+        scratch: input + output + 2 * 11_934 + r.model.len() as u64 + CHUNK_BYTES as u64,
     };
     let reached = Cell::new(0);
     let run = |budget, host: &Budget| {

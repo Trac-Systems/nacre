@@ -48,7 +48,10 @@ pub use ledger::{
     ActiveProvider, Ledger, MiningGrantEntry, RESERVATION_EXPIRY, RoleCounts, SAFETY_GENERATOR,
     SafetyIndices,
 };
-pub use nacre_rewards::{SafetyTerms, VEST_PARTS, VestingPart};
+pub use nacre_rewards::{
+    MIN_ACCOUNT_BALANCE, NEW_ACCOUNT_WORK, SafetyTerms, VEST_PARTS, VestingPart, WORK_DIVISOR,
+    base_fee, deposit_rate as first_use_deposit_rate, fee_rate,
+};
 pub use objects::*;
 pub use obligations::{Expiry, Obligation};
 pub use settlement::{

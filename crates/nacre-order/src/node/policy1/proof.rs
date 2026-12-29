@@ -42,7 +42,12 @@ impl<'a> RetainedProofs<'a> {
         let (first_comparison, _) = shape.locate(0)?;
         let expected = if layout.is_safety() {
             let migration = first_comparison == 0;
-            ComparisonShape::safety(migration, shape.comparisons() - u64::from(migration))?
+            // The width of the layout's founding Pool policy.
+            ComparisonShape::safety_rows(
+                layout.rows(),
+                migration,
+                shape.comparisons() - u64::from(migration),
+            )?
         } else if first_comparison == 0 {
             require(
                 layout

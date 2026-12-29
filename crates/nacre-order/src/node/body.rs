@@ -910,7 +910,8 @@ impl<'a> Body<'a> {
             BodyPrefix::read(raw, header, rules, starts, &bounds, version)?;
         let safety = rules.terms.safety().is_some();
         let shape = if safety {
-            ComparisonShape::safety(
+            ComparisonShape::safety_rows(
+                rules.order.safety_rows(),
                 bounds.migration,
                 prefix
                     .improvement

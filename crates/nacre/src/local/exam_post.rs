@@ -183,11 +183,10 @@ pub(super) fn base(pin: &ReadPin<'_>) -> Hash {
         .map_or(pin.genesis().pool, |header| header.pool)
 }
 
+/// ExamDeposit plus d x L, with d the first-use rate at the pinned base rate.
 pub(super) fn deposit(pin: &ReadPin<'_>, length: usize) -> Result<u128, Code> {
-    let price = pin
-        .parameters()
-        .value(8, "state_deposit_per_byte")
-        .ok_or(Code::Unverified)?;
+    let price = nacre_ledger::first_use_deposit_rate(pin.ledger().state().base_rate)
+        .map_err(|_| Code::LimitExceeded)?;
     let fixed = pin
         .parameters()
         .value(8, "ExamDeposit")

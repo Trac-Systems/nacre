@@ -4,6 +4,7 @@ from unittest import TestCase
 
 from reference.py.nacre_ref import parameters, upgrade
 from reference.py.nacre_ref.consensus import Body, Transition
+from reference.py.nacre_ref.fees import base_fee
 from reference.py.nacre_ref.nbe import H, Z
 from reference.py.nacre_ref.replay import Activation, BranchIndex, replay
 from reference.py.tests.checkpoints import advance, fake_work, network
@@ -190,7 +191,7 @@ class UpgradeReplay(TestCase):
 
         p = funded(amount=50_000_000_000)
         mining = TestKey(b"A" * 32, b"M" * 32)
-        setup = Tx(p.net, Participant(producer.account), (MiningGrantAction(mining.public, 10_000_000),),
+        setup = Tx(p.net, Participant(producer.account), (MiningGrantAction(mining.public, 100_000_000),),
                    400000, 0, p.height + 1)
         p = replay(net, p, Body(transactions=(setup.signed(producer),)).encode(), producer=producer).child
         book = p.book.copy()
@@ -488,7 +489,7 @@ class UpgradeReplay(TestCase):
         self.assertEqual(p.book.spendable(owner.account) - before.book.spendable(owner.account),
                          deposits[rows[2].id] - upgrade.PRINCIPAL
                          - int.from_bytes(p.book.values[15, later_id][50:66], "little")
-                         - decided.transactions["bills"][0]["units"] * before.base)
+                         - base_fee(before.base, decided.transactions["bills"][0]["units"]))
         paid = replay(net, p, Body().encode(), producer=owner).child
         self.assertEqual(paid.book.spendable(owner.account) - p.book.spendable(owner.account),
                          3 * upgrade.PRINCIPAL + deposits[rows[3].id]
@@ -538,7 +539,7 @@ class UpgradeReplay(TestCase):
         start = funded(amount=60_000_000_000)
         candidate = start.model
         miner = TestKey(b"A" * 32, b"M" * 32)
-        setup = Tx(start.net, Participant(producer.account), (MiningGrantAction(miner.public, 10_000_000),),
+        setup = Tx(start.net, Participant(producer.account), (MiningGrantAction(miner.public, 100_000_000),),
                    400_000, 0, start.height+1)
         start = replay(net, start, Body(transactions=(setup.signed(producer),)).encode(), producer=producer).child
 
@@ -678,3 +679,107 @@ class UpgradeReplay(TestCase):
         rebuilt = clean.select()
         self.assertEqual((rebuilt.header, rebuilt.state, rebuilt.book.exams.families, rebuilt.delivery),
                          (selected.header, selected.state, selected.book.exams.families, selected.delivery))
+
+
+class SustainedSupport(TestCase):
+    """10 §3 bootstrap period and sustained support on a table with small
+    nonzero rows: bootstrap one window, streak two or three windows."""
+
+    W = upgrade.WINDOW
+
+    def book(self, bootstrap, streak):
+        from reference.py.nacre_ref.ledger import Account, Ledger
+
+        self.owner = bytes([3]) * 32
+        self.base = bytes([2]) * 32
+        book = Ledger({self.owner: Account(50_000_000_000)})
+        book.settings = dict(parameters.defaults())
+        book.settings[10, "UpgradeBootstrap"] = (bootstrap, bootstrap, bootstrap, "blocks")
+        book.settings[10, "UpgradeStreak"] = (streak, streak, streak, "windows")
+        return book
+
+    def proposal(self, start, timeout, bit=0):
+        from reference.py.nacre_ref.nbe import V1, option, seq, string, u8, u32, u64
+
+        spec, successor = bytes([1]) * 32, bytes([3]) * 32
+        return (V1 + u8(0) + string("sustained") + spec + self.base + successor + option(None)
+                + seq((spec, successor)) + u8(bit) + u64(start) + u64(timeout) + u32(1))
+
+    def post(self, book, h, start, timeout):
+        upgrade.install(book, self.owner, h, self.base, self.proposal(start, timeout))
+        return book.proposals[0]
+
+    def close(self, book, end, yes, total=100000):
+        """Close the complete window ending at `end` with yes of total gain."""
+        upgrade.finish(book, end - 1, [(1, yes), (0, total - yes)], 1)
+        return book.proposals[0]
+
+    def refused(self, book, h, start, timeout):
+        before = book.accounts[self.owner]
+        with self.assertRaises(ValueError):
+            upgrade.install(book, self.owner, h, self.base, self.proposal(start, timeout))
+        # Refused through the posting predicate: no proposal, bit, deposit or principal.
+        self.assertEqual((book.proposals, book.accounts[self.owner]), ({}, before))
+
+    def test_posting_is_refused_during_the_bootstrap_period(self):
+        W = self.W
+        book = self.book(W, 2)
+        for h in (1, W - 1, W):
+            self.refused(book, h, 2*W + 1, 4*W + 1)
+        self.assertEqual(self.post(book, W + 1, 2*W + 1, 4*W + 1).status, 0)
+        # The same posting at height 1 is accepted without the two rows.
+        plain = self.book(0, 1)
+        del plain.settings[10, "UpgradeBootstrap"], plain.settings[10, "UpgradeStreak"]
+        self.assertEqual(upgrade.terms(plain), (0, 1))
+        self.assertEqual(self.post(plain, 1, 2*W + 1, 4*W + 1).status, 0)
+
+    def test_a_missed_window_resets_sustained_support(self):
+        W = self.W
+        book = self.book(W, 3)
+        start = 2*W + 1
+        self.post(book, W + 1, start, start + 8*W)
+        upgrade.start(book, start)
+        self.assertEqual(self.close(book, start + W, 90000).streak, 1)
+        self.assertEqual(self.close(book, start + 2*W, 90000).streak, 2)
+        row = self.close(book, start + 3*W, 89999)
+        self.assertEqual((row.streak, row.status, row.lock), (0, 1, None))
+        for k in (4, 5):
+            row = self.close(book, start + k*W, 90000)
+            self.assertEqual((row.streak, row.status), (k - 3, 1))
+        row = self.close(book, start + 6*W, 90000)
+        self.assertEqual((row.streak, row.status, row.lock), (3, 2, start + 6*W))
+
+    def test_three_consecutive_windows_lock(self):
+        W = self.W
+        book = self.book(W, 3)
+        start = 2*W + 1
+        self.post(book, W + 1, start, start + 3*W)
+        upgrade.start(book, start)
+        for k in (1, 2):
+            row = self.close(book, start + k*W, 90000)
+            self.assertEqual((row.streak, row.status, row.lock), (k, 1, None))
+        # The third window closes at the timeout and is evaluated before it.
+        row = self.close(book, start + 3*W, 90000)
+        self.assertEqual((row.streak, row.status, row.lock, row.activation),
+                         (3, 2, start + 3*W, start + 4*W))
+        # The streak is part of the committed proposal state.
+        self.assertEqual(upgrade.proposal_state(book, self.base)[-20:-19], bytes([3]))
+
+    def test_timeout_too_short_for_the_streak_is_refused(self):
+        W = self.W
+        book = self.book(W, 3)
+        start = 2*W + 1
+        self.refused(book, W + 1, start, start + 2*W)
+        self.assertEqual(self.post(book, W + 1, start, start + 3*W).timeout, start + 3*W)
+
+    def test_founding_tables_bind_the_production_and_tiny_rows(self):
+        money = dict(parameters.FOUNDING_MONEY)
+        production = parameters.founding_settings(money=money)
+        tiny = parameters.founding_settings(tiny=True, money=money)
+        self.assertEqual((production[10, "UpgradeBootstrap"], production[10, "UpgradeStreak"]),
+                         ((52560, 52560, 52560, "blocks"), (3, 3, 3, "windows")))
+        self.assertEqual((tiny[10, "UpgradeBootstrap"], tiny[10, "UpgradeStreak"]),
+                         ((0, 0, 0, "blocks"), (1, 1, 1, "windows")))
+        for flag, settings in ((False, production), (True, tiny)):
+            raw = parameters.founding_table(tiny=flag, money=money)
+            self.assertEqual(parameters.decode(raw, founding=True), settings)

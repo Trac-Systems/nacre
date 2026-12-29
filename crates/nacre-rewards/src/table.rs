@@ -7,8 +7,8 @@ use nacre_codec::{Decode, Hash, HashContext, List, hash_object, impl_nbe_struct}
 use std::sync::OnceLock;
 
 pub const REWARD_TABLE_HASH: Hash = [
-    0x36, 0x65, 0xb6, 0xb4, 0x8b, 0x4b, 0x6e, 0xbd, 0xb6, 0xf4, 0x09, 0xab, 0xc0, 0x11, 0x39, 0x97,
-    0xa4, 0x04, 0xc2, 0xc0, 0x99, 0xb9, 0xee, 0xe8, 0xb6, 0xd4, 0x22, 0x07, 0x3f, 0x19, 0xf2, 0x8f,
+    0x69, 0x93, 0x2c, 0xb0, 0x70, 0xcb, 0x8d, 0xdf, 0x4b, 0x01, 0x38, 0xe7, 0xd8, 0x31, 0xb7, 0xdc,
+    0xb4, 0x93, 0x1f, 0x97, 0xe6, 0x45, 0x1e, 0xff, 0x76, 0x91, 0xda, 0x60, 0xec, 0x65, 0x87, 0x3a,
 ];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -29,37 +29,37 @@ const EXPECTED_CHECKS: [Check; CHECK_COUNT] = [
     Check {
         height: 1,
         reward: 385_802,
-        closing_supply: 1_585_802,
+        closing_supply: 300_385_802,
     },
     Check {
         height: 12_960,
         reward: 5_000_000_000,
-        closing_supply: 32_418_051_993_600,
+        closing_supply: 36_290_499_993_600,
     },
     Check {
         height: 14_977,
         reward: 4_966_839_386,
-        closing_supply: 42_505_439_232_986,
+        closing_supply: 46_980_566_832_986,
     },
     Check {
         height: 52_560,
         reward: 4_406_178_967,
-        closing_supply: 218_682_773_559_024,
+        closing_supply: 234_387_701_559_024,
     },
     Check {
-        height: 887_905,
-        reward: 279_432_892,
-        closing_supply: 1_468_699_563_974_140,
+        height: 841_537,
+        reward: 324_599_784,
+        closing_supply: 1_706_096_815_870_632,
     },
     Check {
         height: 1_051_200,
-        reward: 288_175_870,
-        closing_supply: 1_515_235_754_399_136,
+        reward: 349_764_749,
+        closing_supply: 1_839_673_175_939_808,
     },
     Check {
         height: 5_256_000,
-        reward: 642_789_623,
-        closing_supply: 3_379_429_605_854_112,
+        reward: 1_146_014_682,
+        closing_supply: 6_025_535_155_148_928,
     },
 ];
 

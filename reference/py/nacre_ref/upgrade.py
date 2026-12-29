@@ -363,6 +363,7 @@ class ProposalState:
     total: int = 0
     lock: int | None = None
     refunded: bool = False
+    streak: int = 0
 
     @property
     def activation(self):
@@ -370,12 +371,22 @@ class ProposalState:
 
     def encode(self):
         return (self.id + u8(self.bit) + u8(self.status) + u64(self.start) + u128(self.yes) + u128(self.total)
-                + option(u64(self.lock) if self.lock else None)
+                + u8(self.streak) + option(u64(self.lock) if self.lock else None)
                 + option(u64(self.activation) if self.lock else None) + u8(self.refunded))
 
 
 def proposal_state(book, rules):
     return V1+rules+seq((row.encode() for _, row in sorted(book.proposals.items())), 32)
+
+
+def terms(book):
+    """10 §3 bootstrap period and sustained-support count: the two fixed
+    founding rows, or bootstrap 0 and streak 1 for a table without them."""
+    from .parameters import defaults
+    settings = book.settings if book.settings is not None else defaults()
+    bootstrap = settings.get((10, "UpgradeBootstrap"), (0,))[0]
+    streak = settings.get((10, "UpgradeStreak"), (1,))[0]
+    return bootstrap, streak
 
 
 def _check_posting(book, h, rules, proposal):
@@ -393,6 +404,9 @@ def _check_posting(book, h, rules, proposal):
     r.finish()
     require(start % WINDOW == timeout % WINDOW == 1 and h+WINDOW <= start < timeout <= h+27*WINDOW
             and timeout+WINDOW < 2**64, "proposal interval")
+    bootstrap, streak = terms(book)
+    require(h > bootstrap, "upgrade bootstrap period")
+    require(timeout - start >= streak*WINDOW, "sustained support interval")
     pid = H("proposal", proposal)
     require(pid not in book.seen and not any(p.lock for p in book.proposals.values()))
     return pid, bit, start, timeout, successor, artifact
@@ -506,7 +520,10 @@ def finish(book, h, votes, mask):
         boundary = h+1
         closing = [row for row in book.proposals.values() if row.status == 1]
         require(all(row.start+WINDOW == boundary for row in closing), "vote boundary")
-        winner = min((row for row in closing if threshold(counted[row.id])),
+        # Sustained support: a qualifying window extends the streak, any other ends it.
+        streaks = {row.id: row.streak+1 if threshold(counted[row.id]) else 0 for row in closing}
+        needed = max(1, terms(book)[1])
+        winner = min((row for row in closing if streaks[row.id] >= needed),
                      key=lambda row: (-counted[row.id][0], row.id), default=None)
     else:
         winner = None
@@ -516,6 +533,9 @@ def finish(book, h, votes, mask):
             book.proposals[bit] = replace(row, yes=yes, total=total)
     if h % WINDOW:
         return
+    for bit, row in book.proposals.items():
+        if row.status == 1:
+            book.proposals[bit] = replace(row, streak=min(streaks[row.id], 255))
     winner = winner.id if winner is not None else None
     for bit, row in sorted(book.proposals.items()):
         if row.status == 2:
@@ -597,7 +617,7 @@ class Postings:
         if not p:
             raise Pending("10 §2.1 posting parent")
         rules = self.rules or p.rules
-        install(book, author, h, rules, action.proposal, rate=book.parameter(8, "state_deposit_per_byte"))
+        install(book, author, h, rules, action.proposal, rate=book.deposit_rate())
         if action.proposal in self.deferred:
             self.prepare(book, action.proposal, rules)
             self.deferred.remove(action.proposal)

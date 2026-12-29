@@ -678,7 +678,11 @@ fn commit_reserves_without_model_data() {
     // Intrinsic, dispatch and three changed leaves: account 18, reservation
     // 338 and event 51 bytes, each with its 32-byte key.
     assert_eq!(receipt.units, INTRINSIC + 1000 + 64 * (50 + 370 + 83));
-    assert_eq!(receipt.fee_burned, u128::from(receipt.units));
+    // One ceiling per bill at B = 1.
+    assert_eq!(
+        receipt.fee_burned,
+        u128::from(receipt.units).div_ceil(1_000_000)
+    );
     assert_eq!(case.budget, budget());
     // Receipt 2 of a 58 ends with an absent safety field.
     assert_eq!(*receipt.encode_to_vec().last().unwrap(), 0);

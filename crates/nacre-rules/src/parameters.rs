@@ -26,6 +26,12 @@ const TINY_OVERRIDES: [(u8, &str, u128); 6] = [
     (6, "FreeBits", 1),
 ];
 
+/// The two 10 rows of the founding table on the tiny profile, which serves
+/// test networks only: no bootstrap period and a lock after one window.
+/// Production founding binds the [`FOUNDING_ADDITIONS`] values instead.
+const TINY_UPGRADE_TERMS: [(u8, &str, u128); 2] =
+    [(10, "UpgradeBootstrap", 0), (10, "UpgradeStreak", 1)];
+
 fn outcome_row(file: u8, name: &str) -> bool {
     file == 5 && name.starts_with("Outcome")
 }
@@ -38,7 +44,7 @@ enum Schema {
     Legacy,
     /// The 174-row inventory, with the prepared or active 06 Version.
     Prepared,
-    /// The 189-row founding safety inventory with 06 Version (8,8,8).
+    /// The 191-row founding safety inventory with 06 Version (8,8,8).
     Founding,
 }
 
@@ -325,8 +331,8 @@ impl ParameterTable {
         }
     }
 
-    /// Construct the 189-row founding safety table from the 174-row inventory,
-    /// 06 Version (8,8,8), the fifteen fixed additions and the bound money.
+    /// Construct the 191-row founding safety table from the 174-row inventory,
+    /// 06 Version (8,8,8), the seventeen fixed additions and the bound money.
     pub fn founding(money: SafetyMoney) -> Result<Self, Error> {
         money.check()?;
         let rows = Schema::Founding
@@ -346,9 +352,19 @@ impl ParameterTable {
         Self::from_rows(rows, Schema::Founding)
     }
 
-    /// The founding table with the six disposable tiny overrides.
+    /// The founding table with the six disposable tiny overrides and the
+    /// tiny upgrade terms, each bound with low = high = value.
     pub fn founding_tiny(money: SafetyMoney) -> Result<Self, Error> {
-        Self::founding(money)?.with_values(&TINY_OVERRIDES)
+        let table = Self::founding(money)?.with_values(&TINY_OVERRIDES)?;
+        let mut rows = table.rows().to_vec();
+        for (file, name, value) in TINY_UPGRADE_TERMS {
+            let row = rows
+                .iter_mut()
+                .find(|row| (row.file, row.name.as_str()) == (file, name))
+                .expect("founding upgrade row");
+            (row.value, row.low, row.high) = (value, value, value);
+        }
+        Self::from_rows(rows, Schema::Founding)
     }
 
     /// Require exactly the starting founding inventory of one genesis model
@@ -385,6 +401,21 @@ impl ParameterTable {
         self.schema() == Schema::Founding
     }
 
+    /// The founding Pool policy of a founding table, None for any earlier
+    /// schema. The founding derivation binds the model profile to both the
+    /// table and the Pool policy: the production founding table founds on
+    /// policy 3 and every other founding table (the tiny profile) on 2.
+    pub fn founding_policy(&self) -> Option<u16> {
+        if !self.is_founding() {
+            return None;
+        }
+        Some(if self.check_founding_profile(false).is_ok() {
+            nacre_codec::exam::TEXT_POLICY
+        } else {
+            nacre_codec::exam::SAFETY_POLICY
+        })
+    }
+
     /// The founding safety terms, or None for any earlier schema.
     pub fn founding_terms(&self) -> Option<FoundingTerms> {
         if !self.is_founding() {
@@ -410,6 +441,19 @@ impl ParameterTable {
             safety_lifetime: n(8, "SafetyLifetime"),
             stable_max: n(14, "StableMax"),
         })
+    }
+
+    /// The 10 §3 bootstrap period and sustained-support count: the two
+    /// fixed founding rows, or bootstrap 0 and streak 1 without them.
+    pub fn upgrade_terms(&self) -> crate::UpgradeTerms {
+        let mut terms = crate::UpgradeTerms::default();
+        if let Some(bootstrap) = self.value(10, "UpgradeBootstrap") {
+            terms.bootstrap = u64::try_from(bootstrap).expect("fixed founding row");
+        }
+        if let Some(streak) = self.value(10, "UpgradeStreak") {
+            terms.streak = u8::try_from(streak).expect("fixed founding row");
+        }
+        terms
     }
 
     pub fn hash(&self) -> Hash {
@@ -491,6 +535,11 @@ impl ParameterTable {
         {
             return Err(Error::InvalidValue("founding joint parameter constraints"));
         }
+        // Both upgrade rows take the production values or both the tiny ones.
+        let upgrade = self.upgrade_terms();
+        if upgrade != crate::UpgradeTerms::FOUNDING && upgrade != crate::UpgradeTerms::default() {
+            return Err(Error::InvalidValue("founding upgrade rows"));
+        }
         terms.money.check()
     }
 
@@ -571,6 +620,22 @@ fn validate_rows(rows: &[ParameterRow], schema: Schema) -> Result<(), Error> {
                 || !(money.low..=money.high).contains(&row.value)
             {
                 return Err(Error::InvalidValue("founding money row"));
+            }
+            continue;
+        }
+        if schema == Schema::Founding
+            && let Some(&(_, _, tiny)) = TINY_UPGRADE_TERMS
+                .iter()
+                .find(|(file, name, _)| (*file, *name) == key)
+        {
+            // The production value or, on the tiny profile, the tiny one;
+            // the exact profile check selects which.
+            if row.low != row.value
+                || row.high != row.value
+                || row.unit.as_str() != def.unit
+                || (row.value != def.value && row.value != tiny)
+            {
+                return Err(Error::InvalidValue("founding upgrade row"));
             }
             continue;
         }

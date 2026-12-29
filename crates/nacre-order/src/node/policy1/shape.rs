@@ -9,6 +9,18 @@ pub(crate) const STORED_ROWS: u64 = nacre_exam::DRAW_ROWS as u64;
 const SAFETY_ROWS: u64 = nacre_codec::exam::SAFETY_ROWS as u64;
 const COUNT: Error = Error::InvalidValue("comparison row count");
 
+/// The narrowest comparison a header of `version` can carry, for framing
+/// upper bounds before replay checks the exact shape: a founding block's
+/// width follows its Pool policy (1008 rows under policy 3, 1552 under
+/// policy 2); every earlier block has 1544 stored rows.
+pub(crate) fn min_comparison_rows(version: BlockVersion) -> u64 {
+    if version == BlockVersion::Founding {
+        nacre_codec::exam::TEXT_ROWS as u64
+    } else {
+        STORED_ROWS
+    }
+}
+
 /// Exact u64 row count and indexing for an idle block, a scored migration,
 /// or the accepted prefix of a regular landing.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -41,13 +53,24 @@ impl ComparisonShape {
         }
     }
 
+    /// A policy 2 founding comparison (1552 rows).
     pub fn safety(measured_migration: bool, accepted: u64) -> Result<Self, Error> {
+        Self::safety_rows(SAFETY_ROWS, measured_migration, accepted)
+    }
+
+    /// A founding comparison of `rows` logical rows: 1552 under policy 2 and
+    /// 1008 under policy 3.
+    pub fn safety_rows(rows: u64, measured_migration: bool, accepted: u64) -> Result<Self, Error> {
+        let rows_usize = usize::try_from(rows).map_err(|_| COUNT)?;
+        if nacre_codec::exam::safety_policy_by_rows(rows_usize).is_none() {
+            return Err(COUNT);
+        }
         let migration = u64::from(measured_migration);
         let comparisons = migration.checked_add(accepted).ok_or(ARITHMETIC)?;
         Ok(Self {
-            rows_per_pair: SAFETY_ROWS,
+            rows_per_pair: rows,
             comparisons,
-            item_count: narrow(u128::from(SAFETY_ROWS) * u128::from(comparisons))?,
+            item_count: narrow(u128::from(rows) * u128::from(comparisons))?,
             first_comparison: 1 - migration,
             safety: true,
         })
@@ -57,8 +80,21 @@ impl ComparisonShape {
         self.rows_per_pair
     }
 
+    /// The founding Pool policy of a founding shape, read from its width:
+    /// 2 for 1552 rows and 3 for 1008. None for any earlier shape.
+    pub fn safety_policy(self) -> Option<u16> {
+        if !self.safety {
+            return None;
+        }
+        usize::try_from(self.rows_per_pair)
+            .ok()
+            .and_then(nacre_codec::exam::safety_policy_by_rows)
+    }
+
     pub fn is_safety(self) -> bool {
-        self.rows_per_pair == SAFETY_ROWS && self.safety
+        self.safety
+            && usize::try_from(self.rows_per_pair)
+                .is_ok_and(|rows| nacre_codec::exam::safety_policy_by_rows(rows).is_some())
     }
 
     /// Use the landing anchor's checked schedule for v7, including at scale zero.
@@ -134,14 +170,20 @@ impl ComparisonShape {
         }
     }
 
-    /// The founding profile fixes the comparison width before body replay.
-    pub(crate) fn safety_header(transition: bool, gain: u64, count: u64) -> Result<Self, Error> {
+    /// The founding Pool policy fixes the comparison width, `rows`, before
+    /// body replay.
+    pub(crate) fn safety_header(
+        rows: u64,
+        transition: bool,
+        gain: u64,
+        count: u64,
+    ) -> Result<Self, Error> {
         match (transition, gain, count) {
             (_, 0, 0) => Ok(Self::ordinary()),
-            (true, 0, SAFETY_ROWS) => Self::safety(true, 0),
+            (true, 0, count) if count == rows => Self::safety_rows(rows, true, 0),
             // A standalone repair: zero gain and one comparison numbered 1.
-            (false, 0, SAFETY_ROWS) => Self::safety(false, 1),
-            (false, 1.., 1..) => Self::safety(false, Self::divide(count, SAFETY_ROWS)?),
+            (false, 0, count) if count == rows => Self::safety_rows(rows, false, 1),
+            (false, 1.., 1..) => Self::safety_rows(rows, false, Self::divide(count, rows)?),
             _ => Err(COUNT),
         }
     }
@@ -211,4 +253,39 @@ fn wide_comparison_coordinates() {
     let wide = ComparisonShape::safety(false, 44).unwrap();
     assert_eq!(wide.index(44, 1551).unwrap(), 68287);
     assert!(u16::try_from(wide.index(44, 1551).unwrap()).is_err());
+    // Policy 3 comparisons have 1008 rows; other widths are refused.
+    let text = ComparisonShape::safety_rows(1008, false, 3).unwrap();
+    assert!(text.is_safety());
+    assert_eq!(text.item_count(), 3024);
+    assert_eq!(text.locate(3023).unwrap(), (3, 1007));
+    assert!(text.index(1, 1008).is_err());
+    assert_eq!(
+        ComparisonShape::safety_rows(1552, false, 3).unwrap(),
+        regular
+    );
+    for rows in [1000, 1009, 1544] {
+        assert!(ComparisonShape::safety_rows(rows, false, 1).is_err());
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn founding_header_width_follows_the_pool_policy() {
+    for (rows, other) in [(1008, 1552), (1552, 1008)] {
+        let header =
+            |transition, gain, count| ComparisonShape::safety_header(rows, transition, gain, count);
+        assert_eq!(header(false, 0, 0).unwrap(), ComparisonShape::ordinary());
+        let migration = header(true, 0, rows).unwrap();
+        assert_eq!((migration.comparisons(), migration.item_count()), (1, rows));
+        assert_eq!(migration.locate(0).unwrap(), (0, 0));
+        let repair = header(false, 0, rows).unwrap();
+        assert_eq!(repair.locate(rows - 1).unwrap(), (1, rows - 1));
+        let landing = header(false, 1, 3 * rows).unwrap();
+        assert_eq!(landing.comparisons(), 3);
+        assert_eq!(landing.rows_per_comparison(), rows);
+        // The other policy's width, or a partial comparison, is refused.
+        assert!(header(true, 0, other).is_err());
+        assert!(header(false, 0, other).is_err());
+        assert!(header(false, 1, rows + 1).is_err());
+    }
 }

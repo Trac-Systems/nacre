@@ -1,6 +1,6 @@
 # 04 Edits
 
-Status: draft v7
+Status: v7
 
 The input to verification is an exact transformation of the canonical
 model. A recipe describes how the contributor arrived at it. Replaying a block
@@ -655,5 +655,5 @@ rectangle or quantizer ripple. Streaming comparison is sufficient.
 - Test admissible width, slot and layer batches at several k values,
   including the largest that can fit each envelope. Check symbolic
   footprints, memory, application time and terminal overflow separately.
-- On testnet measure the reward and signaling weight of removable inactive
+- On the running network measure the reward and signaling weight of removable inactive
   capacity at the CellsPerTick price. Keep the historical minimum and reject quality loss.

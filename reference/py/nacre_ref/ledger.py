@@ -348,6 +348,7 @@ class Ledger:
         self.safety_open, self.safety_orders = {}, {}
         self.safety_roles = Counter()
         self._safety_touched = set()
+        self.base_rate = None
 
     def copy(self):
         new = Ledger(self.accounts, self.exams.copy() if self.exams else None, safety_terms=self.safety_terms)
@@ -365,7 +366,13 @@ class Ledger:
         new.safety_open = self.safety_open.copy()
         new.safety_orders = self.safety_orders.copy()
         new.safety_roles = self.safety_roles.copy()
+        new.base_rate = self.base_rate
         return new
+
+    def deposit_rate(self):
+        """First-use deposit per byte at the parent rate, BaseInitial outside a block."""
+        from .fees import deposit_rate
+        return deposit_rate(self.parameter(7, "BaseInitial") if self.base_rate is None else self.base_rate)
 
     def parameter(self, owner, name):
         from .parameters import defaults
@@ -374,7 +381,7 @@ class Ledger:
     def install_session(self, author, session, height, rate=None):
         """Materialize an already authorized Single grant in a separate funded input state."""
         if rate is None:
-            rate = self.parameter(8, "state_deposit_per_byte")
+            rate = self.deposit_rate()
         account = self.accounts[author]
         require(account.auth and account.epoch == session.epoch and account.session_count < 16)
         require(height < session.expiry and account.next_session < 2**32-1 and rate > 0)
@@ -515,7 +522,7 @@ class Ledger:
         """08 §2.2 prepaid D leaf. Updates stay within the original prepaid size."""
         if owner is not None:
             require((space, key) not in self.values, "duplicate object")
-            rate = self.parameter(8, "state_deposit_per_byte")
+            rate = self.deposit_rate()
             deposit = rate*(32+66+(len(body) if capacity is None else capacity))
             self.debit(owner, deposit)
             account = self.accounts[owner]

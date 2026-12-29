@@ -121,7 +121,7 @@ fn five_author_settlement_matches_python_ledger_bytes() {
             PRODUCER,
             grant,
             &miner.public_key().unwrap(),
-            11_000_000_000,
+            13_000_000_000,
             params.deposit_rate,
         )
         .unwrap();
@@ -140,12 +140,12 @@ fn five_author_settlement_matches_python_ledger_bytes() {
         .settle(closing(&accepted, PRODUCER), Some(grant))
         .unwrap();
     assert_eq!(result.subsidy, 4_999_614_197);
-    assert_eq!(result.bond, 9_999_428_394);
-    assert_eq!(result.settled.state().supply, 24_999_714_197);
+    assert_eq!(result.bond, 10_049_228_394);
+    assert_eq!(result.settled.state().supply, 25_024_614_197);
     assert_eq!(
         result.settled.ledger().root(),
         nacre_replay::parse_hash(
-            "1a18f6b9caa544dbcde94f225b2fc9ba1a173e5aee8d0a9b752bb87c5bce0779"
+            "b70d181b08c13dd2de321bcdb1494bbcf0528e0283c0c7b3c8f3dfa680372d8d"
         )
         .unwrap()
     );
@@ -169,22 +169,22 @@ fn python_seven_checkpoints_through_the_journal() {
     // One holding stands for the aggregate prior issuance, avoiding millions
     // of unrelated historical fact leaves in this arithmetic test.
     let parents = [
-        (1_100_000, 0, false),
-        (32_413_051_893_600, 0, false),
-        (42_500_472_293_600, 32_418_053_093_600, false),
-        (218_678_367_280_057, 212_970_811_517_792, false),
-        (1_468_699_284_441_248, 1_468_131_747_364_736, false),
-        (1_515_235_466_123_266, 1_514_652_373_745_216, true),
-        (3_379_428_962_964_489, 3_378_502_261_896_992, true),
+        (275_000_000, 0, false),
+        (36_285_474_993_600, 0, false),
+        (46_975_574_993_600, 36_290_774_993_600, false),
+        (234_383_270_380_057, 228_288_768_617_792, false),
+        (1_706_096_466_270_848, 1_704_833_089_408_352, false),
+        (1_839_672_801_175_059, 1_838_363_525_205_824, true),
+        (6_025_533_984_134_246, 6_023_453_169_006_848, true),
     ];
     let openings = [
         0,
         0,
-        42_500_472_293_600,
-        212_970_811_517_792,
-        1_468_699_284_441_248,
-        1_514_652_373_745_216,
-        3_378_502_261_896_992,
+        46_975_574_993_600,
+        228_288_768_617_792,
+        1_706_096_466_270_848,
+        1_838_363_525_205_824,
+        6_023_453_169_006_848,
     ];
     let table = canonical_reward_table().unwrap();
     let params = parameters(&[]);
@@ -454,7 +454,7 @@ fn sticky_tail_after_burn_and_equality() {
         .unwrap();
     assert_eq!(journal.subsidy(), 19_025_875);
     let bond = journal.score_bond(HOLDER).unwrap();
-    assert_eq!(bond, 38_251_750);
+    assert_eq!(bond, 88_051_750);
     let closed = journal.close_fixture(closing(&one, HOLDER)).unwrap();
     assert_eq!(closed.settled.ledger().spendable(HOLDER).unwrap(), opening);
     assert_eq!(closed.bond, 0);
@@ -516,7 +516,7 @@ fn supply_reconciliation_and_overflow_reject_without_installing() {
 #[test]
 fn score_return_and_award_maturity_at_the_same_height_remain_separate() {
     let params = parameters(&[]);
-    let mut ledger = funded(8_000_000);
+    let mut ledger = funded(8_000_000_000);
     let primary = nacre_crypto::HybridSecretKey::from_seeds(&[1; 32], &[2; 32]).unwrap();
     let mining = nacre_crypto::HybridSecretKey::from_seeds(&[3; 32], &[4; 32]).unwrap();
     let mut account = ledger.account(HOLDER).unwrap().unwrap();
@@ -529,12 +529,12 @@ fn score_return_and_award_maturity_at_the_same_height_remain_separate() {
             HOLDER,
             [42; 32],
             &mining.public_key().unwrap(),
-            2_000_000,
+            3_000_000_000,
             params.deposit_rate,
         )
         .unwrap();
     ledger.schedule_credit(534, HOLDER, 17).unwrap();
-    let mut state = snapshot(508, ledger, 8_000_017, 0, false, 1);
+    let mut state = snapshot(508, ledger, 8_000_000_017, 0, false, 1);
     state.improvements = 0;
 
     let mut j = state.begin_height(&params, context(509, true)).unwrap();
@@ -545,10 +545,10 @@ fn score_return_and_award_maturity_at_the_same_height_remain_separate() {
     let result = j
         .settle(closing(&accepted, HOLDER), Some([42; 32]))
         .unwrap();
-    assert_eq!(result.bond, 1_000_000);
+    assert_eq!(result.bond, 50_771_604);
     let entry = |ledger: &Ledger| ledger.mining_grant(HOLDER).unwrap().unwrap();
-    assert_eq!(entry(state.ledger()).free, 2_000_000);
-    assert_eq!(entry(result.settled.ledger()).locked, 1_000_000);
+    assert_eq!(entry(state.ledger()).free, 3_000_000_000);
+    assert_eq!(entry(result.settled.ledger()).locked, 50_771_604);
     assert_eq!(entry(keyless.settled.ledger()), entry(state.ledger()));
     let alternative = state
         .begin_height(&params, context(509, false))
@@ -558,7 +558,7 @@ fn score_return_and_award_maturity_at_the_same_height_remain_separate() {
     assert_eq!(entry(alternative.settled.ledger()), entry(state.ledger()));
     assert_eq!(
         immature(result.settled.ledger(), 609, HOLDER),
-        Some(485_802)
+        Some(25_385_802)
     );
     assert_eq!(
         immature(alternative.settled.ledger(), 609, HOLDER),
@@ -568,17 +568,17 @@ fn score_return_and_award_maturity_at_the_same_height_remain_separate() {
     let spendable = ledger.spendable(HOLDER).unwrap();
     ledger.process_due(516).unwrap();
     assert_eq!(immature(&ledger, 534, HOLDER), Some(17));
-    assert_eq!(entry(&ledger).locked, 1_000_000);
+    assert_eq!(entry(&ledger).locked, 50_771_604);
     ledger.process_due(534).unwrap();
     assert_eq!(immature(&ledger, 534, HOLDER), None);
     assert_eq!(ledger.spendable(HOLDER).unwrap(), spendable + 17);
-    assert_eq!(entry(&ledger).free, 2_000_000);
+    assert_eq!(entry(&ledger).free, 3_000_000_000);
     assert_eq!(entry(&ledger).locked, 0);
     let matured = ledger.root();
     ledger.process_due(534).unwrap();
     assert_eq!(ledger.root(), matured);
     assert_eq!(immature(result.settled.ledger(), 534, HOLDER), Some(17));
-    assert_eq!(entry(result.settled.ledger()).locked, 1_000_000);
+    assert_eq!(entry(result.settled.ledger()).locked, 50_771_604);
 }
 
 #[test]
@@ -652,7 +652,7 @@ fn first_two_improvements_mature_at_work_heights_even_during_empty_trials() {
         );
     }
     assert_eq!(parent.improvements(), 2);
-    assert_eq!(parent.state().supply, 13_757_406);
+    assert_eq!(parent.state().supply, 3_151_157_406);
     assert!(
         parent
             .ledger()
@@ -679,13 +679,13 @@ fn signed_transactions_match_python_receipts_work_events_and_roots() {
             .unwrap()
             .into_inner();
         let height = u64::decode(&mut cases).unwrap();
-        let rate = u128::decode(&mut cases).unwrap();
+        // The parent base rate; the height derives its deposit rate from it.
+        let base = u128::decode(&mut cases).unwrap();
         let exam_deposit = u128::decode(&mut cases).unwrap();
         let header_bytes = u32::decode(&mut cases).unwrap();
         let authority_bytes = u32::decode(&mut cases).unwrap();
         let reveal_bytes = u32::decode(&mut cases).unwrap();
         let terms = parameters(&[
-            (8, "state_deposit_per_byte", rate),
             (8, "ExamDeposit", exam_deposit),
             (6, "HeaderBytes", u128::from(header_bytes)),
             (6, "AuthorityBytes", u128::from(authority_bytes)),
@@ -714,7 +714,7 @@ fn signed_transactions_match_python_receipts_work_events_and_roots() {
                 supply,
                 epoch_supply: 0,
                 tail: false,
-                base_rate: 1,
+                base_rate: base,
                 upgrade: ZERO,
             },
             ledger,
@@ -753,13 +753,17 @@ fn signed_transactions_match_python_receipts_work_events_and_roots() {
             None
         };
         journal
-            .include_transaction(&tx.request(block.net, 1))
+            .include_transaction(&tx.request(block.net, base))
             .unwrap_or_else(|e| panic!("{label}: {e}"));
         let settled = match tx.tags() {
             [42 | 43] => journal.execute_mining_grant(),
             [56] => journal.execute_seal(),
             _ => journal.execute_actions_with_context(
-                |proposal, _| Ok(proposal.check_posting(rules, height).is_ok()),
+                |proposal, _| {
+                    Ok(proposal
+                        .check_posting(rules, height, nacre_rules::UpgradeTerms::default())
+                        .is_ok())
+                },
                 |bounty, _| {
                     assert!(bounty.tags.as_slice().is_empty(), "{label}");
                     Ok(Some(Vec::new()))
@@ -821,7 +825,8 @@ fn bounty_500_keeps_frozen_terms_and_checks_zero_shares() {
     let master = HybridSecretKey::from_seeds(&[1; 32], &[2; 32]).unwrap();
     let session = HybridSecretKey::from_seeds(&[3; 32], &[4; 32]).unwrap();
     let origin = parameters(&[]);
-    let contracted = parameters(&[(8, "state_deposit_per_byte", 64)]);
+    // The per-byte factor is fixed; a parent rate of 31250 gives deposit rate 2.
+    let contracted = origin.at_base_rate(31_250).unwrap();
     assert_ne!(origin.deposit_rate(), contracted.deposit_rate());
     let mut ledger = funded(30_000_000);
     let mut account = ledger.account(HOLDER).unwrap().unwrap();

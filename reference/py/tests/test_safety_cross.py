@@ -25,6 +25,7 @@ from reference.py import cross_founding_blocks as cross
 from reference.py import cross_founding_proposals as proposals
 from reference.py.nacre_ref import parameters, service
 from reference.py.nacre_ref.consensus import NET, V7, V8, Header, SafetyBody, SafetyHeader
+from reference.py.nacre_ref.fees import base_fee, deposit_rate
 from reference.py.nacre_ref.model import TINY
 from reference.py.nacre_ref.nbe import H, NONE, Reader, V1, Z, root, seq, u16
 from reference.py.nacre_ref.network import Network
@@ -37,19 +38,19 @@ FIXTURES = Path(__file__).with_name("fixtures")
 # directory. The fixtures are read under their respective selectors.
 LEGACY = {
     "reference/py/tests/fixtures/edit-registration.nbe":
-        "9c9eb8874b51168836787d82c41fb625fdc9a160e2918b800aaf57bab7f59c94",
+        "2ac0a9f5876769b30b18308b1118fe24c523af00de62f82a4fe09f99301062fd",
     "reference/py/tests/fixtures/node-settlement-proofs.nbe":
         "9e37e3c361b14c06bfeeac7fd05bc36258f1a7471218887ec84c0714c708c8c5",
     "reference/py/tests/fixtures/upgrade-closing.txt":
-        "884228ad58f14e6df4b48212963fb89e582ec04c2d66c076e58eeee91ebb4ded",
+        "1dd6f01cbdb524f2336568004eb25215f696cab6b96447dd5d666ac545d02ab4",
     "reference/py/tests/fixtures/safety/generator.json":
         "b9c312d2b68c16a7336e0cfd070292c1ffdd00657f00d25d306e9147a24bd4ef",
     "reference/py/tests/fixtures/safety/proof.json":
         "fc753b7dfbb20c7af6680876157ebb89faa246ede4feaf8c019ea70e7759860d",
     "crates/nacre-ledger/tests/fixtures/author-vesting.json":
-        "e91daa3690f9510229286443cf94bb4300b6ab47dd91d06ffec869d4c054847e",
+        "489fcf9e3bef0f211488c9723c7c1d19956c7158d221e3d6df8c84a9ea99654b",
 }
-TRACE_TREE = ("reference/traces-node", "4646eade5416216ba8b4d98d857ad50432f96c55f46122f4b92fa12331bf238b")
+TRACE_TREE = ("reference/traces-node", "a8f89f076c34287b13e383521d9ef1b0f64f39aac4b92567839985f5e815b872")
 
 
 def tree_digest(directory):
@@ -197,9 +198,9 @@ class TwoImplementations(TestCase):
         self.assertEqual(objects["Formats"][2], 16)
         self.assertTrue(all(objects["Formats"][4+i*35:6+i*35] == b"\x0a\x00" for i in range(16)))
         table = parameters.founding_table(tiny=True, money=dict(parameters.FOUNDING_MONEY))
-        self.assertEqual(table[:4], bytes.fromhex("0100bd01"))
+        self.assertEqual(table[:4], bytes.fromhex("0100bf01"))
         settings = parameters.decode(table, founding=True)
-        self.assertEqual(len(settings), 189)
+        self.assertEqual(len(settings), 191)
         self.assertEqual(settings[parameters.OUTCOME_FLAG][0], 0)
         self.assertEqual(settings[parameters.BLOCK_VERSION][:3], (8, 8, 8))
         self.assertEqual(tuple(settings[6, key][0] for key in ("SampleNumerator", "SampleDenominator", "SampleMin")),
@@ -378,11 +379,12 @@ class ProposalExchange(TestCase):
         rate, reserve, remaining, bound = proposal_leaf(exact, later_raw)
         settings = parameters.founding_settings(tiny=True, money=dict(parameters.FOUNDING_MONEY))
         self.assertTrue(bound)
-        self.assertEqual((rate, reserve, remaining),
-                         (settings[8, "state_deposit_per_byte"][0],
-                          settings[8, "state_deposit_per_byte"][0] * (146 + len(later_raw)), principal))
+        # The deposit follows the parent rate (08 §2.2) and the fee reservation
+        # is base(LIMIT), one ceiling per bill (07 Fees).
         base = int.from_bytes(bytes.fromhex(accepted[2]["ledger"]["state"])[83:99], "little")
-        needed = proposals.LIMIT * base + reserve + principal
+        self.assertEqual((rate, reserve, remaining),
+                         (deposit_rate(base), deposit_rate(base) * (146 + len(later_raw)), principal))
+        needed = base_fee(base, proposals.LIMIT) + reserve + principal
         short_funds = balance(ledgers[case["fund-short"]["height"]], short)
         self.assertEqual(short_funds, needed - 1)
         self.assertEqual(balance(ledgers[case["short-posting"]["height"]], short),

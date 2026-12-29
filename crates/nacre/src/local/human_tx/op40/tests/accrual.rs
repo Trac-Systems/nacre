@@ -57,7 +57,7 @@ async fn accrual() {
         net,
         sender,
         sponsor,
-    } = funded_with_price(Some(64));
+    } = funded_with_price(true);
     let mut creator = Party::from_funded(sender);
     let mut payee = Party::from_funded(sponsor);
     let payout = payee.account;

@@ -58,7 +58,7 @@ impl Paying {
             sponsor,
             // A low storage price, so the account can pay for its session key
             // without a hundred more blocks.
-        } = funded_with_price(Some(64));
+        } = funded_with_price(true);
         let mut owner = Party::from_funded(sender);
         let payout = Party::from_funded(sponsor).account;
         approve(&launcher, net, owner.account, 0, requests);

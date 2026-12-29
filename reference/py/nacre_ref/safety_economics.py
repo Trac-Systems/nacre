@@ -38,6 +38,7 @@ from pathlib import Path
 import random
 
 from . import rewards
+from .fees import base_fee, reserve as fee_reserve
 
 
 COIN = 100_000_000
@@ -536,14 +537,15 @@ class Projection:
             if any(name not in row for name in field_names):
                 self.fees_complete = False
                 return
-            reserve = base * row["unit_limit"] + row["tip"]
+            # 07 Fees: base(x) = ceil(B x / 1000000), one ceiling per bill.
+            reserve = fee_reserve(base, row["unit_limit"], row["tip"])
             self.counts["peak reserve"] = max(self.counts["peak reserve"], reserve)
             self.counts["peak maximum reserve"] = max(self.counts["peak maximum reserve"],
                                                       row.get("maximum_reserve", reserve))
             if self.balance[payer] < reserve:
                 self.counts["could not reserve fee"] += 1
                 return
-            burn = base * row["billed_units"] if reprice else row["fee_burn"]
+            burn = base_fee(base, row["billed_units"]) if reprice else row["fee_burn"]
             settled = burn + row["tip"]
             if settled > reserve:
                 raise ValueError("settled fee exceeds reserve")
@@ -1265,7 +1267,7 @@ def reporting_rows(scenario, runs, source, selected=None):
                 if row["kind"] in ("report_commit", "report_open", "traffic") and "unit_limit" in row:
                     actual = row.get("inclusion_height", row["height"]) if included(row) else row["height"]
                     base = run.heights[actual - run.meta["first_height"]]["base"]
-                    measures["required_fee_reserve"] = base * row["unit_limit"] + row.get("tip", 0)
+                    measures["required_fee_reserve"] = fee_reserve(base, row["unit_limit"], row.get("tip", 0))
             measures["terms"] = run.meta["terms"]
             rows.append(dict(provenance=scenario["provenance"], source=source, type=type_,
                              measures=json_cell(measures), **tags))

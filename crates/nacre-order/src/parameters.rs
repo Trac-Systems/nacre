@@ -22,6 +22,7 @@ pub struct OrderParameters {
     table: Arc<ParameterTable>,
     hash: Hash,
     profile: Option<HistoricalProfile>,
+    founding_policy: Option<u16>,
 }
 
 impl Default for OrderParameters {
@@ -55,7 +56,10 @@ impl OrderParameters {
         if !table.is_founding() || table.outcome_enabled() {
             return Err(Error::InvalidValue("founding parameter table"));
         }
-        Ok(Self::project(table, None))
+        Ok(Self {
+            founding_policy: table.founding_policy(),
+            ..Self::project(table, None)
+        })
     }
 
     /// Project the table recorded on a checked branch. Only an authenticated
@@ -125,7 +129,23 @@ impl OrderParameters {
             table: Arc::new(table.clone()),
             hash: table.hash(),
             profile,
+            founding_policy: None,
         }
+    }
+
+    /// The active founding Pool policy, or None before the founding rules.
+    pub fn founding_policy(&self) -> Option<u16> {
+        self.founding_policy
+    }
+
+    /// Logical rows of one founding comparison, `rows(policy)` of the
+    /// active founding Pool: 1008 under policy 3 and 1552 under policy 2.
+    /// Earlier rules have no founding comparison and keep policy 2's width.
+    pub fn safety_rows(&self) -> u64 {
+        nacre_codec::exam::rows(
+            self.founding_policy
+                .unwrap_or(nacre_codec::exam::SAFETY_POLICY),
+        ) as u64
     }
 
     pub(crate) fn historical_profile(&self) -> Option<HistoricalProfile> {
@@ -196,6 +216,24 @@ impl OrderParameters {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn founding_rows_follow_the_profile_pool_policy() {
+        let money = nacre_rules::SafetyMoney::default();
+        let production =
+            OrderParameters::from_founding(&ParameterTable::founding(money).unwrap()).unwrap();
+        assert_eq!(
+            (production.founding_policy(), production.safety_rows()),
+            (Some(3), 1008)
+        );
+        let tiny =
+            OrderParameters::from_founding(&ParameterTable::founding_tiny(money).unwrap()).unwrap();
+        assert_eq!(
+            (tiny.founding_policy(), tiny.safety_rows()),
+            (Some(2), 1552)
+        );
+        assert_eq!(OrderParameters::default().founding_policy(), None);
+    }
 
     #[test]
     fn founding_parameters_use_only_their_own_projection() {

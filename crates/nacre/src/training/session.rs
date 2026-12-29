@@ -141,9 +141,8 @@ impl GrantReview {
         if !(1..=nacre_ledger::TX_UNITS).contains(&unit_limit) || base_rate == 0 {
             return Err(Error::InvalidValue("training grant fee terms"));
         }
-        let reserve = base_rate
-            .checked_mul(u128::from(unit_limit))
-            .ok_or(Error::InvalidValue("training grant arithmetic"))?;
+        let reserve = nacre_ledger::base_fee(base_rate, unit_limit)
+            .map_err(|_| Error::InvalidValue("training grant arithmetic"))?;
         // Space 3 key suffix and leaf version, depositor/rate/deposit/epoch,
         // grant wire, and a one-byte count followed by all fixed-width rings.
         let deposit_bytes = 32
@@ -152,8 +151,8 @@ impl GrantReview {
             + grant.encode_to_vec().len()
             + 1
             + grant.max_per_day.as_slice().len() * Ring::MIN_ENCODED_LEN;
-        let deposit = policy
-            .deposit_rate
+        let deposit = nacre_ledger::first_use_deposit_rate(base_rate)
+            .map_err(|_| Error::InvalidValue("training grant arithmetic"))?
             .checked_mul(deposit_bytes as u128)
             .ok_or(Error::InvalidValue("training grant arithmetic"))?;
         let required = reserve

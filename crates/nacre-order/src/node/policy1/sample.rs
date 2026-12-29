@@ -34,8 +34,17 @@ use crate::{ARITHMETIC, ComparisonShape, OrderParameters};
 
 /// SamplePairs is ranged 1..=64 in every parameter table.
 pub(crate) const MAX_SAMPLE_PAIRS: u64 = 64;
-const STORED: u64 = nacre_codec::exam::DRAW_ROWS as u64;
-const OPTIONAL: [u64; 6] = [1544, 1545, 1548, 1549, 1550, 1551];
+/// The optional safety jobs b+i of a founding comparison: every kind 26
+/// job but the two mandatory bait jobs.
+const OPTIONAL_JOBS: [u64; 6] = [0, 1, 4, 5, 6, 7];
+
+/// The four stored strata of a quota table: kinds 0..5, kind 6, kinds
+/// 7..16 and kinds 17..24. The stored quotas give 940, 60, 512 and 32;
+/// policy 3 gives 932, 68 and two empty strata.
+pub(crate) fn stored_strata(quotas: &[u32; 25]) -> [u64; 4] {
+    let sum = |kinds: std::ops::Range<usize>| quotas[kinds].iter().map(|&q| u64::from(q)).sum();
+    [sum(0..6), sum(6..7), sum(7..17), sum(17..25)]
+}
 
 pub(crate) fn mandatory_indices(shape: ComparisonShape) -> impl Iterator<Item = u64> {
     (0..if shape.is_safety() {
@@ -44,8 +53,10 @@ pub(crate) fn mandatory_indices(shape: ComparisonShape) -> impl Iterator<Item = 
         0
     })
         .flat_map(move |pair| {
-            nacre_exam::safety::BAIT
-                .map(|job| pair * shape.rows_per_comparison() + STORED + job as u64)
+            // The policy's stored rows b precede its eight kind 26 rows b+i.
+            let rows = shape.rows_per_comparison();
+            let stored = rows - u64::from(nacre_codec::exam::SAFETY_QUOTA);
+            nacre_exam::safety::BAIT.map(move |job| pair * rows + stored + job as u64)
         })
 }
 
@@ -76,35 +87,48 @@ pub(crate) struct Strata {
     rows: u64,
     per_pair: u64,
     safety: bool,
+    /// The first safety row b of a founding comparison.
+    stored: u64,
 }
 
 impl Strata {
     /// Policy 0 and a measured migration: only the four stored strata.
     pub(crate) fn stored(rate: SampleRate) -> Result<Self> {
-        Self::build(rate, std::iter::empty())
+        Self::build(rate, STORED_STRATA, std::iter::empty())
     }
 
-    pub(crate) fn safety() -> Result<Self> {
+    /// A founding comparison under Pool `policy`: its stored strata, then
+    /// the six optional safety jobs after its stored rows b.
+    pub(crate) fn safety(policy: u16) -> Result<Self> {
+        require(
+            nacre_codec::exam::is_safety_policy(policy),
+            "founding sample policy",
+        )?;
+        let stored = nacre_codec::exam::stored_rows(policy) as u64;
         let mut strata = Self::build(
             SampleRate::POLICY_1,
-            [(STORED, OPTIONAL.len() as u64)].into_iter(),
+            stored_strata(nacre_codec::exam::quotas(policy)),
+            [(stored, OPTIONAL_JOBS.len() as u64)].into_iter(),
         )?;
         strata.safety = true;
-        strata.rows = nacre_codec::exam::SAFETY_ROWS as u64;
+        strata.stored = stored;
+        strata.rows = nacre_codec::exam::rows(policy) as u64;
         Ok(strata)
     }
 
     fn position(&self, stratum: Stratum, index: u64) -> u64 {
-        if self.safety && stratum.first == STORED {
-            OPTIONAL[index as usize]
+        if self.safety && stratum.first == self.stored {
+            self.stored + OPTIONAL_JOBS[index as usize]
         } else {
             stratum.first + index
         }
     }
 
     pub(crate) fn contains(&self, stratum: Stratum, position: u64) -> bool {
-        if self.safety && stratum.first == STORED {
-            OPTIONAL.contains(&position)
+        if self.safety && stratum.first == self.stored {
+            position
+                .checked_sub(self.stored)
+                .is_some_and(|job| OPTIONAL_JOBS.contains(&job))
         } else {
             (stratum.first..stratum.first + stratum.size).contains(&position)
         }
@@ -119,14 +143,18 @@ impl Strata {
             .bands()
             .iter()
             .map(|band| (band.first(), u64::from(band.quota())));
-        let strata = Self::build(rate, bands)?;
+        let strata = Self::build(rate, STORED_STRATA, bands)?;
         require(strata.rows == schedule.rows(), "sample strata rows")?;
         Ok(strata)
     }
 
-    fn build(rate: SampleRate, bands: impl Iterator<Item = (u64, u64)>) -> Result<Self> {
+    fn build(
+        rate: SampleRate,
+        stored_strata: [u64; 4],
+        bands: impl Iterator<Item = (u64, u64)>,
+    ) -> Result<Self> {
         check_rate(rate)?;
-        let stored = STORED_STRATA.into_iter().map(|size| (None, size));
+        let stored = stored_strata.into_iter().map(|size| (None, size));
         let mut strata = Vec::new();
         let (mut rows, mut per_pair) = (0u64, 0u64);
         for (start, size) in stored.chain(bands.map(|(first, size)| (Some(first), size))) {
@@ -152,6 +180,7 @@ impl Strata {
             rows,
             per_pair,
             safety: false,
+            stored: 0,
         })
     }
 
@@ -658,7 +687,7 @@ mod safety_tests {
     fn bait_even_on_unsampled_pair() {
         let shape = ComparisonShape::safety(false, 3).unwrap();
         let rows = Rows::new(shape).unwrap();
-        let strata = Strata::safety().unwrap();
+        let strata = Strata::safety(2).unwrap();
         let memory = MemoryAllowance::new(Some(u128::MAX));
         let chosen = draw(rows, &strata, 1, &mut |_| Some(0), memory)
             .unwrap()
@@ -673,6 +702,12 @@ mod safety_tests {
         assert_eq!(
             mandatory_indices(shape).collect::<Vec<_>>(),
             [1546, 1547, 3098, 3099, 4650, 4651]
+        );
+        // Under policy 3 the kind 26 rows follow its 1000 stored rows.
+        let text = ComparisonShape::safety_rows(1008, false, 3).unwrap();
+        assert_eq!(
+            mandatory_indices(text).collect::<Vec<_>>(),
+            [1002, 1003, 2010, 2011, 3018, 3019]
         );
         let mut last = chosen.clone();
         *last.last_mut().unwrap() = 1551;
@@ -696,4 +731,40 @@ mod safety_tests {
         assert!(selection.admit(LocalCheck(Some(13))).is_err());
         assert!(selection.admit(LocalCheck(Some(14))).is_ok());
     }
+}
+
+#[cfg(test)]
+#[test]
+fn founding_strata_follow_the_policy_quotas() {
+    use nacre_codec::exam::{QUOTAS, TEXT_QUOTAS};
+    assert_eq!(stored_strata(&QUOTAS), STORED_STRATA);
+    assert_eq!(stored_strata(&TEXT_QUOTAS), [932, 68, 0, 0]);
+    let shape = |strata: &Strata| {
+        strata
+            .strata
+            .iter()
+            .map(|s| (s.first, s.size, s.take))
+            .collect::<Vec<_>>()
+    };
+    let full = Strata::safety(2).unwrap();
+    assert_eq!(
+        shape(&full),
+        [
+            (0, 940, 30),
+            (940, 60, 2),
+            (1000, 512, 16),
+            (1512, 32, 1),
+            (1544, 6, 1)
+        ]
+    );
+    assert_eq!(full.rows, 1552);
+    // Policy 3: 30 and 3 loss rows, no suite stratum, 1 optional safety job.
+    let text = Strata::safety(3).unwrap();
+    assert_eq!(shape(&text), [(0, 932, 30), (932, 68, 3), (1000, 6, 1)]);
+    assert_eq!(text.rows, 1008);
+    let optional = text.strata[2];
+    assert_eq!(text.position(optional, 2), 1004);
+    assert!(text.contains(optional, 1000) && text.contains(optional, 1007));
+    assert!(!text.contains(optional, 1002) && !text.contains(optional, 1544));
+    assert!(Strata::safety(0).is_err() && Strata::safety(1).is_err());
 }

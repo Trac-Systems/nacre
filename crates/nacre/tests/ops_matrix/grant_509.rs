@@ -75,7 +75,7 @@ fn grant_509() {
     write_node_definition(&data);
     copy_tokenizer(&data);
     copy_node_catalog(&data);
-    let (bundle, table) = grants::short_definition_with(&data, &[(8, "state_deposit_per_byte", 1)]);
+    let (bundle, table) = grants::short_definition(&data);
     let open = || {
         Coordinator::open(
             &data,

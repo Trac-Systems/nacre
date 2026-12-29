@@ -1,6 +1,6 @@
 # 01 Model
 
-Status: draft v3
+Status: v3
 
 The tensor table, shapes, order, structural flags and tokenizer identity
 are consensus data. Section 03 specifies the only consensus forward pass. The fp32

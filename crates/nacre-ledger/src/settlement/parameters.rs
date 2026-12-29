@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 
 /// The founding safety money terms of a founding table (16 Founding
 /// amounts), read through the founding selector itself: the complete
-/// 189-row schema with every money row bound once. There is no optional,
+/// 191-row schema with every money row bound once. There is no optional,
 /// partial or ranged money row and no runtime fallback.
 fn founding_safety(bytes: &[u8], finality: u64) -> Result<SafetyTerms, Error> {
     let terms = ParameterTable::decode_founding(bytes)?
@@ -50,6 +50,9 @@ pub struct SettlementParameters {
     /// founding table. Plain tables keep one unlock height for author
     /// awards and have no pledge, fund or collection.
     pub(crate) safety: Option<SafetyTerms>,
+    /// Logical rows of one founding comparison under the table's founding
+    /// Pool policy: 1008 under policy 3 and 1552 under policy 2.
+    pub(crate) founding_rows: Option<u64>,
 }
 
 impl SettlementParameters {
@@ -70,6 +73,12 @@ impl SettlementParameters {
         self.safety.as_ref()
     }
 
+    /// Rows of one founding comparison under the founding Pool policy, or
+    /// None before the founding rules.
+    pub fn founding_rows(&self) -> Option<u64> {
+        self.founding_rows
+    }
+
     /// The founding catalog requires the safety money profile.
     pub fn require_safety(&self) -> Result<&SafetyTerms, Error> {
         self.safety
@@ -85,9 +94,20 @@ impl SettlementParameters {
         self.policy.training_version
     }
 
-    /// Storage deposit rate per byte, as charged for grant setup.
+    /// Storage deposit rate per byte for new leaves and first auth funding,
+    /// as charged for grant setup: max(1, ceil(64 x B / 1000000)) at the
+    /// parent rate B. Unbound terms carry the rate at BaseInitial.
     pub fn deposit_rate(&self) -> u128 {
         self.deposit_rate
+    }
+
+    /// The same terms with the first-use deposit rate of parent rate `base`.
+    /// Stored leaves keep their own rate for resizing and refunds.
+    pub fn at_base_rate(&self, base: u128) -> Result<Self, rewards::Error> {
+        let mut terms = *self;
+        terms.policy = self.policy.at_base_rate(base)?;
+        terms.deposit_rate = terms.policy.deposit_rate;
+        Ok(terms)
     }
 
     pub fn authority_policy(&self) -> AuthorityPolicy {
@@ -126,7 +146,7 @@ impl SettlementParameters {
                 .map_err(|_| Error::InvalidValue("settlement parameter width"))
         };
         // The 06 Version selects the schema: the 174-row plain table, or
-        // the 189-row founding table, which alone carries the safety money.
+        // the 191-row founding table, which alone carries the safety money.
         let founding = value(6, "Version")? == FOUNDING_VERSION;
         let added = if founding {
             FOUNDING_ADDITIONS.len()
@@ -137,10 +157,16 @@ impl SettlementParameters {
         if rows.as_slice().len() != count {
             return Err(Error::InvalidValue("settlement parameter count"));
         }
-        let safety = if founding {
-            Some(founding_safety(bytes, small(6, "Finality")?)?)
+        let (safety, founding_rows) = if founding {
+            let policy = ParameterTable::decode_founding(bytes)?
+                .founding_policy()
+                .ok_or(Error::InvalidValue("founding Pool policy"))?;
+            (
+                Some(founding_safety(bytes, small(6, "Finality")?)?),
+                Some(nacre_codec::exam::rows(policy) as u64),
+            )
         } else {
-            None
+            (None, None)
         };
         // Only the Version triple and OutcomeEnabled differ between the two
         // plain columns. The order owner admits an enabled table only after
@@ -160,9 +186,10 @@ impl SettlementParameters {
             return Err(Error::InvalidValue("unsupported settlement parameters"));
         }
         let k = small(6, "K")?;
+        let policy = AuthorityPolicy::from_values(value)?;
         let terms = Self {
             id: h(HashContext::Parameters, bytes),
-            policy: AuthorityPolicy::from_values(value)?,
+            policy,
             fees: FeeParameters {
                 base_initial: value(7, "BaseInitial")?,
                 base_min: value(7, "BaseMin")?,
@@ -193,7 +220,7 @@ impl SettlementParameters {
             trial_blocks: small(6, "TrialBlocks")?,
             register_blocks: small(6, "RegisterBlocks")?,
             exam_deposit: value(8, "ExamDeposit")?,
-            deposit_rate: value(8, "state_deposit_per_byte")?,
+            deposit_rate: policy.deposit_rate,
             score_deposit: value(8, "ScoreDeposit")?,
             bounty_window: small(8, "BountyWindow")?,
             bounty_divisor: value(8, "BountyDivisor")?,
@@ -209,6 +236,7 @@ impl SettlementParameters {
                 score_deposit: value(8, "ScoreDeposit")?,
             },
             safety,
+            founding_rows,
         };
         if terms.trial_blocks <= terms.first_offset
             || terms.register_blocks == 0

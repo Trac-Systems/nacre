@@ -66,7 +66,7 @@ fn open_503_reconciles_checked_receipts_and_restart() {
         net,
         sender,
         sponsor,
-    } = funded_with_price(Some(64));
+    } = funded_with_price(true);
     let payout = sponsor.1.account;
     let tokenizer = nacre_text::Tokenizer::load(launcher.data_path().join("tokenizer")).unwrap();
     let pin = node.0.read(Select::Head).unwrap();

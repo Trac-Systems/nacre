@@ -170,7 +170,7 @@ fn preview_fixture() -> (
         net,
         sender,
         sponsor,
-    } = funded_with_price(Some(64));
+    } = funded_with_price(true);
     let mut owner = Party::from_funded(sender);
     let payout = sponsor.1.account;
     approve(&launcher, net, owner.account, &[(0, 10_000)], payout);
@@ -259,7 +259,7 @@ async fn session_status_uses_head_for_local_expiry_and_next_for_chain_expiry() {
         net,
         sender,
         sponsor,
-    } = funded_with_price(Some(64));
+    } = funded_with_price(true);
     let mut owner = Party::from_funded(sender);
     let payout = sponsor.1.account;
     fund(&mut node, owner.account, 4_000_000);
@@ -321,7 +321,7 @@ async fn held_key_files_open_reveal_settle() {
         net,
         sender,
         sponsor,
-    } = funded_with_price(Some(64));
+    } = funded_with_price(true);
     let mut owner = Party::from_funded(sender);
     let payout = Party::from_funded(sponsor).account;
     approve(&launcher, net, owner.account, &[(0, 10_000)], payout);
@@ -460,7 +460,7 @@ async fn held_key_refuses_before_signing() {
         net,
         sender,
         sponsor,
-    } = funded_with_price(Some(64));
+    } = funded_with_price(true);
     let mut owner = Party::from_funded(sender);
     let mut payer = Party::from_funded(sponsor);
     let payout = payer.account;

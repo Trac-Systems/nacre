@@ -34,6 +34,8 @@ enum Command<'a> {
     Build {
         objects: &'a Path,
         report: &'a str,
+        /// 0, or 3 for the text founding base (`--policy 3`).
+        policy: u16,
     },
     Stage {
         definition: &'a str,
@@ -103,10 +105,23 @@ pub(crate) fn run(args: &[OsString]) -> Result<String, Failure> {
             }
         }
         Some("build") => {
-            let [objects, report] = parse(&args[1..], ["--objects", "--report"])?;
+            let named = |name: &str| args[1..].iter().any(|arg| arg == name);
+            let (objects, report, policy) = if named("--policy") {
+                let [objects, report, policy] =
+                    parse(&args[1..], ["--objects", "--report", "--policy"])?;
+                let policy = match policy {
+                    "3" => nacre_codec::exam::TEXT_POLICY,
+                    _ => return Err(Failure::Usage("Expected --policy 3.")),
+                };
+                (objects, report, policy)
+            } else {
+                let [objects, report] = parse(&args[1..], ["--objects", "--report"])?;
+                (objects, report, 0)
+            };
             Command::Build {
                 objects: Path::new(objects),
                 report,
+                policy,
             }
         }
         Some("stage") => {
@@ -141,8 +156,12 @@ pub(crate) fn run(args: &[OsString]) -> Result<String, Failure> {
             } => {
                 let _ = (inventory, objects, tokenizer);
             }
-            Command::Build { objects, report } => {
-                let _ = (objects, report);
+            Command::Build {
+                objects,
+                report,
+                policy,
+            } => {
+                let _ = (objects, report, policy);
             }
             Command::Stage {
                 definition,
@@ -889,7 +908,7 @@ mod offline {
         Ok(())
     }
 
-    fn build(data: &Directory, objects: &Directory, report: &str) -> Result<()> {
+    fn build(data: &Directory, objects: &Directory, report: &str, policy: u16) -> Result<()> {
         require(!matches!(report, "complete" | "record.json" | "objects"))?;
         let imported = objects.child("imported")?;
         let mut memory = nacre_host::available_memory()? / 8;
@@ -898,7 +917,8 @@ mod offline {
         require(input.record == record)?;
         let preimages = imported.child("objects")?;
         let published = input.replay(|opened, replay, limits| {
-            Ok(opened.build(
+            Ok(opened.build_for(
+                policy,
                 replay,
                 |key| read_object(&preimages, key),
                 limits,
@@ -1732,8 +1752,9 @@ mod offline {
                 Command::Build {
                     objects: path,
                     report,
+                    policy,
                 } => {
-                    build(&dir, &objects(path)?, report)?;
+                    build(&dir, &objects(path)?, report, policy)?;
                     Ok("Exam build checked.\n".to_owned())
                 }
                 Command::Stage {

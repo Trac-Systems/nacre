@@ -50,11 +50,7 @@ fn bounty_funding_includes_next_opening_proposal_deposit() {
     copy_tokenizer(path);
     let (bundle, _) = super::grant_fixture::short_definition_with(
         path,
-        &[
-            (6, "InitialTarget", 1),
-            (6, "Floor", 1),
-            (8, "state_deposit_per_byte", 64),
-        ],
+        &[(6, "InitialTarget", 1), (6, "Floor", 1)],
     );
     let options = Options::from_fields(&object([])).unwrap();
     let (mut node, _lock) = open(&launcher, &options, &Headroom(u128::MAX)).unwrap();
@@ -126,7 +122,7 @@ async fn bounty_500_foreground_bindings() {
         net,
         sender,
         sponsor,
-    } = funded_with_price(Some(64));
+    } = funded_with_price(true);
     let account = sender.1.account;
     let payout = sponsor.1.account;
     let session = HybridSecretKey::from_seeds(&[19; 32], &[20; 32]).unwrap();

@@ -14,7 +14,7 @@ use nacre_text::{TOKENIZER_ID, Tokenizer};
 
 use crate::{
     Blob, Body, Bucket, DerivedEntry, Document, Entry, Error, ObjectKey, ObjectKind, Pool, Problem,
-    QUOTAS, Result, SafetyPool, Shard, Source, Suites,
+    Result, SafetyPool, Shard, Source, Suites,
     guard::Decoder,
     records::{BLOB_DATA_BYTES, BLOB_VERSION, MAX_BUCKET_FAMILIES, MAX_FAMILIES, SHARD_ENTRIES},
     require, valid_ids, window_shape,
@@ -376,7 +376,8 @@ pub struct Catalog<D = Public> {
     stored_pool: Hash,
     pool_bytes: u64,
     policy1: Option<Policy1>,
-    safety: bool,
+    /// Pool.policy: 0 or 1, or the safety policy 2 or 3.
+    policy: u16,
     buckets: Arc<[Vec<IndexedEntry>]>,
     pub(crate) novelty: Arc<BaseIndex>,
     usage: StageUsage,
@@ -391,7 +392,8 @@ pub struct CatalogCompletion {
     stored_pool: Hash,
     pool_bytes: u64,
     policy1: Option<Policy1>,
-    safety: bool,
+    /// Pool.policy: 0 or 1, or the safety policy 2 or 3.
+    policy: u16,
     buckets: Arc<[Vec<IndexedEntry>]>,
     novelty: Arc<BaseIndex>,
     usage: StageUsage,
@@ -660,7 +662,22 @@ impl<D> Catalog<D> {
         self.pins
     }
     pub fn is_safety(&self) -> bool {
-        self.safety
+        nacre_codec::exam::is_safety_policy(self.policy)
+    }
+
+    /// The Pool policy selecting quotas, rows and the safety jobs.
+    pub fn policy(&self) -> u16 {
+        self.policy
+    }
+
+    /// Per-kind draw quotas of this catalog's policy.
+    pub fn quotas(&self) -> &'static [u32; 25] {
+        nacre_codec::exam::quotas(self.policy)
+    }
+
+    /// Logical rows per comparison under this catalog's policy.
+    pub fn rows(&self) -> usize {
+        nacre_codec::exam::rows(self.policy)
     }
 
     pub fn policy1(&self) -> Option<&Policy1> {
@@ -701,7 +718,7 @@ impl<D> Catalog<D> {
             stored_pool: self.stored_pool,
             pool_bytes: self.pool_bytes,
             policy1: self.policy1.clone(),
-            safety: self.safety,
+            policy: self.policy,
             buckets: Arc::clone(&self.buckets),
             novelty: Arc::clone(&self.novelty),
             usage: self.usage,
@@ -722,7 +739,7 @@ impl<D> Catalog<D> {
             stored_pool: checked.stored_pool,
             pool_bytes: checked.pool_bytes,
             policy1: checked.policy1.clone(),
-            safety: checked.safety,
+            policy: checked.policy,
             buckets: Arc::clone(&checked.buckets),
             novelty: Arc::clone(&checked.novelty),
             usage: checked.usage,
@@ -740,7 +757,7 @@ impl<D> Catalog<D> {
         suites: &[u8],
         policy1: Policy1,
     ) -> Result<Self> {
-        require(!self.safety, "mixed exam policies")?;
+        require(!self.is_safety(), "mixed exam policies")?;
         policy1.registry.check_generator_one_classes()?;
         let pool = PoolCommitments::from_policy1_raw(raw, suites, &policy1.registry)?;
         require(
@@ -915,6 +932,7 @@ fn stage<D>(
     // numerically; children are reached only in the following frontier.
     let suites: Suites = staging.read(ObjectKind::Suites, pins.suites)?;
     let mut shard_ids = BTreeSet::new();
+    // The policy is known only after the Pool; quotas are checked below.
     let suite_count = validate_roster(suites.buckets.as_slice(), 7, 25, &mut shard_ids)?;
     staging.edges(
         ObjectKey::new(ObjectKind::Suites, pins.suites),
@@ -926,11 +944,11 @@ fn stage<D>(
         staging.read_with(ObjectKind::Pool, pins.pool, |raw| match &policy1 {
             Some(policy) => Ok((Pool::decode_policy1(raw, &policy.registry)?, false)),
             None if raw.starts_with(&4u16.to_le_bytes()) => {
-                let pool = SafetyPool::decode_exact(raw)?;
+                let (policy, pool) = SafetyPool::decode_policy(raw)?;
                 Ok((
                     Pool {
                         tokenizer: 0,
-                        policy: 2,
+                        policy,
                         loss: pool.loss,
                         suites: pool.suites,
                     },
@@ -941,7 +959,7 @@ fn stage<D>(
         })?;
     let pool_bytes = staging.usage.bytes - before_pool;
     let policy = if safety {
-        2
+        pool.policy
     } else {
         u16::from(policy1.is_some())
     };
@@ -953,6 +971,8 @@ fn stage<D>(
         crate::safety::Generator::stage(decoder)?;
     }
     let loss_count = validate_roster(pool.loss.as_slice(), 0, 7, &mut shard_ids)?;
+    check_quotas(policy, pool.loss.as_slice())?;
+    check_quotas(policy, suites.buckets.as_slice())?;
     require(
         suite_count
             .checked_add(loss_count)
@@ -1071,7 +1091,7 @@ fn stage<D>(
         stored_pool,
         pool_bytes,
         policy1,
-        safety,
+        policy,
         buckets: index.into(),
         novelty: Arc::new(novelty),
         usage: staging.usage,
@@ -1093,8 +1113,7 @@ fn validate_roster(
     for (offset, bucket) in buckets.iter().enumerate() {
         let kind = first + offset;
         require(
-            usize::from(bucket.kind) == kind
-                && (QUOTAS[kind]..=MAX_BUCKET_FAMILIES).contains(&bucket.count),
+            usize::from(bucket.kind) == kind && bucket.count <= MAX_BUCKET_FAMILIES,
             "bucket kind/count",
         )?;
         total = total
@@ -1110,6 +1129,24 @@ fn validate_roster(
         }
     }
     Ok(total)
+}
+
+/// Each bucket holds at least its policy's quota. A quota-0 bucket is empty:
+/// count 0 and no shards, so policy 3 has exactly one Suites object.
+fn check_quotas(policy: u16, buckets: &[Bucket]) -> Result<()> {
+    let quotas = nacre_codec::exam::quotas(policy);
+    for bucket in buckets {
+        let quota = quotas[usize::from(bucket.kind)];
+        require(
+            if quota == 0 {
+                bucket.count == 0
+            } else {
+                bucket.count >= quota
+            },
+            "bucket kind/count",
+        )?;
+    }
+    Ok(())
 }
 
 /// The two direct roots have already passed validate_roster. Verify each
@@ -1349,6 +1386,7 @@ pub(crate) fn load_document(id: Hash, source: &mut impl CatalogSource) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::QUOTAS;
     use nacre_codec::{BoundedBytes, BoundedString, Encode, List, SortedSet};
 
     #[derive(Clone, Default)]
@@ -1871,6 +1909,210 @@ mod tests {
                 false
             )
             .is_err()
+        );
+    }
+
+    /// Shard-only text-policy roots: loss buckets at the policy 3 quotas
+    /// with kind 5 empty, and the one empty Suites object.
+    fn text_case(counts: [u32; 7], suites: Suites) -> (RecordingSource, CatalogPins) {
+        let mut store = RecordingSource::default();
+        let mut loss = Vec::new();
+        for (kind, &count) in counts.iter().enumerate() {
+            let kind = kind as u8;
+            let entries: Vec<_> = (0..count).map(|i| entry(kind, i)).collect();
+            let shards = entries
+                .chunks(SHARD_ENTRIES)
+                .map(|entries| {
+                    store
+                        .put(
+                            ObjectKind::Shard,
+                            &Shard {
+                                kind,
+                                entries: List::new(entries.to_vec()).unwrap(),
+                            },
+                        )
+                        .id
+                })
+                .collect();
+            loss.push(Bucket {
+                kind,
+                count,
+                shards: List::new(shards).unwrap(),
+            });
+        }
+        let suites = store.put(ObjectKind::Suites, &suites).id;
+        let pool = store
+            .put(
+                ObjectKind::Pool,
+                &crate::TextPool(SafetyPool {
+                    loss: List::new(loss).unwrap(),
+                    suites,
+                }),
+            )
+            .id;
+        let pins = CatalogPins {
+            pool,
+            suites,
+            tokenizer: TOKENIZER_ID,
+        };
+        (store, pins)
+    }
+
+    fn text_counts() -> [u32; 7] {
+        nacre_codec::exam::TEXT_QUOTAS[..7].try_into().unwrap()
+    }
+
+    #[test]
+    fn text_policy_roots_take_empty_buckets_for_quota_zero_kinds() {
+        let suites = Suites::text();
+        assert!(
+            suites
+                .buckets
+                .as_slice()
+                .iter()
+                .all(|bucket| bucket.count == 0 && bucket.shards.as_slice().is_empty())
+        );
+        // The roots and every shard pass; staging then needs the first Problem.
+        let (mut store, pins) = text_case(text_counts(), Suites::text());
+        let result = stage::<Fixture>(pins, Decoder::Fixture, &mut store, None);
+        assert!(
+            matches!(result, Err(Error::Missing(key)) if key.kind == ObjectKind::Problem),
+            "{result:?}"
+        );
+        assert_eq!(
+            pins.suites,
+            hash_object(HashContext::ExamSuites, &Suites::text())
+        );
+
+        // A nonempty quota-0 bucket, a short paid bucket or a nonempty suite
+        // is refused before any shard is read.
+        let mut with_kind5 = text_counts();
+        with_kind5[5] = 1;
+        let mut short = text_counts();
+        short[0] = 300;
+        let mut suites = Suites::text().buckets.into_inner();
+        let (mut store, _) = text_case(text_counts(), Suites::text());
+        let shard = store
+            .put(
+                ObjectKind::Shard,
+                &Shard {
+                    kind: 7,
+                    entries: List::new(vec![entry(7, 0)]).unwrap(),
+                },
+            )
+            .id;
+        suites[0] = Bucket {
+            kind: 7,
+            count: 1,
+            shards: List::new(vec![shard]).unwrap(),
+        };
+        let nonempty = Suites {
+            buckets: List::new(suites).unwrap(),
+        };
+        for (counts, suites) in [
+            (with_kind5, Suites::text()),
+            (short, Suites::text()),
+            (text_counts(), nonempty),
+        ] {
+            let (mut store, pins) = text_case(counts, suites);
+            assert!(matches!(
+                stage::<Fixture>(pins, Decoder::Fixture, &mut store, None),
+                Err(Error::Invalid("bucket kind/count"))
+            ));
+            assert!(
+                store
+                    .fetched
+                    .iter()
+                    .all(|key| !matches!(key.kind, ObjectKind::Shard | ObjectKind::Problem))
+            );
+        }
+
+        // Policy 2 keeps its full quotas: the empty roots are refused there.
+        let (mut store, mut pins) = text_case(text_counts(), Suites::text());
+        let text: crate::TextPool =
+            Decode::decode_exact(&store.records[&ObjectKey::new(ObjectKind::Pool, pins.pool)])
+                .unwrap();
+        pins.pool = store.put(ObjectKind::Pool, &text.0).id;
+        assert!(matches!(
+            stage::<Fixture>(pins, Decoder::Fixture, &mut store, None),
+            Err(Error::Invalid("bucket kind/count"))
+        ));
+    }
+
+    /// An index of `extra` more entries than each quota, quota-0 kinds empty.
+    fn indexed(policy: u16, extra: u32) -> Catalog<Fixture> {
+        let quotas = nacre_codec::exam::quotas(policy);
+        let buckets: Vec<Vec<IndexedEntry>> = (0..25u8)
+            .map(|kind| {
+                let quota = quotas[usize::from(kind)];
+                let count = if quota == 0 { 0 } else { quota + extra };
+                (0..count)
+                    .map(|i| IndexedEntry {
+                        entry: entry(kind, i),
+                        loss: (kind < 7).then(|| LossDocument {
+                            document: entry(kind, i).problem,
+                            ids: 4096,
+                        }),
+                    })
+                    .collect()
+            })
+            .collect();
+        Catalog {
+            pins: CatalogPins {
+                pool: [policy as u8; 32],
+                suites: [9; 32],
+                tokenizer: TOKENIZER_ID,
+            },
+            stored_pool: [policy as u8; 32],
+            pool_bytes: 0,
+            policy1: None,
+            policy,
+            buckets: buckets.into(),
+            novelty: Arc::default(),
+            usage: StageUsage::default(),
+            fixture: true,
+            domain: PhantomData,
+        }
+    }
+
+    #[test]
+    fn text_policy_draws_its_stored_rows_in_kind_order() {
+        use nacre_codec::exam::{SAFETY_POLICY, SafetyDrawReceipt, TEXT_POLICY, TEXT_QUOTAS};
+        let catalog = indexed(TEXT_POLICY, 7);
+        assert!(catalog.is_safety());
+        assert_eq!((catalog.policy(), catalog.rows()), (TEXT_POLICY, 1008));
+        let draw = catalog.draw([5; 32]).unwrap();
+        assert_eq!((draw.items().len(), draw.rows()), (1000, 1008));
+        assert_eq!(draw.policy(), TEXT_POLICY);
+        let expected: Vec<(u8, u32)> = (0..25u8)
+            .flat_map(|kind| (0..TEXT_QUOTAS[usize::from(kind)]).map(move |i| (kind, i)))
+            .collect();
+        let actual: Vec<(u8, u32)> = draw
+            .items()
+            .iter()
+            .map(|item| (item.row.kind, item.row.i))
+            .collect();
+        assert_eq!(actual, expected);
+        assert!(draw.items().iter().all(|item| item.row.kind != 5
+            && item.row.kind < 7
+            && item.window.is_some()
+            && item.ordinal < TEXT_QUOTAS[usize::from(item.row.kind)] + 7));
+        assert_eq!(draw.loss_targets(), 128_000);
+        let bytes = draw.encode_to_vec();
+        assert_eq!(bytes.len(), nacre_codec::exam::TEXT_DRAW_BYTES);
+        let receipt = SafetyDrawReceipt::decode_exact(&bytes).unwrap();
+        assert_eq!(receipt.policy(), TEXT_POLICY);
+        draw.verify_receipt(&bytes).unwrap();
+
+        // Policy 2 keeps 1544 stored and 1552 logical rows.
+        let full = indexed(SAFETY_POLICY, 7).draw([5; 32]).unwrap();
+        assert_eq!((full.items().len(), full.rows()), (1544, 1552));
+        assert!(full.verify_receipt(&bytes).is_err());
+        assert_eq!(
+            SafetyDrawReceipt::decode_exact(&full.encode_to_vec())
+                .unwrap()
+                .policy(),
+            SAFETY_POLICY
         );
     }
 }

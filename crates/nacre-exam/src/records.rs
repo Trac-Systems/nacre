@@ -234,14 +234,53 @@ pub struct SafetyPool {
     pub suites: Hash,
 }
 
-impl Encode for SafetyPool {
-    fn encode(&self, out: &mut Vec<u8>) {
+/// The same Pool 4 membership under policy 3, the text founding base.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TextPool(pub SafetyPool);
+
+impl SafetyPool {
+    fn encode_policy(&self, policy: u16, out: &mut Vec<u8>) {
         4u16.encode(out);
         0u8.encode(out);
-        2u16.encode(out);
+        policy.encode(out);
         self.loss.encode(out);
         self.suites.encode(out);
         nacre_codec::exam::encode_safety_selector(out);
+    }
+
+    /// Read a Pool 4 under either safety policy and return that policy.
+    pub fn decode_policy(raw: &[u8]) -> Result<(u16, Self), Error> {
+        if raw.len() > Self::MAX_ENCODED_LEN {
+            return Err(Error::LengthLimit {
+                length: raw.len() as u64,
+                max: Self::MAX_ENCODED_LEN,
+            });
+        }
+        let mut reader = Reader::new(raw);
+        let decoded = Self::read_policy(&mut reader)?;
+        if reader.remaining() != 0 {
+            return Err(Error::TrailingBytes(reader.remaining()));
+        }
+        Ok(decoded)
+    }
+
+    fn read_policy(reader: &mut Reader<'_>) -> Result<(u16, Self), Error> {
+        version(reader, 4)?;
+        let tokenizer = u8::decode(reader)?;
+        let policy = u16::decode(reader)?;
+        if tokenizer != 0 || !nacre_codec::exam::is_safety_policy(policy) {
+            return Err(Error::InvalidValue("safety Pool tokenizer or policy"));
+        }
+        let loss = List::decode(reader)?;
+        let suites = Hash::decode(reader)?;
+        nacre_codec::exam::decode_safety_selector(reader)?;
+        Ok((policy, Self { loss, suites }))
+    }
+}
+
+impl Encode for SafetyPool {
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.encode_policy(nacre_codec::exam::SAFETY_POLICY, out);
     }
 }
 
@@ -250,14 +289,44 @@ impl Decode for SafetyPool {
     const MAX_ENCODED_LEN: usize = Pool::MAX_ENCODED_LEN;
 
     fn decode(reader: &mut Reader<'_>) -> Result<Self, Error> {
-        version(reader, 4)?;
-        if u8::decode(reader)? != 0 || u16::decode(reader)? != 2 {
-            return Err(Error::InvalidValue("safety Pool tokenizer or policy"));
+        match Self::read_policy(reader)? {
+            (nacre_codec::exam::SAFETY_POLICY, pool) => Ok(pool),
+            _ => Err(Error::InvalidValue("safety Pool tokenizer or policy")),
         }
-        let loss = List::decode(reader)?;
-        let suites = Hash::decode(reader)?;
-        nacre_codec::exam::decode_safety_selector(reader)?;
-        Ok(Self { loss, suites })
+    }
+}
+
+impl Encode for TextPool {
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.0.encode_policy(nacre_codec::exam::TEXT_POLICY, out);
+    }
+}
+
+impl Decode for TextPool {
+    const MIN_ENCODED_LEN: usize = SafetyPool::MIN_ENCODED_LEN;
+    const MAX_ENCODED_LEN: usize = SafetyPool::MAX_ENCODED_LEN;
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, Error> {
+        match SafetyPool::read_policy(reader)? {
+            (nacre_codec::exam::TEXT_POLICY, pool) => Ok(Self(pool)),
+            _ => Err(Error::InvalidValue("safety Pool tokenizer or policy")),
+        }
+    }
+}
+
+impl Suites {
+    /// The one Suites object of policy 3: kinds 7..24, each empty.
+    pub fn text() -> Self {
+        let buckets = (7u8..25)
+            .map(|kind| Bucket {
+                kind,
+                count: 0,
+                shards: List::new(Vec::new()).expect("empty shard list"),
+            })
+            .collect();
+        Self {
+            buckets: List::new(buckets).expect("eighteen suite buckets"),
+        }
     }
 }
 

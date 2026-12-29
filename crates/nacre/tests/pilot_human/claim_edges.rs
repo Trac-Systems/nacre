@@ -117,9 +117,8 @@ fn request(at: At, sender: Hash, tag: u8, id: Hash, nonce: u64) -> (String, Stri
 #[test]
 fn claim_edges_human() {
     let scratch = Scratch::new();
-    let table = fixture_table()
-        .with_values(&[(8, "state_deposit_per_byte", 1)])
-        .unwrap();
+    // The parent rate 1 prices first-use storage at 1 per byte.
+    let table = fixture_table();
     drop(fixture_with_table(&scratch, &table));
     let mut node = open_checked_archive(&scratch, &table);
     let data = scratch.data();

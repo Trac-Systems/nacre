@@ -8,6 +8,7 @@ use crate::{
 };
 use nacre_codec::{Encode, SortedSet, Versioned, merkle_root};
 use nacre_crypto::{HybridSecretKey, SigningMessage, SigningPurpose};
+use nacre_rewards::BLOCK_PAY;
 use nacre_rules::{MAX_ROWS, ParameterRow, ParameterTable, grants::GrantEvent};
 
 const A: Hash = *include_bytes!("../fixtures/authority/a-account.bin");
@@ -40,7 +41,8 @@ fn terms(active: bool) -> SettlementParameters {
 /// A, B and C as in the journal fixtures, B with a grant of `limit`.
 fn snapshot(height: u64, improvements: u64, limit: u128) -> SettledLedger {
     let mut ledger = Ledger::new();
-    for (account, balance, seed) in [(A, 10_000_000, 1), (B, 10_000_000, 3), (C, 0, 5)] {
+    // B funds the grant beside a spendable balance above any lock here.
+    for (account, balance, seed) in [(A, 10_000_000, 1), (B, 100_000_000 + limit, 3), (C, 0, 5)] {
         let mut body = Account::with_balance(balance);
         body.auth = Some(AuthRule::Single(Box::new(key(seed).public_key().unwrap())));
         ledger
@@ -59,7 +61,7 @@ fn snapshot(height: u64, improvements: u64, limit: u128) -> SettledLedger {
     let state = SettlementState {
         ledger: ledger.root(),
         minimum: 1,
-        supply: 20_000_000,
+        supply: 110_000_000 + limit,
         epoch_supply: 0,
         tail: false,
         base_rate: 1,
@@ -291,7 +293,7 @@ fn active_terms_select_v7_and_the_v6_adapters_refuse_them() {
 
 #[test]
 fn backed_migration_signs_the_selected_version_with_r_1544() {
-    let parent = snapshot(107, 1, 2_000_000);
+    let parent = snapshot(107, 1, 60_000_000);
     for active in [false, true] {
         let terms = terms(active);
         let policy = terms.authority_policy();
@@ -301,8 +303,8 @@ fn backed_migration_signs_the_selected_version_with_r_1544() {
         let input = closing(&[]);
         assert_eq!(j.score_rows(STORED_ROWS).unwrap(), ScoreRows::MIGRATION);
         assert!(j.score_rows(WIDE).is_err());
-        // Migration: reward zero, so required is the 1000000 floor.
-        assert_eq!(j.score_bond(B).unwrap(), 1_000_000);
+        // Migration: reward zero, so required is twice BlockPay.
+        assert_eq!(j.score_bond(B).unwrap(), 2 * BLOCK_PAY);
         let header = template(&j, input, true, STORED_ROWS);
         let (_, signed) = attest(
             parent.ledger(),
@@ -366,8 +368,11 @@ fn backed_migration_signs_the_selected_version_with_r_1544() {
         let closed = j
             .close_with_rows(input, &header, Some(&signed), 0, STORED_ROWS)
             .unwrap();
-        assert_eq!(closed.bond, 1_000_000);
-        assert_eq!(grant_of(closed.settled.ledger()), (1_000_000, 1_000_000));
+        assert_eq!(closed.bond, 2 * BLOCK_PAY);
+        assert_eq!(
+            grant_of(closed.settled.ledger()),
+            (60_000_000 - 2 * BLOCK_PAY, 2 * BLOCK_PAY)
+        );
     }
 }
 
@@ -377,14 +382,14 @@ fn terms_policy(active: bool) -> AuthorityPolicy {
 
 #[test]
 fn wide_landing_binds_trusted_r_and_pairs_and_only_the_nonce_reuses_a_proof() {
-    let parent = snapshot(107, 1, 2_000_000);
+    let parent = snapshot(107, 1, 60_000_000);
     let awards = [award(1, A, 6000), award(5, C, 18000)];
     let input = closing(&awards);
     let j = landing(&parent, true, &awards);
     let rows = j.score_rows(WIDE).unwrap();
     assert_eq!(rows, ScoreRows::regular(WIDE, 2));
-    // Second improvement: 2 x (100000 + 771604) with no tips.
-    assert_eq!(j.score_bond(B).unwrap(), 1_743_208);
+    // Second improvement: 2 x (BlockPay + 771604) with no tips.
+    assert_eq!(j.score_bond(B).unwrap(), 2 * (BLOCK_PAY + 771_604));
     let header = template(&j, input, true, 2 * WIDE);
     let policy = terms_policy(true);
     for (claimed, trusted) in [
@@ -490,8 +495,9 @@ fn wide_landing_binds_trusted_r_and_pairs_and_only_the_nonce_reuses_a_proof() {
         .clone()
         .close_with_rows(input, &header, Some(&signed), 2, WIDE)
         .unwrap();
-    assert_eq!(closed.bond, 1_743_208);
-    assert_eq!(grant_of(closed.settled.ledger()), (256_792, 1_743_208));
+    let bond = 2 * (BLOCK_PAY + 771_604);
+    assert_eq!(closed.bond, bond);
+    assert_eq!(grant_of(closed.settled.ledger()), (60_000_000 - bond, bond));
     // A filing against this exact block in the same height blocks reuse.
     let mut filed = j.clone();
     filed.filed_against = Some(signed.block_id(2));
@@ -521,7 +527,7 @@ fn principal_owner_epoch_and_grant_are_checked_at_p_and_after_tx() {
     let awards = [award(1, A, 6000)];
     let input = closing(&awards);
     let rows = ScoreRows::regular(WIDE, 1);
-    let required = 1_743_208;
+    let required = 2 * (BLOCK_PAY + 771_604);
     for limit in [required - 1, required, required + 1] {
         let parent = snapshot(107, 1, limit);
         let j = landing(&parent, true, &awards);
@@ -568,7 +574,8 @@ fn principal_owner_epoch_and_grant_are_checked_at_p_and_after_tx() {
     // P is the parent before height-start returns: a lock returning at h
     // still counts against P, even though the post-Tx grant is whole.
     for spare in [0, 1] {
-        let mut ledger = snapshot(107, 1, required + spare).ledger().clone();
+        let base = snapshot(107, 1, required + spare);
+        let mut ledger = base.ledger().clone();
         let mut g = ledger.mining_grant(B).unwrap().unwrap();
         let event = GrantEvent {
             due: 108,
@@ -579,7 +586,7 @@ fn principal_owner_epoch_and_grant_are_checked_at_p_and_after_tx() {
         g.free -= event.amount;
         g.locked += event.amount;
         ledger.lock_mining_grant(g, event).unwrap();
-        let mut state = parent.state().clone();
+        let mut state = base.state().clone();
         state.ledger = ledger.root();
         let locked = SettledLedger::from_state(107, 1, state, ledger).unwrap();
         let j = landing(&locked, true, &awards);
@@ -664,23 +671,24 @@ fn bond_uses_actual_tips_and_the_grant_never_the_wallet() {
     // First improvement: reward 385802, tips 14198 reach exactly 1000000.
     let awards = [award(1, A, 6000)];
     let input = closing(&awards);
+    let limit = 2 * (BLOCK_PAY + 385_802 + 14_198);
     for (tip, limit, ok) in [
-        (14_197, 1_000_000, true),
-        (14_198, 1_000_000, true),
-        (14_199, 1_000_000, false),
-        (14_199, 1_000_002, true),
+        (14_197, limit, true),
+        (14_198, limit, true),
+        (14_199, limit, false),
+        (14_199, limit + 2, true),
     ] {
         let parent = snapshot(107, 0, limit);
         let mut j = landing(&parent, false, &awards);
         transfer(&mut j, tip);
         let required = j.score_bond(B).unwrap();
-        assert_eq!(required, 1_000_000.max(2 * (100_000 + 385_802 + tip)));
+        assert_eq!(required, 2 * (BLOCK_PAY + 385_802 + tip));
         let header = template(&j, input, true, STORED_ROWS);
         let policy = terms_policy(false);
         let rows = ScoreRows::regular(STORED_ROWS, 1);
         let result = attest(parent.ledger(), j.ledger(), &header, policy, rows);
         assert_eq!(result.is_ok(), ok, "{tip} {limit}");
-        // The producer's 10000000 spendable never backs a short grant.
+        // The producer's spendable balance never backs a short grant.
         assert!(parent.ledger().spendable(B).unwrap() > required);
         let Ok((_, signed)) = result else { continue };
         // A bond for other tips is a different template and a wrong bond.

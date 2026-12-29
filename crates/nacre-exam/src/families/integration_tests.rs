@@ -74,7 +74,7 @@ fn parameter_profiles_and_pool_registry_are_bound_before_dispatch() {
     for (profile, version, enabled) in [(&prepared, 6, 0), (&active, 7, 1)] {
         let wire = profile.encode_to_vec();
         assert_eq!(&wire[..4], &[1, 0, 174, 1]);
-        assert_eq!(wire.len(), 11_911);
+        assert_eq!(wire.len(), 11_934);
         let row = profile.row(6, "Version").unwrap();
         assert_eq!((row.value, row.low, row.high), (version, version, version));
         assert_eq!(profile.value(5, "OutcomeEnabled"), Some(enabled));

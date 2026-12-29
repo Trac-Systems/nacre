@@ -147,7 +147,7 @@ class AuthorLots(TestCase):
         assert len(VECTOR_ROWS) == len(VECTOR["money_rows"]) == 10 and VECTOR_ROWS == defined
         for key, (value, _, _, unit) in VECTOR_ROWS.items():
             assert SETTINGS[key] == (value, value, value, unit)
-        assert len(SETTINGS) == 189 and parameters.author_vesting(SETTINGS)
+        assert len(SETTINGS) == 191 and parameters.author_vesting(SETTINGS)
         for case in VECTOR["schedules"]:
             amount = int(case["amount"])
             schedule = parts(case["origin"], amount)
@@ -177,8 +177,8 @@ class AuthorLots(TestCase):
             "prepared": (parameters.table(), 174, "plain"),
             "active": (parameters.table(active=True), 174, "plain"),
             "tiny": (parameters.table(puzzle=parameters.PUZZLE), 174, "plain"),
-            "founding": (parameters.founding_table(money=parameters.FOUNDING_MONEY), 189, "founding"),
-            "tiny founding": (parameters.founding_table(tiny=True, money=parameters.FOUNDING_MONEY), 189,
+            "founding": (parameters.founding_table(money=parameters.FOUNDING_MONEY), 191, "founding"),
+            "tiny founding": (parameters.founding_table(tiny=True, money=parameters.FOUNDING_MONEY), 191,
                               "founding"),
             # AuthorVesting exists only in the founding table: no plain or
             # legacy table carries it, with either range.
@@ -203,10 +203,10 @@ class AuthorLots(TestCase):
                     else:
                         with self.assertRaises(ValueError):
                             parameters.decode(raw, **options)
-        self.assertEqual(len(tables["founding"][0]), 12970)
-        self.assertEqual(tables["founding"][0][:4].hex(), "0100bd01")
+        self.assertEqual(len(tables["founding"][0]), 13137)
+        self.assertEqual(tables["founding"][0][:4].hex(), "0100bf01")
         self.assertEqual([len(tables[name][0]) for name in ("legacy", "prepared", "plain with AuthorVesting")],
-                         [10888, 11911, 11979])
+                         [10911, 11934, 12002])
 
     def test_plain_and_vesting_only_tables_have_no_lots(self):
         author, producer = b"a" * 32, b"p" * 32

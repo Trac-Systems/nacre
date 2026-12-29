@@ -994,7 +994,7 @@ impl<S: CatalogSource, D: Clone> Coordinator<S, D> {
                 baseline: parent.release.point.model,
                 net: (net.network_id(), net.fork_id()),
             };
-            let policy = rules.terms.authority_policy();
+            let policy = rules.policy_at(parent.ledger.state().base_rate)?;
             let mut execute_safety = |journal: &mut HeightJournal<'_>,
                                       tx: &nacre_ledger::SignedTx<'_>,
                                       earlier: &[&[u8]],

@@ -40,10 +40,9 @@ pub(super) fn storage_price(call: Start<'_>) -> Result<Value> {
         .0
         .read_on(read.branch, Select::At(read.at))
         .map_err(|error| read.execution_error(&error))?;
-    let rate = pin
-        .parameters()
-        .value(8, "state_deposit_per_byte")
-        .ok_or(Code::Unverified)?;
+    // First-use deposits per byte at the pinned base rate (08 §2.2).
+    let rate = nacre_ledger::first_use_deposit_rate(pin.ledger().state().base_rate)
+        .map_err(|_| Code::LimitExceeded)?;
     Ok(object([
         ("at", at_value(pin.at())),
         ("per_byte", number(rate)),
@@ -382,7 +381,7 @@ mod tests {
             net,
             sender: (secret, sender),
             ..
-        } = funded_with_price(Some(64));
+        } = funded_with_price(true);
         let account = sender.account;
         let at = node.checked_head().unwrap();
         let opened = at.height + 1;

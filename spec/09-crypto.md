@@ -1,6 +1,6 @@
 # 09 Cryptography, keys and the wallet keystore
 
-Status: draft v8 (conditional draft, inactive)
+Status: v8 (conditional exam profile inactive)
 
 ## 1. Algorithms and authority
 

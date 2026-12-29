@@ -1520,8 +1520,11 @@ impl Claim {
         let (_, rejection) = env.domain(order, parent)?;
         require(rejection.is_none(), "unscored rejection")?;
         let height = order.height().checked_add(1).ok_or(crate::ARITHMETIC)?;
-        let target =
-            policy1::filing::Target::safety_dispute(proof, parent.upgrades.due(height).is_some())?;
+        let target = policy1::filing::Target::safety_dispute(
+            proof,
+            parent.rules.order.safety_rows(),
+            parent.upgrades.due(height).is_some(),
+        )?;
         let path = target.path().clone();
         let (header, net, manifest, memory) = Self::read_mined(
             env,

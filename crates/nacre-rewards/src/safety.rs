@@ -311,21 +311,21 @@ mod tests {
         let split = TERMS.split(385_802, 0, &[9_600], 9_600, 4).unwrap();
         assert_eq!(
             (split.cut, split.fund, split.producer, split.shares.clone()),
-            (48_225, 3_858, 148_225, vec![333_719])
+            (48_225, 3_858, 25_048_225, vec![333_719])
         );
-        assert_eq!(split.mint, 485_802);
+        assert_eq!(split.mint, 25_385_802);
         let split = TERMS
             .split(385_802, 11, &[9_600, 8_000], 17_600, 4)
             .unwrap();
         assert_eq!(split.shares, [182_029, 151_690]);
-        assert_eq!((split.producer, split.fund), (148_236, 3_858));
+        assert_eq!((split.producer, split.fund), (25_048_236, 3_858));
         let split = TERMS.split(5_000_000_000, 0, &[1], 1, 4).unwrap();
         assert_eq!(
             (split.cut, split.fund, split.shares[0]),
             (625_000_000, 50_000_000, 4_325_000_000)
         );
         let idle = TERMS.split(0, 11, &[], 0, 4).unwrap();
-        assert_eq!((idle.producer, idle.fund, idle.authors), (100_011, 0, 0));
+        assert_eq!((idle.producer, idle.fund, idle.authors), (25_000_011, 0, 0));
         assert!(idle.shares.is_empty());
         assert_eq!(TERMS.split(1, 0, &[], 0, 4), Err(Error::InvalidGain));
         // An author pool of 5 over three equal gains at the division boundary.

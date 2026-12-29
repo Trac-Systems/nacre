@@ -1,6 +1,6 @@
 # 14 Inference market
 
-Status: draft v5
+Status: v5
 
 Providers quote prices per million input and output tokens. Clients authorize cumulative
 payments against funded tabs. A signed receipt binds the provider to an output, independent
@@ -662,7 +662,7 @@ to 2016 and cannot extend filing, redemption or collateral deadlines.
 - Phase 5 must exercise signing, restart, nonpayment, disclosure consent, missed redemption,
   archived anchor verification, repeat disputes, rotations, exit, split and rollback. Empty
   or otherwise unrepresentable outputs cannot be proved by this position-based format.
-- Calibrate the 08 §7 fees, §5 challenge escrow and 03 work charge on testnet.
+- Measure the 08 §7 fees, §5 challenge escrow and 03 work charge on the running network.
   Measure false positives and coverage by codec before enabling paid reliance.
   Adjudication is public in v1. The 09 §5 gate applies before each private transport
   version can be used.

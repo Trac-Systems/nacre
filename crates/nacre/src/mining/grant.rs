@@ -53,8 +53,8 @@ pub(crate) struct Terms {
 
 impl Terms {
     fn fee_reserve(self) -> Option<u128> {
-        self.max_base_fee
-            .checked_mul(u128::from(self.unit_limit))
+        nacre_ledger::base_fee(self.max_base_fee, self.unit_limit)
+            .ok()
             .and_then(|fee| fee.checked_add(self.tip))
     }
 }
@@ -152,7 +152,11 @@ impl Review {
         if limit == 0 {
             return Err(GrantRefusal::Invalid);
         }
-        let deposit = grant_setup_quote(true, settlement.deposit_rate())
+        // Quote storage at the first-use rate of the signed rate cap, the
+        // largest rate the inclusion can face (08 §2.2).
+        let rate = nacre_ledger::first_use_deposit_rate(terms.max_base_fee)
+            .map_err(|_| GrantRefusal::Invalid)?;
+        let deposit = grant_setup_quote(true, rate)
             .map_err(|_| GrantRefusal::Invalid)?
             .deposit;
         let needed = limit

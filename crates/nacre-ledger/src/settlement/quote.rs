@@ -240,6 +240,9 @@ impl UnsignedTx<'_> {
         if base_rate == 0 || tx.max_base_fee < base_rate || tx.unit_limit > crate::TX_UNITS {
             return Err(Error::InvalidValue("transaction fee or work"));
         }
+        let policy = policy
+            .at_base_rate(base_rate)
+            .map_err(|_| Error::InvalidValue("deposit rate"))?;
         let mut ledger = opening.clone();
         let sender = tx.sender.participant.account;
         let (sender_len, mut deposits) =
@@ -281,6 +284,7 @@ impl UnsignedTx<'_> {
                     deposits = deposits
                         .checked_add(step.deposits)
                         .ok_or(Error::LengthOverflow)?;
+                    units += step.creation_work();
                     units += writes(&before, step.ledger, &step.keys, false)?;
                     if tag == 1 {
                         units += 1000;
@@ -321,6 +325,7 @@ impl UnsignedTx<'_> {
                     .checked_add(step.deposits)
                     .ok_or(Error::LengthOverflow)?;
                 burn = burn.checked_add(action_burn).ok_or(Error::LengthOverflow)?;
+                units += step.creation_work();
                 units += writes(&before, step.ledger, &step.keys, false)?;
             }
         }
@@ -368,13 +373,104 @@ mod tests {
         AuthRule::Single(Box::new(key.public_key().unwrap()))
     }
 
+    /// A sole tag-0 native transfer, signed by Master, with no sponsor.
+    fn transfer(
+        sender: &TxParticipant,
+        to: Hash,
+        amount: u128,
+        policy: AuthorityPolicy,
+    ) -> Vec<u8> {
+        let mut tx = 1u16.encode_to_vec();
+        4u32.encode(&mut tx);
+        0u32.encode(&mut tx);
+        TxSender {
+            participant: sender.clone(),
+            signer: Signer::Master,
+        }
+        .encode_with_caps(policy.caps, &mut tx)
+        .unwrap();
+        1_000_000u128.encode(&mut tx);
+        0u128.encode(&mut tx);
+        crate::TX_UNITS.encode(&mut tx);
+        1u64.encode(&mut tx);
+        None::<TxParticipant>.encode(&mut tx);
+        tx.extend([1, 0]);
+        to.encode(&mut tx);
+        [0u8; 32].encode(&mut tx);
+        amount.encode(&mut tx);
+        tx.push(0); // empty memo
+        tx
+    }
+
+    #[test]
+    fn first_voluntary_credit_bills_account_creation_once() {
+        let net = Net::new(4, 0).unwrap();
+        let policy = AuthorityPolicy::default();
+        let mut ledger = Ledger::new();
+        let sender = fund(&mut ledger, &key(1), 2_000_000);
+        let existing = fund(&mut ledger, &key(3), 5).account;
+        let absent = h(HashContext::Account, &key(4).encode_to_vec());
+        let quote = |to, amount| {
+            let tx = transfer(&sender, to, amount, policy);
+            UnsignedTx::read(&tx, policy)
+                .unwrap()
+                .quote(&ledger, net, 1, 1, policy)
+        };
+        // One unit below the minimum cannot create the recipient.
+        assert!(quote(absent, crate::MIN_ACCOUNT_BALANCE - 1).is_err());
+        let created = quote(absent, crate::MIN_ACCOUNT_BALANCE).unwrap();
+        let credited = quote(existing, crate::MIN_ACCOUNT_BALANCE).unwrap();
+        // Same signed length; the new account bills its record writes and
+        // the fixed creation work on top of the existing-account credit.
+        assert!(created.units >= credited.units + crate::NEW_ACCOUNT_WORK);
+        assert!(created.units < credited.units + crate::NEW_ACCOUNT_WORK + 64 * 512);
+        assert_eq!(quote(existing, 1).unwrap().units, credited.units);
+        assert_eq!(created.reserve, 8);
+    }
+
+    #[test]
+    fn first_use_deposits_follow_the_parent_rate() {
+        let net = Net::new(4, 0).unwrap();
+        let policy = AuthorityPolicy::default();
+        let mut ledger = Ledger::new();
+        let sender = fund(&mut ledger, &key(1), 2_000_000_000_000);
+        let mut tx = 1u16.encode_to_vec();
+        4u32.encode(&mut tx);
+        0u32.encode(&mut tx);
+        TxSender {
+            participant: sender.clone(),
+            signer: Signer::Master,
+        }
+        .encode_with_caps(policy.caps, &mut tx)
+        .unwrap();
+        1_000_000u128.encode(&mut tx);
+        0u128.encode(&mut tx);
+        1_000_000u64.encode(&mut tx);
+        1u64.encode(&mut tx);
+        None::<TxParticipant>.encode(&mut tx);
+        tx.extend([1, 28]);
+        BoundedString::<63>::new("example".into())
+            .unwrap()
+            .encode(&mut tx);
+        tx.extend([1, 0]); // one year, empty memo
+        let parsed = UnsignedTx::read(&tx, policy).unwrap();
+        // d = max(1, ceil(64 x B / 1000000)): 1 up to B = 15625, then 2.
+        let floor = parsed.quote(&ledger, net, 1, 1, policy).unwrap();
+        let edge = parsed.quote(&ledger, net, 1, 15_625, policy).unwrap();
+        let above = parsed.quote(&ledger, net, 1, 15_626, policy).unwrap();
+        assert!(floor.deposits > 0);
+        assert_eq!(edge.deposits, floor.deposits);
+        assert_eq!(above.deposits, 2 * floor.deposits);
+        assert_eq!(above.units, floor.units);
+    }
+
     #[test]
     fn estimate_gross() {
         let net = Net::new(4, 0).unwrap();
         let policy = AuthorityPolicy::default();
         let mut ledger = Ledger::new();
         let sender = fund(&mut ledger, &key(1), 2_000_000_000);
-        let payer = fund(&mut ledger, &key(3), 2_000_007);
+        let payer = fund(&mut ledger, &key(3), 9);
         let mut tx = 1u16.encode_to_vec();
         4u32.encode(&mut tx);
         0u32.encode(&mut tx);
@@ -398,7 +494,8 @@ mod tests {
         let root = ledger.root();
         let quote = parsed.quote(&ledger, net, 1, 2, policy).unwrap();
         assert_eq!(quote.payer, payer.account);
-        assert_eq!(quote.reserve, 2_000_007);
+        // ceil(2 x 1000000 / 1000000) + 7.
+        assert_eq!(quote.reserve, 9);
         assert_eq!(quote.tip, 7);
         assert_eq!(quote.burn, 1_000_000);
         assert!(quote.deposits > 0);

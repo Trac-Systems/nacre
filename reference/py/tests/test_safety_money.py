@@ -31,7 +31,7 @@ SALT = bytes(range(128, 160))
 def minted_book(*, author=AUTHOR, producer=None, amount=333719, terms=TERMS):
     book = ledger.Ledger({author: ledger.Account(10000000)}, safety_terms=terms)
     book._hold_pledge(COMMIT, author, H_LAND, terms.author_pledge)
-    book.land(H_LAND, [(COMMIT, author, 9600, None)], (148225, 3858, [amount]), producer=producer, model=AFTER)
+    book.land(H_LAND, [(COMMIT, author, 9600, None)], (25048225, 3858, [amount]), producer=producer, model=AFTER)
     return book
 
 
@@ -51,8 +51,8 @@ class MoneyVectors(TestCase):
         book = founding_book()
         mint, _ = _founding_awards(book, 200, SimpleNamespace(id=AFTER), PAYER, 385802, 0,
                                     [(COMMIT, AUTHOR, 9600, None)], None)
-        self.assertEqual(mint, 485802)
-        self.assertEqual(book.values[17, u64(300) + PAYER], V1 + u128(148225))
+        self.assertEqual(mint, 25385802)
+        self.assertEqual(book.values[17, u64(300) + PAYER], V1 + u128(25048225))
         self.assertEqual(book._read_safety(28, Z), 3858)
         self.assertEqual(book._read_safety(27, COMMIT + u8(0)).unpaid, 333719)
 
@@ -76,8 +76,8 @@ class MoneyVectors(TestCase):
         clearing = ledger.Clearing(COMMIT, 199, 200, BEFORE, AFTER, 1, 0, AUTHOR)
         mint, _ = _founding_awards(book, 200, after, PAYER, 0, 0,
                                    [(COMMIT, AUTHOR, 0, None)], clearing)
-        self.assertEqual(mint, 100000)
-        self.assertEqual(book.values[17, u64(300) + PAYER], V1 + u128(100000))
+        self.assertEqual(mint, 25000000)
+        self.assertEqual(book.values[17, u64(300) + PAYER], V1 + u128(25000000))
         self.assertIsNone(book._read_safety(27, COMMIT + u8(0)))
         self.assertEqual(book._read_safety(39, u128(0)), Order(1, COMMIT, AUTHOR, 2000000))
         self.assertIsNone(book._read_safety(37, COMMIT)[-1])
@@ -85,14 +85,14 @@ class MoneyVectors(TestCase):
 
     def test_due_producer_credit_delta(self):
         book = ledger.Ledger(safety_terms=TERMS)
-        book.award(300, PAYER, 148225)
+        book.award(300, PAYER, 25048225)
         prior = book.committed_root()
         block_start = book.copy()
         self.assertEqual(block_start.begin(300, None), 0)
         delta = ledger.due(book, 300)
         self.assertEqual(set(delta.subjects), {(1, PAYER), (17, u64(300) + PAYER),
                          (21, u64(300) + u8(17) + ledger.state_key(17, u64(300) + PAYER))})
-        self.assertEqual(book.spendable(PAYER), 148225)
+        self.assertEqual(book.spendable(PAYER), 25048225)
         self.assertEqual(book.roles(PAYER)[17], 0)
         self.assertEqual(book.committed_root(), block_start.committed_root())
         self.assertFalse(ledger.due(book, 300).writes)
@@ -107,7 +107,7 @@ class MoneyVectors(TestCase):
         book._safety_write(35, Z, V1 + u64(1) + u64(0) + option(u64(199)))
         before = book.copy()
         clearing = ledger.Clearing(COMMIT, 199, 200, BEFORE, AFTER, 1, 0, AUTHOR)
-        landing = book.land(200, [(COMMIT, AUTHOR, 9600, None)], (148225, 3858, [333719]), clearing,
+        landing = book.land(200, [(COMMIT, AUTHOR, 9600, None)], (25048225, 3858, [333719]), clearing,
                             producer=PAYER, model=AFTER)
         landed = book.copy()
         levy = book.fund(200, 2000000)
@@ -127,32 +127,32 @@ class MoneyVectors(TestCase):
 
     def test_first_and_peak_no_miner_debit(self):
         for gross, gains, tips, producer, fund, shares in (
-            (385802, [9600], 0, 148225, 3858, [333719]),
-            (385802, [9600, 8000], 11, 148236, 3858, [182029, 151690]),
-            (5000000000, [1], 0, 625100000, 50000000, [4325000000]),
-            (0, [], 11, 100011, 0, []),
+            (385802, [9600], 0, 25048225, 3858, [333719]),
+            (385802, [9600, 8000], 11, 25048236, 3858, [182029, 151690]),
+            (5000000000, [1], 0, 650000000, 50000000, [4325000000]),
+            (0, [], 11, 25000011, 0, []),
         ):
             self.assertEqual(rewards.split(gross, tips, gains, TERMS), (producer, fund, shares))
         self.assertEqual(rewards.apportion(5, [1, 1, 1])["pay"], [2, 2, 1])
         self.assertEqual(rewards.reward(1, 0)[0], 385802)
         self.assertEqual(rewards.reward(rewards.RAMP, 0)[0], 5000000000)
         book = minted_book(producer=AUTHOR)
-        self.assertEqual(book.values[17, u64(300) + AUTHOR], V1 + u128(148225))
-        self.assertEqual(book.total, 10481944)
+        self.assertEqual(book.values[17, u64(300) + AUTHOR], V1 + u128(25048225))
+        self.assertEqual(book.total, 35381944)
         self.assertEqual(book.roles(AUTHOR), {17: 1, 27: 1, 29: 1, 30: 0, 39: 0})
         before = book.spendable(AUTHOR)
         book.begin(300, None)
-        self.assertEqual(book.spendable(AUTHOR) - before, 148225)
+        self.assertEqual(book.spendable(AUTHOR) - before, 25048225)
         self.assertIn((27, COMMIT + u8(0)), book.values)
-        self.assertEqual(rewards.closing_supply(10000000, 3250290, 100000), 6849710)
+        self.assertEqual(rewards.closing_supply(10000000, 3250290, 25000000), 31749710)
         fresh = ledger.Ledger(safety_terms=TERMS)
         for h in range(1, 141):
             fresh.begin(h, None)
             mint, _ = fresh.award_block(h, AUTHOR, 0, 0, [])
-            self.assertEqual(fresh.total, 100000 * h)
-            self.assertEqual(mint, 100000)
+            self.assertEqual(fresh.total, rewards.BLOCK_PAY * h)
+            self.assertEqual(mint, rewards.BLOCK_PAY)
             if h in (100, 101, 139, 140):
-                self.assertEqual(fresh.spendable(AUTHOR), {100: 0, 101: 100000, 139: 3900000, 140: 4000000}[h])
+                self.assertEqual(fresh.spendable(AUTHOR), {100: 0, 101: 1, 139: 39, 140: 40}[h] * rewards.BLOCK_PAY)
 
     def test_final_money_constants_match_bound_values(self):
         bound = dict(SafetyFundBps=100, SafetyFinderBps=2500, FinderMinimum=1000000,
@@ -314,7 +314,7 @@ class MoneyVectors(TestCase):
         active = NET[:4] + u32(1)
         book = ledger.Ledger({AUTHOR: ledger.Account(4000000)}, safety_terms=TERMS)
         book._hold_pledge(COMMIT, AUTHOR, height, 4000000)
-        book.land(height, [(COMMIT, AUTHOR, 9600, None)], (148225, 3858, [333719]), model=AFTER)
+        book.land(height, [(COMMIT, AUTHOR, 9600, None)], (25048225, 3858, [333719]), model=AFTER)
         proof, landing, evidence, attempts, originals = self._checked_claim(book, height=height)
         target = proof.probe.target
         pair = evidence.pair(target, landing)
@@ -645,7 +645,7 @@ class MoneyVectors(TestCase):
             self.assertEqual(branch.spendable(author.account), 4000000)
             self.assertFalse(ledger.due(branch, 201).writes)
             self.assertEqual(branch.spendable(payer.account), 8999000)
-        book.land(200, [(signed.id, author.account, 1, None)], (100000, 0, [0]), model=AFTER)
+        book.land(200, [(signed.id, author.account, 1, None)], (25000000, 0, [0]), model=AFTER)
         self.assertEqual(set(book.safety_due), {2217})
         self.assertTrue(book._read_safety(29, signed.id).landed)
         self.assertIn((22, signed.id), book.values)
@@ -896,7 +896,7 @@ class MoneyVectors(TestCase):
         book._create_lot(other, 0, author, H_LAND, H_LAND, 11)
         final, collection = self._find(book, 2216, author=author)
         self.assertEqual(collection, (4333719, 1083429, 3250290, 0))
-        self.assertEqual(final.values[17, u64(300) + author], V1 + u128(148225))
+        self.assertEqual(final.values[17, u64(300) + author], V1 + u128(25048225))
         self.assertEqual(final.values[17, u64(2316) + author], V1 + u128(1083429))
         self.assertEqual(final._read_safety(27, other + u8(0)).unpaid, 11)
         self.assertIn(author, final.blockers())

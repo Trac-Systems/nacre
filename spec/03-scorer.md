@@ -1,6 +1,6 @@
 # 03 Integer scorer
 
-Status: draft v6 (conditional draft, inactive)
+Status: v6 (conditional exam profile inactive)
 
 This contract, including all rounding points, defines
 scoring, debugging vectors and the sampler. It consumes 01 and 02. The
@@ -812,8 +812,10 @@ work = regular + 1073741824 × charged_positions_from_02
        + sum cost(each prescribed migration, bounty and dispute evaluation)
 ```
 
-This display omits the policy 2 coverage and evidence jobs. For policy 2
-use the sum in [06 Charges](06-consensus.md#charges) instead. Regular
+This display omits the policy 2 coverage and evidence jobs. For policies 2
+and 3 use the sum in [06 Charges](06-consensus.md#charges) instead. Policy 3
+runs 932 short and 68 long loss jobs and the eight kind 26 jobs per
+endpoint, with no graded or stored generation jobs. Regular
 work adds A(X) per uncovered permanent test on each accepted child X to
 the common panels and regular positions. Total work also adds an
 optional coverage page as one cold L plus A per executed test and its

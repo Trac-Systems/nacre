@@ -9,18 +9,35 @@ from itertools import groupby
 from pathlib import Path
 from struct import iter_unpack
 
-from .catalog import QUOTAS
+from .catalog import quotas as pool_quotas, stored_rows
 from .consensus import Pending
-from .exam import BASE_ROWS, SAFETY_BAIT, SAFETY_JOBS, SAFETY_POLICY, SAFETY_ROWS, SafetyDraw
+from .exam import BASE_ROWS, SAFETY_BAIT, SAFETY_JOBS, SAFETY_POLICY, SafetyDraw
 from .nbe import MAX_U64, MAX_U128, require, u64
 from .parameters import defaults
 from .scorer import Work
 
-GROUPS = (940, 60, sum(QUOTAS[7:17]), sum(QUOTAS[17:]))
+
+
+def groups(pool_policy=0):
+    """Short loss, long loss, graded and generation strata: 940, 60, 512, 32; 932, 68, 0, 0 under Pool policy 3."""
+    table = pool_quotas(pool_policy)
+    return sum(table[:6]), table[6], sum(table[7:17]), sum(table[17:])
+
+
+def bait_positions(base=BASE_ROWS):
+    return tuple(base + i for i in SAFETY_BAIT)
+
+
+def sampled_safety(base=BASE_ROWS):
+    return tuple(base + i for i in range(SAFETY_JOBS) if i not in SAFETY_BAIT)
+
+
+GROUPS = groups()
 # Policy 2 keeps the four stored strata. Both bait rows are checked on every backed pair, and the
-# other six safety rows form one more sampled stratum.
-BAIT_POSITIONS = tuple(BASE_ROWS + i for i in SAFETY_BAIT)
-SAMPLED_SAFETY = tuple(BASE_ROWS + i for i in range(SAFETY_JOBS) if i not in SAFETY_BAIT)
+# other six safety rows form one more sampled stratum. Pool policy 3 keeps the four strata with two
+# empty ones and moves the safety rows to 1000..1007; an empty stratum draws nothing.
+BAIT_POSITIONS = bait_positions()
+SAMPLED_SAFETY = sampled_safety()
 FULL_CHECK = "all"
 JOURNAL_VERSION = 1
 _RECORD = b"NCS" + bytes((JOURNAL_VERSION,))
@@ -32,9 +49,9 @@ def quota(size, numerator, denominator, minimum):
     return min(size, max(minimum, (size * numerator + denominator - 1) // denominator))
 
 
-def base_quotas(numerator, denominator, minimum):
+def base_quotas(numerator, denominator, minimum, pool_policy=0):
     require(1 <= numerator <= denominator <= 1024 and 1 <= minimum <= 32, "sample bounds")
-    return tuple(quota(size, numerator, denominator, minimum) for size in GROUPS)
+    return tuple(quota(size, numerator, denominator, minimum) for size in groups(pool_policy))
 
 
 def word_bound(next_word):
@@ -155,19 +172,21 @@ def item_index(pair, position, rows, pairs):
     return index
 
 
-def strata_for(quotas, bands, safety=None):
+def strata_for(quotas, bands, safety=None, pool_policy=0):
     """Return each stratum's first position, size and sample quota.
 
-    The policy 2 safety stratum adds its member positions: 1544, 1545 and 1548..1551.
+    The policy 2 safety stratum adds its member positions: 1544, 1545 and 1548..1551
+    (1000, 1001 and 1004..1007 under Pool policy 3).
     """
     require(safety is None or not bands, "mixed sample profiles")
     strata, first = [], 0
-    for size, take in zip(GROUPS, quotas, strict=True):
+    for size, take in zip(groups(pool_policy), quotas, strict=True):
         strata.append((first, size, take))
         first += size
     strata.extend((band.first, band.quota, quota(band.quota, 1, 32, 1)) for band in bands)
     if safety is not None:
-        strata.append((SAMPLED_SAFETY[0], len(SAMPLED_SAFETY), safety, SAMPLED_SAFETY))
+        members = sampled_safety(stored_rows(pool_policy))
+        strata.append((members[0], len(members), safety, members))
     return strata
 
 
@@ -335,8 +354,11 @@ def check_rows(block, pairs, rows, verify, *, bond, all_items=False, settings=No
     full = all_items or bond == 0
     require(policy in (0, 1, SAFETY_POLICY), "sample policy")
     safety = policy == SAFETY_POLICY
+    pool_policy = 0
     if safety:
-        require(rows == SAFETY_ROWS and all(isinstance(pair.draw, SafetyDraw) for pair in pairs),
+        require(all(isinstance(pair.draw, SafetyDraw) for pair in pairs), "policy 2 sample table")
+        pool_policy = pairs[0].draw.pool_policy
+        require(rows == pairs[0].draw.rows and all(pair.draw.pool_policy == pool_policy for pair in pairs),
                 "policy 2 sample table")
     schedule = pairs[0].draw.schedule if policy == 1 else None
     bands = schedule.bands if schedule is not None else ()
@@ -359,9 +381,9 @@ def check_rows(block, pairs, rows, verify, *, bond, all_items=False, settings=No
                                                ("SampleNumerator", "SampleDenominator", "SampleMin"))
             if policy:
                 require((numerator, denominator, minimum) == (1, 32, 1), f"policy {policy} sample fraction")
-            quotas = base_quotas(numerator, denominator, minimum)
+            quotas = base_quotas(numerator, denominator, minimum, pool_policy)
             extra_rows = safety_quota(numerator, denominator, minimum) if safety else None
-            strata = strata_for(quotas, bands, extra_rows)
+            strata = strata_for(quotas, bands, extra_rows, pool_policy)
             extra = sum(values[5, name][0] for name in ("OutcomeBuild", "OutcomeCheck")) if policy == 1 else 0
             load = values[6, "CheckLoad"][0]
             if safety:

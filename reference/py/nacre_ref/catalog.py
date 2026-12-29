@@ -9,12 +9,35 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Callable, ClassVar
 from blake3 import blake3
 from .exam_history import HistoryMap, HistorySet
-from .nbe import H, Reader, V1, V2, blob, i32, option, require, seq, string, u8, u16, u32, u128
+from .nbe import H, Reader, V1, V2, blob, i32, option, require, seq, string, u8, u16, u32, u128, varint
 
 if TYPE_CHECKING:
     from .outcome import Registry
 
 QUOTAS = (300, 200, 120, 120, 100, 100, 60, 64, *([48] * 8), 64, *([4] * 8))
+TEXT_POLICY = 3
+TEXT_QUOTAS = (333, 222, 133, 133, 111, 0, 68, *([0] * 18))
+SAFETY_GENERATED_ROWS = 8  # kind 26 jobs after the stored rows of a Pool 4 draw
+
+
+def quotas(policy):
+    """Per-kind draw quotas 0..24. Policy 3 keeps the 1000 loss windows and draws no kind 5 or suite rows."""
+    require(type(policy) is int and policy in (0, 1, 2, TEXT_POLICY), "pool policy")
+    return TEXT_QUOTAS if policy == TEXT_POLICY else QUOTAS
+
+
+def stored_rows(policy):
+    return sum(quotas(policy))
+
+
+def rows(policy):
+    """Draw rows: the stored rows, then the eight generated safety rows of Pool 4 (1552 or 1008)."""
+    return stored_rows(policy) + (SAFETY_GENERATED_ROWS if policy >= 2 else 0)
+
+
+def bucket_size_ok(quota, size):
+    """A bucket holds at least its quota. A quota-0 bucket is empty: count 0 and no shards."""
+    return quota <= size <= 1 << 20 if quota else size == 0
 SUFFIX = (154828, 154841, 154842)
 SEED = bytes(range(32))
 
@@ -115,7 +138,9 @@ class Entry:
 
 
 class Catalog:
-    def __init__(self, records):
+    """The test catalog: Pool 2 policy 0, or with policy 3 the text founding Pool 4 over empty kind 5 and Suites."""
+    def __init__(self, records, *, policy=0):
+        require(policy in (0, TEXT_POLICY), "fixture pool policy")
         self.fixture_records = records
         put = records.put
         self.entries = []
@@ -127,9 +152,9 @@ class Catalog:
             return put("Blob", "exam-blob", V1 + blob(raw), **inputs)
 
         notice = binary(b"Apache-2.0/T1/TEST-ONLY", role="fixture marker")
-        for k, quota in enumerate(QUOTAS):
+        for k, quota in enumerate(quotas(policy)):
             entries = []
-            for index in range(quota + 1):
+            for index in range(quota + 1 if quota else 0):
                 key = SEED + u8(k) + u32(index)
                 n = (2048 if k == 6 else 160) + 7 if k < 7 else (8192 if k == 24 else 32)
                 r = blake3(key, derive_key_context="nacre/v1/t1-symbols").digest(length=n)
@@ -160,12 +185,31 @@ class Catalog:
                 entries.append(Entry(family, problem, data))
             entries.sort(key=lambda e: e.family)
             self.entries.append(entries)
+            if not entries:
+                buckets.append(empty_bucket(k))
+                continue
             raw = u16(2) + u8(k) + seq(e.family + e.problem for e in entries)
             shard = put("Shard", "exam-shard", raw, kind=k, problems=[e.problem for e in entries])
             buckets.append(u8(k) + u32(len(entries)) + seq([shard]))
-        self.suites = put("Suites", "exam-suites", u16(2) + seq(buckets[7:]), shards=[b[-32:] for b in buckets[7:]])
-        self.id = put("Pool", "exam-pool", u16(2) + u8(0) + u16(0) + seq(buckets[:7]) + self.suites,
-                      policy=0, suites=self.suites, shards=[b[-32:] for b in buckets[:7]], test_seed=SEED)
+        shards = [[b[-32:]] if b[1:5] != bytes(4) else [] for b in buckets]
+        self.suites = put("Suites", "exam-suites", u16(2) + seq(buckets[7:]), shards=sum(shards[7:], []))
+        if policy == TEXT_POLICY:
+            require(self.suites == TEXT_SUITES_ID, "text suites root")
+            wire = (u16(4) + u8(0) + u16(TEXT_POLICY) + seq(buckets[:7]) + self.suites
+                    + u16(1) + u8(SAFETY_GENERATED_ROWS))
+        else:
+            wire = u16(2) + u8(0) + u16(0) + seq(buckets[:7]) + self.suites
+        self.id = put("Pool", "exam-pool", wire, policy=policy, suites=self.suites, shards=sum(shards[:7], []),
+                      test_seed=SEED)
+
+
+def empty_bucket(kind):
+    return u8(kind) + u32(0) + seq([])
+
+
+# The one Suites root of policy 3: buckets 7..24 in kind order, each with count 0 and no shards.
+TEXT_SUITES = u16(2) + seq(empty_bucket(k) for k in range(7, 25))
+TEXT_SUITES_ID = H("exam-suites", TEXT_SUITES)
 
 
 def blob_id(data):
@@ -371,7 +415,9 @@ class ExamPost:
     def family(self):
         return blob_id(self.original)
 
-    def priced(self, rate=1000, minimum=1000000):
+    def priced(self, rate=1, minimum=1000000):
+        """ExamDeposit plus the deposit rate per stored byte; the default rate is
+        the one at BaseInitial, max(1, ceil(64 x 1 / 1000000)) = 1."""
         return replace(self, deposit=minimum + rate * (65 + len(self.encode())))
 
     def digest(self, salt):
@@ -467,7 +513,16 @@ class SafetyCatalog:
     checked_steps: MappingProxyType
     _admission: object = field(default=None, compare=False, repr=False)
     suites_wire: bytes | None = field(default=None, compare=False, repr=False)
+    pool_policy: int = 2  # Pool.policy: 2, or 3 for the text founding base; settlement follows policy 2 for both
     policy: ClassVar[int] = 2
+
+    @property
+    def quotas(self):
+        return quotas(self.pool_policy)
+
+    @property
+    def rows(self):
+        return rows(self.pool_policy)
 
     @classmethod
     def from_checked(cls, base, raw, suites):
@@ -484,6 +539,19 @@ class SafetyCatalog:
         return cls(H("exam-pool", wire), base.suites, wire, entries, base.novelty.freeze(),
                    getattr(base, "decode", fixture_text), getattr(base, "checked_steps", MappingProxyType({})),
                    suites_wire=suites)
+
+    @classmethod
+    def from_fixture(cls, stored):
+        """Check a fixture Catalog built under policy 3 through the staging traversal."""
+        from .guards import fixture_text
+
+        names = dict(enumerate(("Blob", "Source", "Document", "Problem", "Shard", "Suites", "Pool"), 24))
+
+        def read(key):
+            kind, digest = key
+            return bytes.fromhex(stored.fixture_records.items[names[kind], digest]["nbe"])
+
+        return cls.load(stored.id, stored.suites, read, fixture_text)
 
     @classmethod
     def load(cls, pool, suites, read, decode):
@@ -509,7 +577,11 @@ class View:
         require(not isinstance(base, View) or not base.safety, "View requires a Pool 4 base")
         self.base = base.id
         self.policy = getattr(base, "policy", 0)
+        self.pool_policy = getattr(base, "pool_policy", self.policy)
         self.safety = isinstance(base, SafetyCatalog)
+        # A quota-0 kind is unpaid and never drawn, so it takes no post.
+        table = quotas(self.pool_policy)
+        require(all(not 0 <= kind < len(table) or table[kind] for _, kind, _ in openings), "opening bucket")
         if hasattr(base, "decode"):
             self.decode = base.decode
         active = isinstance(base, Policy1Catalog)
@@ -541,19 +613,28 @@ class View:
             self.entries = tuple(self.entries)
 
 
+def safety_pool_policy(raw):
+    """The Pool 4 policy selector: 2 for the founding base draw, 3 for the text founding base."""
+    require(raw[:3] == u16(4) + u8(0) and len(raw) >= 5, "founding pool selectors")
+    policy = int.from_bytes(raw[3:5], "little")
+    require(policy in (2, TEXT_POLICY), "founding pool selectors")
+    return policy
+
+
 def check_safety_pool(raw, suites=None):
     """Validate the founding pool envelope before traversing its typed edges."""
+    policy = safety_pool_policy(raw)
     r = Reader(raw, 1048576)
     r.version(u16(4))
-    require(r.uint(1) == 0 and r.uint(2) == 2, "founding pool selectors")
+    require(r.uint(1) == 0 and r.uint(2) == policy, "founding pool selectors")
     require(r.count(7) == 7, "loss buckets")
     seen = set()
     total = 0
-    for kind, quota in enumerate(QUOTAS[:7]):
+    for kind, quota in enumerate(quotas(policy)[:7]):
         require(r.uint(1) == kind, "loss bucket")
         count = r.uint(4)
         total += count
-        require(quota <= count <= 1048576 and total <= 1 << 22, "loss bucket size")
+        require(bucket_size_ok(quota, count) and total <= 1 << 22, "loss bucket size")
         require(r.count(1024, 32) == (count + 1023) // 1024, "loss shard count")
         for _ in range(0, count, 1024):
             shard = r.take(32)
@@ -561,21 +642,34 @@ def check_safety_pool(raw, suites=None):
             seen.add(shard)
     actual_suites = r.take(32)
     require(suites is None or actual_suites == suites, "pool suites")
+    require(policy != TEXT_POLICY or actual_suites == TEXT_SUITES_ID, "text pool suites")
     require(r.uint(2) == 1 and r.uint(1) == 8, "founding generator")
     r.finish()
     return actual_suites
 
 
+def safety_draw_bytes(policy=2):
+    """Draw 3 length: 69 header bytes, the row count and 73 bytes per stored row (112,783 or 73,071)."""
+    count = stored_rows(policy)
+    return 69 + len(varint(count)) + 73 * count
+
+
 SAFETY_DRAW_BYTES = 112783
+TEXT_DRAW_BYTES = safety_draw_bytes(TEXT_POLICY)
 
 
-def check_safety_draw(raw):
-    r = Reader(raw, SAFETY_DRAW_BYTES)
+def check_safety_draw(raw, policy=None):
+    """Check a Draw 3 of its Pool policy. Without a policy, the length selects 2 (112,783) or 3 (73,071)."""
+    if policy is None:
+        policy = {SAFETY_DRAW_BYTES: 2, TEXT_DRAW_BYTES: TEXT_POLICY}.get(len(raw))
+    require(policy in (2, TEXT_POLICY), "founding pool policy")
+    stored = stored_rows(policy)
+    r = Reader(raw, safety_draw_bytes(policy))
     r.version(u16(3))
     seed, pool = r.take(32), r.take(32)
     require(r.uint(2) == 1 and r.uint(1) == 8, "draw generator")
-    require(r.count(1544, 73) == 1544, "stored draw rows")
-    for kind, count in enumerate(QUOTAS):
+    require(r.count(stored, 73) == stored, "stored draw rows")
+    for kind, count in enumerate(quotas(policy)):
         for ordinal in range(count):
             require(r.uint(1) == kind and r.uint(4) == ordinal, "draw row order")
             r.take(64)
