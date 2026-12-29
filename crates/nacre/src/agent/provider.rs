@@ -10,8 +10,6 @@ use nacre_edit::{Limits, Origin, Recipe};
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(crate) enum Vendor {
     Approved,
-    OpenAi,
-    Anthropic,
     Other,
 }
 
@@ -135,14 +133,6 @@ fn check_endpoint(endpoint: &str) -> Result<(), Error> {
         || (authority.as_str().len() > host.len() && authority.port_u16().unwrap_or(0) == 0)
     {
         return Err(Error::Destination);
-    }
-    if ["openai.com", "anthropic.com"].iter().any(|domain| {
-        name == *domain
-            || name
-                .strip_suffix(domain)
-                .is_some_and(|sub| sub.ends_with('.'))
-    }) {
-        return Err(Error::Vendor);
     }
     Ok(())
 }

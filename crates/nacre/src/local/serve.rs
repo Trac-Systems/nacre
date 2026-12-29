@@ -40,6 +40,7 @@ use super::{
     daemon::Node,
     manifest::schema::Code,
     network::{Inbound, Network},
+    relay,
 };
 
 /// Owner copies of a block: header, body and edit payload (11 §6).
@@ -50,8 +51,9 @@ const PAYLOAD: u8 = 20;
 /// target Manifest (16 Coverage and availability).
 const CHUNK: u8 = 16;
 const MANIFEST: u8 = 17;
-/// The kinds this owner serves, in Hello order.
-pub(super) const KINDS: [u8; 8] = [
+/// The kinds this owner serves, in Hello order. Pending signed items come
+/// from the relay pool (11 §2.2).
+pub(super) const KINDS: [u8; 9] = [
     HEADER,
     BODY,
     CHUNK,
@@ -60,6 +62,7 @@ pub(super) const KINDS: [u8; 8] = [
     DISPUTE,
     parts::KIND,
     comparison::KIND,
+    relay::KIND,
 ];
 
 /// The served kinds a domain's protocol enables, in Hello order. A founding
@@ -337,6 +340,7 @@ impl Owner {
         let data = match get.kind {
             HEADER | BODY | PAYLOAD | CHUNK | MANIFEST => self.copy(node, get),
             parts::KIND | comparison::KIND => self.bulk(node, peer, generation, get, now),
+            relay::KIND => selected(node, self.route).and_then(|_| node.16.relay_pool().copy(get)),
             _ => None,
         };
         data.unwrap_or(Data {
@@ -668,13 +672,14 @@ mod tests {
 
     /// A founding domain advertises the supplement owners of its coverage
     /// pages between the block copies and the payloads; an earlier domain
-    /// keeps its kinds. Both lists are in Hello order.
+    /// keeps its kinds. Both advertise pending signed items. Both lists are
+    /// in Hello order.
     #[test]
     fn served_kinds_follow_the_data_protocol() {
-        assert_eq!(kinds(DataProtocol::Origin), [5, 6, 20, 70, 71, 72]);
+        assert_eq!(kinds(DataProtocol::Origin), [5, 6, 20, 70, 71, 72, 74]);
         assert_eq!(
             kinds(DataProtocol::Founding),
-            [5, 6, 16, 17, 20, 70, 71, 72]
+            [5, 6, 16, 17, 20, 70, 71, 72, 74]
         );
         for protocol in [DataProtocol::Origin, DataProtocol::Founding] {
             let kinds = kinds(protocol);

@@ -27,6 +27,42 @@ pub const SESSION_ACTIONS: u64 = (1 << 0)
     | (1 << 48)
     | (1 << 49);
 
+/// The training pledge permission of the founding profile. A session
+/// holding it may sign the author's safety-pledge authority. Like 48 and
+/// 49 it is never a Tx action (16 Pledge and authorization).
+pub const TRAINING_PLEDGE: u8 = 47;
+
+/// Founding-profile claim permissions. Each authorizes the Tx action of the
+/// same tag, or for [`ANNOUNCE_RENEWAL`] a renewal outside Tx, and pays only
+/// the payee the rule fixes (16 Session claim permissions).
+///
+/// Expired escrow refund to the recorded creator, at or after the deadline.
+pub const ESCROW_REFUND: u8 = 15;
+/// Withdrawal of the sender's own due, unslashed stake to the owner.
+pub const STAKE_WITHDRAW: u8 = 27;
+/// Renewal of the sender's own name. No register, transfer or retarget.
+pub const NAME_RENEW: u8 = 29;
+/// Redemption of a tab whose provider is the sender. Only the provider is paid.
+pub const TAB_REDEEM: u8 = 38;
+/// Same-epoch renewal of the account's verified KEM announcement. Like 47 to
+/// 49 it is never a Tx action.
+pub const ANNOUNCE_RENEWAL: u8 = 45;
+/// Sole first-position score filing. The filing sender always collects.
+pub const SCORE_CLAIM: u8 = 55;
+
+/// The bits only a founding-profile session grant may hold.
+pub const FOUNDING_SESSION_ACTIONS: u64 = (1 << ESCROW_REFUND)
+    | (1 << STAKE_WITHDRAW)
+    | (1 << NAME_RENEW)
+    | (1 << TAB_REDEEM)
+    | (1 << ANNOUNCE_RENEWAL)
+    | (1 << TRAINING_PLEDGE)
+    | (1 << SCORE_CLAIM);
+
+/// Every bit a session grant may hold under the founding profile. Other
+/// profiles grant only [`SESSION_ACTIONS`].
+pub const SAFETY_SESSION_ACTIONS: u64 = SESSION_ACTIONS | FOUNDING_SESSION_ACTIONS;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct AssetLimit {
     pub asset: Hash,
@@ -125,7 +161,7 @@ impl SessionGrant {
         self.validate_order()?;
         if self.expiry_height == 0
             || self.lane >= 16
-            || self.actions & !SESSION_ACTIONS != 0
+            || self.actions & !SAFETY_SESSION_ACTIONS != 0
             || !self.calls.as_slice().is_empty()
             || self
                 .max_per_day
@@ -148,17 +184,22 @@ impl SessionGrant {
 
     pub fn validate(&self, height: u64, policy: AuthorityPolicy) -> Result<(), Error> {
         self.validate_fields(height)?;
+        if !policy.safety && self.actions & FOUNDING_SESSION_ACTIONS != 0 {
+            return Err(Error::InvalidValue("session grant constraints"));
+        }
         let proof = 1
             + maximum_witness_len(&self.key)
             + self.co_key.as_deref().map_or(0, maximum_witness_len);
         // v, Session selector (including ID), None initial, Proof.
-        if self.actions & ((1 << 48) | (1 << 49)) != 0 {
+        if self.actions & ((1 << TRAINING_PLEDGE) | (1 << 48) | (1 << 49)) != 0 {
             let content = 8 + proof;
             let counted = super::proof::counted_len(content);
             if content > policy.caps.authority_bytes {
                 return Err(Error::InvalidValue("session authority capacity"));
             }
-            if self.permits(48) && 244 + 40 + 1 + counted > policy.commit_bytes {
+            if (self.permits(48) || self.permits(TRAINING_PLEDGE))
+                && 244 + 40 + 1 + counted > policy.commit_bytes
+            {
                 return Err(Error::InvalidValue("session commitment capacity"));
             }
             if self.permits(49)
@@ -185,7 +226,7 @@ impl SessionGrant {
 
     pub fn permits(&self, permission: u8) -> bool {
         1u64.checked_shl(u32::from(permission))
-            .is_some_and(|bit| self.actions & SESSION_ACTIONS & bit != 0)
+            .is_some_and(|bit| self.actions & SAFETY_SESSION_ACTIONS & bit != 0)
     }
 
     pub fn permits_recipient(&self, account: Hash, recipient: Hash) -> bool {

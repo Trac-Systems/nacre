@@ -172,6 +172,7 @@ async fn producer_staging_answers_status_while_the_private_check_scores() {
         .check(launcher.config())
         .unwrap(),
         NonZeroUsize::MIN,
+        &[0; 32],
     )
     .unwrap();
     let (id, input) = trace_input(SCORED);

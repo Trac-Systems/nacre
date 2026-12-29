@@ -31,6 +31,7 @@ use super::{
 use crate::failure::Failure;
 
 pub(in crate::local) mod approvals;
+mod archive_reads;
 mod browser;
 pub(in crate::local) mod decision;
 
@@ -176,6 +177,7 @@ pub(crate) struct Auth {
     active_net: Net,
     bootstrap: blake3::Hash,
     grants: Grants,
+    archive_reads: archive_reads::ArchiveReads,
     tickets: browser::Tickets,
     consents: browser::Consents,
     /// Waiting reviews for the dashboard. They end with this instance.
@@ -254,12 +256,15 @@ impl Auth {
         let instance = grants::random_secret()
             .map_err(|error| grants::host_io(error, Code::Internal))
             .and_then(|secret| Ok(grants::fingerprint(&secret)?.to_hex().to_string()))?;
+        let mut grants = Grants::default();
+        let archive_reads = archive_reads::ArchiveReads::load(data, &mut grants, bootstrap)?;
         Ok(Self {
             data: data.clone(),
             config,
             active_net,
             bootstrap,
-            grants: Grants::default(),
+            grants,
+            archive_reads,
             tickets: browser::Tickets::default(),
             consents: browser::Consents::default(),
             reviews: approvals::Reviews::new()?,
@@ -375,20 +380,34 @@ impl Auth {
         }
         self.check_net(&subject)?;
         let seconds = u64::from(grants::number(&input, "seconds")?);
-        if !(1..=SESSION_SECONDS as u64).contains(&seconds) {
+        let scope = Scope::decode(&input)?;
+        let durable = seconds == 0
+            && subject.client == Client::Cli
+            && scope.names().eq([super::retention::CHECK]);
+        if !durable && !(1..=SESSION_SECONDS as u64).contains(&seconds) {
             return Err(Code::InvalidArgument);
         }
-        let scope = Scope::decode(&input)?;
         grants::check_policy(&self.config, &subject, &scope)?;
         // Bind the host's live consent, if any, to this attachment.
         let hub = super::hub::consent(&self.config, &subject)?.map(|consent| consent.id);
         let now = (self.clock)()?;
-        let expires_ms = now.checked_add(1000 * seconds).ok_or(Code::Internal)?;
+        let expires_ms = if durable {
+            if hub.is_some() {
+                return Err(Code::PermissionDenied);
+            }
+            archive_reads::ACTIVE_UNTIL_REVOKED
+        } else {
+            now.checked_add(1000 * seconds).ok_or(Code::Internal)?
+        };
         self.grants.prune(now);
         self.tickets.prune(&self.grants, now);
         let issued = self
             .grants
-            .issue(subject, scope, expires_ms, self.bootstrap)?;
+            .issue(subject.clone(), scope, expires_ms, self.bootstrap)?;
+        if durable && let Err(error) = self.archive_reads.issue(&self.data, &issued, &subject) {
+            self.grants.revoke(&issued.id);
+            return Err(error);
+        }
         if let Some(grant) = self.grants.get_mut(&issued.id) {
             grant.hub = hub;
         }
@@ -418,6 +437,7 @@ impl Auth {
                 return Err(Code::PermissionDenied);
             }
         }
+        self.archive_reads.revoke(&self.data, &target)?;
         let watched = self.watched_handles();
         if !self.grants.revoke(&target) {
             return Err(Code::NotFound);

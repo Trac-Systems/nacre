@@ -280,6 +280,9 @@ fn run_foreground(
     // The operator's read allowlist for agents holds from the start on. A
     // list that cannot be read as written refuses the start.
     let agent_reads = super::agent_reads::read(launcher.config())?;
+    // The standing agent consent must parse at start; afterwards each
+    // request that would wait for a decision reads the file again.
+    super::agent_standing::read(launcher.config())?;
     let openai = chat.port;
     // The OpenAI-compatible endpoint runs over a checked node's model.
     if openai.is_some() && options.check.is_none() {
@@ -464,13 +467,17 @@ fn run_foreground(
         node.15.set_wait(chat.wait);
         let admission = Arc::new(
             Admission::new(auth, journal, node, Hosting::Standalone)
-                .with_reads(agent_reads.unwrap_or_default()),
+                .with_reads(agent_reads.unwrap_or_default())
+                .with_standing(super::agent_standing::Source::config(
+                    launcher.config().clone(),
+                )),
         );
         let openai = super::openai::start(openai, data, &admission).await?;
         // The mining supervisor is separate from the node supervisor. It
         // reaches the checked node only under the admission lock.
+        let data_identity = super::miner::data_identity(launcher.data_path());
         let mut miner = mining
-            .map(|mining| super::miner::start(&admission, mining, workers))
+            .map(|mining| super::miner::start(&admission, mining, workers, &data_identity))
             .transpose()?;
         if let Some((miner, _)) = &mut miner {
             if let Some(monitor) = &monitor {
@@ -570,9 +577,16 @@ fn run_foreground(
         };
         let chat = Chat::start_worker(&admission)?;
         let disputes = super::item_disputes::worker(Arc::clone(&admission));
+        let redemptions = super::tab_redeem::worker(Arc::clone(&admission));
         // Serve retained history to peers only over an attached transport.
         let server = if transported {
             Some(serve::Worker::start(&admission, &network, route)?)
+        } else {
+            None
+        };
+        // Relay pending signed items between peers over the same transport.
+        let relay = if transported {
+            Some(super::relay::Worker::start(&admission, &network)?)
         } else {
             None
         };
@@ -654,9 +668,14 @@ fn run_foreground(
             network.shutdown();
             disputes.abort();
             let _ = disputes.await;
+            redemptions.abort();
+            let _ = redemptions.await;
             follower.stop();
             if let Some(server) = server {
                 server.stop();
+            }
+            if let Some(relay) = relay {
+                relay.stop();
             }
             result.and(network.sidecar_shutdown().map_err(unavailable_io))?;
             exit_status(mined, &outcome)
@@ -685,9 +704,14 @@ fn run_foreground(
             network.shutdown();
             disputes.abort();
             let _ = disputes.await;
+            redemptions.abort();
+            let _ = redemptions.await;
             follower.stop();
             if let Some(server) = server {
                 server.stop();
+            }
+            if let Some(relay) = relay {
+                relay.stop();
             }
             result?;
             exit_status(mined, &outcome)
@@ -993,7 +1017,8 @@ impl Node {
         journal: &mut Journal,
         net: Net,
     ) -> Result<(), Code> {
-        self.13.provision(journal, net)?;
+        let head = self.checked_head()?.height;
+        self.13.provision_at(journal, net, head)?;
         self.19.provision(journal, net)?;
         self.20.provision(journal, net)
     }
@@ -1014,12 +1039,18 @@ impl Node {
             .snapshot()
             .head;
         self.23.refresh(&self.0);
+        super::service_host::refresh(self);
         let net = Net::new(at.network, at.fork).map_err(|_| Code::Unverified)?;
         if net != auth.active_net() {
             let provisioned = self.provision_grants(journal, net);
             auth.set_active_net(net);
             self.17.retire_other_domain(net)?;
             provisioned?;
+        } else {
+            // Grants the person added to an approval file since the last head
+            // register now, and periodic grants begin their next period. A
+            // grant that cannot register keeps its earlier terms.
+            let _ = self.provision_grants(journal, net);
         }
         Ok(())
     }
@@ -1324,7 +1355,7 @@ fn open_at(
     jobs.recover_model_update(&storage.join(install::DIRECTORY), Code::Unavailable)?;
     let network = open_network(data)?;
     let follow = Follow::open(data, storage)?;
-    let node = Node(
+    let mut node = Node(
         node,
         pager,
         data.clone(),
@@ -1338,7 +1369,9 @@ fn open_at(
         Checks::new(storage.join("model"), bundle.rules.clone(), formats),
         Models::new(storage),
         archive,
-        TrainingHost::open(data)?.with_agent_storage(path),
+        TrainingHost::open(data)?
+            .with_agent_storage(path)
+            .with_models(super::agent::Models::read(launcher.config())?),
         Exports::new(
             storage,
             storage.join(relative_inputs).join("tokenizer"),
@@ -1356,6 +1389,7 @@ fn open_at(
         Default::default(),
     )
     .sample_budget();
+    let _ = super::service_host::resume(&mut node);
     if node.0.conflict().is_none() {
         node.18.stage_inputs(&node.0)?;
         if node.12.is_some() {

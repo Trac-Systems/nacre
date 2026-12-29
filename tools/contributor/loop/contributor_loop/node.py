@@ -78,8 +78,12 @@ class Node:
     def check_local(self, payload_ref):
         return self.call("work", "check-local", "--source", "head", "--payload", payload_ref)
 
-    def commit_prepare(self, payload_ref):
-        return self.call("work", "commit-prepare", "--payload", payload_ref)
+    def commit_prepare(self, payload_ref, sign=False):
+        """With sign the node's installed automation session signs the core."""
+        args = ["work", "commit-prepare", "--payload", payload_ref]
+        if sign:
+            args.append("--sign")
+        return self.call(*args)
 
     def commit(self, commit_ref, budget, prepared, authority):
         return self.call("work", "commit", "--commit", commit_ref, "--budget", budget,
@@ -88,6 +92,10 @@ class Node:
     def reveal(self, opening_ref, payload_ref, budget):
         return self.call("work", "reveal", "--opening", opening_ref, "--payload", payload_ref,
                          "--budget", budget)
+
+    def reveal_commit(self, commit, budget):
+        """The node builds the opening of COMMIT from its own archive and signs it."""
+        return self.call("work", "reveal", "--commit", commit, "--budget", budget)
 
     def release_status(self, commit):
         return self.call("work", "release-status", commit, "--source", "head")

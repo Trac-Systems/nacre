@@ -18,7 +18,7 @@ single[0] = 1;
 const route = { network: 4, fork: 0, genesis: b4a.alloc(32, 1) };
 const part = BigInt(PART_BYTES);
 const supported = new Set([0, 5, 6, 7, 8, 9, ...Array.from({ length: 47 }, (_, i) => 13 + i),
-  64, 65, 67, 68, 69, 70, 71, 72, 73]);
+  64, 65, 67, 68, 69, 70, 71, 72, 73, 74]);
 const findable = new Set([7, 13, 15, 50, 51, 53, 54, 55, 56, 57, 58, 64, 65, 67, 69, 70, 71, 72]);
 
 function expect(fn, accepted, label) {

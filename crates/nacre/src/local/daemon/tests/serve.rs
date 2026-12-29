@@ -153,6 +153,7 @@ async fn scored_feed_allows_status_serving_and_follow() {
         .check(launcher.config())
         .unwrap(),
         NonZeroUsize::MIN,
+        &[0; 32],
     )
     .unwrap();
     let (started, scoring) = tokio::sync::oneshot::channel();

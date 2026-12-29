@@ -1,22 +1,26 @@
 // Shared parts of every screen.
 
 import { ApiError, built, call, read, served } from '/api.js';
+import { coin, info } from '/charts.js';
 import { h, fill, icon } from '/dom.js';
-import { address, amount, count, digits, money, parseAccount, parseAmount, parseName, short, until, words } from '/format.js';
+import { address, count, digits, parseAccount, parseAmount, parseName, short, until, words } from '/format.js';
 
 // ---- small parts
 
 export const pill = (text, tone = 'off') => h('span', { class: `pill ${tone}` }, h('i', { class: 'dot' }), text);
-export const kv = (name, value, note) => h('div', { class: 'kv' }, h('span', null, name), h('div', null, value, note && h('small', null, note)));
+/** A short name. What it means is behind the icon next to it. */
+export const named = (name, why) => (why ? [name, ' ', info(why)] : name);
+/** One row of a list of facts. `note` is one more value, `why` explains the name. */
+export const kv = (name, value, note, why) => h('div', { class: 'kv' }, h('span', null, named(name, why)), h('div', null, value, note && h('small', null, note)));
 export const facts = (...rows) => h('div', { class: 'facts' }, rows);
-export const lead = (value, name, note) => h('div', { class: 'stat' }, h('b', null, value), h('span', null, name), note && h('small', null, note));
+export const lead = (value, name, note, why) => h('div', { class: 'stat' }, h('b', null, value), h('span', null, named(name, why)), note && h('small', null, note));
 export const stats = (...items) => h('div', { class: 'stats' }, items);
 
 /** Why the chain takes nothing right now, while it stands still. */
 let halted = null;
 const HALTED = {
-  conflict: ['The node has stopped following the chain.', 'Two final histories disagree. Home shows both.'],
-  upgrade: ['The node is read-only.', 'It does not know the new network rules. Home shows what to do.'],
+  conflict: ['The node has stopped.', 'Two versions of the past disagree. Home shows both.'],
+  upgrade: ['Nacre needs an update.', 'Home shows what to do.'],
 };
 
 /**
@@ -45,9 +49,9 @@ export function moving() {
 }
 
 /** A control that writes to the `chain` is off while the chain stands still. */
-export function button(text, onclick, { tone = 'sec', glyph, small, disabled, title, chain, type = 'button' } = {}) {
+export function button(text, onclick, { tone = 'sec', glyph, small, disabled, chain, type = 'button' } = {}) {
   const off = chain && halted;
-  const node = h('button', { class: `btn ${tone}${small ? ' small' : ''}`, type, 'data-chain': Boolean(chain), disabled: disabled || off, title: off ? HALTED[halted].join(' ') : title }, glyph && icon(glyph, 's'), text);
+  const node = h('button', { class: `btn ${tone}${small ? ' small' : ''}`, type, 'data-chain': Boolean(chain), disabled: disabled || off }, glyph && icon(glyph, 's'), text);
   if (onclick) {
     node.addEventListener('click', async () => {
       node.disabled = true;
@@ -78,17 +82,17 @@ export async function copy(text, name) {
   toast(`${name} copied`);
 }
 
-/** A shortened ID. The full value is in the title and goes to the clipboard. */
+/** A shortened ID. The full value goes to the clipboard. */
 export const id = (value, name = 'ID') =>
-  value ? h('button', { class: 'id', type: 'button', title: `${value}\nCopy ${name.toLowerCase()}`, onclick: () => copy(value, name).catch(failed) }, short(value), icon('copy', 'xs')) : 'None';
+  value ? h('button', { class: 'id', type: 'button', 'data-value': value, 'aria-label': `Copy ${name.toLowerCase()} ${short(value)}`, onclick: () => copy(value, name).catch(failed) }, short(value), icon('copy', 'xs')) : 'None';
 
 export function account(value, network) {
   const text = address(value, network);
-  return h('button', { class: 'id', type: 'button', title: `${text}\nCopy address`, onclick: () => copy(text, 'Address').catch(failed) }, `${text.slice(0, 12)}…${text.slice(-6)}`, icon('copy', 'xs'));
+  return h('button', { class: 'id', type: 'button', 'data-value': text, 'aria-label': `Copy address ${text.slice(0, 12)}…${text.slice(-6)}`, onclick: () => copy(text, 'Address').catch(failed) }, `${text.slice(0, 12)}…${text.slice(-6)}`, icon('copy', 'xs'));
 }
 
-/** A command that only works in the terminal, ready to copy. */
-export const command = text => h('div', { class: 'command' }, h('code', null, text), h('button', { class: 'ib', type: 'button', title: 'Copy command', 'aria-label': 'Copy command', onclick: () => copy(text, 'Command').catch(failed) }, icon('copy', 's')));
+/** A value to take somewhere else, ready to copy. */
+export const copyBox = (text, name) => h('div', { class: 'copybox' }, h('code', null, text), h('button', { class: 'ib', type: 'button', 'aria-label': `Copy ${name.toLowerCase()}`, onclick: () => copy(text, name).catch(failed) }, icon('copy', 's')));
 
 // ---- messages
 
@@ -105,129 +109,129 @@ const PRIVATE = new Set(['work/my-edits', 'work/results']);
 
 const NOTHING = {
   'invalid-argument': ['There is nothing to collect right now.', 'More is earned with every block.'],
-  'not-found': ['This payment has ended.', 'It was paid out in full or cancelled.'],
+  'not-found': ['This payment has ended.', ''],
   'permission-denied': ['Only the person who is paid can collect this.', ''],
 };
 
 const EARLY = { expired: ['This block is already here.', 'Choose a later one.'] };
-const SETTLED = { 'not-found': ['This lock is settled already.', 'The money went out in an earlier block.'] };
-const ENDED = ['This bounty is settled already.', 'Its reward went out in an earlier block.'];
-const PAUSED = { unverified: ['Paused while the node checks newer blocks.', 'Prices and tabs come back when it has caught up.'] };
+const SETTLED = { 'not-found': ['This is settled already.', ''] };
+const ENDED = ['This bounty is settled already.', ''];
+const PAUSED = { unverified: ['Paused while the node catches up.', ''] };
 
-const WRITING = ['The training program is writing the list right now.', 'Try again in a moment.'];
-const SHARED = ['The node did not take this.', 'This page needs an approval for it, and the contributor folder in the data directory has to be writable by your account only.'];
+const WRITING = ['The list is being written right now.', 'Try again in a moment.'];
+const SHARED = ['The node did not take this.', 'This page may not change it.'];
 const ENDED_ASK = ['This request is over.', 'It ran out, changed or was taken back.'];
-const UNLISTED = { 'permission-denied': ['This page has no approval for this account.', 'It needs a session key of this account that the operator approved for this page.'] };
-const CLOSED = ['Closed on this node.', 'The network has not opened paid answers yet. Nothing was started or sent.'];
-const AGREED = ['The operator has not agreed to this.', 'service/policy.json has to name this page and exactly these prices, and the provider has to be registered on the chain.'];
+const UNLISTED = { 'permission-denied': ['This page may not read this account.', ''] };
+const CLOSED = ['Paid answers are not open yet.', 'Nothing was started or sent.'];
+const AGREED = ['This price or account is not agreed for this node.', ''];
+const OVER = ['The approval for serving has ended.', ''];
 
 /** Refusals that mean one particular thing for one operation. */
 const REFUSED = {
   'jobs/import': {
     'not-found': ['The file is not in the import folder.', 'Copy it there, then try again.'],
-    'permission-denied': ['The node may not import this file.', 'Approve a folder with nacre approve-dir --import PATH and restart the node, or add jobs/import to the grant of the dashboard.'],
+    'permission-denied': ['This node has no import folder for files.', ''],
   },
-  'model/release': { 'permission-denied': ['This node may not publish models for you.', 'Turn off Publish to build it for yourself, or name this dashboard in model-publishers.json.'] },
-  'model/patch': { 'permission-denied': ['This node may not publish models for you.', 'Turn off Publish to build it for yourself, or name this dashboard in model-publishers.json.'] },
+  'model/release': { 'permission-denied': ['This node may not publish models.', 'Turn off Publish to build it for yourself.'] },
+  'model/patch': { 'permission-denied': ['This node may not publish models.', 'Turn off Publish to build it for yourself.'] },
   'work/check-local': {
-    'not-found': ['The node does not know this build any more.', 'Build the edit again.'],
-    'stale-reference': ['The trial of this build no longer takes edits.', 'Build the edit again on the newest block.'],
+    'not-found': ['The node does not know this build any more.', 'Build it again.'],
+    'stale-reference': ['The round of this build is closed.', 'Build it again on the newest block.'],
   },
-  'exam/plan': { 'not-found': ['No trial started at this block.', 'Choose a block this node has checked.'] },
-  'exam/view': { 'not-found': ['The question list of this trial is not closed.', 'It closes at its draw block, unless the trial is cancelled.'] },
+  'exam/plan': { 'not-found': ['No round started at this block.', 'Choose another block.'] },
+  'exam/view': { 'not-found': ['The questions of this round are not known yet.', ''] },
   'wallet/resolve': {
-    'not-found': ['Nobody has this name.', 'Check the spelling. An expired name points nowhere.'],
-    expired: ['This name has run out.', 'Only its owner can renew it now. Ask for an address instead.'],
+    'not-found': ['Nobody has this name.', 'Check the spelling.'],
+    expired: ['This name has run out.', 'Ask for an address instead.'],
   },
   'wallet/holdings': UNLISTED, 'wallet/locks': UNLISTED, 'wallet/recurring-payments': UNLISTED, 'wallet/safety': UNLISTED,
   'approval/show': { 'not-found': ENDED_ASK, 'stale-reference': ENDED_ASK, expired: ENDED_ASK },
   'approval/approve': {
     'not-found': ENDED_ASK, 'stale-reference': ENDED_ASK, expired: ENDED_ASK,
-    'permission-denied': ['This page may not approve this request.', 'It needs more than the grant of this page. Approve it on the host console.'],
+    'permission-denied': ['This page may not approve this request.', ''],
   },
   'approval/deny': { 'not-found': ENDED_ASK, 'stale-reference': ENDED_ASK, expired: ENDED_ASK },
-  'chat/complete': { 'stale-reference': ['This release is no longer used.', 'Send the message again to take the one that is used now.'] },
+  'chat/complete': { 'stale-reference': ['A newer version is in use now.', 'Send the message again.'] },
   'work/agent-start': {
-    'permission-denied': ['This profile is not approved for you.', 'The operator lists the profiles of each name in training/profiles.json.'],
-    'human-action-required': ['No training work is approved for you.', 'The operator adds a grant with your name to training/policy.json.'],
-    unavailable: ['This computer cannot run it in isolation.', 'Such runs need a node on macOS that can start sandboxed processes.'],
-    'limit-exceeded': ['Its limits are used up.', 'Either all requests or device time of your approval are used, or this profile already runs as often as it may.'],
-    unverified: ['The list of approved profiles cannot be read.', 'The operator has to correct training/profiles.json.'],
+    'permission-denied': ['This profile is not approved for you.', ''],
+    'human-action-required': ['No training work is approved for you.', ''],
+    unavailable: ['This computer cannot run it in isolation.', ''],
+    'limit-exceeded': ['Its limits are used up.', ''],
+    unverified: ['The list of approved profiles is damaged.', ''],
   },
   'work/agent-status': { 'not-found': ['This run is not known here.', ''] },
-  'serve/tab-key-create': { 'limit-exceeded': ['Too many keys wait for their first tab.', 'Paste one of those, or open a tab with it first.'] },
+  'serve/tab-key-create': { 'limit-exceeded': ['Too many keys wait for their first use.', 'Paste one of those instead.'] },
   'bounty/open': { 'invalid-argument': ['The next block would refuse this bounty.', 'Lower the most work to score it, or check both blocks.'] },
   'bounty/tokenize': {
-    'too-large': ['This text is too long.', 'One text can have 16,384 bytes and 4,096 tokens.'],
-    'missing-data': ['The word list of the model is not on this node yet.', 'Let the node sync, then try again.'],
+    'too-large': ['This text is too long.', 'Use at most 16,384 letters.'],
+    'missing-data': ['The word list of the model is not here yet.', 'Let the node catch up, then try again.'],
   },
-  'bounty/reveal': { 'invalid-argument': ['The test cannot be shown now.', 'The next block is outside its time, or this is not the test.'], 'not-found': ENDED },
+  'bounty/reveal': { 'invalid-argument': ['The test cannot be shown now.', 'It is outside its time, or this is another test.'], 'not-found': ENDED },
   'bounty/settle': { 'invalid-argument': ['It cannot be paid out yet.', 'Wait until the test is shown or its last block has passed.'], 'not-found': ENDED },
-  'wallet/session-status': { 'not-found': ['This key is not on the chain any more.', 'Approve another one.'] },
+  'wallet/session-status': { 'not-found': ['This key has ended.', ''] },
   'serve/start': {
-    unsupported: CLOSED, busy: ['The node is serving already.', 'Stop it first to serve another version.'], 'human-action-required': AGREED,
-    'missing-data': ['This version of the model is not installed here.', 'Install it under Model, Your copy.'], expired: ['The approval for serving has ended.', 'The operator sets a later block for it in service/policy.json.'],
+    unsupported: CLOSED, busy: ['The node is serving already.', 'Stop it first.'], 'human-action-required': AGREED,
+    'missing-data': ['This version of the model is not installed here.', 'Install it first.'], expired: OVER,
   },
-  'serve/set-price': { unsupported: CLOSED, 'not-found': ['The node is not serving.', 'Start it first.'], 'human-action-required': AGREED, expired: ['The approval for serving has ended.', 'The operator sets a later block for it in service/policy.json.'] },
+  'serve/set-price': { unsupported: CLOSED, 'not-found': ['The node is not serving.', 'Start it first.'], 'human-action-required': AGREED, expired: OVER },
   'serve/check-external': {
-    unsupported: CLOSED, 'human-action-required': ['The operator has not agreed to this checker.', 'service/policy.json has to name this page and exactly this checker, and allow it to see answers.'],
-    'invalid-argument': ['This answer cannot be reported.', 'The file has no place in the answer that could be wrong, or it is too long to be checked.'], expired: ['It is too late.', 'A wrong answer can be reported for 16 blocks after its model was released, or the approval of this checker has ended.'],
-    'stale-reference': ['This answer is not about the checked chain.', 'Its model, its block or the key of its provider is another one here.'], unverified: ['The provider did not sign this answer.', 'A changed file proves nothing.'],
+    unsupported: CLOSED, 'human-action-required': ['This checker is not agreed for this node.', ''],
+    'invalid-argument': ['This answer cannot be reported.', ''], expired: ['It is too late to report this.', ''],
+    'stale-reference': ['This answer is not about this network.', ''], unverified: ['The provider did not sign this answer.', ''],
   },
   'serve/request': {
-    unsupported: CLOSED, busy: ['This tab waits for an answer.', 'One question at a time.'], 'stale-reference': ['This question is out of date.', 'Its number, its block or its model is no longer the current one. Make a new one.'],
-    'human-action-required': ['This page may not use this tab.', 'The operator names it with its tab in service/policy.json.'], 'insufficient-funds': ['The tab does not hold enough for this.', 'Add to it, or ask for a shorter answer.'],
-    'limit-exceeded': ['This can cost more than allowed.', 'The price is above the highest one in the question, or the approval of this tab is too small.'],
-    'invalid-argument': ['The question and the offer do not fit together.', 'Check that both files belong to the same offer and tab.'], expired: ['The offer or the tab has ended.', 'Take a newer offer.'],
+    unsupported: CLOSED, busy: ['One question at a time.', 'Wait for the last answer.'], 'stale-reference': ['This question is out of date.', 'Make a new one.'],
+    'human-action-required': ['This page may not use this prepaid balance.', ''], 'insufficient-funds': ['The prepaid balance is too small.', 'Add to it, or ask for a shorter answer.'],
+    'limit-exceeded': ['This can cost more than allowed.', ''],
+    'invalid-argument': ['The question and the offer do not fit together.', ''], expired: ['The offer has ended.', 'Take a newer one.'],
   },
   'serve/status': PAUSED, 'serve/providers': PAUSED, 'serve/tabs': PAUSED,
-  'serve/earnings': { ...PAUSED, 'missing-data': ['Income is not known right now.', 'A part of the history is missing on this node. Sync it, then try again.'] },
+  'serve/earnings': { ...PAUSED, 'missing-data': ['Income is not known right now.', 'Let the node catch up, then try again.'] },
   'wallet/time-lock': EARLY, 'wallet/hash-lock': EARLY, 'wallet/escrow-open': EARLY,
   'wallet/claim': {
-    ...SETTLED, busy: ['This lock is still closed.', 'It opens at its unlock block.'],
+    ...SETTLED, busy: ['This lock is still closed.', ''],
     expired: ['The time for the secret is over.', 'The money can only go back now.'], 'invalid-argument': ['The secret does not open this lock.', 'Check it and try again.'],
   },
-  'wallet/refund': { ...SETTLED, busy: ['It is too early to refund this lock.', 'The recipient can still show the secret.'], 'invalid-argument': ['This lock cannot be refunded.', 'Only a lock with a secret can.'] },
+  'wallet/refund': { ...SETTLED, busy: ['It is too early to refund this lock.', ''], 'invalid-argument': ['This lock cannot be refunded.', ''] },
   'wallet/swap-plan': { expired: ['Your refund block is too close.', 'Choose one at least two blocks ahead.'] },
   'work/training-control': { 'permission-denied': SHARED },
-  'work/source-add': { 'invalid-argument': ['The node did not take this source.', 'A link is a web address that starts with https, and each version can be in the list once.'], busy: WRITING, 'stale-reference': ['The list changed just now.', 'Review it again.'], 'limit-exceeded': ['The list is full.', ''], 'permission-denied': SHARED },
+  'work/source-add': { 'invalid-argument': ['The node did not take this source.', 'Check the link and the version.'], busy: WRITING, 'stale-reference': ['The list changed just now.', 'Review it again.'], 'limit-exceeded': ['The list is full.', ''], 'permission-denied': SHARED },
   'work/source-decide': { busy: WRITING, 'stale-reference': ['This entry changed.', 'Look at it again, then decide.'], 'not-found': ['This source is not in the list any more.', ''], 'permission-denied': SHARED },
   'wallet/stream-withdraw': NOTHING, 'wallet/schedule-claim': NOTHING,
   'upgrade/set-signals': { 'stale-reference': ['The proposals changed.', 'Look at the new list and choose again.'] },
-  'wallet/tab-open': { unavailable: ['This account is not an active provider.', 'Choose one under Serve.'] },
-  'wallet/tab-top-up': { expired: ['This tab has ended.', 'Open a new one.'], 'not-found': ['This tab is already settled.', ''] },
-  'wallet/tab-close': { busy: ['The provider can still collect from this tab.', 'You can close it 144 blocks after its end.'], 'not-found': ['This tab is already settled.', ''] },
+  'wallet/tab-open': { unavailable: ['This account is not an active provider.', 'Choose another one.'] },
+  'wallet/tab-top-up': { expired: ['This prepaid balance has ended.', 'Open a new one.'], 'not-found': ['It is settled already.', ''] },
+  'wallet/tab-close': { busy: ['The provider can still collect from it.', 'Close it 144 blocks after its end.'], 'not-found': ['It is settled already.', ''] },
 };
-
-/** AgentHub shows the page in a frame and keeps its own limits for the node it started. */
-const HUB = window.top === window.self ? '' : ' AgentHub has its own approval and limits for this node too.';
 
 /** What went wrong and what to do about it. */
 export function explain(error) {
   if (!(error instanceof ApiError)) return { title: error.message || 'Something went wrong.', next: '' };
-  const { operation, code, message, hint, deadline } = error;
-  if (code === 'limit-exceeded' && message === 'The transaction work limit is too low.') return { title: message, next: hint };
+  const { operation, code, message, deadline } = error;
+  // A hint of the node can name a command. A person never needs one here.
+  const hint = /nacre |--|\.json/.test(error.hint) ? '' : error.hint;
+  if (code === 'limit-exceeded' && message === 'The transaction work limit is too low.') return { title: 'The work limit is too low.', next: hint };
   if (halted && code === { conflict: 'unverified', upgrade: 'unsupported' }[halted]) return { title: HALTED[halted][0], next: HALTED[halted][1] };
   const [known, step] = REFUSED[operation]?.[code] ?? [];
   if (known) return { title: known, next: step };
   const next = {
-    offline: 'Check that the node is running, or start it with nacre node start.',
-    unauthenticated: 'Run nacre dashboard and open the new link.',
-    'permission-denied': PRIVATE.has(operation) ? 'Edits are private. The node shows them only for an account it holds a key for or trains for.' : `If the dashboard should do this, add ${operation} to its grant in ~/.nacre/grants.json.${HUB}`,
-    'missing-data': hint || 'The node lacks the data for this. Let it sync, then try again.',
-    'filing-in-progress': 'Your last filing is still being sent. Wait for the next block.',
-    'filing-unconfirmed': 'It may have been sent. Check the account before you try again.',
-    'human-action-required': 'No key on this node may do it for you. Sign it in the terminal on this computer.',
-    'insufficient-funds': 'Lower the amount or add funds to this account.',
-    'limit-exceeded': /^(wallet|work\/agent|serve)/.test(operation) ? `A limit of the session key or of this approval is used up. Raise it in the terminal, or wait for the daily limit to free up.${HUB}` : hint || 'Raise the limit or wait for running work to finish.',
-    'stale-reference': 'The chain moved on. Load this again.',
-    'wrong-branch': 'The chain switched branches. Load this again.',
-    'not-found': 'Check the ID and the block.',
+    offline: 'Check that Nacre is running on this computer.',
+    unauthenticated: 'Open the dashboard again.',
+    'permission-denied': PRIVATE.has(operation) ? 'Only the owner of an account sees this.' : 'This page is not allowed to do that on this node.',
+    'missing-data': 'Let the node catch up, then try again.',
+    'filing-in-progress': 'Your last request is still being sent. Wait for the next block.',
+    'filing-unconfirmed': 'It may have been sent. Look at your activity before you try again.',
+    'human-action-required': 'It needs the main key of the account, which this page never holds.',
+    'insufficient-funds': 'Lower the amount or add money to this account.',
+    'limit-exceeded': /^(wallet|work\/agent|serve)/.test(operation) ? 'A spending limit is used up. The daily limit frees up by itself.' : 'Wait for running tasks to finish.',
+    'stale-reference': 'A new block arrived. Load this again.',
+    'wrong-branch': 'The chain changed. Load this again.',
+    'not-found': 'Check what you typed.',
     unverified: 'The node has not checked this yet. Try again after it catches up.',
   }[code] ?? hint;
   const open = code === 'busy' && (deadline
-    ? `Work you registered is open until block ${count(deadline.last)}. Stopping now would lose it.`
-    : 'Work you registered is open and has no end block yet. Stopping now would lose it.');
+    ? `Training work is open until block ${count(deadline.last)}. Stopping now would lose it.`
+    : 'Training work is still open. Stopping now would lose it.');
   return { title: message, next: [open, next].filter(Boolean).join(' ') };
 }
 
@@ -258,7 +262,6 @@ const DATA = (_, value) => (typeof value === 'bigint' ? String(value) : value);
 export class Scope {
   #timers = [];
   #live = new Set();
-  missing = [];
   ended = false;
 
   every(seconds, task) {
@@ -280,24 +283,22 @@ export class Scope {
     this.#timers.forEach(clearInterval);
   }
 
-  /** True when this build runs all of these. Otherwise the screen lists them. */
-  has(title, ...operations) {
-    const lacking = operations.filter(operation => !built(operation));
-    if (lacking.length && !this.missing.some(item => item.title === title)) this.missing.push({ title, operations: lacking });
-    return lacking.length === 0;
+  /** True when this build runs all of these. A card without them is not there. */
+  has(...operations) {
+    return operations.every(built);
   }
 
   /**
-   * One card. `load` fetches, `render(data, reload)` draws. The card redraws
-   * only when its data changed, and never while someone types in it. `live`
-   * cards load again with every block.
+   * One card. `why` explains its title. `load` fetches, `render(data, reload)`
+   * draws. The card redraws only when its data changed, and never while someone
+   * types in it. `live` cards load again with every block.
    */
-  panel({ title, needs = [], load, render, every, live, tools, wide }) {
-    if (!this.has(title, ...needs)) return null;
+  panel({ title, why, needs = [], load, render, every, live, tools, wide }) {
+    if (!this.has(...needs)) return null;
+    const kind = `card${wide ? ' wide' : ''}`;
     const barred = needs.filter(operation => !served(operation));
     if (barred.length) {
-      return h('section', { class: `card${wide ? ' wide' : ''}` }, h('header', null, h('h2', null, title)), h('div', { class: 'card-body' },
-        empty('Not approved for this page', `Add ${barred.join(', ')} to the grant of the dashboard in ~/.nacre/grants.json. Then open a new link:`, command('nacre dashboard'))));
+      return h('section', { class: kind }, h('header', null, h('h2', null, named(title, why))), h('div', { class: 'card-body' }, empty(named('Not allowed on this page', `Missing in the permissions of this page: ${barred.join(', ')}.`), 'Whoever set up this node left this out.')));
     }
     const body = h('div', { class: 'card-body', 'aria-busy': 'true' }, h('div', { class: 'skeleton' }), h('div', { class: 'skeleton short' }));
     let shown;
@@ -322,17 +323,9 @@ export class Scope {
     reload();
     if (every) this.every(every, reload);
     if (live) this.#live.add(reload);
-    const node = h('section', { class: `card${wide ? ' wide' : ''}` }, h('header', null, h('h2', null, title), h('div', { class: 'tools' }, tools)), body);
+    const node = h('section', { class: kind }, h('header', null, h('h2', null, named(title, why)), h('div', { class: 'tools' }, tools)), body);
     node.reload = reload;
     return node;
-  }
-
-  /** The operations this screen would use and the node does not run yet. */
-  rest() {
-    if (!this.missing.length) return null;
-    return h('details', { class: 'rest' },
-      h('summary', null, icon('chevron', 'xs'), `Not in this node version (${this.missing.length})`),
-      h('ul', null, this.missing.map(({ title, operations }) => h('li', null, h('span', null, title), h('code', null, operations.join(', '))))));
   }
 }
 
@@ -385,9 +378,10 @@ export function paged({ operation, input = {}, head, row, none, expand = items =
 }
 
 /** A small table of rows the page already has. */
-export const table = (head, rows) => h('div', { class: 'scroll' }, h('table', null,
+/** On a narrow screen every cell carries the title of its column, and a row wraps instead of scrolling. */
+export const table = (head, rows) => h('div', { class: 'scroll' }, h('table', { class: 'rows' },
   h('thead', null, h('tr', null, head.map(cell => h('th', { scope: 'col' }, cell)))),
-  h('tbody', null, rows.map(row => h('tr', null, row.map(cell => h('td', null, cell)))))));
+  h('tbody', null, rows.map(row => h('tr', null, row.map((cell, i) => h('td', { 'data-label': typeof head[i] === 'string' && head[i] ? head[i] : undefined }, cell)))))));
 
 /** Rows the page already has, 20 at a time. */
 export function pages(rows, draw, none) {
@@ -404,15 +398,19 @@ export function pages(rows, draw, none) {
 
 /** Sections inside a screen. The address keeps the open one. */
 export function sections(screen, open, items) {
-  return h('nav', { class: 'seg', 'aria-label': 'Sections' }, items.map(([name, text]) =>
+  const bar = h('nav', { class: 'seg', 'aria-label': 'Sections' }, items.map(([name, text]) =>
     h('a', { href: `#/${screen}/${name}`, 'aria-current': name === open ? 'page' : undefined }, text)));
+  // A very narrow screen shows only some of them.
+  requestAnimationFrame(() => bar.querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }));
+  return bar;
 }
 
 // ---- dialogs and forms
 
-export function dialog({ title, body, actions, className = '' }) {
+/** `why` explains the title. */
+export function dialog({ title, why, body, actions, className = '' }) {
   const node = h('dialog', { class: className, 'aria-label': title },
-    h('header', null, h('h2', null, title), h('button', { class: 'ib', type: 'button', 'aria-label': 'Close', onclick: () => node.close() }, icon('close', 's'))),
+    h('header', null, h('h2', null, named(title, why)), h('button', { class: 'ib', type: 'button', 'aria-label': 'Close', onclick: () => node.close() }, icon('close', 's'))),
     h('div', { class: 'dialog-body' }, body), actions && h('footer', null, actions));
   node.addEventListener('close', () => node.remove());
   node.addEventListener('click', event => event.target === node && node.close());
@@ -425,9 +423,10 @@ export function dialog({ title, body, actions, className = '' }) {
 }
 
 /** Ask before anything that stops work or cannot be undone. */
-export function confirm({ title, body, yes, tone = 'warn', run }) {
+export function confirm({ title, why, body, yes, tone = 'warn', run }) {
   const box = dialog({
     title,
+    why,
     body,
     actions: [
       button('Cancel', () => box.close(), { tone: 'ghost' }),
@@ -448,7 +447,8 @@ let serial = 0;
  * the inputs and returns this field's label, or nothing to leave it out. A
  * field with only a `heading` starts a group, and a `folded` one stays shut. A
  * `part` is any element that belongs between two fields. A `fixed` field shows
- * a value that cannot be changed. A `raw` field keeps spaces at its ends.
+ * a value that cannot be changed. A `raw` field keeps spaces at its ends. A
+ * `hint` is behind the icon next to the label.
  */
 export function form({ fields, submit, yes, network, tone = 'go', extra, chain }) {
   const inputs = {};
@@ -458,7 +458,7 @@ export function form({ fields, submit, yes, network, tone = 'go', extra, chain }
     if (field.heading) return h('h3', null, field.heading);
     if (field.part) return field.part;
     const key = `f${(serial += 1)}`;
-    const shared = { id: key, name: field.name, autocomplete: 'off', spellcheck: 'false', 'aria-describedby': field.hint && `${key}h` };
+    const shared = { id: key, name: field.name, autocomplete: 'off', spellcheck: 'false' };
     const input = field.options
       ? h('select', { ...shared }, field.options.map(([value, text]) => h('option', { value, selected: value === field.value }, text)))
       : field.kind === 'flag'
@@ -469,11 +469,11 @@ export function form({ fields, submit, yes, network, tone = 'go', extra, chain }
             : field.kind === 'time' ? h('input', { ...shared, type: 'datetime-local' })
             : h('input', { ...shared, type: 'text', inputmode: ['amount', 'number'].includes(field.kind) ? 'decimal' : undefined, placeholder: field.example, value: field.value ?? '', readonly: field.fixed });
     inputs[field.name] = input;
-    const hint = field.hint && h('small', { id: `${key}h` }, field.hint);
     const text = h('label', { for: key }, field.label);
+    const name = h('div', { class: 'label' }, text, field.hint && info(field.hint));
     const row = field.kind === 'flag'
-      ? h('div', { class: 'field flag' }, input, text, hint)
-      : h('div', { class: `field${field.half ? ' half' : ''}` }, text, h('div', { class: 'control' }, input, field.unit && h('span', null, field.unit)), hint);
+      ? h('div', { class: 'field flag' }, input, name)
+      : h('div', { class: `field${field.half ? ' half' : ''}` }, name, h('div', { class: 'control' }, input, field.unit && h('span', null, field.unit)));
     if (field.when) rows.push({ field, row, text });
     return row;
   };
@@ -563,7 +563,7 @@ function remember(job, name) {
 }
 
 const JOBS = {
-  'node/sync': 'Following the network', 'jobs/import': 'Import', 'chat/complete': 'Chat answer', 'compute/benchmark': 'Speed test',
+  'node/sync': 'Keeping in sync', 'jobs/import': 'Import', 'chat/complete': 'Chat answer', 'compute/benchmark': 'Speed test',
   'model/follow': 'Model updates', 'model/pull': 'Model download', 'model/update': 'Model install', 'model/verify': 'Check of model files', 'model/export': 'Model export',
   'model/release': 'Model release', 'model/patch': 'Model patch', 'model/diff': 'Comparison of versions', 'model/slices-preview': 'Export size',
   'verify/block': 'Block check', 'verify/edit': 'Edit check', 'verify/model-hash': 'Model check', 'verify/export-file': 'Check of an exported file', 'verify/dispute': 'Score check', 'chain/relay-dispute': 'Score report',
@@ -582,7 +582,7 @@ export async function start(operation, input, name) {
 
 export const onJobs = watch => watchers.add(watch);
 /** Jobs from an older version can lack their operation. */
-export const jobName = job => names.get(job.job_id) ?? JOBS[job.operation] ?? job.operation ?? `Job ${short(job.job_id)}`;
+export const jobName = job => names.get(job.job_id) ?? JOBS[job.operation] ?? job.operation ?? `Task ${short(job.job_id)}`;
 /** The unfinished job of one operation, whoever started it with this approval. */
 export const runningJob = (jobs, operation) => jobs.find(job => active(job) && job.operation === operation) ?? null;
 
@@ -611,7 +611,7 @@ export async function finished(id, scope) {
     const job = await call('jobs/status', { job_id: id });
     if (job.state === 'complete') return job;
     if (!active(job)) throw new Error(`This stopped early. ${JOB_NEXT[job.error] ?? 'Try it again.'}`);
-    if (scope.ended) throw new Error('You left this screen. The job goes on under Jobs.');
+    if (scope.ended) throw new Error('You left this screen. It goes on under Tasks.');
     await new Promise(resolve => setTimeout(resolve, 700));
   }
 }
@@ -630,29 +630,29 @@ export function jobRow(job, reload) {
     h('div', { class: 'job-top' }, h('b', null, jobName(job)), pill(words(job.state), TONE[job.state]),
       active(job) && served(stop) && button(run ? 'Stop run' : 'Cancel', () => confirm({
         title: run ? 'Stop this run?' : `Cancel ${jobName(job)}?`,
-        body: h('p', null, run ? 'Everything it started ends with it. What it used of your approval stays used.' : 'Work done so far is dropped. Requests already used stay used.'),
-        yes: run ? 'Stop run' : 'Cancel job',
+        body: h('p', { class: 'say' }, run ? 'Everything it started ends with it.' : 'Work done so far is lost.'),
+        yes: run ? 'Stop run' : 'Cancel task',
         run: async () => {
           await call(stop, { job_id: job.job_id });
-          toast(run ? 'Run stopped' : 'Job cancelled');
+          toast(run ? 'Run stopped' : 'Task cancelled');
           reload();
         },
       }), { small: true, tone: 'ghost' }),
       job.state === 'complete' && job.result && served('jobs/read') && button('View result', () => result(job), { small: true })),
     active(job) && h('div', { class: 'track', role: 'progressbar', 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': Math.round(share), 'aria-label': jobName(job) }, h('i', { style: { width: `${share}%` } })),
     h('small', null, job.error ? `${explain(new ApiError(jobName(job), { code: job.error, message: words(job.error) })).title}. ${JOB_NEXT[job.error] ?? 'Start it again when the node is ready.'}`
-      : run && job.state === 'paused' ? 'The node restarted during this run. It cannot go on. Stop it and start a new one.' : total > 0n ? `${count(job.done)} of ${count(job.total)}, block ${count(job.at.height)}` : `Block ${count(job.at.height)}`));
+      : run && job.state === 'paused' ? 'The node restarted. Stop this run and start a new one.' : total > 0n ? `${count(job.done)} of ${count(job.total)}, block ${count(job.at.height)}` : `Block ${count(job.at.height)}`));
 }
 
 const JOB_NEXT = {
-  'limit-exceeded': 'Its budget ran out. Start a new one with a higher limit.',
-  expired: 'Its budget expired. Start a new one with a later block.',
+  'limit-exceeded': 'Its limit ran out. Start a new one.',
+  expired: 'It ran out of time. Start a new one.',
   cancelled: 'It was cancelled.',
-  'missing-data': 'The node lacks some history. Sync it, then try again.',
-  unavailable: 'The node could not reach what it needs. Check its peers, then try again.',
-  unverified: 'The node has not checked this yet. Try again after it catches up.',
-  'wrong-branch': 'It belongs to another branch of the network. Start it again on this one.',
-  'stale-reference': 'The release it used is no longer the one to use. Start it again.',
+  'missing-data': 'Let the node catch up, then try again.',
+  unavailable: 'Check the connection, then try again.',
+  unverified: 'Try again after the node catches up.',
+  'wrong-branch': 'The chain changed. Start it again.',
+  'stale-reference': 'A newer version is in use. Start it again.',
 };
 
 const decode = bytes => new TextDecoder().decode(bytes);
@@ -670,7 +670,7 @@ async function result(job) {
         operation: 'jobs/page', input: { job_id: job.job_id },
         head: metric ? ['Name', 'Value'] : ['Kind', 'Amount', 'ID'],
         row: metric ? metricRow : entryRow,
-        none: empty('No rows', 'The job finished with an empty list.'),
+        none: empty('Nothing to show', 'It finished with an empty list.'),
       }),
     });
     return;
@@ -699,41 +699,41 @@ function plain(item) {
 }
 
 /** Metric rows by name, for the few a card needs. */
-export const named = rows => Object.fromEntries(rows.map(row => [row.name, row.value]));
+export const byName = rows => Object.fromEntries(rows.map(row => [row.name, row.value]));
 
 export const metricRow = metric => [words(metric.name.replaceAll('.', ' ')), unitValue(metric.value, metric.unit)];
 
 export function unitValue(value, unit) {
   if (unit === 'boolean') return value === '1' ? 'Yes' : 'No';
-  if (unit === 'base-units') return money(value);
-  return `${count(value)} ${unit === 'score' ? 'ticks' : unit.replaceAll('-', ' ')}`;
+  if (unit === 'base-units') return coin(value);
+  return `${count(value)} ${unit === 'score' ? 'points' : unit.replaceAll('-', ' ')}`;
 }
 
 const KINDS = {
-  'block-pay': 'Block pay', 'producer-cut': 'Producer share', tips: 'Tips', author: 'Author reward', reporter: 'Report reward',
-  'exam-return': 'Exam deposit back', 'pending-seal': 'Exam deposit held', fee: 'Fee', 'transfer-in': 'Received', 'transfer-out': 'Sent',
-  deposit: 'Storage deposit', 'deposit-return': 'Storage deposit back', 'grant-fund': 'Mining stake funded', 'grant-lock': 'Mining stake locked',
-  'author-lot': 'Edit award in installments', installment: 'Edit installment',
+  'block-pay': 'Block reward', 'producer-cut': 'Improvement share', tips: 'Tips', author: 'Training reward', reporter: 'Report reward',
+  'exam-return': 'Question deposit back', 'pending-seal': 'Question deposit held', fee: 'Fee', 'transfer-in': 'Received', 'transfer-out': 'Sent',
+  deposit: 'Storage deposit', 'deposit-return': 'Storage deposit back', 'grant-fund': 'Mining stake added', 'grant-lock': 'Mining stake locked',
+  'author-lot': 'Training reward, in parts', installment: 'Part of a training reward',
   'grant-release': 'Mining stake unlocked', 'grant-return': 'Mining stake back', 'grant-loss': 'Mining stake lost',
-  bounty: 'Open', 'bounty-revealed': 'Test shown', 'tab-open': 'Put into a new tab', 'tab-top-up': 'Added to a tab',
-  'stream-open': 'Put into a payment over time', 'schedule-open': 'Put into installments',
+  bounty: 'Open', 'bounty-revealed': 'Test shown', 'tab-open': 'Prepaid to a provider', 'tab-top-up': 'Prepaid to a provider',
+  'stream-open': 'Scheduled payment', 'schedule-open': 'Installments',
   'grant-free': 'Mining stake, free now', 'grant-locked': 'Mining stake, locked now',
 };
 export const kindName = kind => KINDS[kind] ?? words(kind);
 
-export const entryRow = entry => [kindName(entry.kind), `${amount(entry.amount, entry.asset)}`, id(entry.id)];
+export const entryRow = entry => [kindName(entry.kind), coin(entry.amount, entry.asset), id(entry.id)];
 
 /** Only rewards and returns unlock. A fee or a payment has nothing to wait for. */
 export function unlock(entry, head) {
   if (entry.kind === 'author-lot') {
     const due = entry.first_installment ?? entry.unlock;
-    if (entry.paid === undefined) return due == null ? 'Paid in installments' : `First installment at block ${count(due)}`;
+    if (entry.paid === undefined) return due == null ? 'Paid in parts' : `First part at block ${count(due)}`;
     return [
-      `${money(entry.paid, entry.asset)} paid`,
-      BigInt(entry.unpaid) > 0n && `${money(entry.unpaid, entry.asset)} revocable`,
-      BigInt(entry.canceled) > 0n && `${money(entry.canceled, entry.asset)} cancelled`,
-    ].filter(Boolean).join(', ');
+      [coin(entry.paid, entry.asset), ' paid'],
+      BigInt(entry.unpaid) > 0n && [', ', coin(entry.unpaid, entry.asset), ' still to come'],
+      BigInt(entry.canceled) > 0n && [', ', coin(entry.canceled, entry.asset), ' cancelled'],
+    ];
   }
-  if (entry.kind === 'installment') return 'Credited to spendable';
-  return entry.unlock === null ? '' : BigInt(entry.unlock) <= BigInt(head) ? 'Unlocked' : `Unlocks ${until(entry.unlock, head)}`;
+  if (entry.kind === 'installment') return 'Ready to spend';
+  return entry.unlock === null ? '' : BigInt(entry.unlock) <= BigInt(head) ? 'Ready to spend' : `Ready ${until(entry.unlock, head)}`;
 }

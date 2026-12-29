@@ -620,12 +620,6 @@
         "memory_cap": "48000000000"
       },
       "since": "1798409700000",
-      "spend": {
-        "contributor": "1370000",
-        "contributor_cap": "4000000",
-        "teacher": "420000",
-        "teacher_cap": "1000000"
-      },
       "state": "training",
       "trial": {
         "anchor": "3aaca34a315476f9b27df281d72573aabc653de46041853439feee2ac7609b01",
@@ -635,6 +629,10 @@
         "start": "51228"
       },
       "written": "0"
-    }
+    },
+    "models": [
+      "example-model-a",
+      "example-model-b"
+    ]
   }
 }

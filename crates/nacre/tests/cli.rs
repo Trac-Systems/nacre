@@ -660,7 +660,7 @@ fn fixture_verification_reports_completed_checks() {
             "02.json at height 26 has chainwork 208 and closing supply 3757406",
             "01-retry.json at height 26 has chainwork 208 and closing supply 2985802",
         ],
-        "561ede8f900a34b45d45d2a80701a8853ed9f18ebd65608f203cb9a8f60a4527" => {
+        "c93b9a0e552289a09fa30cc30a0db1e81a6caf338ffae67a8b9853717980cc47" => {
             assert!(
                 stdout.contains("capacity and delivery summaries"),
                 "{stdout}"

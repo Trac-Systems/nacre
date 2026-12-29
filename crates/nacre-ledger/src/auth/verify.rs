@@ -358,7 +358,11 @@ impl AccountSigningContext {
     ) -> Result<(), Error> {
         if !matches!(
             self.message().purpose().signer_role(),
-            SignerRole::TxSender | SignerRole::CommitmentAuthor | SignerRole::RevealAuthor
+            SignerRole::TxSender
+                | SignerRole::CommitmentAuthor
+                | SignerRole::RevealAuthor
+                | SignerRole::PledgeAuthor
+                | SignerRole::KemAccountPrimary
         ) || !matches!(signer, Signer::Session { key_id } if *key_id == session.key_id)
             || self.account != session.account
             || initial.is_some()
@@ -379,8 +383,9 @@ impl AccountSigningContext {
         }
     }
 
-    /// The counted 06 session-authority boundary for a commitment or reveal.
-    /// Grant eligibility is resolved by the owning protocol as for Tx.
+    /// The counted 06 session-authority boundary for a commitment, a reveal
+    /// or a founding-profile pledge. Grant eligibility and the permission
+    /// bit are resolved by the owning protocol as for Tx.
     pub fn verify_session_authority(
         &self,
         ledger: &Ledger,
@@ -390,7 +395,10 @@ impl AccountSigningContext {
     ) -> Result<(), Error> {
         if !matches!(
             self.message().purpose(),
-            SigningPurpose::CommitSign | SigningPurpose::RevealSign
+            SigningPurpose::CommitSign
+                | SigningPurpose::RevealSign
+                | SigningPurpose::SafetyPledge
+                | SigningPurpose::KemAnnounce
         ) {
             return Err(Error::InvalidValue("session authority role"));
         }
@@ -401,6 +409,37 @@ impl AccountSigningContext {
             authority.initial.as_ref(),
             session,
             &authority.proof,
+        )
+    }
+
+    /// Check a founding-profile session renewal of the account's KEM
+    /// announcement at `height`: an eligible session of the same account
+    /// at its current authority epoch holding the announcement renewal
+    /// permission. The caller requires identical key bytes to an announcement
+    /// already verified under Master in the same epoch; a new binding stays
+    /// Master (16 Session claim permissions).
+    pub fn verify_session_renewal(
+        &self,
+        ledger: &Ledger,
+        authority: &AuthorityContent,
+        height: u64,
+        policy: AuthorityPolicy,
+    ) -> Result<(), Error> {
+        let Signer::Session { key_id } = authority.signer else {
+            return Err(Error::InvalidValue("session signer role or grant"));
+        };
+        if self.message().purpose() != SigningPurpose::KemAnnounce || !policy.safety {
+            return Err(Error::InvalidValue("session renewal role"));
+        }
+        let session = super::transition::eligible_session(ledger, self.account, key_id, height)?;
+        if !session.grant.permits(super::ANNOUNCE_RENEWAL) {
+            return Err(Error::InvalidValue("session renewal permission"));
+        }
+        self.verify_session_authority(
+            ledger,
+            authority,
+            &session.grant.keys(self.account, key_id),
+            policy.caps,
         )
     }
 

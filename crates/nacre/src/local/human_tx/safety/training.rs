@@ -1,4 +1,5 @@
-//! Review an exact pledged registration and queue it for the checked parent.
+//! Review an exact pledged registration and queue it for the local producer
+//! until it is included at a final height or its registration window closes.
 
 use nacre_ledger::{
     AuthorityContent, SettlementParameters, TrainingAttempt, verify_pledged_commitment,
@@ -253,9 +254,10 @@ pub(super) fn run(
             "Ordinary edit"
         };
         terminal.approve(&format!(
-            "Queue a signed registration for the local producer\n{mode}\nRegistration {}\nChecked parent {} at height {}\nTrial {} starts at {}, registration closes at {}, draw at {}, sole landing at {landing}\nExpected parent {prediction}\nAuthor {}\nFee payer {}\nRegistration burns {} units if included. The author locks {} units even for work-only registration.\nPledge returns at {omit} on omission, or at {accepted} if accepted. A proven fault can take the pledge and the unpaid award.\nOrdinary installments are due at {ordinary:?}. Repair installments depend on the block that funds them.\nPrivate payload seal {}. Rebase authorized: {}. Publication makes the edit copyable. A parent change can invalidate the prediction and requires fresh review.",
+            "Queue a signed registration for the local producer\n{mode}\nRegistration {}\nChecked parent {} at height {}\nTrial {} starts at {}, registration closes at {}, draw at {}, sole landing at {landing}\nExpected parent {prediction}\nAuthor {}\nFee payer {}\nRegistration burns {} units if included. The author locks {} units even for work-only registration.\nPledge returns at {omit} on omission, or at {accepted} if accepted. A proven fault can take the pledge and the unpaid award.\nOrdinary installments are due at {ordinary:?}. Repair installments depend on the block that funds them.\nPrivate payload seal {}. Rebase authorized: {}. Publication makes the edit copyable.\nThe registration stays queued across new blocks and restarts until it is included or registration closes at {}. Each new parent is checked again; a parent that no longer matches the prediction omits it.",
             hex(id), hex(at.block_id), at.height, trial.heights.j, start, trial.heights.c, trial.heights.s,
             hex(core.author), hex(core.payer), core.fee, core.deposit, hex(core.hidden), signed.declaration.rebase,
+            trial.heights.c,
         )).map_err(wallet_failure)?;
         terminal.check_foreground().map_err(wallet_failure)?;
         same_archive()?;
@@ -293,20 +295,37 @@ pub(super) fn run(
                 &pin,
                 id,
                 |_| Ok(()),
-                |_| queue(root, pin.at(), &raw, id),
+                |_| queue(root, pin.at(), trial.heights.c, &raw, id),
             )?;
         } else {
-            queue(root, pin.at(), &raw, id)?;
+            queue(root, pin.at(), trial.heights.c, &raw, id)?;
         }
         Ok(id)
     })?;
     report(&object([("id", hash_value(id))]), "Id", json)
 }
 
-fn queue(data: &Root, at: At, raw: &[u8], id: Hash) -> Result<(), Code> {
+/// Header of a queued registration: the reviewed parent and the height at
+/// which its registration window closes.
+const HEADER: usize = 40;
+
+/// Where a queued registration stands at one candidate parent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Standing {
+    /// Inside its window and not yet on this branch: offer it.
+    Offer,
+    /// Included above the final height, or outside the window on this
+    /// branch: keep it, since a reorg can still change the answer.
+    Wait,
+    /// Included at or below the final height.
+    Done,
+}
+
+fn queue(data: &Root, at: At, close: u64, raw: &[u8], id: Hash) -> Result<(), Code> {
     let dir = data.create_dir(PENDING).map_err(|_| Code::Unavailable)?;
     private::check_private_dir(&dir).map_err(|_| Code::Unavailable)?;
     let mut bytes = at.block_id.encode_to_vec();
+    close.encode(&mut bytes);
     bytes.extend_from_slice(raw);
     let name = hex(id);
     let mut queued = 0;
@@ -325,16 +344,44 @@ fn queue(data: &Root, at: At, raw: &[u8], id: Hash) -> Result<(), Code> {
     private::replace_durable(&dir, &name, &bytes).map_err(|_| Code::Unavailable)
 }
 
-/// Read approved registrations only for the parent whose terms the terminal showed.
+/// The trial start a signed registration names.
+fn start(raw: &[u8]) -> Option<u64> {
+    let mut reader = Reader::new(raw);
+    if u16::decode(&mut reader).ok()? != SAFETY_TRAINING_VERSION {
+        return None;
+    }
+    reader.take(40).ok()?;
+    u64::decode(&mut reader).ok()
+}
+
+/// Approved registrations the child of this parent can include. Each copy
+/// stays queued across new parents, reorgs and restarts until it is included
+/// at a final height or its registration window closes.
 pub(in crate::local) fn pending(
     data: &Root,
     pin: &ReadPin<'_>,
 ) -> Result<Vec<(Hash, Vec<u8>)>, Code> {
     let policy = AuthorityPolicy::from_table(pin.parameters()).map_err(fees::quote_error)?;
-    pending_at(data, pin.at(), policy)
+    let finalized = pin.finalized().map_or(0, |point| point.height);
+    let next = pin.at().height.checked_add(1).ok_or(Code::LimitExceeded)?;
+    pending_at(data, pin.at(), policy, |id, start| {
+        match pin.registration(id, &mut 1) {
+            Ok(row) if row.registration.height <= finalized => Standing::Done,
+            Ok(_) => Standing::Wait,
+            Err(_) => match pin.training_trial(start) {
+                Ok(trial) if (trial.heights.a..=trial.heights.c).contains(&next) => Standing::Offer,
+                _ => Standing::Wait,
+            },
+        }
+    })
 }
 
-fn pending_at(data: &Root, at: At, policy: AuthorityPolicy) -> Result<Vec<(Hash, Vec<u8>)>, Code> {
+fn pending_at(
+    data: &Root,
+    at: At,
+    policy: AuthorityPolicy,
+    standing: impl Fn(Hash, u64) -> Standing,
+) -> Result<Vec<(Hash, Vec<u8>)>, Code> {
     let dir = match data.open_dir(PENDING) {
         Ok(dir) => dir,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -347,14 +394,21 @@ fn pending_at(data: &Root, at: At, policy: AuthorityPolicy) -> Result<Vec<(Hash,
         let Ok(id) = blake3::Hash::from_hex(name) else {
             return Ok(());
         };
-        let bytes = private::read(&dir, name, (max as u64).saturating_add(32))?;
-        let Some((parent, raw)) = bytes.split_at_checked(32) else {
+        let id = *id.as_bytes();
+        let bytes = private::read(&dir, name, (max as u64).saturating_add(HEADER as u64))?;
+        let parsed = bytes.split_at_checked(HEADER).and_then(|(header, raw)| {
+            let close = u64::decode_exact(&header[32..]).ok()?;
+            (h(HashContext::Commit, raw) == id).then_some((close, raw, start(raw)?))
+        });
+        // A damaged copy, or one whose registration window has closed, is done.
+        let Some((_, raw, start)) = parsed.filter(|(close, ..)| *close > at.height) else {
+            private::remove(&dir, name)?;
             return Ok(());
         };
-        if parent != at.block_id || h(HashContext::Commit, raw) != *id.as_bytes() {
-            private::remove(&dir, name)?;
-        } else {
-            pending.push((*id.as_bytes(), raw.to_vec()));
+        match standing(id, start) {
+            Standing::Done => private::remove(&dir, name)?,
+            Standing::Wait => {}
+            Standing::Offer => pending.push((id, raw.to_vec())),
         }
         Ok(())
     })
@@ -514,21 +568,45 @@ mod tests {
                 wrong.verify(&ledger, attempt, policy, &terms, parameters),
                 Err(Code::Unverified)
             );
-            assert!(pending_at(&root, at, policy).unwrap().is_empty());
-            queue(&root, at, &raw, id).unwrap();
-            assert_eq!(pending_at(&root, at, policy).unwrap(), [(id, raw)]);
-            assert!(
-                pending_at(
-                    &root,
-                    At {
-                        block_id: [8; 32],
-                        ..at
-                    },
-                    policy
-                )
-                .unwrap()
-                .is_empty()
+            let offer = |_, _| Standing::Offer;
+            assert!(pending_at(&root, at, policy, offer).unwrap().is_empty());
+            let close = at.height + 3;
+            queue(&root, at, close, &raw, id).unwrap();
+            assert_eq!(start(&raw), Some(11));
+            assert_eq!(
+                pending_at(&root, at, policy, offer).unwrap(),
+                [(id, raw.clone())]
             );
+            // A new parent, a reorg or a restart keeps the copy queued while
+            // its window is open: the reviewed parent no longer binds it.
+            let later = At {
+                height: at.height + 2,
+                block_id: [8; 32],
+                ..at
+            };
+            assert_eq!(
+                pending_at(&root, later, policy, offer).unwrap(),
+                [(id, raw.clone())]
+            );
+            // Included above the final height: kept but not offered.
+            let wait = |_, _| Standing::Wait;
+            assert!(pending_at(&root, later, policy, wait).unwrap().is_empty());
+            assert_eq!(
+                pending_at(&root, later, policy, offer).unwrap(),
+                [(id, raw.clone())]
+            );
+            // Once the window closes, the copy is removed.
+            let closed = At {
+                height: close,
+                ..later
+            };
+            assert!(pending_at(&root, closed, policy, offer).unwrap().is_empty());
+            assert!(pending_at(&root, at, policy, offer).unwrap().is_empty());
+            // Inclusion at a final height removes it too.
+            queue(&root, at, close, &raw, id).unwrap();
+            let done = |_, _| Standing::Done;
+            assert!(pending_at(&root, later, policy, done).unwrap().is_empty());
+            assert!(pending_at(&root, at, policy, offer).unwrap().is_empty());
         }
     }
 }

@@ -25,6 +25,11 @@ MAX_REQUEST_IDS = 256
 SEED_MAX = 4294967295
 REGION = re.compile(r"^[A-Za-z0-9_.*?:/\[\]!-]{1,128}$")
 REQUEST_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
+# A model ID as the node accepts it in models.json: 1..128 ASCII letters,
+# digits or / _ . -, and never a steering word in any letter case.
+MODEL_ID_CHARS = 128
+MODEL_ID = re.compile(r"[A-Za-z0-9/_.-]{1,%d}" % MODEL_ID_CHARS)
+STEERING_WORDS = ("auto", "off")
 BOOTSTRAP_REGIONS = ("embed_tokens.weight", "norm.weight", "lm_head.weight")
 
 COMMON_BOUNDS = {
@@ -172,13 +177,25 @@ def region_names(inspection):
     return names or None
 
 
-def validate(plan, *, sources, caps, regions=None, bounds=None, assist_models=()):
+def model_id_ok(value):
+    """True for a model ID the node accepts."""
+    return (isinstance(value, str) and MODEL_ID.fullmatch(value) is not None
+            and value.lower() not in STEERING_WORDS)
+
+
+def steering_choice_ok(value):
+    """True for a steering choice: "auto", "off" or one model ID."""
+    return value in STEERING_WORDS or model_id_ok(value)
+
+
+def validate(plan, *, sources, caps, regions=None, bounds=None, assist_models=None):
     """Return the normalized plan or raise PlanError.
 
     sources: {id: manifest entry} usable for training.
     caps: {"seconds", "steps", "memory_gb"} the daemon grants this attempt.
     regions: the inspection's region names, or None to check names only.
-    assist_models: model IDs a recorded assist may name.
+    assist_models: model IDs a recorded assist may name, or None for any
+    well-formed model ID.
     """
     bounds = bounds or HYPER_BOUNDS
     if not isinstance(plan, dict):
@@ -269,11 +286,13 @@ def validate(plan, *, sources, caps, regions=None, bounds=None, assist_models=()
     for record in assist:
         if not isinstance(record, dict) or set(record) != {"model", "request_ids"}:
             raise PlanError('each assist record must be {"model": id, "request_ids": [...]}')
-        if record["model"] not in assist_models:
-            raise PlanError("assist model %r is not approved" % (record["model"],))
+        if not model_id_ok(record["model"]):
+            raise PlanError("assist model must be a model ID of 1..%d characters" % MODEL_ID_CHARS)
+        if assist_models is not None and record["model"] not in assist_models:
+            raise PlanError("assist model %r is not the model that answered" % (record["model"],))
         ids = record["request_ids"]
         if (not isinstance(ids, list) or not 1 <= len(ids) <= MAX_REQUEST_IDS
-                or not all(isinstance(i, str) and REQUEST_ID.match(i) for i in ids)):
+                or not all(isinstance(i, str) and REQUEST_ID.fullmatch(i) for i in ids)):
             raise PlanError("assist request_ids must list 1..%d provider request IDs" % MAX_REQUEST_IDS)
         clean_assist.append({"model": record["model"], "request_ids": list(ids)})
 

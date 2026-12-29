@@ -23,7 +23,7 @@ use crate::local::{
     codec::encode_document,
     daemon::{Headroom, Node, Options, object, open},
     exam_post::{draft, reconcile},
-    human_tx::{hex, pending},
+    human_tx::{hex, openings, pending},
     launcher::Launcher,
     obligations::{Enrollment, Kind},
     roots::Root,
@@ -61,6 +61,11 @@ enum Request {
     },
     /// Land the one payment approved by the private terminal.
     LandWalletPayment,
+    LandExamSeal,
+    ScheduledExam {
+        #[serde(default)]
+        land: bool,
+    },
 }
 
 pub(super) fn run(root: &Path) {
@@ -111,6 +116,33 @@ pub(super) fn run(root: &Path) {
                 proof,
             } => import(&launcher, &mut node, account, id(&digest), nonce, proof),
             Request::Open { failures } => open_next(&mut node, &key, account, failures),
+            Request::LandExamSeal => {
+                let pin = node.0.read(Select::Head).unwrap();
+                let exams = pending(&node.2, &pin).unwrap().exams;
+                assert_eq!(exams.len(), 1);
+                land(&mut node, &exams);
+                let pin = node.0.read(Select::Head).unwrap();
+                let [receipt] = pin.receipts() else {
+                    panic!("expected one seal receipt");
+                };
+                assert_eq!(receipt.outcome, Outcome::Success);
+                json!({"id":hex(receipt.tx_id)})
+            }
+            Request::ScheduledExam { land: include } => {
+                let pin = node.0.read(Select::Head).unwrap();
+                let mut available = pending(&node.2, &pin).unwrap();
+                openings::release(&node.0, &pin, &node.5, &mut available).unwrap();
+                if include {
+                    assert_eq!(available.exams.len(), 1);
+                    land(&mut node, &available.exams);
+                    let pin = node.0.read(Select::Head).unwrap();
+                    let [receipt] = pin.receipts() else {
+                        panic!("expected one opening receipt");
+                    };
+                    assert_eq!(receipt.outcome, Outcome::Opened(PostVerdict::Agreement));
+                }
+                json!(available.exams.len())
+            }
             Request::LandWalletPayment => {
                 let pin = node.0.read(Select::Head).unwrap();
                 let payments = pending(&node.2, &pin).unwrap().payments;

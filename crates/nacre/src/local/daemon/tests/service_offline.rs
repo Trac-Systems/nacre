@@ -21,6 +21,7 @@ use crate::local::{
     },
     serve_reads::tests::tab_open,
     service_fixture::{announcement, ed_part, provider_fields, stake_action},
+    service_host,
 };
 
 /// The tab's deposit, last service height bound and the tab grant's
@@ -165,6 +166,13 @@ impl Market {
             .as_slice()
         {
             ["open-profile"] => node.19.open_profile(),
+            ["reopen-service"] => {
+                node.19 = ServiceHost::open(&node.2, None).unwrap();
+                service_host::resume(node).unwrap();
+                assert!(node.19.pinned().is_none());
+                node.19.open_profile();
+                let _ = service_host::resume(node);
+            }
             ["consent", price_in, price_out] => self.consent([number(price_in), number(price_out)]),
             ["advance", height] => {
                 let from = head(node);

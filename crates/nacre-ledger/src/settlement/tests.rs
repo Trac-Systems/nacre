@@ -807,6 +807,7 @@ fn signed_transactions_match_python_receipts_work_events_and_roots() {
     assert_eq!(cases.remaining(), 0);
 }
 
+mod claims;
 mod flow;
 mod money;
 mod ownership;

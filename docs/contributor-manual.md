@@ -19,8 +19,8 @@ authorized for the work.
    references with hashes, license identifiers and optional public locators.
    Anyone reusing the inputs needs independent lawful access. Keep private
    prompts, credentials, raw datasets, test fixtures and development logs
-   out of submitted recipes. Use separate, approved contributor and teacher
-   processes and endpoints when those roles are enabled.
+   out of submitted recipes. Keep contributor and teacher work apart: give
+   each model in `models.json` only the roles it should serve.
 3. Check the edit against the base and review its declared regions, ordered
    structural steps and live writes. Keep provisional inputs separate from
    checked branch and Release selections. An independent registration is the
@@ -68,16 +68,23 @@ archive:
    protected training directory before the reply. The reply shows the
    trial deadline, `register_by` (the last block that can include it), the
    author, payer, payload, fee, stamp and the exact `core` bytes to sign.
+   With `--expected MODEL` the core also carries a predicted parent: the
+   checked model at the head now, since such an edit lands only first in
+   its block; any other model is refused with `stale-reference`. A repair
+   (`--repair-only true`) must name it and files with no bounty and zero
+   signals, so the loop prepares and files it like any other edit.
    A newer preparation replaces an older unsigned one, but not while a
    filing the node holds occupies your turn (`busy`). The filing reserves
    the node owner's per-opening device allowance (`opening_millis` of your
    grant in `training/policy.json`); without it the node prepares nothing
    (`human-action-required`), and it refuses `limit-exceeded` once your
    grant's remaining device time is below that allowance.
-2. Your isolated signer reviews and signs exactly `core` for `commit-sign`
-   under the author's authority, with the initial rule if `initial` is
-   true. The signed record is `core` followed by the authority and the
-   sponsor flag. The node never holds the key.
+2. The node signs `core` itself with `--sign` and your installed automation
+   key (see [Sign on the node](#sign-on-the-node)): the reply then also
+   names the signed record as `commit` and its `authority`. Otherwise your
+   isolated signer reviews and signs exactly `core` for `commit-sign` under
+   the author's authority, with the initial rule if `initial` is true. The
+   signed record is `core` followed by the authority and the sponsor flag.
 3. `nacre work commit --commit REF --budget BUDGET --prepared ID --authority
    BYTES` files it. `REF` names the signed record, `BYTES` is everything
    after `core` in base64url. The reply repeats `register_by`. Once the
@@ -88,9 +95,22 @@ archive:
 A record signed and provisioned by a trusted local owner is still filed with
 `--commit` and `--budget` alone.
 
+A grant's `requests`, `fees` and `device_millis` are lifetime totals unless
+the owner adds `"period": N` to it in `training/policy.json`. With a period
+they are an allowance for every N blocks instead (for example 144): when a
+period begins the node notes the grant's usage so far and allows one more
+allowance on top, on the same work and filing IDs, so a filing that spans a
+period change keeps its binding. `node principal` shows what is left in the
+current period. The node registers new or changed grants of its approval
+files at each new head, so an edited policy applies without a restart; a
+grant whose terms conflict with its registered ones keeps the old terms
+until it gets new IDs.
+
 Use direct training authority for each commit or reveal. Session signers
 need permission bit 48 for the commitment and bit 49 for the reveal, with
-valid epoch, scope, expiry and allowance. Only Master authority can sponsor
+valid epoch, scope, expiry and allowance. On the founding network every
+commitment also carries the author pledge, a separate signature over the
+same core: your main key, or a session with permission bit 47 (see below). Only Master authority can sponsor
 training. A human-created TrainingDelegate grant covers only the bound
 work-only trial. Use the same initial authorization rule and delegation
 bytes in both the commitment and opening, with each signed by that
@@ -98,6 +118,73 @@ delegate. Paid activity requires a matching bounded authority and any
 required consent. Reveal incurs no second enrollment charge. Review fees
 and maximum liability against the exact asset, branch and recipient. Keep
 human signing and account secrets in the trusted local CLI.
+
+### Sign on the node
+
+The node itself signs your training filings with one automation key, so
+nothing is signed by hand after this one-time setup:
+
+1. Keep the automation key on the node: its 64-byte seed (the 32-byte
+   ML-DSA-65 seed, then the 32-byte Ed25519 seed) in the node's private
+   `sessions` directory as `key-<account>-<key ID>.seed`, readable by the
+   node's account only. It is the same directory the node signs session
+   payments from.
+2. Once, with your main key at the private terminal, grant that key with
+   `nacre wallet session-key-add`. Its AddSessionKey action names the key's
+   public key, the training permissions (`actions` 844424930131968 for bits
+   48 commitment and 49 opening; on the founding network 985162418487296,
+   which adds bit 47 pledge), a NACRE daily limit, an expiry height and a
+   free lane. The dashboard's "Add a session key" form builds that command
+   when you tick "File training edits on its own". The terminal review
+   names this training authority before you sign.
+
+From then on:
+
+- `nacre work commit-prepare --payload REF --sign` signs the prepared core
+  under `commit-sign` and, on the founding network, the author pledge under
+  `safety-pledge`, both with that key. File the returned `commit` and
+  `authority` with `nacre work commit` as above.
+- `nacre work reveal --commit ID --budget BUDGET` opens a commitment this
+  node filed. Once the draw block `s` is checked, the node generates the
+  delay proof, derives the draw from its own archive, takes the salt and
+  payload from its protected handoff, signs the opening under `reveal-sign`
+  and releases it as `work reveal` with `--opening` does. It answers
+  `missing-data` until the draw is checked and the publication window has
+  opened, and `busy` while a long delay proof is still being generated;
+  ask again. The opening is signed once per draw; a draw on another branch
+  is signed again.
+
+The node picks the newest session key of the author that holds the needed
+permissions, is current and unexpired, and whose seed it holds. Without one,
+`--sign` and `--commit` refuse with `human-action-required` before anything
+is signed. The node adds no limit of its own: your grant in
+`training/policy.json` and the key's own limits set by you apply. Revoke the
+key at any time with `nacre wallet session-key-revoke` or by changing the
+account rule; the node then refuses to sign, and a revoked or expired key
+also stops any edit it already pledged from landing.
+
+### File unattended on the founding network
+
+Create the key's seed in the node's sessions directory with
+`nacre wallet session-key-new`, then once, with your main key at the
+private terminal, grant it with `nacre wallet session-key-add`. Its AddSessionKey
+action names the key's public key, `actions` 985162418487296 (permission
+bits 47 pledge, 48 commitment and 49 opening), a NACRE daily limit, an
+expiry height and a free lane. The
+terminal review names this training authority before you sign. Each pledge
+locks the full author pledge (0.04 NACRE) from your spendable balance and
+counts against that daily limit together with the registration fee, so
+choose a limit that covers the filings of 144 blocks. Nothing else limits
+it.
+
+With `--sign` the node signs `commit-sign` and `safety-pledge` over the
+prepared version 8 core with that session key, and with `work reveal
+--commit` the opening under `reveal-sign`. The signed record is `core`, the
+commitment authority, the sponsor flag and the pledge authority. An isolated
+signer may sign the same three with that key instead; `work commit` and
+`work reveal` file either with no further approval. The pledge stays your
+own deposit, returned or seized as before. A pledge with the main key still
+goes through `nacre work pledge`.
 
 Wait through the check height `s+K = first - 1`. Here `K` is the required
 number of checked descendants of the draw block at `s`. Check the delay and
@@ -240,13 +327,15 @@ It also costs no burn, because nothing is registered.
 
 The trainer runs where PyTorch runs: a CUDA or Metal GPU with enough
 memory for the model, its optimizer state and the chosen regions. The
-reference machine is an aarch64 CUDA system with about 40 GB of usable
-memory that it shares with a live inference service. The loop's systemd
-unit (`tools/contributor/loop/nacre-contributor.service`) caps the whole
-group with `MemoryMax=40G`, `CPUQuota=1400%`, `Nice=19` and idle I/O.
-`pause_when` names a command that exits 0 while that service is busy (1
-when it is free). The loop then stops the trainer (SIGSTOP) and resumes it
-afterwards (`pause_mode` `end` ends the attempt instead). The node's exact
+loop's systemd unit (`tools/contributor/loop/nacre-contributor.service`)
+caps the whole group with `MemoryMax=<about half your RAM>` and
+`CPUQuota=<cores x 100%>`, numbers the person picks for the machine, and
+runs it at `Nice=19` with idle I/O. The daemon config's `caps.memory_gb`
+caps the trainer and has no default. If the machine also serves other
+work, such as an inference service, `pause_when` names a command that
+exits 0 while that work is busy (1 when it is free). The loop then stops
+the trainer (SIGSTOP) and resumes it afterwards (`pause_mode` `end` ends
+the attempt instead). The node's exact
 checks run on the node's own scoring backend, and an active trial is
 checked on the CPU.
 
@@ -260,9 +349,9 @@ because it is on the list.
   terms.
 - Its provenance can be verified: a fixed revision, a hash or commit, and
   a license file or dataset card at that revision.
-- It contains no text generated by Claude or GPT models. Teacher text
-  from the approved open-weight teachers is allowed when the recipe names
-  the teacher model and its request IDs.
+- It contains no text generated by a language model, except teacher
+  text that `loop.py teacher` wrote: its shard names one teacher model
+  and the request ID of every text, and the recipe records both.
 - It is not exam material and not held-out audit material.
 - It has the size and quality to matter: clean, deduplicated, broad text
   or code rather than boilerplate.
@@ -281,6 +370,20 @@ as `pending`, including the starter examples. Only the person approves or
 rejects a source, in the dashboard or at a terminal:
 
     python3 -I tools/contributor/loop/loop.py sources decide --contributor DATA/contributor ID approved
+
+To decide once for many sources, the person can save a standing source
+policy as `contributor/source-policy.json`:
+
+    {"version": 1, "licenses": ["mit", "apache-2.0", "cc-by-4.0"],
+     "origins": ["starter", "proposed-by-agent"], "max_bytes": 2000000000}
+
+A new source whose license identifier is listed, whose origin is listed
+(both by default) and whose pinned revision and known size fit then enters
+as `approved`, recorded as decided by `policy`; every other source waits
+as `pending`. `origins` and `max_bytes` are optional. Without the file, or
+with a malformed one, every source waits. An entry already in the
+registry keeps its decision and pin; a changed revision needs a new
+entry. Only the person writes the file.
 
 The loop trains only on approved sources. Fetch and prepare them with:
 
@@ -328,9 +431,12 @@ falls back to its own default plan. The trainer gets the time left before
 the target trial's registration window, less the evaluation reserve. The
 daemon runs `trainer.py attempt` and `trainer.py evaluate` and applies the
 gate. A passing edit is registered with `work build` (inert profile),
-`work commit-prepare`, the isolated signer and `work commit`. After the
-draw it is opened with the opening signer and `work reveal`, and the
-verdict is read from `work release-status` and `work results`. Training of
+`work commit-prepare --sign` and `work commit`: the node signs with your
+automation key ([Sign on the node](#sign-on-the-node)). After the draw it
+is opened with `work reveal --commit`, which the node signs too, and the
+verdict is read from `work release-status` and `work results`. External
+`signer` commands in the daemon config (`commit` and `opening`) replace the
+node's signature when you prefer an isolated signer. Training of
 the next attempt overlaps a pending submission, but the author's turn
 allows one registration at a time. If the model changes before
 registration, the attempt is dropped as `stale-base`. The owner chooses
@@ -340,7 +446,15 @@ pass `--approve-build` so the trainer sets `build_payload` in
 before evaluation and again before submission. Starting the daemon is the owner's consent to file within
 the grant without asking again.
 
-The steering agent runs where the model API keys are:
+A filing whose reply is lost (`filing-unconfirmed`, a timeout or a closed
+reply) or that the node already holds (`filing-in-progress`) is reconciled
+by its signed ID: the loop asks `work release-status` and otherwise sends
+the same signed commitment again while its registration window is open,
+never a fresh preparation. After the window release status decides. A
+duplicate reveal means the node already holds the opening, so it is not
+sent again.
+
+The steering agent runs next to the person's local node:
 
     python3 -I tools/contributor/loop/loop.py steer --config steer.json
 
@@ -351,15 +465,31 @@ agent also mirrors the machine's `contributor/` files into the local node's
 data directory, so the dashboard shows the loop. It sends source decisions
 and `control.json` back to the machine.
 
-Model access follows the development access rules. There is one fixed
-endpoint and the approved model IDs only. The contributor preference is
-Flash-Next, then DeepSeek, then Rororova, then Kitani when free. At most
-two requests are in flight project-wide, with immediate admission. Retries
-and parking follow the rules, a reply naming another model suspends that
-model, and the daily caps are $4 (contributor) and $1 (teacher). Teacher
-text comes only from DeepSeek between 00:00 and 06:00 UTC or from
-Rororova on fresh reported spare capacity (`loop.py teacher`). Every
-model-assisted plan records the model ID and request IDs in the recipe.
+The loop sends every model request through the local node, named by
+`nacre` (its binary) and `data` (its data directory) in `steer.json`. It
+never reads `models.json` or the key file and speaks to no model service
+itself. `nacre agent models --data PATH` gives it the checked model IDs
+and roles and the steering choice in force, as the dashboard shows it;
+each request is one job of `nacre agent contributor` or `nacre agent
+teacher`, the node's own client for the service that the person's
+`models.json` names. The agent manual (`SKILL.md`, "Model service") and
+the node manual give the format and the rules. Steering asks the models
+with the `contributor` role in file order (`auto`) or the one such model
+the person chose; `off` asks none. The choice is read from the node
+before every request and after every reply, and a reply from a model it
+no longer names is dropped. `loop.py teacher` asks the `teacher` models
+in file order: the first one that answers writes the whole shard, with
+the request ID of every text. Each model gets at most its
+`max_in_flight` requests at a time across every caller of the node. The
+node keeps the service's Retry-After and backoff per model, never
+repeats a request whose outcome is unknown, and refuses a reply that
+names another model or holds the key. `max_tokens` is sent only when
+`steer.json` or `--max-tokens` sets it. There is no spending, request,
+token or time-of-day limit.
+Without `models.json` no model request is sent: the daemon uses its own
+default plan after `plan_wait_seconds`, and the person's own agent can
+drive the node through MCP or the CLI. Every model-assisted plan records
+the model ID and request IDs in the recipe.
 
 The node's agent runs (`work agent-start`) cannot host this loop. Their
 runner is built only on macOS, gives a run no network, an empty
@@ -370,8 +500,8 @@ cannot commit or reveal.
 
 `contributor/status.json` shows the current state (`training`,
 `evaluating`, `waiting-window`, `submitted`, `paused`, `stopped` or
-`error`), the plan, the local figures, the resources and today's model
-spend. `contributor/history.jsonl` has one line per attempt with
+`error`), the plan, the local figures and the resources.
+`contributor/history.jsonl` has one line per attempt with
 `outcome`, `why` and the network `verdict`:
 
 | Outcome | Meaning |
@@ -386,5 +516,5 @@ spend. `contributor/history.jsonl` has one line per attempt with
 Many `gate-failed` lines with a small held-out drop mean the data is too
 narrow or the edit too large. `missed` with `below-required-gain` means
 the local estimate was optimistic: raise the margin factor. Burns are
-charged only on registration, so the loop's cost is the burns of its
-registered attempts plus its model spend.
+charged only on registration, so the loop's network cost is the burns of
+its registered attempts.

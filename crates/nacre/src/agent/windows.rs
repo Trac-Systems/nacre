@@ -19,7 +19,7 @@ use crate::{
     },
 };
 
-use super::{Error, FIXTURES, Result, Role, fixture_ids, provenance_io};
+use super::{Error, FIXTURES, Result, Role, fixture_ids, provenance_io, require_fixture_trees};
 
 pub(super) fn approved_data(
     selected: &Path,
@@ -81,6 +81,7 @@ pub(super) fn fixture_tree(
     data: &Root,
     hashes: Option<&mut BTreeSet<Hash>>,
 ) -> Result<FixtureTree> {
+    require_fixture_trees(data)?;
     let base = data.open_dir(FIXTURES).map_err(provenance_io)?;
     let mut entries = BTreeMap::new();
     let mut directories = Vec::new();

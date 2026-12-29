@@ -489,7 +489,8 @@ impl Window {
                 return Ok(None);
             };
             // A Commitment 8 record also carries the author's separate
-            // Master safety-pledge authority over the same core.
+            // safety-pledge authority over the same core: the Master rule
+            // or an author session holding the pledge permission.
             let verified = match &wire.pledge {
                 Some(pledge) => {
                     AuthorityContent::from_content(pledge.risk, policy.caps).and_then(|risk| {

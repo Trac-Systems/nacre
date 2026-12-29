@@ -188,11 +188,14 @@ pub(in crate::local) const SCHEMAS: &[(&str, &str)] = &[
         "{id:H,burn_if_registered:A,burn_if_skipped:A,refund_on_omission:A,burn_at_parent:A|null,\
         register_by:N}",
     ),
-    // A record prepared at the head for the isolated signer.
+    // A record prepared at the head for the isolated signer. A record the
+    // node's automation session signed names the signed commitment and the
+    // authority after its core.
     (
         "CommitPrepared",
         "{at:At,prepared:H,deadline:Deadline,register_by:N,author:H,payer:H,payload:H,\
-        payload_bytes:N,fee:A,stamp_bits:U,stamp:N,rebase:B,initial:B,core:bytes<9437184>}",
+        payload_bytes:N,fee:A,stamp_bits:U,stamp:N,rebase:B,initial:B,core:bytes<9437184>,\
+        commit:Ref<Commitment>|null,authority:bytes<131072>|null}",
     ),
     ("Job", "{job_id:H}"),
     (
@@ -237,8 +240,10 @@ pub(in crate::local) const SCHEMAS: &[(&str, &str)] = &[
         claimed_work:A,verified_work:A|null,improvements:N,lag:N,skipped:[Label,16],\
         pending:Deadline|null,warning:Text,work:WorkStatus,sources:[ArchiveSource,3],scoring:ScoringStatus|null,\
         genesis?:H,finality_conflict?:FinalityConflict|null,following?:B,follow_reason?:Label|null,\
-        installed_model?:H|null,installed_at?:At|null,resources?:LiveResources,training_profiles?:[Label,4],openai?:OpenAiStatus}",
+        installed_model?:H|null,installed_at?:At|null,resources?:LiveResources,training_profiles?:[Label,4],openai?:OpenAiStatus,\
+        relay?:RelayStatus}",
     ),
+    ("RelayStatus", "{sent:N,included:N,relayed:N}"),
     (
         "FinalityConflict",
         "{kind:Label,selected:At,alternative:At,common_ancestor:At,fault:At|null}",
@@ -484,17 +489,14 @@ pub(in crate::local) const SCHEMAS: &[(&str, &str)] = &[
     // dollar, memory in bytes, held-out loss and weights in millionths.
     (
         "TrainingStatus",
-        "{loop:TrainingLoop|null,control:TrainingControl}",
+        "{loop:TrainingLoop|null,control:TrainingControl,models:[Text,16]}",
     ),
-    (
-        "TrainingControl",
-        "{run:B,max_memory:N|null,steering:Label}",
-    ),
+    ("TrainingControl", "{run:B,max_memory:N|null,steering:Text}"),
     (
         "TrainingLoop",
         "{state:Label|null,since:N|null,written:N,paused_reason:Text|null,machine:Label|null,\
         trial:TrainingTrial|null,plan:TrainingPlan|null,local:TrainingResult,\
-        resources:TrainingResources,spend:TrainingSpend}",
+        resources:TrainingResources}",
     ),
     (
         "TrainingTrial",
@@ -512,10 +514,6 @@ pub(in crate::local) const SCHEMAS: &[(&str, &str)] = &[
     (
         "TrainingResources",
         "{memory:N|null,memory_cap:N|null,gpu:Label|null}",
-    ),
-    (
-        "TrainingSpend",
-        "{contributor:N|null,contributor_cap:N|null,teacher:N|null,teacher_cap:N|null}",
     ),
     (
         "TrainingAttempt",
@@ -539,6 +537,12 @@ pub(in crate::local) const SCHEMAS: &[(&str, &str)] = &[
         "MiningSetup",
         "{payout:H|null,threads:U|null,start:B,running:B,problem:Label|null,cores:U,\
         default_threads:U,available:B}",
+    ),
+    // `to`, `asset` and `amount` are set for a single plain transfer only.
+    (
+        "PendingTx",
+        "{at:At,id:H,account:H,tags:[U,64],bytes:N,units:N,max_base_fee:A,tip:A,valid_until:N,\
+        to:H|null,asset:H|null,amount:A|null}",
     ),
     ("Price", "{price_in:A,price_out:A}"),
     (

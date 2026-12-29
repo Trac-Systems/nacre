@@ -520,6 +520,7 @@ def _commit_authority(commit, state, height, rules):
                          commit_overhead=len(commit.core) + 1 + _counted_size(commit.auth)
                          + (_counted_size(commit.risk_auth) if commit.risk_auth is not None else 0))
         session = None
+    pledge_session = None
     if commit.policy == SAFETY_POLICY:
         author = state.accounts.get(commit.author, Account(0))
         initial = None
@@ -534,21 +535,26 @@ def _commit_authority(commit, state, height, rules):
         sizes = _authority_sizes(rules)
         sizes["commit_overhead"] = (len(commit.core) + 1 + _counted_size(commit.auth)
                                     + (_counted_size(commit.sponsor) if commit.sponsor is not None else 0))
-        verify_pledge(commit, author.auth, sizes, initial)
-    return payer, session, delegation
+        pledge_session = verify_pledge(commit, state, height, sizes, initial)
+    return payer, session, pledge_session, delegation
 
 
 def _funding(commit, state, height, authorize, rules):
+    pledge_key = None
     if authorize is None or commit.policy == SAFETY_POLICY:
-        payer, key, _ = _commit_authority(commit, state, height, rules)
+        payer, fee_key, pledge_key, _ = _commit_authority(commit, state, height, rules)
     else:
-        payer, key = authorize(commit, state, height)
+        payer, fee_key = authorize(commit, state, height)
     require(payer.balance >= commit.fee, "registration funds")
     if commit.policy == SAFETY_POLICY:
         require(state.accounts.get(commit.author, Account(0)).balance
                 >= commit.deposit + (commit.fee if commit.payer == commit.author else 0), "pledge funds")
-    session = state.sessions[key].debit(height, commit.fee) if key is not None and commit.fee else None
-    return payer, key, session
+    gross = {}
+    if fee_key is not None and commit.fee:
+        gross[fee_key] = commit.fee
+    if pledge_key is not None:
+        gross[pledge_key] = gross.get(pledge_key, 0) + commit.deposit
+    return payer, {key: state.sessions[key].debit(height, amount) for key, amount in gross.items()}
 
 
 def _check_terms(commit, context):
@@ -588,7 +594,7 @@ def enroll(height, records, contexts, state, *, preflight, bounty=None, authoriz
                         "registration bounty")
             locks = preflight(commit.declared, context)
             require(commit.author not in authors, "live turn")
-            payer, key, session = _funding(commit, current, height, authorize, rules)
+            payer, debited_sessions = _funding(commit, current, height, authorize, rules)
             if commit.policy == SAFETY_POLICY:
                 require(journal is not None and journal.safety_terms is not None
                         and journal.safety_terms.author_pledge == commit.deposit, "pledge journal")
@@ -599,8 +605,7 @@ def enroll(height, records, contexts, state, *, preflight, bounty=None, authoriz
             accounts[commit.payer] = replace(payer, balance=payer.balance - commit.fee)
             if journal is not None:
                 journal._safety_touched.add((1, commit.payer))
-        if session is not None:
-            sessions[key] = session
+        sessions.update(debited_sessions)
         if commit.policy == SAFETY_POLICY:
             journal._hold_pledge(commit.id, commit.author, context.trial.b, commit.deposit)
         entry = Registered(commit, height, context.trial.b, locks)
@@ -672,7 +677,7 @@ def check_opening(reveal, entry, improvement_draw, derived_draw, payload, declar
                                               commit.author, reveal.salt, reveal.payload, policy=commit.policy)
             and declaration == commit.declared.raw, "opening payload")
     require(not reveal.signals & ~signal_mask, "training signals")
-    _, _, grant = _commit_authority(commit, authority, height, rules)
+    _, _, _, grant = _commit_authority(commit, authority, height, rules)
     if commit.policy == SAFETY_POLICY:
         require(authority.journal is not None, "pledge journal")
         authority.journal.check_pledge(commit.id, commit.author, height, commit.deposit)

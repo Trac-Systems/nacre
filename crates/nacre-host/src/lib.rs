@@ -3,6 +3,7 @@ use std::{io, num::NonZeroUsize};
 
 pub mod alloc;
 mod budget;
+pub mod custody;
 #[cfg(target_os = "macos")]
 pub mod group;
 #[cfg(any(target_os = "linux", all(test, unix)))]

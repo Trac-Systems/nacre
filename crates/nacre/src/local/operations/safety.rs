@@ -91,7 +91,23 @@ fn status(call: Start<'_>) -> Result<Value, Code> {
             .map_err(|_| Code::Unverified)?
             == prepared;
         let (commit_branch, commit) = submission(&pin, deadline.commitment)?;
-        let (open_branch, open) = submission(&pin, deadline.opening)?;
+        let scheduled = node
+            .5
+            .scheduled_opening(entry.enrollment.id)
+            .filter(|opening| {
+                deadline
+                    .commitment
+                    .is_some_and(|commit| commit.id == opening.parent)
+            });
+        let scheduled_attempt = scheduled.and_then(|opening| {
+            use nacre_order::node::HistoryKind;
+            let location = pin.history_matches(opening.id).iter().find(|row| {
+                row.kind == HistoryKind::Tx && (opening.first..=opening.last).contains(&row.height)
+            })?;
+            let at = pin.ancestor(location.height.checked_sub(1)?).ok()?;
+            Some(SafetySubmission { id: opening.id, at })
+        });
+        let (open_branch, open) = submission(&pin, deadline.opening.or(scheduled_attempt))?;
         let live = settled.iter().find_map(|obligation| match obligation {
             Obligation::Reservation { reservation, .. }
                 if reservation.hidden == entry.enrollment.id =>
@@ -125,6 +141,8 @@ fn status(call: Start<'_>) -> Result<Value, Code> {
             .is_some_and(|attempt| attempt.at.height < at.height)
         {
             "opening-inclusion-unconfirmed"
+        } else if inclusion.is_some() && scheduled.is_some_and(|opening| at.height < opening.last) {
+            "opening-scheduled"
         } else if inclusion.is_some() {
             "included"
         } else if deadline

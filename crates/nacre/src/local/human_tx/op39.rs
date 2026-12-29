@@ -191,6 +191,27 @@ fn session(grant: &SessionGrant) -> String {
         .map(|tag| tag.to_string())
         .collect();
     let _ = writeln!(text, "Permitted action tags {}", tags.join(", "));
+    let training: Vec<&str> = [
+        (nacre_ledger::TRAINING_PLEDGE, "pledge the author deposit"),
+        (48, "sign commitments"),
+        (49, "sign openings"),
+    ]
+    .into_iter()
+    .filter(|&(bit, _)| grant.permits(bit))
+    .map(|(_, what)| what)
+    .collect();
+    if !training.is_empty() {
+        let _ = writeln!(
+            text,
+            "Training authority for this account, used without further approval: {}",
+            training.join(", ")
+        );
+    }
+    if grant.permits(nacre_ledger::TRAINING_PLEDGE) {
+        text.push_str(
+            "Each pledge locks the full author pledge of this account and counts against the daily NACRE limit below. A proven fault can take it\n",
+        );
+    }
     match &grant.recipients {
         None => text.push_str("Any recipient\n"),
         Some(list) if list.as_slice().is_empty() => {
@@ -564,6 +585,31 @@ pub(in crate::local) mod tests {
         receipts.remove(0)
     }
 
+    #[test]
+    fn session_review_names_the_training_authority() {
+        let key = HybridSecretKey::from_seeds(&[31; 32], &[32; 32]).unwrap();
+        let grant = |actions: u64| SessionGrant {
+            key: Box::new(key.public_key().unwrap()),
+            co_key: None,
+            expiry_height: 10_000,
+            max_per_day: List::new(Vec::new()).unwrap(),
+            recipients: None,
+            actions,
+            lane: 1,
+            calls: SortedSet::new(Vec::new()).unwrap(),
+        };
+        let automation = session(&grant((1 << 47) | (1 << 48) | (1 << 49)));
+        assert!(automation.contains("Permitted action tags 47, 48, 49\n"));
+        assert!(automation.contains(
+            "Training authority for this account, used without further approval: pledge the author deposit, sign commitments, sign openings\n"
+        ));
+        assert!(automation.contains("Each pledge locks the full author pledge"));
+        let reveal = session(&grant(1 << 49));
+        assert!(reveal.contains("used without further approval: sign openings\n"));
+        assert!(!reveal.contains("Each pledge"));
+        assert!(!session(&grant(1)).contains("Training authority"));
+    }
+
     /// The daemon HTTP binding with allowed and denied handles, the CLI
     /// client and the real MCP stdio server on one approved data root.
     pub(in crate::local) struct Bindings {
@@ -839,6 +885,170 @@ pub(in crate::local) mod tests {
 
     fn action(action: AuthorityAction) -> Vec<u8> {
         action.encode_to_vec()
+    }
+
+    /// A running node that reports `head` and serves only `serves`.
+    struct Running {
+        head: nacre_order::node::At,
+        serves: nacre_order::node::At,
+    }
+
+    impl crate::local::cli::RunningNode for Running {
+        fn head(&self) -> Result<Option<nacre_order::node::At>, Failure> {
+            Ok(Some(self.head))
+        }
+
+        fn serves(&self, at: nacre_order::node::At) -> Result<bool, Failure> {
+            Ok(at == self.serves)
+        }
+
+        fn includes(&self, _: Hash) -> Result<bool, Failure> {
+            Ok(false)
+        }
+    }
+
+    /// A main-key transfer while the node runs and mines: the review reads
+    /// the archive beside the running writer at a head the node serves, the
+    /// signed bytes go to the node's own queue, and its producer lands
+    /// them in the next block. The node keeps its writer lock throughout;
+    /// only a history choice still needs it stopped.
+    #[test]
+    fn a_main_key_transfer_queues_while_the_node_runs() {
+        use crate::local::{
+            cli::{open_archive, with_stopped_archive},
+            daemon::startup_failure,
+        };
+
+        let Funded {
+            _tree,
+            launcher,
+            mut node,
+            lock,
+            net,
+            sender,
+            sponsor,
+        } = funded();
+        let owner = Party::from_funded(sender);
+        let payee = Party::from_funded(sponsor).account;
+        let data = launcher.root(RootKind::Data).unwrap();
+        let running = head(&node);
+        let core = tx(
+            net,
+            owner.participant(),
+            Signer::Master,
+            None,
+            &[transfer(payee, [0; 32], 1_000)],
+            running.height + 100,
+        );
+        let refusal = |result: Result<(), Failure>| result.err().map(|error| error.details().1);
+
+        // The node mines on while the person reviews: it reports a later
+        // head and still serves the inspected one on its branch.
+        let moved = nacre_order::node::At {
+            height: running.height + 1,
+            block_id: [9; 32],
+            ..running
+        };
+        let mining = Running {
+            head: moved,
+            serves: running,
+        };
+        let id = open_archive(&launcher, true, Some(&mining), |archive, same_archive| {
+            same_archive()?;
+            let pin = archive.read(Select::Head).map_err(startup_failure)?;
+            assert_eq!(pin.at(), running, "the review pins the served head");
+            let (shown, signed) = sign(&pin, &core, &owner.secret)?;
+            assert!(shown.contains(&hex(payee)));
+            let review = Review::new(&pin, Operation::Submit, &signed, &|_| {
+                Err(Code::MissingData)
+            })?;
+            review.enqueue(data, || Ok(()))
+        })
+        .unwrap();
+        assert_eq!(id, h(HashContext::Tx, &core));
+
+        // The running node still holds its writer lock.
+        assert_eq!(
+            refusal(with_stopped_archive(&launcher, false, |_, _| Ok(()))),
+            Some(Code::Busy)
+        );
+        // A node that left the inspected head's branch refuses the review
+        // instead of pinning a head it does not serve.
+        let elsewhere = Running {
+            head: moved,
+            serves: moved,
+        };
+        assert_eq!(
+            refusal(open_archive(&launcher, false, Some(&elsewhere), |_, _| {
+                panic!("no review on an unserved head")
+            })),
+            Some(Code::StaleReference)
+        );
+
+        // The running node's producer lands the queued transfer.
+        let receipts = land_queued(&mut node, data, payee);
+        assert_eq!(receipts.len(), 1);
+        assert_eq!(receipts[0].tx_id, id);
+        assert_eq!(receipts[0].outcome, nacre_ledger::Outcome::Success);
+        drop(lock);
+    }
+
+    /// The grant command's signed 42 setup goes through the reviewed queue:
+    /// the queue keeps it for the producer, which includes it in the next
+    /// block, so the grant command can confirm inclusion.
+    #[test]
+    fn a_queued_mining_grant_reaches_the_producer() {
+        use crate::local::daemon::tests::payment::funded_with_price;
+
+        let Funded {
+            _tree,
+            launcher,
+            mut node,
+            lock,
+            net,
+            sender,
+            ..
+        } = funded_with_price(true);
+        let owner = Party::from_funded(sender);
+        let data = launcher.root(RootKind::Data).unwrap();
+        let miner = HybridSecretKey::from_seeds(&[3; 32], &[4; 32]).unwrap();
+        let mut setup = vec![42];
+        setup.extend(miner.public_key().unwrap().to_nbe());
+        100_000u128.encode(&mut setup);
+        let at = head(&node);
+        let core = tx(
+            net,
+            owner.participant(),
+            Signer::Master,
+            None,
+            &[setup],
+            at.height + 100,
+        );
+        let message =
+            nacre_crypto::SigningMessage::from_core(net, nacre_crypto::SigningPurpose::Tx, &core)
+                .unwrap();
+        let wire = signed(&core, owner.secret.sign(&message).unwrap());
+        let id = h(HashContext::Tx, &core);
+        assert_eq!(
+            super::super::enqueue(data, id, &wire, || Ok(())).unwrap(),
+            id
+        );
+        {
+            let pin = node.0.read(Select::Head).unwrap();
+            assert_eq!(
+                pending(data, &pin).unwrap().payments,
+                vec![wire.clone()],
+                "the queue keeps a grant setup"
+            );
+        }
+        let receipts = land_queued(&mut node, data, owner.account);
+        assert_eq!(receipts.len(), 1);
+        assert_eq!(receipts[0].tx_id, id);
+        assert_eq!(receipts[0].outcome, nacre_ledger::Outcome::Success);
+        let pin = node.0.read(Select::Head).unwrap();
+        let grant = pin.ledger().ledger().mining_grant(owner.account).unwrap();
+        assert!(grant.is_some_and(|grant| grant.limit == 100_000));
+        drop(lock);
     }
 
     #[tokio::test]

@@ -78,11 +78,14 @@ pub(super) fn status_at(
     let grant = summary.grant;
     let authority = authority(&pin, payout, grant.configured)?;
     let mode = candidate.map_or("idle", |candidate| candidate.mode.label());
-    let (rate, won, stale) = if host.is_some() {
+    let (rate, stale) = if host.is_some() {
         node.22.values()
     } else {
-        (None, 0, 0)
+        (None, 0)
     };
+    // The chain keeps this count, so it outlives a restart and a stopped
+    // miner. The rate and the stale work are for the current run only.
+    let won = pin.paid_blocks(payout).map_err(|error| read_code(&error))?;
     Ok(object([
         ("at", at_value(at)),
         ("payout", hash(payout)),

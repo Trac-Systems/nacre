@@ -530,7 +530,7 @@ def genesis():
         revision_input.update(pack("Q", len(raw)))
         revision_input.update(raw)
     revision = revision_input.digest()
-    assert revision.hex() == "561ede8f900a34b45d45d2a80701a8853ed9f18ebd65608f203cb9a8f60a4527"
+    assert revision.hex() == "c93b9a0e552289a09fa30cc30a0db1e81a6caf338ffae67a8b9853717980cc47"
     refs, _ = balances(out, parent, keys[0].account)
     trace = out.export(height=0, block=parent.id, network=NET, profile="T2 disposable nacre-tiny",
                        source_revision=revision, test_only_keys=[k.info for k in keys], puzzle=PUZZLE,

@@ -314,12 +314,11 @@ SCHEMAS = MappingProxyType({
     ),
     "ApprovalReview": '{id:H,terms:H,created_ms:N,expires_ms:N,role:Label,console:B,review:JSON}',
     "ApprovalDecision": '{id:H,expires_ms:N}',
-    "TrainingStatus": '{loop:TrainingLoop|null,control:TrainingControl}',
-    "TrainingControl": '{run:B,max_memory:N|null,steering:Label}',
+    "TrainingStatus": '{loop:TrainingLoop|null,control:TrainingControl,models:[Text,16]}',
+    "TrainingControl": '{run:B,max_memory:N|null,steering:Text}',
     "TrainingLoop": (
         '{state:Label|null,since:N|null,written:N,paused_reason:Text|null,machine:Label|null,trial:TrainingTr'
-        'ial|null,plan:TrainingPlan|null,local:TrainingResult,resources:TrainingResources,spend:TrainingSpend'
-        '}'
+        'ial|null,plan:TrainingPlan|null,local:TrainingResult,resources:TrainingResources}'
     ),
     "TrainingTrial": '{anchor:H|null,start:N|null,seal:N|null,draw_height:N|null,last:N|null}',
     "TrainingPlan": (
@@ -329,7 +328,6 @@ SCHEMAS = MappingProxyType({
     "TrainingData": '{source:Label,weight:A|null}',
     "TrainingResult": '{exam_gain:i128|null,floor:i128|null,heldout_before:i128|null,heldout_after:i128|null}',
     "TrainingResources": '{memory:N|null,memory_cap:N|null,gpu:Label|null}',
-    "TrainingSpend": '{contributor:N|null,contributor_cap:N|null,teacher:N|null,teacher_cap:N|null}',
     "TrainingAttempt": (
         '{time:N|null,trial:TrainingTrial|null,commit:H|null,method:Label|null,data:[TrainingData,64],rationa'
         'le:Text|null,steering:Label|null,exam_gain:i128|null,floor:i128|null,heldout_change:i128|null,submit'
@@ -344,6 +342,10 @@ SCHEMAS = MappingProxyType({
     "MiningSetup": (
         '{payout:H|null,threads:U|null,start:B,running:B,problem:Label|null,cores:U,'
         'default_threads:U,available:B}'
+    ),
+    "PendingTx": (
+        '{at:At,id:H,account:H,tags:[U,64],bytes:N,units:N,max_base_fee:A,tip:A,valid_until:N,'
+        'to:H|null,asset:H|null,amount:A|null}'
     ),
 })
 
@@ -434,7 +436,7 @@ R work/behavior-map source:Select -> Page<Metric>
 R work/regions source:Select -> Page<Ref<Region>>
 T work/build agent:Agent -> J(EditPayload)
 T work/check-local source:Select payload:Ref<EditPayload> proposed_tips?:A -> J(Verdict)
-L work/commit-prepare payload:Ref<EditPayload> repair_only?:B -> CommitPrepared
+L work/commit-prepare payload:Ref<EditPayload> repair_only?:B expected?:H -> CommitPrepared
 T work/commit commit:Ref<Commitment> budget:Budget prepared?:H authority?:bytes<131072> -> CommitReceipt
 T work/reveal opening:Ref<Reveal> payload:Ref<EditPayload> budget:Budget -> Id
 R work/mining-status payout:H -> MiningStatus
@@ -453,7 +455,7 @@ R work/agent-status job_id:H -> Progress
 R work/training-status -> TrainingStatus
 R work/training-history -> Page<TrainingAttempt>
 R work/data-sources -> Page<DataSource>
-L work/training-control run:B max_memory?:N steering:Label -> Ack
+L work/training-control run:B max_memory?:N steering:Text -> Ack
 L work/source-add name:Label url:Text<1024> revision:Label license:Label license_evidence_url:Text<1024> size?:N note?:Text<1000> -> Ack
 L work/source-decide id:Label digest:H approve:B -> Ack
 R bounty/list source:Select -> Page<Entry>
@@ -500,6 +502,7 @@ L wallet/new-account label?:Label password:Text -> NewAccount
 R work/mining-setup -> MiningSetup
 L work/mining-start payout:H threads:U -> Ack
 L work/mining-stop -> Ack
+R chain/pending -> Page<PendingTx>
 """
 
 # §2.1, lines 641–691. Each row has the same Submit and Wire<Action> fields.
@@ -640,6 +643,8 @@ LOCAL_ENTRIES = (
     LocalEntry("nacre wallet backup", "H", _fields("path:Text"), "Ack", "human CLI, encrypted backup"),
     LocalEntry("nacre wallet export-key", "H", _fields("account:H path:Text"), "Ack", "human CLI, encrypted export"),
     LocalEntry("nacre wallet unlock", "H", _fields("seconds:U"), "Ack", "bounded human CLI signing context"),
+    LocalEntry("nacre wallet session-key-new", "H", _fields("account:H key_id:U"), "Wire<PublicKey>",
+               "human CLI, session seed in the approved sessions directory, public output only"),
     LocalEntry("nacre mining key-create", None, (), "Wire<PublicKey>", "isolated host setup, public output only"),
     LocalEntry("nacre mining run", None, _fields("payout:H grant?:H"), "foreground MiningStatus, eventual exit",
                "host-configured local service"),

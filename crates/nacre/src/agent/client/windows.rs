@@ -130,7 +130,7 @@ impl Client {
         &self,
         job: &Job,
         body: &[u8],
-        key: &Credential,
+        route: &Route<'_>,
         idempotency: &str,
         stopped: impl Fn(bool) -> bool,
     ) -> Result<PipeReply> {
@@ -138,13 +138,13 @@ impl Client {
         let deadline = Instant::now().checked_add(timeout).ok_or(Error::Policy)?;
         let timeout = job.timeout_seconds.to_string();
         let size = MAX_BYTES.to_string();
-        let args = curl_args(&timeout, &size).map(OsStr::new);
+        let args = curl_args(route.endpoint, &timeout, &size).map(OsStr::new);
         let (child, input, output) = self.start(&args, 2 * body.len() as u64 + MAX_BYTES)?;
         if stopped(true) || Instant::now() >= deadline {
             return Err(Error::Capacity);
         }
         let child = child.resume().map_err(|_| Error::Unavailable)?;
-        exchange_pipes(input, output, job, body, key, idempotency, move |ready| {
+        exchange_pipes(input, output, job, body, route, idempotency, move |ready| {
             wait(child, deadline, || !ready || stopped(false))
         })
     }
@@ -292,44 +292,33 @@ pub(super) mod tests {
         path: &Path,
         job: &Job,
         body: &[u8],
-        key: &Credential,
+        route: &Route<'_>,
     ) {
         let profile = Root::open_native(path).unwrap();
         let data = profile.private_child("data", true).unwrap();
-        let config = profile.private_child("config", true).unwrap();
-        assert!(matches!(
-            credential_root(path, &[&data], &config),
-            Err(Error::Credential)
-        ));
-        let account = profile.private_child(ACCOUNT_DIRECTORY, true).unwrap();
-        let creds = account.private_child(CREDENTIAL_ROOT, true).unwrap();
-        assert!(matches!(
-            credential_root(path, &[&account], &config),
-            Err(Error::Credential)
-        ));
-        let approved = credential_root(path, &[&data], &config).unwrap();
-        put(
-            &creds,
-            Role::Contributor.credential(),
-            b"private-contributor\r\n",
-        );
+        let keys = profile.private_child("keys", true).unwrap();
+        put(&keys, "model-key", b"private-key\r\n");
+        let inside = data.private_child("keys", true).unwrap();
+        put(&inside, "model-key", b"private-key\n");
+        let key_path = path.join("keys").join("model-key");
         assert_eq!(
-            Credential::read(&approved, Role::Contributor).unwrap().0,
-            "private-contributor"
+            Credential::load(&key_path, &[&data]).unwrap().0,
+            "private-key"
         );
+        // A key inside an approved root is refused, as is a missing one.
         assert!(matches!(
-            Credential::read(&approved, Role::Teacher),
+            Credential::load(&path.join("data").join("keys").join("model-key"), &[&data]),
+            Err(Error::Credential)
+        ));
+        assert!(matches!(
+            Credential::load(&path.join("keys").join("missing"), &[&data]),
             Err(Error::Credential)
         ));
 
-        let role_file = path
-            .join(ACCOUNT_DIRECTORY)
-            .join(CREDENTIAL_ROOT)
-            .join(Role::Contributor.credential());
-        let alias = role_file.with_file_name("credential-alias");
-        std::fs::hard_link(&role_file, &alias).unwrap();
+        let alias = key_path.with_file_name("key-alias");
+        std::fs::hard_link(&key_path, &alias).unwrap();
         assert!(matches!(
-            Credential::read(&approved, Role::Contributor),
+            Credential::load(&key_path, &[&data]),
             Err(Error::Credential)
         ));
         std::fs::remove_file(alias).unwrap();
@@ -370,7 +359,7 @@ pub(super) mod tests {
         let probe = probe.resume().unwrap();
         thread::scope(|scope| {
             let writer = scope.spawn(move || {
-                write_config(&mut input, job, body, key, "offline-test").unwrap();
+                write_config(&mut input, job, body, route, "offline-test").unwrap();
             });
             let reader = scope.spawn(|| read_response(stdout));
             let deadline = Instant::now() + Duration::from_secs(10);
@@ -412,7 +401,9 @@ pub(super) mod tests {
             let peer = scope.spawn(move || {
                 let mut reader = std::io::BufReader::new(peer_input);
                 let mut headers = String::new();
-                for _ in 0..7 {
+                // Authorization, Idempotency-Key, Content-Type, Accept, the
+                // configured headers, Expect and the body flag.
+                for _ in 0..6 + route.headers.len() {
                     assert_ne!(reader.read_line(&mut headers).unwrap(), 0);
                 }
                 assert!(headers.contains("Authorization: Bearer synthetic-key"));
@@ -422,7 +413,7 @@ pub(super) mod tests {
                 assert_eq!(bytes, body);
                 peer_output.write_all(raw.as_bytes()).unwrap();
             });
-            let reply = exchange_pipes(input, output, job, body, key, "request-id", |ready| {
+            let reply = exchange_pipes(input, output, job, body, route, "request-id", |ready| {
                 peer.join().unwrap();
                 Ok(ready)
             })
@@ -431,7 +422,7 @@ pub(super) mod tests {
             let delivery = check_response(
                 &reply.bytes,
                 job,
-                key,
+                route.key,
                 SystemTime::UNIX_EPOCH,
                 reply.complete,
             );

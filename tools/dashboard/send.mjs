@@ -15,19 +15,19 @@ try {
   await page.go(node.ready.url);
   await page.wait("document.querySelector('.shell')", 'the dashboard');
   await open('wallet');
-  await click('Watch an account');
+  await click('Watch');
   await set('Address', node.ready.account);
   await set('Name', 'Sender');
   await click('Watch account');
-  await see('Session key 0');
+  await see('Balance');
 
   const recipient = 'cd'.repeat(32);
   await click('Send');
-  await page.wait("document.querySelector('dialog[open]')?.textContent.includes('spendable')", 'the send form');
+  await page.wait("document.querySelector('dialog[open]')?.textContent.includes('ready to spend')", 'the send form');
   await set('To', recipient);
   await set('Amount', '0.002');
-  await agree('Send 0.002 NACRE', undefined, 'Highest fees0.00000004 NACRE');
-  await page.wait("[...document.querySelectorAll('.toast')].some(node => node.textContent.startsWith('Submitted'))", 'the node to queue the payment');
+  await agree('Send 0.002 NACRE', undefined, 'Highest fees 0.00000004 NACRE');
+  await page.wait("[...document.querySelectorAll('.toast')].some(node => node.textContent.startsWith('Sent.'))", 'the node to queue the payment');
   assert.deepEqual(await node.command('land-payment', { to: recipient }), { reserve: '2' });
   console.log('The default dashboard payment credited 200,000 units to a new account and reserved 2 units for fees.');
 } finally {

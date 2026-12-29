@@ -11,6 +11,12 @@
 //!
 //! Both programs change `sources.json`, so each takes `sources.json.lock`
 //! first and reads the list again while it holds it.
+//!
+//! Plans come from the steering choice in `control.json`: "auto" (the first
+//! model with the contributor role in the order of `models.json`), "off"
+//! (built-in plans only) or the ID of one model that `models.json` lists with
+//! the contributor role. A choice that names no such model counts as "auto",
+//! here, in `nacre agent models` and so in the loop.
 
 use std::{
     io::{self, Read, Seek, SeekFrom},
@@ -21,6 +27,7 @@ use serde_json::{Map, Value as Json, json};
 
 use super::{
     admit::{Admission, Check, Identity, Policy},
+    agent::{MAX_ID_BYTES, MAX_MODELS, Models, steering, steering_choice},
     codec::{OperationCodec, Value},
     daemon::{Node, object},
     head::Intent,
@@ -75,8 +82,12 @@ pub(super) fn confirms(operation: &str) -> bool {
     matches!(operation, CONTROL | SOURCE_ADD | SOURCE_DECIDE)
 }
 
-/// They change a local file only and depend on no block.
-pub(super) fn admit(check: &Check<'_, (), Intent>) -> Result<Option<Intent>> {
+/// They change a local file only and depend on no block. `models` is the
+/// list the node read at start, which steering may name.
+pub(super) fn admit(
+    check: &Check<'_, (), Intent>,
+    models: Option<&Models>,
+) -> Result<Option<Intent>> {
     if !confirms(check.operation) {
         return Ok(None);
     }
@@ -85,7 +96,7 @@ pub(super) fn admit(check: &Check<'_, (), Intent>) -> Result<Option<Intent>> {
     };
     // The review of a request already says what is wrong with it.
     match check.operation {
-        CONTROL => control_file(check.input).map(drop)?,
+        CONTROL => control_file(check.input, models).map(drop)?,
         SOURCE_ADD => new_source(check.input).map(drop)?,
         _ => decision(check.input).map(drop)?,
     }
@@ -384,7 +395,6 @@ fn plan(value: &Json) -> Value {
 fn loop_value(status: &Json, written: u64) -> Value {
     let local = &status["local"];
     let resources = &status["resources"];
-    let spend = &status["spend_today"];
     object([
         ("state", label(&status["state"])),
         ("since", small(whole(&status["since"]))),
@@ -419,40 +429,38 @@ fn loop_value(status: &Json, written: u64) -> Value {
                 ("gpu", label(&resources["gpu"])),
             ]),
         ),
-        (
-            "spend",
-            object([
-                (
-                    "contributor",
-                    small(scaled(&spend["contributor_usd"], MILLION)),
-                ),
-                (
-                    "contributor_cap",
-                    small(scaled(&spend["caps_usd"][0], MILLION)),
-                ),
-                ("teacher", small(scaled(&spend["teacher_usd"], MILLION))),
-                ("teacher_cap", small(scaled(&spend["caps_usd"][1], MILLION))),
-            ]),
-        ),
     ])
 }
 
-const STEERING: &[&str] = &["auto", "deepseek", "flash-next", "off"];
-
 /// The controls in force. The loop runs without a file, so its absence says so.
-fn control_value(control: Option<&Json>) -> Value {
+/// A steering choice that names no listed model with the contributor role
+/// shows as "auto".
+fn control_value(control: Option<&Json>, models: Option<&Models>) -> Value {
     let control = control.unwrap_or(&Json::Null);
-    let steering = control["steering"]
-        .as_str()
-        .filter(|name| STEERING.contains(name));
     object([
         ("run", Value::Bool(control["run"].as_bool().unwrap_or(true))),
         (
             "max_memory",
             small(scaled(&control["max_memory_gb"], GIGABYTE).filter(|bytes| *bytes > 0)),
         ),
-        ("steering", Value::String(steering.unwrap_or("auto").into())),
+        (
+            "steering",
+            Value::String(steering(control["steering"].as_str(), models).into()),
+        ),
     ])
+}
+
+/// The steering choice in force for the data directory `data`, as the
+/// dashboard shows it.
+pub(in crate::local) fn steering_in_force(data: &Root, models: Option<&Models>) -> Result<String> {
+    let control = match directory(data)? {
+        Some(directory) => read_json(&directory, CONTROL_FILE, CONTROL_BYTES)?,
+        None => None,
+    };
+    let choice = control
+        .as_ref()
+        .and_then(|(control, _)| control["steering"].as_str());
+    Ok(steering(choice, models).into())
 }
 
 fn attempt(line: &Json) -> Value {
@@ -486,10 +494,22 @@ fn attempt(line: &Json) -> Value {
 pub(super) fn status(call: Start<'_>) -> Result<Value> {
     let (node, intent, _) = call.into_parts::<Node>()?;
     intent.read()?;
-    read_status(&node.2)
+    read_status(&node.2, node.13.models())
 }
 
-fn read_status(data: &Root) -> Result<Value> {
+/// The IDs a steering choice may name: the models with the contributor
+/// role, in the order of `models.json`.
+fn model_ids(models: Option<&Models>) -> Value {
+    Value::Array(models.map_or_else(Vec::new, |models| {
+        models
+            .planners()
+            .take(MAX_MODELS)
+            .map(|model| Value::String(model.id().into()))
+            .collect()
+    }))
+}
+
+fn read_status(data: &Root, models: Option<&Models>) -> Result<Value> {
     let (status, control) = match directory(data)? {
         Some(directory) => (
             read_json(&directory, STATUS_FILE, STATUS_BYTES)?,
@@ -506,8 +526,9 @@ fn read_status(data: &Root) -> Result<Value> {
         ),
         (
             "control",
-            control_value(control.as_ref().map(|(control, _)| control)),
+            control_value(control.as_ref().map(|(control, _)| control), models),
         ),
+        ("models", model_ids(models)),
     ]))
 }
 
@@ -592,9 +613,12 @@ fn digest(entry: &Json) -> String {
 fn source_value(entry: &Json) -> Value {
     let status = entry["status"].as_str();
     let origin = entry["origin"].as_str();
-    // The loop trains only on an approval a person gave, so nothing else reads as one.
+    // The loop trains only on an approval a person gave, one by one or through
+    // their standing source policy, so nothing else reads as one.
     let status = match status {
-        Some("approved") if entry["decided_by"] == "human" => "approved",
+        Some("approved") if entry["decided_by"] == "human" || entry["decided_by"] == "policy" => {
+            "approved"
+        }
         Some("rejected") => "rejected",
         _ => "pending",
     };
@@ -859,9 +883,9 @@ fn free_id(name: &str, entries: &[Json]) -> String {
         .expect("the list is bounded")
 }
 
-fn control_file(input: &Value) -> Result<Json> {
-    let steering = line(input, "steering", LABEL_BYTES)?;
-    if !STEERING.contains(&steering) {
+fn control_file(input: &Value, models: Option<&Models>) -> Result<Json> {
+    let choice = line(input, "steering", MAX_ID_BYTES)?;
+    if !steering_choice(choice, models) {
         return Err(Code::InvalidArgument);
     }
     let memory = match input.get("max_memory") {
@@ -874,7 +898,7 @@ fn control_file(input: &Value) -> Result<Json> {
     Ok(json!({
         "run": flag(input, "run")?,
         "max_memory_gb": memory,
-        "steering": steering,
+        "steering": choice,
     }))
 }
 
@@ -882,7 +906,7 @@ pub(super) fn control(call: Start<'_>) -> Result<Value> {
     let (node, Intent::Contributor, input) = call.into_parts::<Node>()? else {
         return Err(Code::Internal);
     };
-    set_control(&node.2, &control_file(&input)?)
+    set_control(&node.2, &control_file(&input, node.13.models())?)
 }
 
 fn set_control(data: &Root, control: &Json) -> Result<Value> {

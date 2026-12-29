@@ -7,14 +7,26 @@ use super::*;
 use crate::local::{
     agent::tests::TestTree,
     agent::{
-        policy::{Lane, Role},
+        models::tests::{ENDPOINT, MODEL_A, MODEL_B, list, models},
+        policy::Role,
         scheduler::Scheduler,
-        tests::{DEEP, FLASH, RORO, at, capacity, job, put},
+        tests::{at, configured, job, put, reserve},
     },
 };
 
+static MODELS: std::sync::LazyLock<Models> = std::sync::LazyLock::new(configured);
+
 fn check_response(raw: &[u8], job: &Job, key: &Credential, now: SystemTime) -> Delivery {
-    super::check_response(raw, job, key, now, true)
+    super::check_response(raw, job, Some(key), now, true)
+}
+
+/// The example endpoint with `key` and `headers`.
+fn route<'a>(key: Option<&'a Credential>, headers: &'a [(String, String)]) -> Route<'a> {
+    Route {
+        endpoint: MODELS.endpoint(),
+        key,
+        headers,
+    }
 }
 
 fn response(status: u16, media: &str, headers: &str, body: &str) -> String {
@@ -26,7 +38,7 @@ fn response(status: u16, media: &str, headers: &str, body: &str) -> String {
 
 fn fake_endpoint(
     job: &Job,
-    key: &Credential,
+    route: &Route<'_>,
     response: &str,
     verify: impl FnOnce(&str, &[u8]) + Send,
 ) -> Delivery {
@@ -71,79 +83,112 @@ fn fake_endpoint(
         let authority = ENDPOINT.strip_prefix("https://").unwrap();
         let (host, path) = authority.split_once('/').unwrap();
         write!(client, "POST /{path} HTTP/1.1\r\nHost: {host}\r\n").unwrap();
-        for header in request_headers(job, key, "test-idempotency") {
+        for header in request_headers(job, route, "test-idempotency") {
             write!(client, "{header}\r\n").unwrap();
         }
         write!(client, "Content-Length: {}\r\n\r\n", payload.len()).unwrap();
         client.write_all(&payload).unwrap();
         let raw = crate::local::agent::read_bounded(client).unwrap();
         server.join().unwrap();
-        check_response(&raw, job, key, SystemTime::UNIX_EPOCH)
+        super::check_response(&raw, job, route.key, SystemTime::UNIX_EPOCH, true)
     })
 }
 
 #[test]
-fn uses_only_the_selected_runtime_key_and_batch_admission_header() {
+fn sends_the_key_file_key_and_configured_headers_only_in_the_request_head() {
     let tree = TestTree::new();
     let dir = tree.root();
-    put(&dir, Role::Contributor.credential(), b"dummy-contributor\n");
     assert!(matches!(
-        Credential::read(&dir, Role::Teacher),
+        Credential::read(&dir, "model-key"),
         Err(Error::Credential)
     ));
-    put(&dir, Role::Teacher.credential(), b"dummy-teacher\r\n");
-    let teacher = Credential::read(&dir, Role::Teacher).unwrap();
-    let contributor = Credential::read(&dir, Role::Contributor).unwrap();
-    assert_eq!(contributor.0, "dummy-contributor");
+    put(&dir, "model-key", b"dummy-key\r\n");
+    let key = Credential::read(&dir, "model-key").unwrap();
+    assert_eq!(key.0, "dummy-key");
 
-    let task = job("teacher", DEEP, "batch", false);
+    let model = "example-org/example-model-a";
+    let task = job("teacher", model, "batch", false);
+    let headers = [("X-Example-Route".to_owned(), "batch".to_owned())];
+    let route = route(Some(&key), &headers);
     let input = br#"{"messages":[{"content":"line 1\nurl = \"https://example.test\""}]}"#;
     let mut config = Vec::new();
-    write_config(&mut config, &task, input, &teacher, "test-idempotency").unwrap();
+    write_config(&mut config, &task, input, &route, "test-idempotency").unwrap();
     let config = String::from_utf8(config).unwrap();
     assert_eq!(config.lines().count(), if cfg!(windows) { 8 } else { 7 });
-    assert!(config.contains("header = \"Authorization: Bearer dummy-teacher\""));
+    assert_eq!(
+        config.lines().next(),
+        Some("header = \"Authorization: Bearer dummy-key\"")
+    );
+    assert_eq!(
+        config.lines().nth(4),
+        Some("header = \"X-Example-Route: batch\"")
+    );
     assert!(config.lines().nth(6).unwrap().starts_with("data-binary = "));
-    let escaped_model = DEEP.replace('/', r"\/");
+    let escaped_model = model.replace('/', r"\/");
     let response_body = format!(
         r#"{{"model":"{escaped_model}","id":"r1","choices":[{{"index":0,"message":{{"content":"synthetic output"}},"finish_reason":"stop"}}]}}"#
     );
     let reply = fake_endpoint(
         &task,
-        &teacher,
+        &route,
         &response(200, "application/json", "", &response_body),
         |header, body| {
             assert!(header.starts_with("POST /v1/chat/completions HTTP/1.1\r\n"));
-            assert!(header.contains("Authorization: Bearer dummy-teacher\r\n"));
+            assert!(header.contains("Authorization: Bearer dummy-key\r\n"));
             assert!(header.contains("Idempotency-Key: test-idempotency\r\n"));
-            assert!(header.contains("X-Mayhem-Max-Wait-Ms: 0\r\n"));
-            assert!(!header.contains("dummy-contributor"));
+            assert!(header.contains("X-Example-Route: batch\r\n"));
             assert_eq!(body, serde_json::to_vec(&task.chat).unwrap());
             assert!(
                 !body
-                    .windows(b"dummy-teacher".len())
-                    .any(|bytes| bytes == b"dummy-teacher")
+                    .windows(b"dummy-key".len())
+                    .any(|bytes| bytes == b"dummy-key")
             );
         },
     );
     assert!(matches!(reply.outcome, Outcome::Completed { ref id, .. } if id == "r1"));
     assert_eq!(reply.response.as_deref(), Some(response_body.as_str()));
+
+    // A reply that carries the key is never returned.
+    let echoed = format!(
+        r#"{{"model":"{escaped_model}","id":"r1","choices":[{{"index":0,"message":{{"content":"dummy-key"}},"finish_reason":"stop"}}]}}"#
+    );
+    let reply = check_response(
+        response(200, "application/json", "", &echoed).as_bytes(),
+        &task,
+        &key,
+        at(1),
+    );
+    assert!(reply.response.is_none());
 }
 
 #[test]
 fn rejects_redirect_and_disables_forwarding_in_curl() {
-    let task = job("interactive", FLASH, "interactive", false);
+    let task = job("interactive", MODEL_A, "interactive", false);
+    let key = Credential("dummy".into());
     let reply = fake_endpoint(
         &task,
-        &Credential("dummy".into()),
+        &route(Some(&key), &[]),
         &response(307, "application/json", "Location: /relay\r\n", "{}"),
-        |header, _| assert!(header.contains("X-Mayhem-Max-Wait-Ms: 0")),
+        |header, _| assert!(header.contains("Idempotency-Key: test-idempotency")),
     );
     assert!(matches!(reply.outcome, Outcome::Failed));
     assert!(reply.response.is_none());
     let size = MAX_BYTES.to_string();
-    let args = curl_args("30", &size);
+    let loopback = models(&{
+        let mut value = list();
+        value["endpoint"] = "http://127.0.0.1:8080/v1/chat/completions".into();
+        value
+    });
+    let args = curl_args(loopback.endpoint(), "30", &size);
+    assert!(args.windows(2).any(|pair| pair == ["--proto", "=http"]));
+    assert!(
+        args.windows(2)
+            .any(|pair| pair == ["--url", "http://127.0.0.1:8080/v1/chat/completions"])
+    );
+    let args = curl_args(MODELS.endpoint(), "30", &size);
     assert_eq!(args[0], "--disable");
+    assert!(args.contains(&"--globoff"));
+    assert!(args.contains(&"--path-as-is"));
     assert!(args.windows(2).any(|pair| pair == ["--url", ENDPOINT]));
     assert!(args.windows(2).any(|pair| pair == ["--request", "POST"]));
     assert!(args.windows(2).any(|pair| pair == ["--proto", "=https"]));
@@ -169,11 +214,11 @@ fn exact_model_complete_stream_and_retry_after_are_checked() {
             r#"data: {{"id":"{id}","model":"{model}","choices":[{{"index":0,"delta":{{"content":"{text}"}},"finish_reason":{finish}}}]}}"#
         )
     }
-    let task = job("stream", FLASH, "interactive", true);
+    let task = job("stream", MODEL_A, "interactive", true);
     let key = Credential("dummy".into());
     let clock = SystemTime::UNIX_EPOCH + Duration::from_secs(100);
-    let first = packet(FLASH, "r1", "fixture", "null");
-    let last = packet(FLASH, "r1", " text", "\"stop\"");
+    let first = packet(MODEL_A, "r1", "fixture", "null");
+    let last = packet(MODEL_A, "r1", " text", "\"stop\"");
     let stream = |body: &str| {
         check_response(
             response(200, "text/event-stream", "", body).as_bytes(),
@@ -195,12 +240,12 @@ fn exact_model_complete_stream_and_retry_after_are_checked() {
     ] {
         assert!(matches!(stream(&incomplete).outcome, Outcome::Unknown));
     }
-    let reidentified = packet(FLASH, "r2", "", "\"stop\"");
+    let reidentified = packet(MODEL_A, "r2", "", "\"stop\"");
     assert!(matches!(
         stream(&format!("{first}\n\n{reidentified}\n\ndata: [DONE]\n\n")).outcome,
         Outcome::Unknown
     ));
-    let mismatched = packet(DEEP, "r1", "", "\"stop\"");
+    let mismatched = packet(MODEL_B, "r1", "", "\"stop\"");
     assert!(matches!(
         stream(&format!("{first}\n\n{mismatched}\n\ndata: [DONE]\n\n")).outcome,
         Outcome::Conflict { completed: true }
@@ -231,10 +276,10 @@ fn exact_model_complete_stream_and_retry_after_are_checked() {
 
 #[test]
 fn nonstream_model_conflict_and_length_do_not_produce_evidence() {
-    let task = job("interactive", FLASH, "interactive", false);
+    let task = job("interactive", MODEL_A, "interactive", false);
     let key = Credential("dummy".into());
     let now = SystemTime::UNIX_EPOCH;
-    for (model, reason) in [(DEEP, "stop"), (FLASH, "length")] {
+    for (model, reason) in [(MODEL_B, "stop"), (MODEL_A, "length")] {
         let body = format!(
             r#"{{"model":"{model}","id":"r1","choices":[{{"index":0,"message":{{"content":"fixture"}},"finish_reason":"{reason}"}}]}}"#
         );
@@ -254,25 +299,14 @@ fn nonstream_model_conflict_and_length_do_not_produce_evidence() {
 
 #[test]
 fn retry_deadline_survives_restart_at_fractional_response_time() {
-    use crate::local::agent::tests::KITANI;
-
     let now = SystemTime::UNIX_EPOCH + Duration::from_millis(100_250);
-    let task = job("fractional-retry", KITANI, "batch", false);
+    let task = job("fractional-retry", MODEL_A, "batch", false);
     let credential = Credential("dummy".into());
     for (header, expected) in [("5", 106), ("Thu, 01 Jan 1970 00:01:47 GMT", 107)] {
         let tree = TestTree::new();
         let root = tree.root();
         let reserve = |at| {
-            Scheduler(&root).update(|state| {
-                state.reserve(
-                    &task,
-                    Role::Contributor,
-                    Lane::Kitani,
-                    &capacity(at, 1, 0),
-                    at,
-                    [0; 32],
-                )
-            })
+            Scheduler(&root).update(|state| reserve(state, &task, Role::Contributor, at, [0; 32]))
         };
         let key = reserve(100).unwrap();
         let raw = response(
@@ -292,7 +326,7 @@ fn retry_deadline_survives_restart_at_fractional_response_time() {
 
 #[test]
 fn retry_refuses_partial_stream_after_a_heartbeat_with_generic_media() {
-    let task = job("partial", RORO, "batch", true);
+    let task = job("partial", MODEL_A, "batch", true);
     let key = Credential("dummy".into());
     let partial = ": heartbeat\n\ndata: {\"id\":\"partial\"}\n\n";
     let raw = response(
@@ -306,24 +340,15 @@ fn retry_refuses_partial_stream_after_a_heartbeat_with_generic_media() {
 }
 
 #[test]
-fn ambiguous_overload_parks_the_lane_without_releasing_its_reservation() {
-    let task = job("partial", RORO, "batch", true);
-    let other = job("another", RORO, "batch", false);
+fn ambiguous_overload_parks_the_model_without_releasing_its_reservation() {
+    let task = job("partial", MODEL_A, "batch", true);
+    let other = job("another", MODEL_A, "batch", false);
     let raw = response(503, "text/event-stream", "Retry-After: 60\r\n", "data: {");
     let delivery = check_response(raw.as_bytes(), &task, &Credential("dummy".into()), at(100));
     let tree = TestTree::new();
     let root = tree.root();
     let reserve = |task: &Job, now| {
-        Scheduler(&root).update(|state| {
-            state.reserve(
-                task,
-                Role::Contributor,
-                Lane::Rororova,
-                &capacity(now, 2, 2),
-                now,
-                [0; 32],
-            )
-        })
+        Scheduler(&root).update(|state| reserve(state, task, Role::Contributor, now, [0; 32]))
     };
     let key = reserve(&task, 100).unwrap();
     Scheduler(&root)
@@ -336,32 +361,23 @@ fn ambiguous_overload_parks_the_lane_without_releasing_its_reservation() {
 }
 
 #[test]
-fn changed_model_and_id_suspend_the_lane_across_restart() {
-    let task = job("conflicting", FLASH, "interactive", true);
-    let another = job("new", FLASH, "interactive", false);
+fn changed_model_and_id_suspend_the_model_across_restart() {
+    let task = job("conflicting", MODEL_A, "interactive", true);
+    let another = job("new", MODEL_A, "interactive", false);
     let tree = TestTree::new();
     let root = tree.root();
     let reserve = |task: &Job, now| {
-        Scheduler(&root).update(|state| {
-            state.reserve(
-                task,
-                Role::Contributor,
-                Lane::FlashNext,
-                &capacity(now, 1, 0),
-                now,
-                [0; 32],
-            )
-        })
+        Scheduler(&root).update(|state| reserve(state, task, Role::Contributor, now, [0; 32]))
     };
     let key = reserve(&task, 100).unwrap();
-    let first = serde_json::json!({"model": FLASH, "id": "r1", "choices": [{"index": 0, "delta": {"content": "first"}}]});
-    let last = serde_json::json!({"model": DEEP, "id": "r2", "choices": [{"index": 0, "finish_reason": "stop"}]});
+    let first = serde_json::json!({"model": MODEL_A, "id": "r1", "choices": [{"index": 0, "delta": {"content": "first"}}]});
+    let last = serde_json::json!({"model": MODEL_B, "id": "r2", "choices": [{"index": 0, "finish_reason": "stop"}]});
     let body = format!("data: {first}\n\ndata: {last}\n\ndata: [DONE]\n\n");
     let raw = response(200, "text/event-stream", "", &body);
     let interrupted = super::check_response(
         raw.as_bytes(),
         &task,
-        &Credential("dummy".into()),
+        Some(&Credential("dummy".into())),
         at(100),
         false,
     );
@@ -381,27 +397,124 @@ fn changed_model_and_id_suspend_the_lane_across_restart() {
 }
 
 #[test]
-fn interactive_requests_also_require_immediate_provider_admission() {
-    let task = job("interactive", FLASH, "interactive", false);
+fn requests_without_a_key_file_send_no_authorization() {
+    let task = job("interactive", MODEL_A, "interactive", false);
     let reply = fake_endpoint(
         &task,
-        &Credential("dummy".into()),
+        &route(None, &[]),
         &response(503, "application/json", "", "{}"),
-        |headers, _| assert!(headers.contains("X-Mayhem-Max-Wait-Ms: 0\r\n")),
+        |headers, _| {
+            assert!(!headers.to_ascii_lowercase().contains("authorization"));
+            assert!(headers.contains("Content-Type: application/json\r\n"));
+        },
     );
     assert!(matches!(reply.outcome, Outcome::Retry(None)));
 }
 
 #[test]
+fn a_reply_holding_the_key_in_any_decoded_form_is_refused() {
+    let key = Credential("dummy-key".into());
+    // "\u0064" decodes to "d": the raw text never holds the key.
+    let escaped = r"\u0064ummy-key";
+    let reply = |id: &str, content: &str, extra: &str| {
+        format!(
+            r#"{{"model":"{MODEL_A}","id":"{id}","choices":[{{"index":0,"message":{{"content":"{content}"}},"finish_reason":"stop"}}]{extra}}}"#
+        )
+    };
+    let task = job("leak", MODEL_A, "batch", false);
+    let check = |body: &str| {
+        check_response(
+            response(200, "application/json", "", body).as_bytes(),
+            &task,
+            &key,
+            at(100),
+        )
+    };
+    for content in [
+        "fixture",
+        r#"{\"rationale\":\"line\\none \\u0041\"}"#,
+        r"trailing \\",
+    ] {
+        let clean = check(&reply("r1", content, ""));
+        assert!(
+            matches!(clean.outcome, Outcome::Completed { .. }),
+            "{content}"
+        );
+        assert!(clean.response.is_some());
+    }
+    for body in [
+        reply("r1", "fixture", ",\"note\":\"dummy-key\""),
+        reply(escaped, "fixture", ""),
+        reply("r1", escaped, ""),
+        reply(
+            "r1",
+            "fixture",
+            &format!(",\"note\":\"{escaped}\",\"note\":\"x\""),
+        ),
+        reply("r1", "fixture", &format!(",\"{escaped}\":1")),
+        reply("r1", "fixture", ",\"parts\":[\"dummy\",\"-key\"]"),
+        // JSON written inside the answer, as a plan is: its reader decodes
+        // the inner escapes once more, or twice for doubled ones.
+        reply("r1", r#"{\"rationale\":\"\\u0064ummy-key\"}"#, ""),
+        reply("r1", r#"{\"rationale\":\"\\\\u0064ummy\\\\u002dkey\"}"#, ""),
+        reply("r1", "fixture", ",\"dummy\":\"-key\""),
+    ] {
+        let delivery = check(&body);
+        assert!(delivery.response.is_none(), "{body}");
+        assert!(matches!(delivery.outcome, Outcome::Unknown), "{body}");
+    }
+    let task = job("leak-stream", MODEL_A, "batch", true);
+    let packet = |id: &str, text: &str, finish: &str| {
+        format!(
+            r#"data: {{"id":"{id}","model":"{MODEL_A}","choices":[{{"index":0,"delta":{{"content":"{text}"}},"finish_reason":{finish}}}]}}"#
+        )
+    };
+    let stream = |first: &str, last: &str| {
+        check_response(
+            response(
+                200,
+                "text/event-stream",
+                "",
+                &format!("{first}\n\n{last}\n\ndata: [DONE]\n\n"),
+            )
+            .as_bytes(),
+            &task,
+            &key,
+            at(100),
+        )
+    };
+    let clean = stream(
+        &packet("r1", "fixture", "null"),
+        &packet("r1", " text", "\"stop\""),
+    );
+    assert!(matches!(clean.outcome, Outcome::Completed { .. }));
+    for (first, last) in [
+        (
+            packet("r1", "dummy", "null"),
+            packet("r1", "-key", "\"stop\""),
+        ),
+        (packet("r1", escaped, "null"), packet("r1", ".", "\"stop\"")),
+        (
+            packet(escaped, "a", "null"),
+            packet(escaped, "b", "\"stop\""),
+        ),
+    ] {
+        let delivery = stream(&first, &last);
+        assert!(delivery.response.is_none(), "{first}");
+        assert!(matches!(delivery.outcome, Outcome::Unknown), "{first}");
+    }
+}
+
+#[test]
 fn text_only_client_refuses_tool_call_finish_in_json_and_streams() {
     for stream in [false, true] {
-        let task = job("tools", FLASH, "interactive", stream);
+        let task = job("tools", MODEL_A, "interactive", stream);
         let choice = if stream {
             serde_json::json!({"index": 0, "finish_reason": "tool_calls", "delta": {}})
         } else {
             serde_json::json!({"index": 0, "finish_reason": "tool_calls", "message": {}})
         };
-        let packet = serde_json::json!({"model": FLASH, "id": "r1", "choices": [choice]});
+        let packet = serde_json::json!({"model": MODEL_A, "id": "r1", "choices": [choice]});
         let (media, body) = if stream {
             (
                 "text/event-stream",
@@ -418,26 +531,17 @@ fn text_only_client_refuses_tool_call_finish_in_json_and_streams() {
 }
 
 #[test]
-fn conflicting_model_with_incomplete_choice_suspends_lane() {
+fn conflicting_model_with_incomplete_choice_suspends_the_model() {
     for stream in [false, true] {
         let tree = TestTree::new();
         let config = tree.root();
-        let task = job("response", FLASH, "interactive", stream);
-        let other = job("next", FLASH, "interactive", stream);
+        let task = job("response", MODEL_A, "interactive", stream);
+        let other = job("next", MODEL_A, "interactive", stream);
         let reserve = |job: &Job, t| {
-            Scheduler(&config).update(|s| {
-                s.reserve(
-                    job,
-                    Role::Contributor,
-                    Lane::FlashNext,
-                    &capacity(t, 1, 0),
-                    t,
-                    [0; 32],
-                )
-            })
+            Scheduler(&config).update(|s| reserve(s, job, Role::Contributor, t, [0; 32]))
         };
         let key = reserve(&task, 100).unwrap();
-        let packet = serde_json::json!({"model":DEEP,"id":"r1","choices":[{"finish_reason":"stop","message":{"content":"sample"}}]});
+        let packet = serde_json::json!({"model":MODEL_B,"id":"r1","choices":[{"finish_reason":"stop","message":{"content":"sample"}}]});
         let raw = if stream {
             response(
                 200,
@@ -477,14 +581,13 @@ fn conflicting_model_with_incomplete_choice_suspends_lane() {
 fn rev_c97c_response(body: &str, stream: bool, code: u16) -> (String, bool, bool) {
     let tree = TestTree::new();
     let config = tree.root();
-    let task = job("response", FLASH, "interactive", stream);
+    let task = job("response", MODEL_A, "interactive", stream);
     let reserve = |name, t| {
         Scheduler(&config).update(|s| {
-            s.reserve(
-                &job(name, FLASH, "interactive", stream),
+            reserve(
+                s,
+                &job(name, MODEL_A, "interactive", stream),
                 Role::Contributor,
-                Lane::FlashNext,
-                &capacity(t, 1, 0),
                 t,
                 [1; 32],
             )
@@ -525,7 +628,7 @@ fn rev_c97c_response(body: &str, stream: bool, code: u16) -> (String, bool, bool
 #[test]
 fn rev_c97c_sse_sequence() {
     // The full struct decoder accepts a positional sequence too.
-    let packet = serde_json::json!(["r1",DEEP,[{"index":0,"finish_reason":"stop","delta":{"content":"sample"},"message":{"content":"sample"}}]]);
+    let packet = serde_json::json!(["r1",MODEL_B,[{"index":0,"finish_reason":"stop","delta":{"content":"sample"},"message":{"content":"sample"}}]]);
     assert_eq!(
         rev_c97c_response(&packet.to_string(), false, 200),
         ("Conflict".into(), false, false)
@@ -535,8 +638,9 @@ fn rev_c97c_sse_sequence() {
 }
 #[test]
 fn rev_c97c_sse_later_model() {
-    let first = serde_json::json!({"model":FLASH,"id":"r1","choices":[{"delta":{"content":"a"}}]});
-    let last = serde_json::json!({"model":DEEP,"id":"r1","choices":[{"index":0,"finish_reason":"stop","delta":{"content":"b"}}]});
+    let first =
+        serde_json::json!({"model":MODEL_A,"id":"r1","choices":[{"delta":{"content":"a"}}]});
+    let last = serde_json::json!({"model":MODEL_B,"id":"r1","choices":[{"index":0,"finish_reason":"stop","delta":{"content":"b"}}]});
     let r = rev_c97c_response(
         &format!("data: {first}\n\ndata: {last}\n\ndata: [DONE]\n\n"),
         true,
@@ -546,14 +650,14 @@ fn rev_c97c_sse_later_model() {
 }
 #[test]
 fn rev_c97c_duplicate_model() {
-    let p = format!(r#"{{"model":"{DEEP}","model":"{FLASH}","choices":[{{}}]}}"#);
+    let p = format!(r#"{{"model":"{MODEL_B}","model":"{MODEL_A}","choices":[{{}}]}}"#);
     let j = rev_c97c_response(&p, false, 200);
     let s = rev_c97c_response(&format!("data: {p}\n\ndata: [DONE]\n\n"), true, 200);
     assert!(!j.2 && !s.2);
 }
 #[test]
 fn rev_c97c_wrong_model_unindexed() {
-    let p = serde_json::json!({"model":DEEP,"id":"r1","choices":[{"finish_reason":"stop","message":{"content":"sample"}}]});
+    let p = serde_json::json!({"model":MODEL_B,"id":"r1","choices":[{"finish_reason":"stop","message":{"content":"sample"}}]});
     for code in [200, 429, 503] {
         let j = rev_c97c_response(&p.to_string(), false, code);
         let s = rev_c97c_response(&format!("data: {p}\n\ndata: [DONE]\n\n"), true, code);
@@ -564,9 +668,9 @@ fn rev_c97c_wrong_model_unindexed() {
 #[test]
 fn invalid_stream_text_does_not_hide_a_complete_event() {
     let packet = serde_json::json!({
-        "id": "r1", "model": DEEP, "choices": [{"index": 0, "finish_reason": "stop"}],
+        "id": "r1", "model": MODEL_B, "choices": [{"index": 0, "finish_reason": "stop"}],
     });
-    let task = job("invalid-text", FLASH, "interactive", true);
+    let task = job("invalid-text", MODEL_A, "interactive", true);
     for ending in ["\n", "\r\n", "\r"] {
         let mut raw = response(200, "text/event-stream", "", "").into_bytes();
         raw.extend_from_slice(b"data: \xff");
@@ -585,7 +689,7 @@ fn invalid_stream_text_does_not_hide_a_complete_event() {
 
 #[test]
 fn outgoing_chat_body_counts_its_serialized_bytes() {
-    let mut task = job("body", FLASH, "interactive", false);
+    let mut task = job("body", MODEL_A, "interactive", false);
     let mut chat = serde_json::to_value(&task.chat).unwrap();
     chat["messages"][0]["content"] = serde_json::Value::String(String::new());
     let overhead = serde_json::to_vec(&chat).unwrap().len();
@@ -605,96 +709,59 @@ fn outgoing_chat_body_counts_its_serialized_bytes() {
     }
 }
 
-/// Only temporary folders stand in for the account home here.
+/// A key file stays private, outside the approved roots and in place.
 #[cfg(unix)]
 #[test]
-fn credential_folder_is_private_in_the_given_home_and_apart_from_the_roots() {
+fn key_files_are_private_single_files_outside_the_approved_roots() {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
 
     let tree = TestTree::new();
-    let mkdir = |path: &std::path::Path| {
-        std::fs::DirBuilder::new().mode(0o700).create(path).unwrap();
+    let mkdir = |path: &std::path::Path, mode| {
+        std::fs::DirBuilder::new().mode(mode).create(path).unwrap();
     };
-    let home = tree.0.join("home");
-    let account = home.join(ACCOUNT_DIRECTORY);
-    let creds = account.join(CREDENTIAL_ROOT);
     let data = tree.0.join("data");
-    let config = home.join(".nacre");
-    for path in [&home, &data, &config] {
-        mkdir(path);
-    }
+    let keys = tree.0.join("keys");
+    mkdir(&data, 0o700);
+    // The folder may be readable by others; the file may not.
+    mkdir(&keys, 0o755);
     let data_root = Root::test_approved(&data);
-    let config_root = Root::test_approved(&config);
-    let resolve = |approved: &[&Root], config: &Root| credential_root(&home, approved, config);
-    assert!(matches!(
-        resolve(&[&data_root], &config_root),
-        Err(Error::Credential)
-    ));
-    mkdir(&account);
-    assert!(matches!(
-        resolve(&[&data_root], &config_root),
-        Err(Error::Credential)
-    ));
-    mkdir(&creds);
+    let key = keys.join("model-key");
+    let load = |path: &std::path::Path| Credential::load(path, &[&data_root]).map(|key| key.0);
+    assert_eq!(load(&key), Err(Error::Credential));
+    put(&Root::test_approved(&keys), "model-key", b"private-key\n");
+    assert_eq!(load(&key).unwrap(), "private-key");
 
-    let dir = resolve(&[&data_root], &config_root).unwrap();
-    assert_eq!(
-        dir.identity().unwrap(),
-        Root::test_approved(&creds).identity().unwrap()
-    );
-    put(&dir, Role::Teacher.credential(), b"private-teacher\n");
-    assert_eq!(
-        std::fs::read(creds.join(Role::Teacher.credential())).unwrap(),
-        b"private-teacher\n"
-    );
-    assert_eq!(
-        Credential::read(&dir, Role::Teacher).unwrap().0,
-        "private-teacher"
-    );
+    for mode in [0o640, 0o604, 0o400, 0o700] {
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(mode)).unwrap();
+        assert_eq!(load(&key), Err(Error::Credential), "{mode:o}");
+    }
+    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
 
-    let inner = creds.join("approved");
-    mkdir(&inner);
-    let home_root = Root::test_approved(&home);
-    let account_root = Root::test_approved(&account);
-    let inner_root = Root::test_approved(&inner);
-    for (approved, config) in [
-        // The account folder inside an approved root or the config root.
-        (&home_root, &config_root),
-        (&data_root, &home_root),
-        // An approved root or the config root at or inside the account folder.
-        (&account_root, &config_root),
-        (&inner_root, &config_root),
-        (&data_root, &account_root),
-        (&data_root, &inner_root),
-    ] {
-        assert!(matches!(
-            resolve(&[&data_root, approved], config),
-            Err(Error::Credential)
-        ));
+    let alias = keys.join("key-alias");
+    std::fs::hard_link(&key, &alias).unwrap();
+    assert_eq!(load(&key), Err(Error::Credential));
+    std::fs::remove_file(&alias).unwrap();
+    symlink(&key, &alias).unwrap();
+    assert_eq!(load(&alias), Err(Error::Credential));
+    std::fs::remove_file(&alias).unwrap();
+
+    // A key inside an approved root, at any depth, is refused.
+    let inside = data.join("keys");
+    mkdir(&inside, 0o700);
+    for dir in [&data, &inside] {
+        put(&Root::test_approved(dir), "model-key", b"private-key\n");
+        assert_eq!(load(&dir.join("model-key")), Err(Error::Credential));
     }
 
-    for path in [&account, &creds] {
-        for mode in [0o740, 0o704, 0o750, 0o705, 0o755] {
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
-            assert!(matches!(
-                resolve(&[&data_root], &config_root),
-                Err(Error::Credential)
-            ));
-        }
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
-    }
-
-    let elsewhere = tree.0.join("elsewhere");
-    mkdir(&elsewhere);
-    std::fs::rename(&creds, elsewhere.join(CREDENTIAL_ROOT)).unwrap();
-    symlink(elsewhere.join(CREDENTIAL_ROOT), &creds).unwrap();
-    assert!(matches!(
-        resolve(&[&data_root], &config_root),
+    // Links above the folder are resolved once; the folder is then opened
+    // without them.
+    let linked = tree.0.join("linked");
+    symlink(&keys, &linked).unwrap();
+    assert_eq!(load(&linked.join("model-key")).unwrap(), "private-key");
+    assert_eq!(
+        load(std::path::Path::new("model-key")),
         Err(Error::Credential)
-    ));
-    std::fs::remove_file(&creds).unwrap();
-    std::fs::rename(elsewhere.join(CREDENTIAL_ROOT), &creds).unwrap();
-    resolve(&[&data_root], &config_root).unwrap();
+    );
 }
 
 #[test]
@@ -702,9 +769,9 @@ fn win_agent_private_delivery() {
     let tree = TestTree::new();
     let dir = tree.root();
     for size in [0, 1, 4095, 4096, 4097] {
-        let name = Role::Contributor.credential();
+        let name = "model-key";
         put(&dir, name, &vec![b'k'; size]);
-        let actual = Credential::read(&dir, Role::Contributor);
+        let actual = Credential::read(&dir, name);
         if (1..=4096).contains(&size) {
             assert_eq!(actual.unwrap().0.len(), size);
         } else {
@@ -713,10 +780,10 @@ fn win_agent_private_delivery() {
         crate::local::agent::storage::remove_file(&dir, name).unwrap();
     }
     for bad in [b"\r\n".as_slice(), b"x\nheader = \"bad\"", b"\xff"] {
-        let name = Role::Teacher.credential();
+        let name = "other-key";
         put(&dir, name, bad);
         assert!(matches!(
-            Credential::read(&dir, Role::Teacher),
+            Credential::read(&dir, name),
             Err(Error::Credential)
         ));
         crate::local::agent::storage::remove_file(&dir, name).unwrap();
@@ -734,7 +801,7 @@ fn win_agent_private_delivery() {
         );
     }
 
-    let job = job("native-private-delivery", FLASH, "interactive", false);
+    let job = job("native-private-delivery", MODEL_A, "interactive", false);
     let key = Credential("synthetic-key".to_string());
     let prefix = br#"{"messages":[{"content":"line 1\n\r\n\u0080@"#;
     let suffix = br#""}]}"#;
@@ -744,7 +811,8 @@ fn win_agent_private_delivery() {
     body.extend_from_slice(suffix);
 
     let mut config = Vec::new();
-    write_request(&mut config, &job, &body, &key, "request-id", true).unwrap();
+    let route = route(Some(&key), &[]);
+    write_request(&mut config, &job, &body, &route, "request-id", true).unwrap();
     let boundary = config.len() - body.len();
     let options = std::str::from_utf8(&config[..boundary]).unwrap();
     assert!(options.contains("Authorization: Bearer synthetic-key"));
@@ -752,5 +820,5 @@ fn win_agent_private_delivery() {
     assert_eq!(&config[boundary..], &body);
 
     #[cfg(windows)]
-    windows::tests::check_native(&tree.0, &job, &body, &key);
+    windows::tests::check_native(&tree.0, &job, &body, &route);
 }

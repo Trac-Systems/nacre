@@ -27,39 +27,44 @@ try {
   pause(true);
   await page.go(ready.url);
   await page.wait("document.querySelector('.shell')", 'the dashboard', 30);
-  const { open, click, set, text, see, close, agree, file } = hands(page);
+  const { open, click, set, text, see, close, agree, file, why, storage } = hands(page);
   const fresh = async path => { await open('home'); await open(path); };
   const spendable = () => page.run(`Promise.all([import('/api.js'), import('/money.js')]).then(([, m]) => m.sessionKeys('${ready.account}')).then(({ keys: [key], spendable }) => [String(spendable), String(key.spend.cap - key.spend.left), String(key.requests.cap - key.requests.left)])`);
 
   await open('wallet');
-  await click('Watch an account');
+  await click('Watch');
   await set('Address', ready.account);
   await set('Name', 'Fixture');
   await click('Watch account');
-  await see('Session key 0', 'the session key', 30);
-  await see('1,000 of 1,000 payments left');
-  await click('Open a tab');
-  await see('Leave this empty and the node makes one');
+  await see('Balance');
+  await open('wallet/security');
+  await see('Spending key 0', 'the spending key', 30);
+  await see('1,000 of 1,000');
+  await open('wallet/scheduled');
+  await click('Prepay a provider');
+  await see('Highest price per unit', 'the form');
+  assert.ok((await why()).includes('Leave this empty and the node makes one'));
   await set('Provider', ready.provider);
   await set('Deposit', '0.01');
-  await agree('Open tab with 0.01 NACRE', join(out, 'bounties-own-key.png'));
+  await agree('Prepay 0.01 NACRE', join(out, 'bounties-own-key.png'));
   await page.wait("!document.querySelector('dialog[open]')", 'the page', 60);
   await mine(1);
   await fresh('wallet');
-  await see('Put into a new tab', 'the tab in the history', 30);
-  await see('999 of 1,000 payments left');
+  await see('Prepaid to a provider', 'the payment in the history', 30);
   await page.shot(join(out, 'bounties-wallet.png'));
+  await fresh('wallet/security');
+  await see('999 of 1,000');
   console.log('A tab was opened with a key the node made. The history shows what went into it.');
 
   const test = resolve(out, 'bounty-test.json');
   const wrong = resolve(out, 'wrong-test.json');
   // The node turns a text into tokens. The page makes the file a person keeps.
   const words = `${'The harbour master counts the boats again before the tide turns. '.repeat(30)}`;
-  await open('contribute/bounties');
+  await open('advanced/bounties');
   await click('Open a bounty');
   await see('Smallest gain that counts');
   await click('Write one from text');
-  await see('Use texts the model gets wrong');
+  assert.ok((await why()).includes('Use texts the model gets wrong'));
   await set('Text', words);
   await click('Add this text');
   await see('Text 1', 'the tokens', 30);
@@ -75,31 +80,31 @@ try {
   console.log(`A text of ${words.length} letters became a test of ${ids.length} tokens.`);
   writeFileSync(wrong, JSON.stringify([Array(129).fill(8)]));
   const [, before] = await spendable();
-  await open('contribute/bounties');
+  await open('advanced/bounties');
   await click('Open a bounty');
   await see('Smallest gain that counts');
   await set('Reward', '0.02');
   await set('Smallest gain that counts', '1');
   await file(test);
-  const until = Number(await page.run("document.getElementById([...document.querySelectorAll('dialog[open] label')].find(node => node.textContent === 'Takes edits until block').htmlFor).value"));
+  const until = Number(await page.run("document.getElementById([...document.querySelectorAll('dialog[open] label')].find(node => node.textContent === 'Open until block').htmlFor).value"));
   await agree('Open bounty with 0.02 NACRE', join(out, 'bounties-open.png'));
-  await see('It is open when a block takes it');
+  await see('Keep the test file');
   await close();
   await mine(1);
-  // The node counted the reward and the deposit of 589 bytes at 64 a byte, exactly the budget of the request.
+  // The node counted the reward and the deposit of 589 bytes, exactly the budget of the request.
   const [, after] = await spendable();
-  assert.equal(BigInt(after) - BigInt(before), 2000000n + 589n * 64n);
-  await fresh('contribute/bounties');
+  assert.equal(BigInt(after) - BigInt(before), 2000000n + 589n * await storage());
+  await fresh('advanced/bounties');
   await see('0.02 NACRE', 'the bounty in the list', 30);
   await click('Details');
-  await see('Takes edits');
+  await see('Test can be shown');
   assert.equal(await page.run("[...document.querySelectorAll('dialog[open] .btn')].some(node => /Show the test|Pay it out/.test(node.textContent))"), false, 'nothing to do yet');
   await shot('details');
   await close();
 
   const height = () => page.run("import('/api.js').then(async api => Number((await api.call('chain/head')).height))");
   await mine(until - await height());
-  await fresh('contribute/bounties');
+  await fresh('advanced/bounties');
   await click('Details');
   await see('Waiting for the test');
   await click('Show the test');
@@ -111,10 +116,10 @@ try {
   await agree('Show test', join(out, 'bounties-reveal.png'));
   await page.wait("!document.querySelector('dialog[open]')", 'the page', 60);
   await mine(1);
-  await fresh('contribute/bounties');
+  await fresh('advanced/bounties');
   await see('Test shown', 'the shown test', 30);
   await click('Details');
-  await see('The whole reward goes back to whoever funded it.');
+  await see('Goes back to whoever funded it');
   const [had] = await spendable();
   await click('Pay it out');
   await see('Pay out a bounty');
@@ -123,7 +128,7 @@ try {
   await mine(1);
   const [has] = await spendable();
   assert.ok(BigInt(has) > BigInt(had) + 1000000n, `the reward came back: ${had} to ${has}`);
-  await fresh('contribute/bounties');
+  await fresh('advanced/bounties');
   await see('No open bounties', 'the empty list', 30);
   console.log(`A bounty was opened, its test was shown and it was paid out. ${(await spendable())[2]} payments were counted.`);
 

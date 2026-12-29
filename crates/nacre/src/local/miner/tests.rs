@@ -24,24 +24,6 @@ fn config_with(setup: &Setup) -> (super::super::roots::tests::TestTree, Root) {
     (tree, config)
 }
 
-/// The page's control thread never waits for a typed password: a pinned
-/// grant there mines without its signer, as for a key that does not open.
-#[test]
-fn only_the_terminal_start_asks_for_the_stake_password() {
-    let mut asked = false;
-    let opened = signer(Some([3; 32]), Unlock::Never, |_| {
-        asked = true;
-        Some(())
-    });
-    assert_eq!((opened, asked), (None, false));
-    let opened = signer(Some([3; 32]), Unlock::Terminal, |grant| {
-        asked = true;
-        Some(grant)
-    });
-    assert_eq!((opened, asked), (Some([3; 32]), true));
-    assert_eq!(signer(None, Unlock::Terminal, |_| Some(())), None);
-}
-
 #[test]
 fn only_a_private_network_mines_without_peers() {
     for public in 0..PRIVATE_NETWORKS {

@@ -344,6 +344,7 @@ impl SettledLedger {
             self.opening_ledger_with(height, terms.safety, activation, retiring, |event| {
                 wallet_events.extend((event.amount != 0).then_some(event));
             })?;
+        let mining_effects = self.ledger.due_grant_closes(&ledger, height)?;
         let exam = if let Some(attempt) = opening {
             let end = attempt
                 .start
@@ -388,7 +389,7 @@ impl SettledLedger {
             receipts: Vec::new(),
             witnesses: Vec::new(),
             filed_against: None,
-            mining_effects: Vec::new(),
+            mining_effects,
             wallet_events,
             clearing: None,
             covering: false,

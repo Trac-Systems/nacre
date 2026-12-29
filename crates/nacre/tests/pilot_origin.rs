@@ -284,20 +284,6 @@ fn roster_and_authority() {
             },
             Error::Vendor,
         ),
-        (
-            Profile {
-                vendor: Vendor::OpenAi,
-                ..exact
-            },
-            Error::Vendor,
-        ),
-        (
-            Profile {
-                vendor: Vendor::Anthropic,
-                ..exact
-            },
-            Error::Vendor,
-        ),
     ] {
         assert_eq!(
             Run::open(
@@ -314,10 +300,8 @@ fn roster_and_authority() {
     }
 
     for (endpoint, error) in [
-        ("https://api.openai.com/v1", Error::Vendor),
-        ("https://API.Anthropic.COM./v1", Error::Vendor),
         (
-            "https://proxy.provider.invalid@api.openai.com/v1",
+            "https://proxy.provider.invalid@api.provider.invalid/v1",
             Error::Destination,
         ),
         ("https://provider.invalid:65536/v1", Error::Destination),

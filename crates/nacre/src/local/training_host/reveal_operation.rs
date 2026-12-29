@@ -123,6 +123,22 @@ pub(in crate::local) fn authorize_with(
         Reference,
     ) -> Result<Authorized<Plan, Training>, Code>,
 ) -> Result<Authorized<Plan, Training>, Code> {
+    authorize_signed(check, branch, None, authorize)
+}
+
+/// As [`authorize_with`]. `signed` is the opening the node built and signed
+/// itself for the request's `commit`; its attempt effect names that
+/// commitment instead of the opening.
+pub(in crate::local) fn authorize_signed(
+    check: &Check<'_, (), Plan>,
+    branch: BranchSnapshot,
+    signed: Option<super::opening::Signed>,
+    authorize: impl FnOnce(
+        &Check<'_, (), Plan>,
+        Reference,
+        Reference,
+    ) -> Result<Authorized<Plan, Training>, Code>,
+) -> Result<Authorized<Plan, Training>, Code> {
     if check.operation != OPERATION || check.training_tag != Some(49) {
         return Err(Code::PermissionDenied);
     }
@@ -134,14 +150,20 @@ pub(in crate::local) fn authorize_with(
     else {
         return Err(Code::PermissionDenied);
     };
-    let opening = Reference::from_value(
-        check.input.get("opening").ok_or(Code::InvalidArgument)?,
-        "Reveal",
-    )?;
-    let payload = Reference::from_value(
-        check.input.get("payload").ok_or(Code::InvalidArgument)?,
-        "EditPayload",
-    )?;
+    let (opening, payload, commit) = match signed {
+        Some(signed) => (signed.opening, signed.payload, Some(signed.commit)),
+        None => (
+            Reference::from_value(
+                check.input.get("opening").ok_or(Code::InvalidArgument)?,
+                "Reveal",
+            )?,
+            Reference::from_value(
+                check.input.get("payload").ok_or(Code::InvalidArgument)?,
+                "EditPayload",
+            )?,
+            None,
+        ),
+    };
     let allowed = authorize(check, opening, payload)?;
     let plan = &allowed.intent;
     let review = plan.opening.review();
@@ -150,9 +172,14 @@ pub(in crate::local) fn authorize_with(
         Training::WorkOnly { account, .. } | Training::Submission { account, .. } => account,
         Training::Session(session) => session.account,
     };
+    let expected = match commit {
+        Some(commit) if commit == review.commit => super::opening::effect(commit),
+        Some(_) => return Err(Code::PermissionDenied),
+        None => review.opening,
+    };
     if (opening.id(), opening.bytes()) != (review.opening, review.signed_length)
         || (payload.id(), payload.bytes()) != (review.payload, review.length)
-        || effect != EffectId(review.opening)
+        || effect != EffectId(expected)
         || account != review.author
         || plan.attempt.id != id.0
         || allowed.limits.grant != GrantId(plan.attempt.grant)

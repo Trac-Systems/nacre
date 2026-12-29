@@ -291,7 +291,7 @@ def _passkey(key, witness, message):
 
 
 def verify_session(session, proof, net, purpose, core, *, policy=0):
-    require(purpose != "safety-pledge", "Master authority role")
+    require(purpose != "safety-pledge" or policy == SAFETY_POLICY, "pledge signing policy")
     if policy == 0:
         return session.verify(proof, net, purpose, core)
     digest = core_digest(net, purpose, core, policy=policy)

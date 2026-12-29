@@ -1,21 +1,21 @@
 // Payments from an account with a session key this page may use. The node says
 // which keys those are, their lane and next number, and what each may still
-// spend. The main key stays in the terminal.
+// spend. The main key never comes here.
 
 import { ApiError, built, call, collect, everything, read, served, HEAD } from '/api.js';
+import { info } from '/charts.js';
 import { ask } from '/consent.js';
 import { fill, h } from '/dom.js';
 import { NACRE, address, amount, baseFee, blocks, count, money, short, until } from '/format.js';
 import { digest, lockHash } from '/hash.js';
 import { ACTIONS, HYBRID, actionTag, base64, decodeAction, encodeAction, pastedKey, proven, sessionKey, unbase64 } from '/nbe.js';
-import { addKey } from '/owner.js';
-import { button, command, dialog, empty, form, id, kv, toast } from '/ui.js';
+import { button, copyBox, dialog, form, id, kv, notice, toast } from '/ui.js';
 
 const DAY = 144n;
 const to = { name: 'to', label: 'To', kind: 'payee', example: 'Address or registered name' };
 const total = { name: 'amount', label: 'Amount', kind: 'amount', unit: 'NACRE', example: '0.00' };
 const object = { name: 'id', label: 'ID', kind: 'hash', example: '64 character ID' };
-const tab = { ...object, label: 'Tab' };
+const tab = { ...object, label: 'Prepaid balance' };
 const payment = { ...object, label: 'Payment' };
 const lock = { ...object, label: 'Lock' };
 const height = (name, label, hint) => ({ name, label, kind: 'number', half: true, hint, example: 'Block' });
@@ -31,9 +31,9 @@ export const RECORD = {
 const SHARED = 'The whole amount leaves this account now. You can cancel later and get back what is not earned yet.';
 const EARNED = 'Pays out everything earned by the block that takes it.';
 
-const HASHES = ['SHA-256', 'BLAKE3, only on this network'];
+const HASHES = ['SHA-256', 'BLAKE3'];
 const hexOf = bytes => Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
-const shown = v => v.preimage && kv('Secret', h('code', { class: 'full' }, hexOf(v.preimage)), 'Everyone can read it on the chain');
+const shown = v => v.preimage && kv('Secret', h('code', { class: 'full' }, hexOf(v.preimage)), undefined, 'Everyone can read it once this is sent.');
 
 /** Secrets this page made, by their hash. They leave with the page. */
 const secrets = new Map();
@@ -58,7 +58,7 @@ function maker(inputs) {
 }
 
 /** Show a secret with what to do about it. */
-export const keep = (place, secret) => fill(place, h('p', { class: 'note' }, 'Save this secret now. Whoever has it can release the money. The page forgets it when you leave.'), command(secret));
+export const keep = (place, secret) => fill(place, notice('Save this secret now', 'Whoever has it can release the money. This page forgets it.'), copyBox(secret, 'Secret'));
 
 /** A secret as someone typed it. In plain text every space counts. Locks take at most 64 bytes. */
 export function readSecret(text, plain) {
@@ -89,7 +89,7 @@ function keepSent(network, key) {
 async function tabKey(text, network) {
   if (text) {
     const key = pastedKey(text);
-    if (!key || key[0] !== HYBRID) throw new Error('This is not a tab key. Paste the whole public key.');
+    if (!key || key[0] !== HYBRID) throw new Error('This is not a key for this. Paste the whole public key.');
     return key;
   }
   const sent = new Set(sentKeys()[network]);
@@ -105,13 +105,13 @@ const MOVES = [
   { operation: 'wallet/send', title: 'Send', yes: 'Send', fields: [to, total], units: '1600000' },
   {
     operation: 'wallet/time-lock', title: 'Lock until a block', yes: 'Lock', inline: true, fields: [to, total, height('unlock', 'Unlock at block')],
-    terms: v => [['Unlocks at', v.unlock]], note: 'Nobody can take it back, not even you. From that block on it can go to the recipient.',
+    terms: v => [['Unlocks at', v.unlock]], note: 'Nobody can take it back, not even you.',
   },
   {
     operation: 'wallet/hash-lock', title: 'Lock with a secret', yes: 'Lock', inline: true,
     fields: [
       to, total,
-      { name: 'kind', label: 'Hash', half: true, options: [['sha', 'SHA-256, for other chains'], ['own', 'BLAKE3, only here']] },
+      { name: 'kind', label: 'Hash', half: true, options: [['sha', 'SHA-256, for other networks'], ['own', 'BLAKE3, only here']] },
       height('refund', 'Refund from block'),
       { name: 'digest', label: 'Hash of the secret', kind: 'hash', example: '64 character hash', hint: 'From the person you swap with, or make a new secret here.' },
       { part: maker },
@@ -123,7 +123,7 @@ const MOVES = [
   },
   {
     operation: 'wallet/stream-open', title: 'Pay over time', yes: 'Start paying', inline: true,
-    fields: [to, { ...total, label: 'Total amount' }, height('start', 'From block'), height('end', 'Until block'), { ...height('cliff', 'First payout at block'), hint: 'What builds up before stays, and is paid from here.' }],
+    fields: [to, { ...total, label: 'Total amount' }, height('start', 'From block'), height('end', 'Until block'), { ...height('cliff', 'First payout at block'), hint: 'What adds up before is paid out from this block on.' }],
     read: v => {
       const [start, end, cliff] = [v.start, v.end, v.cliff].map(BigInt);
       if (start >= end) throw new Error('The last block has to come after the first.');
@@ -133,7 +133,7 @@ const MOVES = [
     note: SHARED,
   },
   {
-    operation: 'wallet/schedule-open', title: 'Pay in installments', yes: 'Start paying', inline: true,
+    operation: 'wallet/schedule-open', title: 'Pay in parts', yes: 'Start paying', inline: true,
     fields: [to, { ...total, label: 'Amount each time' }, height('first', 'First at block'), { ...height('every', 'Blocks between'), example: 'Blocks', hint: `${blocks(4320)}.` }, { ...height('count', 'Number of payments'), example: '12' }],
     read: v => { if (BigInt(v.every) === 0n || BigInt(v.count) === 0n) throw new Error('Use at least one block and one payment.'); },
     sum: v => v.amount * BigInt(v.count),
@@ -143,7 +143,7 @@ const MOVES = [
   },
   {
     operation: 'wallet/escrow-open', title: 'Pay through escrow', yes: 'Fund escrow', inline: true,
-    fields: [to, total, { ...to, name: 'arbiter', label: 'Arbiter', hint: 'Can release it or send it back if you two disagree.' }, height('deadline', 'Deadline block')],
+    fields: [to, total, { ...to, name: 'arbiter', label: 'Who decides', hint: 'Can release it or send it back if you two disagree.' }, height('deadline', 'Deadline block')],
     terms: v => [['Deadline', v.deadline]],
     note: 'Before the deadline you or the arbiter can release it, and the recipient or the arbiter can send it back. After it the money can only come back to you.',
   },
@@ -152,19 +152,19 @@ const MOVES = [
   { operation: 'wallet/stream-withdraw', title: 'Collect a payment', yes: 'Collect', inline: true, fields: [payment], note: EARNED },
   { operation: 'wallet/schedule-claim', title: 'Collect a payment', yes: 'Collect', inline: true, fields: [payment], note: EARNED },
   {
-    operation: 'wallet/tab-open', title: 'Open a tab', yes: 'Open tab with', units: '1500000', stores: values => 188 + values.key.length,
+    operation: 'wallet/tab-open', title: 'Prepay a provider', yes: 'Prepay', units: '1500000', stores: values => 188 + values.key.length,
     fields: [
       { ...to, name: 'provider', label: 'Provider' }, { ...total, label: 'Deposit' }, height('expiry', 'Ends at block', 'The provider can collect for 144 blocks after that.'),
-      { name: 'key', label: 'Tab key', kind: 'long', free: () => served('serve/tab-key-create'), hint: 'Public key that signs your running total for the whole tab.', easy: 'Leave this empty and the node makes one. It keeps the secret half and signs your running total with it.' },
+      { name: 'key', label: 'Key', kind: 'long', free: () => served('serve/tab-key-create'), hint: 'The public key that confirms what you owe.', easy: 'Leave this empty and the node makes one.' },
     ],
     read: async (values, network) => { values.key = await tabKey(values.key, network); },
-    rows: v => [kv('Tab key', id(digest(v.key), 'Key digest'), ownKey(v.key) ? 'Made and kept by this node' : 'The terminal shows the same digest')],
+    rows: v => [kv('Key', id(digest(v.key), 'Key digest'), ownKey(v.key) ? 'Kept by this node' : 'Yours')],
     sent: (v, network) => keepSent(network, v.key),
     terms: v => [['Ends at', v.expiry], ['Can be closed from', v.expiry + GRACE]],
-    note: 'The provider can collect what you signed for, up to the deposit. The rest comes back when it does, or when you close the tab.',
+    note: 'The provider collects only what your questions cost. The rest comes back.',
   },
-  { operation: 'wallet/tab-top-up', title: 'Add to a tab', yes: 'Add', units: '1500000', inline: true, fields: [tab, total], note: 'The end block stays the same.' },
-  { operation: 'wallet/tab-close', title: 'Close a tab', yes: 'Close tab', units: '1500000', inline: true, fields: [tab], note: 'The whole deposit comes back to this account.' },
+  { operation: 'wallet/tab-top-up', title: 'Add to a prepaid balance', yes: 'Add', units: '1500000', inline: true, fields: [tab, total], note: 'The end block stays the same.' },
+  { operation: 'wallet/tab-close', title: 'Close a prepaid balance', yes: 'Close it', units: '1500000', inline: true, fields: [tab], note: 'The whole amount comes back to this account.' },
   // The screen for bounties adds the forms and the dates of these.
   { operation: 'bounty/open', title: 'Open a bounty', yes: 'Open bounty with', units: '1500000', inline: true, fields: [{ ...total, label: 'Reward' }] },
   { operation: 'bounty/reveal', title: 'Show a bounty test', yes: 'Show test', units: '1500000', inline: true, fields: [{ ...object, label: 'Bounty' }] },
@@ -273,10 +273,10 @@ const can = (key, move) => key.active && ((key.actions >> BigInt(actionTag(move.
 
 /** The first limit a payment does not fit under, in words. The node checks all of them again. */
 function shortfall(key, fees, leaves) {
-  if (key.requests.left < 1n) return 'Every payment this approval allows is used up.';
-  if (fees > key.fees.left) return `The approval of this page has ${money(key.fees.left)} left for fees. This needs ${money(fees)}.`;
-  if (leaves > key.spend.left) return `The approval of this page has ${money(key.spend.left)} left to spend. This needs ${money(leaves)}.`;
-  if (fees + leaves > key.today.left) return `Key ${key.number} may spend ${money(key.today.left)} more today. This needs ${money(fees + leaves)} with its fees.`;
+  if (key.requests.left < 1n) return 'This page has no payments left.';
+  if (fees > key.fees.left) return `This page has ${money(key.fees.left)} left for fees. This needs ${money(fees)}.`;
+  if (leaves > key.spend.left) return `This page has ${money(key.spend.left)} left to spend. This needs ${money(leaves)}.`;
+  if (fees + leaves > key.today.left) return `You can spend ${money(key.today.left)} more today. This needs ${money(fees + leaves)} with its fees.`;
   return null;
 }
 
@@ -311,25 +311,25 @@ export async function pay({ move, from, network, done, given = {}, facts = [] })
     network,
     fields: [
       ...move.fields.map(field => (field.part ? { part: field.part(() => plan.inputs) } : { ...field, value: given[field.name] ?? field.value, fixed: field.name === 'id' && Boolean(given.id), ...(field.free?.() && { optional: true, hint: field.easy }) })),
-      { name: 'memo', label: 'Note', optional: true, hint: 'Public on the chain, up to 256 bytes.' },
-      usable.length > 1 && { name: 'session', label: 'Session key', options: usable.map((key, i) => [String(i), name(key)]) },
+      { name: 'memo', label: 'Note', optional: true, hint: 'Everyone can read it. Up to 256 letters.' },
+      usable.length > 1 && { name: 'session', label: 'Spending key', options: usable.map((key, i) => [String(i), name(key)]) },
       { heading: 'Fee', folded: true },
-      { name: 'units', label: 'Work limit', kind: 'number', half: true, value: move.units ?? '600000', unit: 'units' },
-      { name: 'rate', label: 'Highest price per unit', kind: 'number', half: true, value: String(owner.rate * 2n || 1n), unit: 'base units', hint: `Now ${count(owner.rate)}. Only the price in the block is paid.` },
-      { name: 'tip', label: 'Tip', kind: 'amount', half: true, value: '0', unit: 'NACRE' },
-      { name: 'window', label: 'Valid for', kind: 'number', half: true, value: '36', unit: 'blocks' },
+      { name: 'units', label: 'Work limit', kind: 'number', half: true, value: move.units ?? '600000', unit: 'units', hint: 'The most work the network may do for this payment.' },
+      { name: 'rate', label: 'Highest price per unit', kind: 'number', half: true, value: String(owner.rate * 2n || 1n), unit: 'units', hint: `Now ${count(owner.rate)}. You pay only the price in the block.` },
+      { name: 'tip', label: 'Tip', kind: 'amount', half: true, value: '0', unit: 'NACRE', hint: 'An extra for the miner.' },
+      { name: 'window', label: 'Valid for', kind: 'number', half: true, value: '36', unit: 'blocks', hint: 'If no block takes it by then, it is dropped.' },
     ],
     yes: 'Review',
-    tone: 'sec',
+    tone: 'go',
     chain: true,
-    extra: h('p', { class: 'note' }, `${money(spendable)} spendable.`),
+    extra: h('p', { class: 'wait' }, `${money(spendable)} ready to spend`),
     submit: async values => {
       if (given.id && values.id !== given.id) throw new Error(`This form is only for the ${move.fields[0].label.toLowerCase()} you opened. Open the other one first.`);
       const key = usable[Number(values.session ?? 0)];
       await move.read?.(values, network);
       const named = await resolve(values);
       // Collecting, releasing or closing names no recipient. The node checks those.
-      if (key.recipients && [values.to, values.provider, values.arbiter].some(who => who && who !== from && !key.recipients.includes(who))) throw new Error('This session key may not pay that account. Choose another key or one of its accounts.');
+      if (key.recipients && [values.to, values.provider, values.arbiter].some(who => who && who !== from && !key.recipients.includes(who))) throw new Error('This page may not pay that account.');
       // The form can be open for a while, so the number and the limits are read again.
       const now = await session(from, key.number);
       await review({ move, from, network, values, named, key: now, rate: owner.rate, facts, sent: () => move.sent?.(values, network), finish: tx => { box.close(); done?.(tx, values); } });
@@ -338,26 +338,29 @@ export async function pay({ move, from, network, done, given = {}, facts = [] })
   const box = dialog({ title: move.title, body: plan });
 }
 
-const KEYLESS = 'The page never holds your main key. It pays with a session key that has a daily limit and an end block. Your main key adds one in the terminal.';
+/** What an account says while this page has no key to pay from it. Making one takes the main key, and the page never asks for that (08, 11.7). */
+export const OFF = 'Payments from this page are off';
+export const KEYLESS = 'Paying from here takes a spending key with a daily limit and an end. Only the main key of the account can make one, and this page never holds that key.';
 
-/** Why no key of the account fits, with the next step. */
+/** Why this page cannot pay from an account, or null when it can. */
+export function unpayable(keys, others) {
+  if (keys.some(key => key.active)) return null;
+  if (keys.length) return `The spending key for this page has ended. ${KEYLESS}`;
+  return others.length ? `This account has a spending key, but not one for this page. ${KEYLESS}` : KEYLESS;
+}
+
+/** Why no key of the account fits. */
 function noKey(move, from, keys, others) {
-  const able = keys.filter(key => key.active);
-  const [title, text, add = true] = !keys.length && !others.length ? ['This account has no session key', KEYLESS]
-    : !keys.length ? ['No key of this account is approved for this page', 'The operator names the key and its limits for this page in the sessions folder of the node.', false]
-      : !able.length ? ['The session key has ended', 'Its last block has passed, or the main key replaced it. Add a new one.']
-        : ['No session key can do this', move.misfit ?? 'A session key does only what its grant lists. Add one that lists this.'];
-  const box = dialog({ title: move.title, body: empty(title, text, add && button('Add a session key', async () => {
-    box.close();
-    await addKey(from);
-  }, { small: true, glyph: 'plus' })) });
+  const off = unpayable(keys, others);
+  const [title, text] = off ? [OFF, off] : ['The spending key does not allow this', move.misfit ?? 'A spending key can do only what it was made for.'];
+  dialog({ title: move.title, body: h('div', { class: 'state' }, h('b', null, title, ' ', info(text)), h('p', null, 'You can still receive money and mine.')) });
 }
 
 /** Ask which account pays when this page has keys for more than one. */
 export async function fromAccount(title, go) {
   const accounts = await payers();
   if (!accounts.length) {
-    const box = dialog({ title, body: empty('No session key for this page yet', KEYLESS, h('a', { class: 'btn sec small', href: '#/wallet', onclick: () => box.close() }, 'Go to Session keys in the wallet')) });
+    const box = dialog({ title, body: h('div', { class: 'state' }, h('b', null, OFF, ' ', info(KEYLESS)), h('a', { class: 'btn sec small', href: '#/wallet/security', onclick: () => box.close() }, 'See spending keys')) });
     return;
   }
   if (accounts.length === 1) {
@@ -389,9 +392,9 @@ export async function resolve(values) {
 async function review({ move, from, network, values, named, key, rate, facts, sent: mark, finish }) {
   const { operation } = move;
   // A lane takes its payments in order, and the node takes only the next one.
-  if (key.queued !== key.nonce) throw new Error('A payment of this session key is waiting for its block. Send this one after it is on the chain.');
+  if (key.queued !== key.nonce) throw new Error('Your last payment still waits for its block. Send this one after it.');
   const memo = new TextEncoder().encode(values.memo ?? '');
-  if (memo.length > 256) throw new Error('The note is longer than 256 bytes.');
+  if (memo.length > 256) throw new Error('The note is too long.');
   const paid = terms => (move.sum ? move.sum(terms) : (terms.amount ?? 0n));
   // A new record on the chain costs a deposit for its size.
   const size = move.stores?.(values) ?? RECORD[operation];
@@ -444,13 +447,14 @@ async function review({ move, from, network, values, named, key, rate, facts, se
           now.id && kv(move.fields[0].label, id(now.id)),
           facts,
           move.rows?.(now),
-          stored > 0n && kv('Storage deposit', money(stored), 'It comes back when this is settled'),
+          stored > 0n && kv('Deposit', money(stored), undefined, 'It comes back when this is settled.'),
           now.asset && now.asset !== NACRE && kv('Asset', id(now.asset)),
           (move.terms?.(now) ?? []).map(([label, block]) => kv(label, `Block ${count(block)}`, until(block, at.height))),
           values.memo && kv('Public note', values.memo),
-          kv(`Key ${key.number} after this`, `${money(key.today.left - fees - leaves)} left today`, `${money(key.spend.left - leaves)} and ${count(key.requests.left - 1n)} ${key.requests.left === 2n ? 'payment' : 'payments'} left in all`),
+          kv('Left after this', `${money(key.today.left - fees - leaves)} today`, `${money(key.spend.left - leaves)} and ${count(key.requests.left - 1n)} ${key.requests.left === 2n ? 'payment' : 'payments'} in all`, `What this page may still spend with spending key ${key.number}.`),
+          !move.note && kv('Can be undone', 'No'),
         ],
-        note: move.note ?? 'A payment on the chain cannot be taken back.',
+        note: move.note,
       };
     },
     // The owner of a name can point it somewhere else during the review.
@@ -463,7 +467,7 @@ async function review({ move, from, network, values, named, key, rate, facts, se
     lost: mark,
     run: ({ id: tx }) => {
       mark();
-      toast(`Submitted ${short(tx)}`);
+      toast('Sent. It waits for the next block', 'ok');
       finish(tx);
     },
   });

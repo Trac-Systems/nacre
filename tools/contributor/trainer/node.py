@@ -142,8 +142,14 @@ class Node:
         grant = self.stage_build(raw, payload_id, approve)
         principal = self.principal()
         account = blake3.blake3(principal.encode(), derive_key_context="nacre/local/job-principal/v1").digest()
+        # Size the request from the node's remaining work allowance: refuse only
+        # when the person's approved requests are used up, and otherwise send
+        # the largest count so that the node applies the person's ceiling alone.
+        approval = (self.cli("node", "principal", check=False).get("data") or {}).get("work_approval")
+        if approval is not None and int(approval.get("requests_remaining", 1)) < 1:
+            raise Refused("the approved work requests are used up: the owner raises them in the grant")
         agent = {"source": {"head": True}, "profile": "inert", "signals": 0,
-                 "budget": {"account": account.hex(), "key_id": 0, "requests": 20,
+                 "budget": {"account": account.hex(), "key_id": 0, "requests": 4294967295,
                             "expiry": str(grant.get("expiry", 0)), "fee_cap": "0", "spend_cap": "0"}}
         build = self.cli("work", "build", "--agent", json.dumps(agent))
         build_status = self.wait(build["data"]["job_id"], timeout)

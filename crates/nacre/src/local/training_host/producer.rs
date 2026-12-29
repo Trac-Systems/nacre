@@ -43,7 +43,8 @@ pub(in crate::local) enum Request<'a> {
 }
 
 pub(in crate::local) struct Landing {
-    /// The principal whose released opening this is.
+    /// The principal whose released opening this is, empty for an opening
+    /// a peer relayed (11 §2.2).
     pub principal: String,
     pub proof: TrialProof,
     pub signed: Vec<u8>,
@@ -77,73 +78,30 @@ pub(in crate::local) fn first<T>(
     let parent = pin.snapshot();
     let next = parent.head.height.checked_add(1).ok_or(Code::Expired)?;
     let pending = crate::local::human_tx::pending(&node.2, &pin);
-    if let Ok(pending) = &pending
-        && let Some(claim) = &pending.claim
-        && let Some(found) = prepare(
+    // Signed items relayed by peers (11 §2.2) join each class. Local items
+    // keep no right beyond their fee: filings are tried by tip per byte and
+    // queued transactions share one preview under the consensus order.
+    let relayed = node.16.relayed(next);
+    let local_claim = pending
+        .as_ref()
+        .ok()
+        .and_then(|pending| pending.claim.clone());
+    for claim in by_tip(&pin, local_claim.into_iter().chain(relayed.claims)) {
+        if let Some(found) = prepare(
             node,
             parent,
             Request::Transactions {
                 signed: &[claim.as_slice()],
                 kind: TransactionKind::Filing,
             },
-        )?
-    {
-        return Ok(Some(found));
+        )? {
+            return Ok(Some(found));
+        }
     }
-    let root = node.13.root.as_ref();
-    if let Some(root) = root {
-        for (principal, decision) in node.5.landing_disclosures(next) {
-            let review = decision.review;
-            let signed = match super::input(root, "released", review.opening, review.signed_length)
-            {
-                // Never restaged from the protected opening: work/release-status
-                // reports "opening-missing" for operator review (13:924–929).
-                Err(Code::MissingData) => continue,
-                result => result?,
-            };
-            if h(HashContext::Reveal, &signed) != review.opening {
-                return Err(Code::Unverified);
-            }
-            let payload = node.5.review(principal, review.commit, |_, material| {
-                let raw = material.get(40..).ok_or(Code::Unverified)?;
-                if h(HashContext::EditPayload, raw) != review.payload {
-                    return Err(Code::Unverified);
-                }
-                Ok(raw.to_vec())
-            })?;
-            let proof = enrollment::proof(root, review.opening)?;
-            let memory = nacre_host::available_memory().map_err(|_| Code::Unavailable)? / 8;
-            let rechecked = decision.recheck_landing(
-                &node.0,
-                &proof,
-                signed.as_slice().into(),
-                payload.as_slice().into(),
-                &mut Allowance {
-                    work: memory,
-                    scratch: memory,
-                },
-            );
-            match rechecked.map_err(super::reveal_operation::code) {
-                Ok(()) => {}
-                Err(
-                    Code::WrongBranch
-                    | Code::Expired
-                    | Code::Unverified
-                    | Code::PermissionDenied
-                    | Code::MissingData,
-                ) => continue,
-                Err(error) => return Err(error),
-            }
-            let payloads = BTreeMap::from([(review.payload, payload)]);
-            let request = Request::Landing(Landing {
-                principal: principal.to_owned(),
-                proof,
-                signed,
-                payloads,
-            });
-            if let Some(found) = prepare(node, parent, request)? {
-                return Ok(Some(found));
-            }
+    let openings = node.16.relayed_openings(&pin, next);
+    for landing in local_landings(node, next)?.into_iter().chain(openings) {
+        if let Some(found) = prepare(node, parent, Request::Landing(landing))? {
+            return Ok(Some(found));
         }
     }
 
@@ -162,44 +120,19 @@ pub(in crate::local) fn first<T>(
         }
     }
 
-    if let Some(root) = root {
-        for row in node.13.enrollment.rows()? {
-            use crate::training::enroll::Delivery;
-            if !matches!(
-                row.progress.delivery,
-                Delivery::Acknowledged | Delivery::Uncertain
-            ) || !(row.terms.starts()..=row.terms.closes()).contains(&next)
-            {
-                continue;
-            }
-            if pin.registration(row.id, &mut 1).is_ok() {
-                continue;
-            }
-            // A crash between publishing the queue file and recording the
-            // acknowledgment can leave a complete, already exposed submission.
-            let signed = match private::read(root, &name("queued", row.id, "nbe"), MAX_INPUT) {
-                Ok(signed) => signed,
-                Err(error)
-                    if error.kind() == std::io::ErrorKind::NotFound
-                        && row.progress.delivery == Delivery::Uncertain =>
-                {
-                    continue;
-                }
-                Err(error) => return Err(super::storage(error)),
-            };
-            if h(HashContext::Commit, &signed) != row.id {
-                return Err(Code::Unverified);
-            }
-            let request = Request::Registration {
-                id: row.id,
-                signed: &signed,
-            };
-            if let Some(found) = prepare(node, parent, request)? {
-                return Ok(Some(found));
-            }
+    for (id, signed) in local_registrations(node, &pin, next)? {
+        let request = Request::Registration {
+            id,
+            signed: &signed,
+        };
+        if let Some(found) = prepare(node, parent, request)? {
+            return Ok(Some(found));
         }
     }
-    for (id, signed) in crate::local::human_tx::safety::training::pending(&node.2, &pin)? {
+    for (id, signed) in crate::local::human_tx::safety::training::pending(&node.2, &pin)?
+        .into_iter()
+        .chain(relayed.registrations)
+    {
         let request = Request::Registration {
             id,
             signed: &signed,
@@ -208,7 +141,10 @@ pub(in crate::local) fn first<T>(
             return Ok(Some(found));
         }
     }
-    let pending = pending?;
+    let mut pending = pending?;
+    crate::local::human_tx::openings::release(&node.0, &pin, &node.5, &mut pending)?;
+    pending.exams.extend(relayed.exams);
+    pending.payments.extend(relayed.payments);
     if !pending.exams.is_empty() {
         let signed: Vec<_> = pending.exams.iter().map(Vec::as_slice).collect();
         if let Some(found) = prepare(
@@ -238,6 +174,130 @@ pub(in crate::local) fn first<T>(
     )
 }
 
+/// This node's queued training commitments open for registration at
+/// `next` and not yet registered on `pin`, in enrollment order.
+pub(in crate::local) fn local_registrations(
+    node: &Node,
+    pin: &ReadPin<'_>,
+    next: u64,
+) -> Result<Vec<(Hash, Vec<u8>)>, Code> {
+    use crate::training::enroll::Delivery;
+    let Some(root) = node.13.root.as_ref() else {
+        return Ok(Vec::new());
+    };
+    let mut registrations = Vec::new();
+    for row in node.13.enrollment.rows()? {
+        if !matches!(
+            row.progress.delivery,
+            Delivery::Acknowledged | Delivery::Uncertain
+        ) || !(row.terms.starts()..=row.terms.closes()).contains(&next)
+        {
+            continue;
+        }
+        if pin.registration(row.id, &mut 1).is_ok() {
+            continue;
+        }
+        // A crash between publishing the queue file and recording the
+        // acknowledgment can leave a complete, already exposed submission.
+        let signed = match private::read(root, &name("queued", row.id, "nbe"), MAX_INPUT) {
+            Ok(signed) => signed,
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound
+                    && row.progress.delivery == Delivery::Uncertain =>
+            {
+                continue;
+            }
+            Err(error) => return Err(super::storage(error)),
+        };
+        if h(HashContext::Commit, &signed) != row.id {
+            return Err(Code::Unverified);
+        }
+        registrations.push((row.id, signed));
+    }
+    Ok(registrations)
+}
+
+/// The payout a preview of the next block names. A node without one
+/// previews with the zero account: no relay check reads the payout.
+pub(in crate::local) fn preview_payout(node: &Node) -> Hash {
+    node.13.payout.unwrap_or([0; 32])
+}
+
+/// Filings in decreasing tip per byte, the earlier first among equals.
+fn by_tip(pin: &ReadPin<'_>, claims: impl Iterator<Item = Vec<u8>>) -> Vec<Vec<u8>> {
+    let mut ranked: Vec<_> = claims
+        .map(|raw| {
+            let tip = crate::local::human_tx::tx_facts(&raw, pin).map_or(0, |facts| facts.tip);
+            (tip, raw)
+        })
+        .collect();
+    ranked.sort_by(|(a, x), (b, y)| {
+        b.saturating_mul(x.len() as u128)
+            .cmp(&a.saturating_mul(y.len() as u128))
+    });
+    ranked.into_iter().map(|(_, raw)| raw).collect()
+}
+
+/// This node's released openings that land at `next`, each rechecked
+/// against its recorded decision. A relayed opening of a peer takes its
+/// turn after them: openings carry no fee.
+pub(in crate::local) fn local_landings(node: &Node, next: u64) -> Result<Vec<Landing>, Code> {
+    let Some(root) = node.13.root.as_ref() else {
+        return Ok(Vec::new());
+    };
+    let mut landings = Vec::new();
+    for (principal, decision) in node.5.landing_disclosures(next) {
+        let review = decision.review;
+        let signed = match super::input(root, "released", review.opening, review.signed_length) {
+            // Never restaged from the protected opening: work/release-status
+            // reports "opening-missing" for operator review (13:924–929).
+            Err(Code::MissingData) => continue,
+            result => result?,
+        };
+        if h(HashContext::Reveal, &signed) != review.opening {
+            return Err(Code::Unverified);
+        }
+        let payload = node.5.review(principal, review.commit, |_, material| {
+            let raw = material.get(40..).ok_or(Code::Unverified)?;
+            if h(HashContext::EditPayload, raw) != review.payload {
+                return Err(Code::Unverified);
+            }
+            Ok(raw.to_vec())
+        })?;
+        let proof = enrollment::proof(root, review.opening)?;
+        let memory = nacre_host::available_memory().map_err(|_| Code::Unavailable)? / 8;
+        let rechecked = decision.recheck_landing(
+            &node.0,
+            &proof,
+            signed.as_slice().into(),
+            payload.as_slice().into(),
+            &mut Allowance {
+                work: memory,
+                scratch: memory,
+            },
+        );
+        match rechecked.map_err(super::reveal_operation::code) {
+            Ok(()) => {}
+            Err(
+                Code::WrongBranch
+                | Code::Expired
+                | Code::Unverified
+                | Code::PermissionDenied
+                | Code::MissingData,
+            ) => continue,
+            Err(error) => return Err(error),
+        }
+        let payloads = BTreeMap::from([(review.payload, payload)]);
+        landings.push(Landing {
+            principal: principal.to_owned(),
+            proof,
+            signed,
+            payloads,
+        });
+    }
+    Ok(landings)
+}
+
 /// The landing decisions one producer pass reached, by principal.
 pub(in crate::local) type Decided = Vec<(String, LandingDecision)>;
 
@@ -250,6 +310,10 @@ pub(in crate::local) fn record_decisions(node: &mut Node, decided: Decided) -> R
         .read(Select::Head)
         .map_err(|error| read_code(&error))?;
     for (principal, decision) in decided {
+        // A relayed opening belongs to no local principal.
+        if principal.is_empty() {
+            continue;
+        }
         let measured = crate::local::measured::measured(&decision);
         match node
             .5
@@ -319,8 +383,8 @@ impl Landings {
     }
 }
 
-fn capture(node: &Node) -> Result<Captured, Code> {
-    let Some(payout) = node.13.payout else {
+fn capture(node: &Node, payout: Option<Hash>) -> Result<Captured, Code> {
+    let Some(payout) = payout.or(node.13.payout) else {
         return Ok(Captured::Ready(None));
     };
     node.6.check_open()?;
@@ -405,13 +469,22 @@ fn next_candidate(
     cached: Option<Candidate>,
     stopping: &dyn Fn() -> bool,
 ) -> Result<Option<Candidate>, Code> {
+    next_candidate_for(owner, cached, None, stopping)
+}
+
+fn next_candidate_for(
+    owner: &Admission<Node>,
+    cached: Option<Candidate>,
+    payout: Option<Hash>,
+    stopping: &dyn Fn() -> bool,
+) -> Result<Option<Candidate>, Code> {
     let captured = owner.update(|_, node| {
         if let Some(work) = cached
             && snapshot(node)?.snapshot() == work.parent
         {
             return Ok(Captured::Ready(Some(Box::new(work))));
         }
-        capture(node)
+        capture(node, payout)
     })??;
     let landings = match captured {
         Captured::Ready(work) => return Ok(work.map(|work| *work)),
@@ -634,6 +707,86 @@ pub(super) fn start(admission: &Arc<Admission<Node>>) -> tokio::task::JoinHandle
             }
         }
     })
+}
+
+/// One pass of the foreground producer paying `payout`: prepare the next
+/// candidate from local and relayed items, mine it and publish it. Returns
+/// the published block, or None when nothing was ready.
+#[cfg(all(test, unix))]
+pub(in crate::local) fn produce_once(
+    owner: &Admission<Node>,
+    payout: Hash,
+) -> Result<Option<Hash>, Code> {
+    let Some(mut work) = next_candidate_for(owner, None, Some(payout), &|| false)? else {
+        return Ok(None);
+    };
+    let mut state = (None, 0);
+    let wire = loop {
+        match try_nonce(&work.input.header, &work.key, state, || true)? {
+            Attempt::Hit(wire) => break wire,
+            Attempt::Miss { template, next } => state = (Some(template), next),
+        }
+    };
+    let id = h(HashContext::BlockHeader, &wire);
+    work.input.header = wire;
+    publish(owner, work.input, work.parent, &work.registered, &|| false)?;
+    Ok(Some(id))
+}
+
+/// One block of the foreground producer, made and published on the calling
+/// thread as its worker makes them: the next filing or landing, else the
+/// given transactions, else an empty block. A test whose fixture state is
+/// held per thread stages every height on its own thread with it.
+#[cfg(all(test, unix))]
+pub(in crate::local) fn produce_here(
+    owner: &Admission<Node>,
+    transactions: &[Vec<u8>],
+) -> Result<(), Code> {
+    let stopping = || false;
+    let work = if transactions.is_empty() {
+        next_candidate(owner, None, &stopping)?
+    } else {
+        None
+    };
+    let mut work = match work {
+        Some(work) => work,
+        None => owner.update(|_, node| {
+            let payout = node.13.payout.ok_or(Code::Unavailable)?;
+            let pin = snapshot(node)?;
+            let (head, time) = (pin.snapshot(), next_time(&pin)?);
+            let code = |error: nacre_order::node::Failure| read_code(&error);
+            let template = node
+                .0
+                .prepare_transaction_block(
+                    head,
+                    payout,
+                    time,
+                    [],
+                    transactions.iter().map(Vec::as_slice),
+                )
+                .map_err(code)?;
+            if !template.transactions.omitted.is_empty() {
+                return Err(Code::Unverified);
+            }
+            Ok::<_, Code>(Candidate {
+                input: template.input,
+                parent: template.parent,
+                key: template.work_key,
+                registered: template.registered,
+                paid_filing: false,
+            })
+        })??,
+    };
+    let mut state = (None, 0);
+    loop {
+        match try_nonce(&work.input.header, &work.key, state, || true)? {
+            Attempt::Hit(wire) => {
+                work.input.header = wire;
+                return publish(owner, work.input, work.parent, &work.registered, &stopping);
+            }
+            Attempt::Miss { template, next } => state = (Some(template), next),
+        }
+    }
 }
 
 /// One nonce of the foreground producer on a checked candidate.

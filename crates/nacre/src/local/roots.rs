@@ -383,6 +383,13 @@ impl Root {
         Ok(root)
     }
 
+    /// The sessions directory, created private if absent, for a new key seed.
+    pub(super) fn create_wallet_sessions(&self) -> io::Result<Self> {
+        let root = self.storage_root(self.storage_dir(SESSIONS_DIR)?)?;
+        super::private::check_private_dir(&root)?;
+        Ok(root)
+    }
+
     pub(super) fn wallet_pending(&self, create: bool) -> io::Result<Self> {
         if !self.dir.is_data(self.data.as_deref()) {
             return Err(denied());

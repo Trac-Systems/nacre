@@ -58,7 +58,15 @@ pub(in crate::local) struct Market {
 impl Market {
     /// Owner Single(K(1)) and a separate client Single(K(11)), both funded.
     pub(in crate::local) fn new() -> Self {
-        let table = ParameterTable::default();
+        Self::with_table(ParameterTable::default())
+    }
+
+    /// The same market under the founding table (16).
+    pub(in crate::local) fn founding() -> Self {
+        Self::with_table(ParameterTable::founding(nacre_rules::SafetyMoney::default()).unwrap())
+    }
+
+    fn with_table(table: ParameterTable) -> Self {
         let terms = SettlementParameters::from_checked_table(&table.encode_to_vec()).unwrap();
         let policy = AuthorityPolicy::from_table(&table).unwrap();
         let mut ledger = Ledger::new();
@@ -94,7 +102,7 @@ impl Market {
             .account(party.account)
             .unwrap()
             .is_some_and(|account| account.auth.is_some());
-        let mut tx = 1u16.encode_to_vec();
+        let mut tx = self.policy.transaction_version().encode_to_vec();
         self.net.network_id().encode(&mut tx);
         self.net.fork_id().encode(&mut tx);
         TxSender {
@@ -120,9 +128,11 @@ impl Market {
     }
 
     pub(in crate::local) fn sign(&self, client: bool, core: &[u8]) -> Vec<u8> {
-        let message = SigningMessage::from_core(self.net, SigningPurpose::Tx, core).unwrap();
+        let version = self.policy.transaction_version();
+        let message =
+            SigningMessage::from_core_version(self.net, SigningPurpose::Tx, version, core).unwrap();
         let witness = self.party(client).secret.sign(&message).unwrap();
-        let mut signed = 1u16.encode_to_vec();
+        let mut signed = version.encode_to_vec();
         signed.extend_from_slice(core);
         Proof::new(vec![witness]).unwrap().encode(&mut signed);
         signed.push(0);

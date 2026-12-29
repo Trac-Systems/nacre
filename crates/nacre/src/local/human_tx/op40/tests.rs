@@ -1,6 +1,6 @@
 use nacre_codec::{Encode, List, SortedSet, VarU64};
 use nacre_crypto::{HybridSecretKey, SigningMessage, SigningPurpose};
-use nacre_ledger::{AssetLimit, AuthorityAction, Proof, SessionGrant, TxParticipant};
+use nacre_ledger::{AssetLimit, AuthorityAction, Proof, SessionGrant, TxParticipant, base_fee};
 use serde_json::json;
 
 use super::*;
@@ -405,17 +405,12 @@ async fn session_ring() {
     agent.nonce += 1;
     payer.landed();
 
-    // A self-paid relay that reverts at inclusion pays its actual units
-    // and tip. The ring keeps only that fee and the transfer rolls back.
-    let spendable = bindings.node(|node, _| {
-        let pin = node.0.read(Select::Head).unwrap();
-        pin.ledger().ledger().spendable(owner.account).unwrap()
-    });
-    let paid = agent.signed(net, &[transfer(payer.account, NACRE, 300_000)], None);
+    // A self-paid relay that reverts during execution leaves only its fee in the ring.
+    let principal = 300_000;
+    let paid = agent.signed(net, &[transfer(payer.account, NACRE, principal)], None);
     let input = relay_input(&bindings, &paid, allowed.clone());
     assert_eq!(bindings.call(relay, input).await["ok"], true);
-    // Leave enough for the reserve but not for the reserve and principal.
-    // The quote gives the drain's exact fee.
+    // Leave exactly the principal, so reserving the fee makes the relay unfunded.
     let drain = bindings.node(|node, _| {
         let probe = tx(
             net,
@@ -429,7 +424,11 @@ async fn session_ring() {
         let policy = AuthorityPolicy::from_table(pin.parameters()).unwrap();
         let tx = UnsignedTx::read(&probe, policy).unwrap();
         let quote = fees::quote(&pin, &tx, policy).unwrap();
-        spendable - (quote.base_rate * u128::from(quote.units) + quote.tip) - 650_000
+        let (opening, _) = pin.transaction_opening().unwrap();
+        let spendable = opening.spendable(owner.account).unwrap();
+        // Spec 07 rounds the base fee up per million billed work units.
+        let fee = base_fee(quote.base_rate, quote.units).unwrap() + quote.tip;
+        spendable - fee - principal
     });
     bindings.node(|node, _| {
         let core = tx(
@@ -456,14 +455,18 @@ async fn session_ring() {
             next,
         )
     });
+    assert_eq!(before, principal);
     let receipts = bindings.node(|node, data| land_queued(node, data, payout));
     assert_eq!(receipts[0].outcome, Outcome::Reverted(0));
     agent.nonce += 1;
     let fee = bindings.node(|node, _| {
         let pin = node.0.read(Select::Height(height - 1)).unwrap();
-        pin.ledger().state().base_rate * u128::from(receipts[0].units) + receipts[0].tip
+        base_fee(pin.ledger().state().base_rate, receipts[0].units).unwrap() + receipts[0].tip
     });
-    assert!(fee < u128::from(UNITS), "actual units, not the reserve");
+    assert!(
+        receipts[0].units < UNITS,
+        "revert bills only attempted work"
+    );
     let (after, ring_after) = bindings.node(|node, _| {
         (
             account(node, owner.account).balance,
@@ -829,5 +832,28 @@ fn persisted_session_queue_rejects_mixed_payment_kinds() {
         } else {
             assert_eq!(result.err(), Some(Code::Unverified));
         }
+    }
+}
+
+#[test]
+fn only_sole_founding_claims_take_the_claim_relay() {
+    let founding = AuthorityPolicy {
+        safety: true,
+        ..AuthorityPolicy::default()
+    };
+    for tag in [15, 27, 29, 38, 55] {
+        assert!(founding_claim(founding, &[tag]), "tag {tag}");
+        // Other profiles keep these on the human path.
+        assert!(
+            !founding_claim(AuthorityPolicy::default(), &[tag]),
+            "tag {tag}"
+        );
+        // A claim is a sole action, never batched with a payment.
+        assert!(!founding_claim(founding, &[0, tag]), "tag {tag}");
+        assert!(!relays(&[tag]), "tag {tag}");
+    }
+    // Exit, register, transfer, retarget and early release stay Master.
+    for tag in [14, 25, 26, 28, 30, 31, 43] {
+        assert!(!founding_claim(founding, &[tag]), "tag {tag}");
     }
 }

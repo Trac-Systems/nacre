@@ -171,7 +171,11 @@ unattended restart and only the 13 mining operation. Pin domain,
 owner payout, key and grant. No generic signing, key export, remote
 signing endpoint, Tx, wallet unlock, Master fallback or secret in a
 pool job. Store the identity encrypted. The host unlocks it once at
-startup through the private terminal (08 §11.5). A lost key needs
+startup (08 §11.5): by its password on the private terminal, or, after
+a one-time opt-in at key creation, from the host's OS-protected store
+(the login Keychain, a systemd credential or the user's protected
+storage) under a name bound to the data directory and the key. The
+store never prompts; a locked store leaves the start keyless. A lost key needs
 Master revocation and eventual close, never reconstruction from the
 wallet. Revocation does not erase old-branch exposures. Keep the checked grant and loss history in
 13 even after closing. A replacement can restore exposure through the
@@ -381,7 +385,9 @@ owner-only.
 **Session keys.** For an approved 08 §11.1 session grant,
 `sessions/key-<account>-<key_id>.seed` in the approved data directory holds the
 32-byte ML-DSA-65 seed followed by the 32-byte Ed25519 seed. Its public key must
-equal the installed session key. Co-key sessions are unsupported. The node signs
+equal the installed session key. `wallet session-key-new` draws both seeds from
+the operating system, publishes the file owner-only under a name that is not yet
+taken and prints only the public key for `wallet session-key-add`. Co-key sessions are unsupported. The node signs
 with it only for a principal whose own approval names that account and key ID, and
 reads no other principal's approval or key file.
 

@@ -21,7 +21,8 @@ use crate::local::codec::JsonSize;
 
 use super::{
     Error, Result, blob_id, decode, digest,
-    policy::{Approved, Chat, Role},
+    models::{ModelRole, Models},
+    policy::{Chat, Role},
     scheduler::State,
 };
 
@@ -420,13 +421,13 @@ fn check(
     candidates: &[Candidate],
     destination: Destination,
     fixture_ids: &BTreeSet<Hash>,
-    allowed: &Approved,
+    models: Option<&Models>,
     state: &mut State,
     encode: impl Fn(&str) -> Result<Vec<u32>>,
 ) -> Result<Vec<Report>> {
     prepare(inventory, candidates, destination, fixture_ids, encode)?.reports(
         fixture_ids,
-        allowed,
+        models,
         state,
     )
 }
@@ -532,7 +533,7 @@ impl Publication<'_> {
     pub(super) fn reports(
         self,
         fixture_ids: &BTreeSet<Hash>,
-        allowed: &Approved,
+        models: Option<&Models>,
         state: &mut State,
     ) -> Result<Vec<Report>> {
         let mut reports = Vec::new();
@@ -571,7 +572,13 @@ impl Publication<'_> {
                             Ok(())
                         },
                     )?;
-                    allowed.teacher(&model)?;
+                    // The teacher model must still be in the person's list.
+                    if !models
+                        .and_then(|models| models.model(&model))
+                        .is_some_and(|model| model.has(ModelRole::Teacher))
+                    {
+                        return Err(Error::Policy);
+                    }
                     if !remaining.is_empty() {
                         return Err(Error::Provenance);
                     }

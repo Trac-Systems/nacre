@@ -1,8 +1,8 @@
 use std::{path::Path, process::ExitCode};
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use nacre_codec::{Encode, Hash};
-use nacre_ledger::{AuthRule, AuthorityPolicy, ExamSeal, Signer};
+use nacre_codec::Hash;
+use nacre_ledger::{AuthRule, AuthorityPolicy, EXAM_DELAY, ExamOpen, ExamSeal, Signer};
 use nacre_order::node::{Coordinator, ReadPin, Select};
 
 use crate::{
@@ -20,8 +20,8 @@ use crate::{
 
 use super::{
     Code, Failure, Operation, Review, Submission, WALLET_FILE, enqueue, fees, hex, human_terminal,
-    op60, op61, proof_wire, report, startup_failure, wallet_allowance, wallet_custody,
-    wallet_failure, with_wallet_archive,
+    op60, op61, openings::Opening, proof_wire, report, startup_failure, wallet_allowance,
+    wallet_custody, wallet_failure, with_wallet_archive,
 };
 
 pub(super) fn is_exam(tags: &[u8]) -> bool {
@@ -33,6 +33,8 @@ pub(super) struct ExamReview {
     action: Vec<u8>,
     disclosure: String,
     open: bool,
+    /// The last height whose block can include this filing.
+    until: u64,
 }
 
 impl ExamReview {
@@ -48,16 +50,22 @@ impl ExamReview {
         check_disclosure(input)?;
         if let Some(terms) = review.tx.exam_seal() {
             let action = op60::draft(launcher, pin, terms)?;
-            let disclosure = op60::describe(terms, action.len());
+            let post = ExamOpen::from_action(&action).map_err(crate::local::fees::quote_error)?;
+            let disclosure = format!(
+                "{}\n{}",
+                op60::describe(terms, action.len()),
+                post.disclosure()
+            );
             return Ok(Some(Self {
                 terms,
                 action,
                 disclosure,
                 open: false,
+                until: review.tx.valid_until(),
             }));
         }
         let open = review.tx.exam_open().ok_or(Code::Internal)?;
-        let seal = op61::window(pin, open, review.tx.sender().participant.account)?;
+        let (seal, last) = op61::window_until(pin, open, review.tx.sender().participant.account)?;
         let terms = open.terms();
         let action = exam_post::draft(launcher, terms, open.seal)?;
         if !open.exact_action(&action) {
@@ -68,6 +76,7 @@ impl ExamReview {
             action,
             disclosure: op61::describe(open, seal),
             open: true,
+            until: last.min(review.tx.valid_until()),
         }))
     }
 
@@ -82,6 +91,33 @@ impl ExamReview {
         pin: &ReadPin<'_>,
     ) -> Result<(), Failure> {
         exam_post::recheck_draft(launcher, node, pin, self.terms, &self.action, self.open)
+    }
+
+    pub(super) fn opening(
+        &self,
+        pin: &ReadPin<'_>,
+        review: &Review<'_>,
+    ) -> Result<Option<Opening>, Code> {
+        if self.open {
+            return Ok(None);
+        }
+        let register_blocks: u64 = pin
+            .parameters()
+            .value(6, "RegisterBlocks")
+            .and_then(|n| n.try_into().ok())
+            .ok_or(Code::Unverified)?;
+        let first = pin
+            .at()
+            .height
+            .checked_add(register_blocks)
+            .and_then(|close| close.checked_add(2))
+            .ok_or(Code::LimitExceeded)?;
+        let last = first
+            .checked_add(EXAM_DELAY as u64 - 1)
+            .ok_or(Code::LimitExceeded)?;
+        let mut action = self.action.clone();
+        action[1..33].copy_from_slice(&review.id);
+        Opening::new(pin, review, action, first, last, review.quote.deposits).map(Some)
     }
 
     pub(super) fn retain_signed(
@@ -121,9 +157,7 @@ impl ExamReview {
                 true,
             )?;
         }
-        let mut bytes = vec![0];
-        review.at.block_id.encode(&mut bytes);
-        bytes.extend_from_slice(review.bytes);
+        let bytes = super::anchored(review.at, self.until, review.bytes);
         enqueue(data, review.id, &bytes, foreground)
     }
 }
@@ -219,6 +253,14 @@ pub(super) fn run(
                     }
                     let exam =
                         ExamReview::load(&launcher, &pin, &review, input)?.ok_or(Code::Internal)?;
+                    let opening = exam.opening(&pin, &review)?;
+                    let disclosure = match &opening {
+                        Some(opening) => {
+                            opening.check_budget(input, &review, review.quote.deposits)?;
+                            format!("{}\n{}", exam.disclosure(), opening.describe())
+                        }
+                        None => exam.disclosure().to_owned(),
+                    };
                     let current = || -> Result<(), Failure> {
                         same_archive()?;
                         exam.recheck(&launcher, node, &pin)?;
@@ -230,34 +272,47 @@ pub(super) fn run(
                         return Err(Code::PermissionDenied.into());
                     }
 
-                    let confirm = |review: &Review<'_>,
-                                   terminal: &mut ConsoleTerminal,
-                                   heading: &str| {
-                        review.authorize(
-                            |description| {
-                                approve(terminal, description, heading, Some(exam.disclosure()))?;
-                                terminal.check_foreground().map_err(wallet_failure)
-                            },
-                            current,
-                            || Ok(()),
-                        )
-                    };
+                    let confirm =
+                        |review: &Review<'_>, terminal: &mut ConsoleTerminal, heading: &str| {
+                            review.authorize(
+                                |description| {
+                                    approve(terminal, description, heading, Some(&disclosure))?;
+                                    terminal.check_foreground().map_err(wallet_failure)
+                                },
+                                current,
+                                || Ok(()),
+                            )
+                        };
                     confirm(&review, terminal, "")?;
-                    let wire = proof_wire(primary.sign(&message).map_err(wallet_failure)?)?;
+                    let (witness, opening_witness) = primary
+                        .sign_with_opening(&message, opening.as_ref().map(Opening::message))
+                        .map_err(wallet_failure)?;
+                    let wire = proof_wire(witness)?;
                     terminal.check_foreground().map_err(wallet_failure)?;
                     current()?;
                     exam.retain_signed(root, &subject.principal, &pin, &review, &wire)?;
+                    if let Some(opening) = &opening {
+                        opening.retain(
+                            root,
+                            &subject.principal,
+                            &pin,
+                            review.id,
+                            opening_witness,
+                        )?;
+                    }
 
                     let proof = URL_SAFE_NO_PAD.decode(&wire).map_err(|_| Code::Internal)?;
                     let signed = fields.signed(&core, &proof, policy)?;
                     let submit = Review::new(&pin, Operation::Submit, &signed, &|_| {
                         Err(Code::MissingData)
                     })?;
-                    confirm(
-                        &submit,
-                        terminal,
-                        "Submit these exact signed bytes to the local producer",
-                    )?;
+                    if opening.is_none() {
+                        confirm(
+                            &submit,
+                            terminal,
+                            "Submit these exact signed bytes to the local producer",
+                        )?;
+                    }
                     exam.enqueue(root, &subject.principal, &pin, &submit, || {
                         terminal.check_foreground().map_err(wallet_failure)
                     })

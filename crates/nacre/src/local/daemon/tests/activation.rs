@@ -1100,6 +1100,7 @@ fn mining_selection_publishes_the_new_domain() {
         .check(launcher.config())
         .unwrap(),
         std::num::NonZeroUsize::MIN,
+        &[0; 32],
     )
     .unwrap();
     use crate::mining::host::{Mined, stage_found};

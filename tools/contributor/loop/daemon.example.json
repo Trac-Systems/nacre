@@ -10,13 +10,9 @@
   "teacher_dir": "/var/lib/nacre/datasets/teacher",
   "principal": "contributor",
   "provision": "builtin",
-  "signer": {
-    "commit": ["/opt/nacre/signer/sign-commit"],
-    "opening": ["/opt/nacre/signer/sign-opening"]
-  },
   "pause_when": ["/opt/nacre/bin/inference-busy"],
   "pause_mode": "stop",
-  "caps": {"seconds": 9000, "steps": 200000, "memory_gb": 36},
+  "caps": {"seconds": 9000, "steps": 200000, "memory_gb": "<the trainer memory cap in GB for this machine>"},
   "evaluate_reserve_seconds": 1800,
   "evaluate_seq_len": 256,
   "evaluate_windows": 512,
@@ -25,6 +21,6 @@
   "margin": {"factor": 1.25, "ticks": 0, "heldout_nats": 0.0005, "heldout_relative": 0.0002,
              "heldout_min_tokens": 100000},
   "evaluate_fields": {},
-  "gpu": "NVIDIA GB10",
+  "gpu": "<GPU name shown on the dashboard, or null>",
   "machine": "training-1"
 }

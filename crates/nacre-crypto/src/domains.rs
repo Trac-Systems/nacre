@@ -55,9 +55,10 @@ pub enum SignerRole {
     TabTotalKey,
     /// The account primary at the resolved anchor.
     KemAccountPrimary,
-    /// The author's own Master rule under the safety profile. No session,
-    /// training delegate, fee sponsor or mining key can fill this slot.
-    PledgeAuthorMaster,
+    /// The author pledge under the safety profile: the author's own Master
+    /// rule or an author session holding the training pledge permission.
+    /// No training delegate, fee sponsor or mining key can fill this slot.
+    PledgeAuthor,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -128,7 +129,7 @@ impl SigningPurpose {
             Self::ProviderResponse => ("provider-response", "provider-response", ProviderEpochKey),
             Self::TabTotal => ("tab-total", "tab-total", TabTotalKey),
             Self::KemAnnounce => ("kem-announce", "kem-announce", KemAccountPrimary),
-            Self::SafetyPledge => ("safety-pledge", "commit-core", PledgeAuthorMaster),
+            Self::SafetyPledge => ("safety-pledge", "commit-core", PledgeAuthor),
         }
     }
 
@@ -339,7 +340,7 @@ mod tests {
         let purpose = SigningPurpose::try_from("safety-pledge").unwrap();
         assert_eq!(purpose, SigningPurpose::SafetyPledge);
         assert_eq!(purpose.core_hash_tag(), "commit-core");
-        assert_eq!(purpose.signer_role(), SignerRole::PledgeAuthorMaster);
+        assert_eq!(purpose.signer_role(), SignerRole::PledgeAuthor);
         assert!(!SigningPurpose::ALL.contains(&purpose));
         assert_eq!(&SigningPurpose::SAFETY[..11], &SigningPurpose::ALL[..]);
 

@@ -5,8 +5,9 @@ use std::collections::BTreeMap;
 use nacre_codec::{Decode, Hash, Reader};
 use nacre_crypto::Net;
 use nacre_ledger::{
-    AssetKind, AuthorityPolicy, Ledger, LedgerKey, LedgerLeaf, Outcome, Principal, SESSION_ACTIONS,
-    SessionEntry, Signer, UnsignedTx,
+    AssetKind, AuthorityPolicy, ESCROW_REFUND, Ledger, LedgerKey, LedgerLeaf, NAME_RENEW, Outcome,
+    Principal, SCORE_CLAIM, SESSION_ACTIONS, STAKE_WITHDRAW, SessionEntry, Signer, TAB_REDEEM,
+    UnsignedTx,
 };
 use nacre_order::node::{At, ReadPin, Select};
 
@@ -35,6 +36,16 @@ pub(super) fn relays(tags: &[u8]) -> bool {
     tags.iter()
         .all(|tag| matches!(tag, 0 | 1) || previewed_action(tag) || recurring_action(tag))
         && !(tags.iter().any(previewed_action) && tags.iter().any(recurring_action))
+}
+
+/// A sole founding-profile claim a session holding its permission relays
+/// (16 Session claim permissions). The rule fixes its payee.
+pub(super) fn founding_claim(policy: AuthorityPolicy, tags: &[u8]) -> bool {
+    policy.safety
+        && matches!(
+            tags,
+            [ESCROW_REFUND | STAKE_WITHDRAW | NAME_RENEW | TAB_REDEEM | SCORE_CLAIM]
+        )
 }
 
 /// Tab (36, 37, 39) and lock (9-13) actions priced by the session action preview.
@@ -153,9 +164,18 @@ pub(in crate::local) fn check_signed(
     let sender = tx.sender().participant.account;
     let ledger = pin.ledger();
     let (opening, height) = pin.transaction_opening().map_err(|_| Code::Unverified)?;
-    check_session_actions(&opening, &tx)?;
     let tags = tx.tags();
-    let previewed = tags.iter().any(previewed_action);
+    let claim = founding_claim(policy, tags);
+    let filing = claim && tags == [SCORE_CLAIM];
+    if filing && super::pending_at(&node.2, pin, false)?.claim.is_some() {
+        // One first-position filing per replacement height.
+        return Err(Code::Busy);
+    }
+    if !claim {
+        check_session_actions(&opening, &tx)?;
+    }
+    // A founding claim is priced by the same action preview as a tab.
+    let previewed = tags.iter().any(previewed_action) || (claim && !filing);
     let recurring = tags.iter().any(recurring_action);
     let at = pin.at();
     let chain = Net::new(at.network, at.fork).map_err(|_| Code::Unverified)?;
@@ -173,7 +193,14 @@ pub(in crate::local) fn check_signed(
     } else {
         0
     };
-    let gross = if previewed {
+    let gross = if filing {
+        // The escrowed ScoreDeposit counts on the ring on either verdict.
+        let deposit = pin
+            .parameters()
+            .value(8, "ScoreDeposit")
+            .ok_or(Code::Unverified)?;
+        BTreeMap::from([(NACRE, deposit)])
+    } else if previewed {
         authority
             .preview_session_actions(inclusion, chain)
             .map_err(action_error)?
@@ -196,6 +223,19 @@ pub(in crate::local) fn check_signed(
         gross
     };
     let mut debit = session_debit(&entry, height, reserve, &gross)?;
+    if filing {
+        // The filing executes first in the replacement of its own height
+        // against a sibling the producer resolves; an ordinary block
+        // preview cannot run it. Inclusion and the ring are checked above.
+        return Ok(Checked {
+            id: authority.id(),
+            session: Session {
+                account: sender,
+                key_id,
+            },
+            debit,
+        });
+    }
     // The production preview runs inclusion and every nested action.
     let producer = TrainingPolicy::payout(&node.13).unwrap_or(sender);
     let template = node

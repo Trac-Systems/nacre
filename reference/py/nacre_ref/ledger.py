@@ -639,7 +639,7 @@ class Ledger:
 
     def _consume_due(self, h):
         from . import upgrade
-        from .grants import mature_return
+        from .grants import close_grant, mature_return
 
         burned = upgrade.due(self, h)
         for height, subject in sorted(self.due):
@@ -672,6 +672,10 @@ class Ledger:
             grant, _ = mature_return(self.mining_grant(owner), self.mining_events(owner), event, h)
             self._safety_write(21, due, None)
             del self.mining_due[h, owner]
+            if self.safety_terms is not None and grant.revoked and not grant.locked:
+                # 16 Money: the last return of a revoked grant closes it to its owner.
+                self.accounts[owner], grant = close_grant(grant, grant.id, self.accounts[owner], ())
+                self._safety_touched.add((1, owner))
             self.save_mining_grant(owner, grant)
             self._safety_touched.add((26, owner))
         return burned + self._consume_safety_due(h)

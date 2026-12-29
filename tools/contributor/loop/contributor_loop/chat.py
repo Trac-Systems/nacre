@@ -1,0 +1,155 @@
+"""Model requests through the local node.
+
+The loop never reads models.json and never holds or sends the key. The node
+is the one source of truth for the person's model list:
+
+* `nacre --json agent models --data DATA` gives the checked list (IDs, roles
+  and max_in_flight, never the endpoint, the key file or a header), the
+  steering choice in force as the dashboard shows it, the models that plan
+  unattended attempts under that choice, in order, and the teacher models;
+* `nacre --json agent contributor|teacher --data DATA` sends one request
+  through the node's own client: the one configured endpoint, the shared
+  scheduler with each model's max_in_flight counted across every caller,
+  Retry-After and backoff kept per model, one request ID receipt per step,
+  and the refusal of a reply that names another model or holds the key in
+  any form.
+
+Without models.json the node reports no models, and the loop sends nothing.
+A refusal of the node carries a fixed message and never a value of the
+file, so it can be logged as it is.
+"""
+
+import hashlib
+import json
+import os
+import subprocess
+
+from . import plan as plans
+
+ROLES = ("contributor", "teacher")
+# The node's own limit applies too; this bounds the wait for its answer.
+NODE_MARGIN_SECONDS = 60
+MAX_REPLY_BYTES = 16 << 20
+
+
+class AccessError(RuntimeError):
+    """The node refused the request or could not be asked; nothing was answered."""
+
+
+class Stopped(AccessError):
+    """The STOP file is present: nothing is sent."""
+
+
+class Invalid(AccessError):
+    """The node accepted a reply the loop cannot record (no request ID it can keep)."""
+
+
+class Selection:
+    """The node's view of models.json and the steering choice in force."""
+
+    def __init__(self, value):
+        if not isinstance(value, dict):
+            raise AccessError("the node gave no model selection")
+        self.configured = value.get("configured") is True
+        self.models = [m for m in value.get("models") or [] if isinstance(m, dict)]
+        steering = value.get("steering")
+        self.steering = steering if plans.steering_choice_ok(steering) else "auto"
+        self.planners = tuple(m for m in value.get("planners") or [] if plans.model_id_ok(m))
+        self.teachers = tuple(m for m in value.get("teachers") or [] if plans.model_id_ok(m))
+
+    def order(self, role):
+        return self.planners if role == "contributor" else self.teachers if role == "teacher" else ()
+
+    def summary(self):
+        if not self.configured:
+            return "there is no models.json: the built-in model client is off and no model request is sent"
+        return "steering %s; contributor %s; teacher %s" % (
+            self.steering, ", ".join(self.planners) or "-", ", ".join(self.teachers) or "-")
+
+
+def run_id(kind, name, model):
+    """A node run for one model: a run is bound to the model of its first step."""
+    digest = hashlib.sha256(model.encode()).hexdigest()[:16]
+    return "%s-%s-%s" % (kind, name, digest)
+
+
+class Client:
+    def __init__(self, nacre, data, state_dir, timeout=600, runner=subprocess.run):
+        self.nacre = nacre
+        self.data = data
+        self.state_dir = state_dir
+        self.timeout = timeout
+        self.runner = runner
+
+    def stopped(self):
+        return os.path.exists(os.path.join(self.state_dir, "STOP"))
+
+    def _call(self, operation, job=None):
+        command = [self.nacre, "--json", "agent", operation, "--data", self.data]
+        payload = json.dumps(job, sort_keys=True, separators=(",", ":")).encode() if job is not None else b""
+        try:
+            done = self.runner(command, input=payload, capture_output=True,
+                               timeout=self.timeout + NODE_MARGIN_SECONDS)
+        except subprocess.TimeoutExpired:
+            raise AccessError("nacre agent %s did not answer in time" % operation) from None
+        except OSError as error:
+            raise AccessError("nacre could not be started: %s" % type(error).__name__) from None
+        text = done.stdout[:MAX_REPLY_BYTES].decode("utf-8", errors="replace").strip()
+        try:
+            reply = json.loads(text.splitlines()[-1] if text else "")
+        except (ValueError, IndexError):
+            raise AccessError("nacre agent %s exited %d without a JSON reply" % (operation, done.returncode)) from None
+        if not isinstance(reply, dict):
+            raise AccessError("nacre agent %s gave no JSON object" % operation)
+        if reply.get("ok") is not True:
+            error = reply.get("error") if isinstance(reply.get("error"), dict) else {}
+            message = " ".join(str(error.get(k) or "") for k in ("message", "hint")).strip()
+            raise AccessError("%s: %s" % (error.get("code", "error"), message[:600]))
+        return reply.get("data")
+
+    def selection(self):
+        """The node's model list and steering choice; AccessError if the node refuses."""
+        value = self._call("models")
+        if isinstance(value, dict) and isinstance(value.get("text"), str):
+            try:
+                value = json.loads(value["text"])
+            except ValueError:
+                raise AccessError("the node gave no model selection") from None
+        return Selection(value)
+
+    def complete(self, role, model, run, step, messages, max_tokens=None):
+        """One chat completion through the node. Returns {"content", "model", "request_id"}.
+
+        ROLE is contributor (unattended planning) or teacher. RUN and STEP
+        name the node run: a run holds one model, and STEP is the number of
+        its earlier completed requests."""
+        if role not in ROLES:
+            raise AccessError("unknown role %r" % (role,))
+        if self.stopped():
+            raise Stopped("the STOP file is present; nothing is sent")
+        chat = {"model": model, "stream": False, "messages": messages}
+        if max_tokens is not None:
+            if type(max_tokens) is not int or max_tokens < 1:
+                raise AccessError("max_tokens must be a positive integer")
+            chat["max_tokens"] = max_tokens
+        job = {"run": run, "step": step, "mode": "batch", "timeout_seconds": self.timeout,
+               "public_provenance": True, "chat": chat}
+        data = self._call(role, job)
+        text = data.get("text") if isinstance(data, dict) else None
+        try:
+            reply = json.loads(text)
+        except (TypeError, ValueError):
+            raise AccessError("the node gave no reply text") from None
+        if not isinstance(reply, dict):
+            raise AccessError("the node gave no reply object")
+        choices = reply.get("choices")
+        message = choices[0].get("message") if isinstance(choices, list) and choices and isinstance(
+            choices[0], dict) else None
+        content = message.get("content") if isinstance(message, dict) else None
+        if reply.get("model") != model or not isinstance(content, str) or not content:
+            raise AccessError("the node gave a reply without the requested model's text")
+        ident = reply.get("id")
+        if not isinstance(ident, str) or not plans.REQUEST_ID.fullmatch(ident):
+            # The node recorded it, but a plan or a shard cannot carry it.
+            raise Invalid("the reply's request ID cannot be recorded in a plan")
+        return {"content": content, "model": model, "request_id": ident}

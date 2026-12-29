@@ -1046,25 +1046,17 @@ fn reached_shingle_lookups_follow_shared_groups() {
 #[test]
 fn reached_row_insert_preserves_space_for_an_active_completion() {
     use crate::local::agent::{
-        policy::{Lane, Role},
+        models::tests::MODEL_A,
+        policy::Role,
         scheduler::{Outcome, TEST_SPACE},
-        tests::{FLASH, at, capacity, job},
+        tests::{at, job, reserve},
     };
     let t = crate::local::agent::tests::TestTree::new();
     let config = t.root();
-    let task = job("reserved", FLASH, "interactive", false);
+    let task = job("reserved", MODEL_A, "interactive", false);
     let scheduler = Scheduler(&config);
     let key = scheduler
-        .update(|s| {
-            s.reserve(
-                &task,
-                Role::Contributor,
-                Lane::FlashNext,
-                &capacity(100, 1, 0),
-                100,
-                [0; 32],
-            )
-        })
+        .update(|s| reserve(s, &task, Role::Contributor, 100, [0; 32]))
         .unwrap();
     // Independently limit available blocks and inodes after admission.
     for (bytes, inodes) in [(12 * 4096, 5), (12 * 4096, 100), (1024 * 4096, 5)] {

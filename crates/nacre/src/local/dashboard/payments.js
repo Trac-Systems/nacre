@@ -3,10 +3,9 @@
 // The rewards of an edit are paid the same way: in seven parts, by the rules.
 
 import { call, everything, HEAD, served } from '/api.js';
-import { bins, columns, limits, segments } from '/charts.js';
+import { bins, coin, columns, limits, segments } from '/charts.js';
 import { h, icon } from '/dom.js';
 import { compact, count, day, money, until } from '/format.js';
-import { cancelPayment } from '/human.js';
 import { earned, move, pay, whole } from '/money.js';
 import { node } from '/state.js';
 import { account, button, dialog, empty, facts, id, kv, lead, paged, pages, pill, stats, table } from '/ui.js';
@@ -30,7 +29,7 @@ export async function livePayment(owners, made) {
   return undefined;
 }
 
-const share = (part, all, asset) => `${money(part, asset)} of ${money(all, asset)}`;
+const share = (part, all, asset) => [coin(part, asset), ' of ', coin(all, asset)];
 
 /** The live payments of an account, in both directions. */
 export const paymentList = (scope, owner, open) => paged({
@@ -42,10 +41,10 @@ export const paymentList = (scope, owner, open) => paged({
     const { last } = whole(act);
     const ready = earned(act, next) - BigInt(row.collected);
     return [[inward ? 'You get' : 'You pay', h('small', null, row.kind === 'stream' ? 'Over time' : `${count(act.count)} installments`)], account(inward ? row.creator : row.to, node.network),
-      [share(BigInt(row.collected), BigInt(row.payment_deposit), act.asset), h('small', null, `All earned at block ${count(last)}, ${until(last, next)}`)], ready > 0n ? money(ready, act.asset) : 'Nothing',
+      [share(BigInt(row.collected), BigInt(row.payment_deposit), act.asset), h('small', null, `All earned at block ${count(last)}, ${until(last, next)}`)], ready > 0n ? coin(ready, act.asset) : 'Nothing',
       button('Details', () => open(act, row), { small: true, tone: 'ghost' })];
   },
-  none: empty('No payments right now', 'A payment you start or get shows up here until it is paid out or cancelled.'),
+  none: empty('No scheduled payments', 'Pay someone bit by bit, or in fixed parts.'),
 });
 
 /** One payment of the list in full. */
@@ -70,24 +69,20 @@ export function running(act, { sender, mine, next, worked, live, close, done }) 
   return [
     h('div', { class: 'row' }, h('h3', null, stream ? 'Payment over time' : 'Installments'), ended && pill('Ended')),
     worked ? !ended && limits({ label: 'Earned', goal: true, show, rows: [{ name: 'Earned so far', used: so, limit: total }, live && { name: 'Collected', used: paid, limit: total }].filter(Boolean) })
-      : worked === false && h('p', { class: 'note' }, 'It failed, so this payment does not exist.'),
-    ended && h('p', { class: 'note' }, 'It was paid out in full or cancelled in an earlier block.'),
+      : worked === false && h('div', null, pill('Failed, nothing was started', 'bad')),
     facts(
       worked !== false && kv('Payment', id(made, 'Payment ID')),
       kv('From', account(sender, node.network)),
       kv('To', account(act.to, node.network)),
-      kv('Paid in', show(total), live && `${money(live.storage_deposit)} storage deposit on top`),
+      kv('Paid in', show(total), live && `And ${money(live.storage_deposit)} deposit that comes back`),
       !stream && kv('Each time', show(act.amount), `${count(act.count)} times, every ${count(act.every)} blocks`),
       kv('First payout', `Block ${count(begins)}`, until(begins, next)),
       kv('All earned', `Block ${count(last)}`, until(last, next))),
-    worked && !ended && (mine.has(act.to) || mine.has(sender)) && [
-      live === undefined && h('p', { class: 'note' }, 'This page has no approval for these accounts, so it cannot tell what was collected or whether the payment was cancelled.'),
-      h('div', { class: 'row' },
+    worked && !ended && mine.has(act.to) && h('div', { class: 'row' },
         mine.has(act.to) && served(take.operation) && so > paid && button('Collect', async () => {
           close();
-          await pay({ move: take, from: act.to, network: node.network, given: { id: made }, facts: live ? kv('You get', `At least ${show(so - paid)}`) : kv('Earned so far', show(so), 'Minus what was already collected'), done });
-        }, { tone: 'go', glyph: 'receive', chain: true }),
-        mine.has(sender) && so < total && button('Cancel payment', async () => { close(); await cancelPayment(sender, made, act); }))],
+          await pay({ move: take, from: act.to, network: node.network, given: { id: made }, facts: live ? kv('You get', `At least ${show(so - paid)}`) : kv('Earned so far', show(so), 'Less what was collected before'), done });
+        }, { tone: 'go', glyph: 'receive', chain: true })),
   ];
 }
 
@@ -103,11 +98,11 @@ export function installments(award, origin) {
   return [first, each, each, each, each, each, award - first - 5n * each].map((units, i) => ({ units, due: origin + REVIEW + BigInt(i) * STEP })).filter(({ units }) => units > 0n);
 }
 
-const LOTS = { 'author-award': 'Edit reward', 'repair-award': 'Repair payment' };
-export const STAGE = { review: ['In review', 'warn'], vesting: ['Vesting', 'ok'], paid: ['Paid', 'ok'], canceled: ['Cancelled', 'bad'] };
+const LOTS = { 'author-award': 'Training reward', 'repair-award': 'Repair payment' };
+export const STAGE = { review: ['In review', 'warn'], vesting: ['Being paid', 'ok'], paid: ['Paid', 'ok'], canceled: ['Cancelled', 'bad'] };
 /** Why something was cancelled or taken. Anything else is not repeated here. */
-export const CAUSE = { 'proven-finding': 'A fault in this edit was proven', 'wrong-report': 'The report was wrong', 'report-expired': 'The report was not opened in time', omitted: 'The edit did not land' };
-export const cause = reason => CAUSE[reason] ?? 'The node gives no reason';
+export const CAUSE = { 'proven-finding': 'A fault was proven', 'wrong-report': 'The report was wrong', 'report-expired': 'The report was not opened in time', omitted: 'It was not accepted' };
+export const cause = reason => CAUSE[reason] ?? 'No reason given';
 
 /** Everything the safety rules hold for an account or owe it: rewards, pledges, deposits of reports and their payments, as the node settled them at its head. */
 export async function obligations(owner) {
@@ -129,34 +124,35 @@ function coming(row) {
 /** Rewards for edits: in review, vesting, paid and cancelled. What mining pays is never in here. */
 export function editRewards(scope, owner) {
   const panel = scope.panel({
-    title: 'Edit rewards',
+    title: 'Training rewards',
+    why: 'A quarter is paid after two weeks of review, the rest in six monthly parts. A fault that is proven before a part is paid cancels it.',
     needs: ['wallet/safety'],
     wide: true,
     live: true,
     load: () => obligations(owner),
     render: ({ checked_safety: checked, checked_history: history, holdings: rows }) => {
-      if (!checked) return empty('No edit rewards in parts', 'This network pays an edit in one sum. It shows up in the history of the wallet.');
+      if (!checked) return empty('Paid at once here', 'This network pays training rewards in one sum. See Activity.');
       const lots = lotsOf(rows);
-      if (!lots.length) return empty('No edit rewards yet', 'An edit that lands is paid in parts. They show up here with their dates.');
+      if (!lots.length) return empty('No training rewards yet', 'They show up here once an improvement is accepted.');
       const { height } = lots[0].at;
       const stage = name => sum(lots.filter(row => row.state === name), 'unpaid');
       const parts = lots.flatMap(row => coming(row)).sort((a, b) => Number(a.due - b.due));
       const next = parts[0];
       return [
-        history === false && h('p', { class: 'note' }, 'Some payment history is unavailable at this checked source.'),
+        history === false && pill('Older payments are missing', 'warn'),
         stats(
-          next ? lead(money(parts.filter(part => part.due === next.due).reduce((total, part) => total + part.units, 0n)), 'Next unlock', `Block ${count(next.due)}, about ${day(next.due, height)}`) : lead('None', 'Next unlock'),
-          lead(count(lots.filter(row => ['review', 'vesting'].includes(row.state)).length), 'Rewards still being paid')),
-        segments({ label: 'Edit rewards', parts: [
-          { name: 'In review', value: stage('review'), color: 'var(--c2)', text: money(stage('review')) },
-          { name: 'Vesting', value: stage('vesting'), color: 'var(--c4)', text: money(stage('vesting')) },
-          { name: 'Paid', value: sum(lots, 'paid'), color: 'var(--c3)', text: money(sum(lots, 'paid')) },
-          { name: 'Cancelled', value: sum(lots, 'canceled'), color: 'var(--c1)', text: money(sum(lots, 'canceled')) }] }),
-        parts.length > 1 && [h('h3', null, 'Unlocks ahead'), columns({
-          label: 'Edit rewards that unlock, by block', unit: 'NACRE', series: ['Unlocks'], colors: ['var(--c4)'], show: n => compact(+n.toFixed(4)),
+          next ? lead(coin(parts.filter(part => part.due === next.due).reduce((total, part) => total + part.units, 0n)), 'Next payment', `About ${day(next.due, height)}`) : lead('None', 'Next payment'),
+          lead(count(lots.filter(row => ['review', 'vesting'].includes(row.state)).length), 'Still being paid')),
+        segments({ label: 'Training rewards', parts: [
+          { name: 'In review', value: stage('review'), color: 'var(--c2)' },
+          { name: 'Being paid', value: stage('vesting'), color: 'var(--c4)' },
+          { name: 'Paid', value: sum(lots, 'paid'), color: 'var(--c3)' },
+          { name: 'Cancelled', value: sum(lots, 'canceled'), color: 'var(--c1)' }] }),
+        parts.length > 1 && [h('h3', null, 'Payments ahead'), columns({
+          label: 'Coming payments by block', unit: 'NACRE', series: ['Payment'], colors: ['var(--c4)'], show: n => compact(+n.toFixed(4)),
           rows: bins(parts.map(part => ({ ...part, at: { height: part.due } })), () => 0, 1, part => part.units).map(bin => ({ ...bin, parts: bin.sums.map(units => Number(units) / 1e8), notes: [[`About ${day(bin.from, height)}`, '']] })),
         })],
-        h('h3', null, 'Edits'),
+        h('h3', null, 'Improvements'),
         pages([...lots].sort((a, b) => Number(BigInt(b.origin) - BigInt(a.origin))), row => lot(row, rows), null),
       ];
     },
@@ -167,11 +163,11 @@ export function editRewards(scope, owner) {
 function lot(row, rows) {
   const { height } = row.at;
   return h('div', { class: 'line' },
-    h('div', null, h('b', null, money(row.amount)), ` ${LOTS[row.source]}`,
-      h('small', null, 'Edit ', id(row.commit, 'Edit ID'), `, landed at block ${count(row.landing)}`),
-      h('small', null, row.state === 'canceled' ? `${money(row.canceled)} cancelled. ${cause(row.reason)}.`
-        : row.next_due === null ? 'Everything is paid out.'
-          : `Next ${money(row.next_amount)} at block ${count(row.next_due)}, about ${day(row.next_due, height)}`)),
+    h('div', null, h('b', null, coin(row.amount)), ` ${LOTS[row.source]}`,
+      h('small', null, `Accepted in block ${count(row.landing)}`),
+      h('small', null, row.state === 'canceled' ? [coin(row.canceled), ` cancelled. ${cause(row.reason)}.`]
+        : row.next_due === null ? 'Paid out.'
+          : ['Next ', coin(row.next_amount), `, about ${day(row.next_due, height)}`])),
     pill(...(STAGE[row.state] ?? ['Not known', 'off'])),
     button('Details', () => showLot(row, rows), { small: true, tone: 'ghost' }));
 }
@@ -187,20 +183,19 @@ export function showLot(row, rows = []) {
     title: LOTS[row.source],
     className: 'big',
     body: [
-      row.state === 'canceled' && h('div', { class: 'notice bad' }, icon('alert'), h('div', null, h('b', null, `${money(row.canceled)} cancelled`), h('p', null, `${cause(row.reason)}. What was paid before stays paid.`))),
+      row.state === 'canceled' && h('div', { class: 'notice bad' }, icon('alert'), h('div', null, h('b', null, `${money(row.canceled)} cancelled`), h('p', null, `${cause(row.reason)}.`))),
       stats(lead(money(row.amount), 'Whole reward'), lead(money(row.paid), 'Paid'), lead(money(row.unpaid), 'Still to come')),
-      table(['Part', 'Block', 'Day', 'Amount', 'State'], installments(BigInt(row.amount), BigInt(row.origin)).map((part, i) => {
+      table(['Part', 'Day', 'Block', 'Amount', 'State'], installments(BigInt(row.amount), BigInt(row.origin)).map((part, i) => {
         so += part.units;
         const state = so <= paid ? ['Paid', 'ok'] : row.state === 'canceled' ? ['Cancelled', 'bad'] : part.due === next ? ['Next', 'warn'] : ['Later', 'off'];
-        return [i + 1, count(part.due), `About ${day(part.due, height)}`, money(part.units), pill(...state)];
+        return [i + 1, `About ${day(part.due, height)}`, count(part.due), money(part.units), pill(...state)];
       })),
       facts(
-        kv('Edit', id(row.commit, 'Edit ID'), `Landed at block ${count(row.landing)}`),
+        kv('Improvement', id(row.commit, 'Improvement ID'), `Accepted in block ${count(row.landing)}`),
         row.author && kv('Author', account(row.author, node.network)),
-        row.source === 'repair-award' && kv('Paid from', `Block ${count(row.origin)}`, 'The day the safety fund could pay it'),
+        row.source === 'repair-award' && kv('Paid from', `Block ${count(row.origin)}`),
         row.filing && kv('Report', id(row.filing, 'Transaction ID')),
-        pledge && kv('Pledge', money(pledge.amount), pledged(pledge))),
-      h('p', { class: 'note' }, 'Until a part is paid, a proven fault in the edit cancels it.'),
+        pledge && kv('Pledge', money(pledge.amount), pledged(pledge), 'A deposit for the improvement. It comes back if no fault is proven.')),
     ],
   });
 }

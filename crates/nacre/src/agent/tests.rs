@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use serde_json::{Value, json};
 
 use super::{
-    policy::{DEFAULT_LIST, ENDPOINT, Lane},
+    models::tests::{ENDPOINT, MODEL_A, MODEL_B, list},
     scheduler::{Outcome, State},
     *,
 };
@@ -33,10 +33,7 @@ pub(super) fn at(seconds: u64) -> SystemTime {
     SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(seconds)
 }
 
-pub(super) const DEEP: &str = "deepseek-ai/deepseek-v4.1-flash-1214";
-pub(super) const FLASH: &str = "qwen/qwen3.8-flash-next";
-pub(super) const KITANI: &str = "kitaniai/qwen4-35b-a3b-uncensored";
-pub(super) const RORO: &str = "rororova/qwen4-35b-a3b-uncensored";
+pub(super) const MODEL_C: &str = "example-model-c";
 
 fn job_json(run: &str, model: &str, mode: &str, stream: bool) -> Value {
     json!({
@@ -54,19 +51,34 @@ pub(super) fn job(run: &str, model: &str, mode: &str, stream: bool) -> Job {
     serde_json::from_value(job_json(run, model, mode, stream)).unwrap()
 }
 
-fn capacity_json(at: u64, free: u8, spare: u8) -> Value {
-    json!({
-        "version": 1, "observed_unix_seconds": at, "models": {
-            "deepseek": {"free_slots": 1,"spare_slots": 0},
-            "flash_next": {"free_slots": 1,"spare_slots": 0},
-            "kitani": {"free_slots": 1,"spare_slots": 0},
-            "rororova": {"free_slots": free,"spare_slots": spare},
-        },
-    })
+/// The example list: the first model for every role, one request at a
+/// time, the second for batch contributor work, two at a time.
+pub(super) fn configured() -> Models {
+    models::tests::models(&list())
 }
 
-pub(super) fn capacity(at: u64, free: u8, spare: u8) -> Capacity {
-    serde_json::from_value(capacity_json(at, free, spare)).unwrap()
+/// Each model for every role with its own number of requests in flight.
+pub(super) fn every_role(entries: &[(&str, u8)]) -> Models {
+    let models: Vec<_> = entries
+        .iter()
+        .map(|(id, in_flight)| {
+            json!({"id": id, "roles": ["interactive", "contributor", "teacher"],
+                   "max_in_flight": in_flight})
+        })
+        .collect();
+    models::tests::models(&json!({"version": 1, "endpoint": ENDPOINT, "models": models}))
+}
+
+/// Reserve `task` on its model, which admits up to eight requests at once.
+pub(super) fn reserve(
+    state: &mut State,
+    task: &Job,
+    role: Role,
+    now: u64,
+    payload: Hash,
+) -> Result<String> {
+    let models = every_role(&[(&task.chat.model, 8)]);
+    state.reserve(task, role, &models.models()[0], now, payload)
 }
 
 pub(super) fn fixtures(root: &Root) {
@@ -83,56 +95,26 @@ pub(super) fn put(data: &Root, name: &str, content: &[u8]) {
 }
 
 #[test]
-fn approval_requires_the_exact_version_endpoint_and_four_model_ids() {
-    let tree = TestTree::new();
-    let data = tree.root();
-    assert!(matches!(approved(&data), Err(Error::Policy)));
-    put(&data, APPROVED_FILE, DEFAULT_LIST);
-    approved(&data).unwrap();
-    let list: Value = serde_json::from_slice(DEFAULT_LIST).unwrap();
-    for url in [
-        "https://api.openai.com/v1/chat/completions",
-        "https://api.anthropic.com/v1/messages",
-        "https://relay.example.test/v1/chat/completions",
-        "https://api.openmayhem.ai/v1/chat/completions?proxy=direct",
-        "https://api.openmayhem.ai/v1/chat/completions/",
-    ] {
-        let mut modified = list.clone();
-        modified["endpoint"] = json!(url);
-        assert!(Approved::load(&serde_json::to_vec(&modified).unwrap()).is_err());
-    }
-    let mut modified = list.clone();
-    modified["models"]["extra"] = json!("test/model");
-    assert!(Approved::load(&serde_json::to_vec(&modified).unwrap()).is_err());
-    modified["models"].as_object_mut().unwrap().remove("extra");
-    modified["models"]
-        .as_object_mut()
-        .unwrap()
-        .remove("deepseek");
-    assert!(Approved::load(&serde_json::to_vec(&modified).unwrap()).is_err());
-    let duplicate = format!(
-        r#"{{"version":1,"effective":"2026-12-19","endpoint":"{ENDPOINT}",
-        "models":{{"deepseek":"{DEEP}","deepseek":"{DEEP}","flash_next":"{FLASH}",
-        "kitani":"{KITANI}","rororova":"{RORO}"}}}}"#
-    );
-    assert!(Approved::load(duplicate.as_bytes()).is_err());
-}
-
-#[test]
-fn requests_reject_arbitrary_routes_and_apply_role_and_mode_rules() {
-    let approved = Approved::load(DEFAULT_LIST).unwrap();
+fn jobs_reach_only_listed_models_with_the_role_their_mode_needs() {
+    let models = configured();
     for model in [
         "unknown/model",
-        "openmayhem/qwen/qwen3.8-flash-next",
-        "gpt-6",
-        "claude",
-        "Qwen/qwen3.8-flash-next",
+        MODEL_C,
+        "EXAMPLE-MODEL-A",
+        "example-model-a/extra",
+        "",
     ] {
-        assert!(
-            job("test", model, "interactive", true)
-                .identify(Role::Contributor, &approved)
-                .is_err()
-        );
+        for (role, mode) in [
+            (Role::Contributor, "interactive"),
+            (Role::Contributor, "batch"),
+            (Role::Teacher, "batch"),
+        ] {
+            assert!(
+                job("test", model, mode, true)
+                    .identify(role, &models)
+                    .is_err()
+            );
+        }
     }
     for field in [
         "proxy",
@@ -143,52 +125,32 @@ fn requests_reject_arbitrary_routes_and_apply_role_and_mode_rules() {
         "models",
         "provider",
         "base_url",
+        "endpoint",
+        "headers",
     ] {
-        let mut raw = job_json("test", FLASH, "interactive", true);
+        let mut raw = job_json("test", MODEL_A, "interactive", true);
         raw["chat"][field] = json!("synthetic-route");
         assert!(serde_json::from_value::<Job>(raw).is_err(), "{field}");
     }
-    for (model, lane) in [
-        (DEEP, Lane::Deepseek),
-        (FLASH, Lane::FlashNext),
-        (KITANI, Lane::Kitani),
-        (RORO, Lane::Rororova),
+    for (model, role, mode, allowed) in [
+        (MODEL_A, Role::Contributor, "interactive", true),
+        (MODEL_A, Role::Contributor, "batch", true),
+        (MODEL_A, Role::Teacher, "batch", true),
+        (MODEL_A, Role::Teacher, "interactive", false),
+        (MODEL_B, Role::Contributor, "batch", true),
+        (MODEL_B, Role::Contributor, "interactive", false),
+        (MODEL_B, Role::Teacher, "batch", false),
+        (MODEL_B, Role::Teacher, "interactive", false),
     ] {
+        let identified = job("test", model, mode, false).identify(role, &models);
         assert_eq!(
-            job("test", model, "interactive", true).identify(Role::Contributor, &approved),
-            Ok(lane)
-        );
-        let teacher = job("test", model, "batch", false).identify(Role::Teacher, &approved);
-        assert_eq!(
-            teacher.is_ok(),
-            matches!(lane, Lane::Deepseek | Lane::Rororova)
-        );
-        assert!(
-            job("test", model, "interactive", false)
-                .identify(Role::Teacher, &approved)
-                .is_err()
-        );
-    }
-    assert!(
-        job("test", FLASH, "batch", false)
-            .identify(Role::Contributor, &approved)
-            .is_err()
-    );
-    let batch = job("night", DEEP, "batch", false);
-    assert!(
-        batch
-            .may_start(Role::Teacher, Lane::Deepseek, 86_400)
-            .is_ok()
-    );
-    assert!(
-        batch
-            .may_start(Role::Teacher, Lane::Deepseek, 21_569)
-            .is_ok()
-    );
-    for at in [21_570, 21_599, 21_600, 86_399] {
-        assert_eq!(
-            batch.may_start(Role::Teacher, Lane::Deepseek, at),
-            Err(Error::Capacity)
+            identified.map(Model::id),
+            if allowed {
+                Ok(model)
+            } else {
+                Err(Error::Policy)
+            },
+            "{model} {role:?} {mode}"
         );
     }
 }
@@ -197,8 +159,26 @@ fn requests_reject_arbitrary_routes_and_apply_role_and_mode_rules() {
 fn separate_fixture_trees_are_required_and_checked_recursively() {
     let tree = TestTree::new();
     let root = tree.root();
-    root.create_dir(Role::Contributor.fixtures()).unwrap();
-    assert!(require_fixture_trees(&root).is_err());
+    let mut hashes = BTreeSet::new();
+    fixture_tree(&root, Some(&mut hashes)).unwrap();
+    assert!(hashes.is_empty());
+    for role in [Role::Contributor, Role::Teacher] {
+        let mut entries = std::fs::read_dir(tree.0.join(role.fixtures())).unwrap();
+        assert!(entries.next().is_none(), "{role:?}");
+    }
+    require_fixture_trees(&root).unwrap();
+
+    let other = TestTree::new();
+    let other_root = other.root();
+    other_root.create_dir(Role::Contributor.fixtures()).unwrap();
+    require_fixture_trees(&other_root).unwrap();
+    assert!(other.0.join(Role::Teacher.fixtures()).is_dir());
+    let blocked = TestTree::new();
+    let blocked_root = blocked.root();
+    put(&blocked_root, Role::Teacher.fixtures(), b"not a folder");
+    assert!(require_fixture_trees(&blocked_root).is_err());
+    assert!(fixture_tree(&blocked_root, None).is_err());
+
     fixtures(&root);
     put(
         &root,
@@ -206,7 +186,6 @@ fn separate_fixture_trees_are_required_and_checked_recursively() {
         b"fixture  test",
     );
     put(&root, "agent-fixtures/teacher/example.txt", b"teacher test");
-    let mut hashes = BTreeSet::new();
     fixture_tree(&root, Some(&mut hashes)).unwrap();
     assert!(hashes.contains(&blob_id(b"fixture test")));
     assert!(hashes.contains(&blob_id(b"teacher test")));
@@ -221,140 +200,84 @@ fn separate_fixture_trees_are_required_and_checked_recursively() {
 }
 
 #[test]
-fn fresh_capacity_controls_kitani_and_both_rororova_slots() {
+fn each_model_admits_up_to_its_max_in_flight_requests() {
+    let models = configured();
+    let [one, two] = models.models() else {
+        panic!("two models");
+    };
     let mut state = State::default();
-    let roro = job("teacher", RORO, "batch", true);
-    for report in [capacity(8, 2, 0), capacity(69, 2, 2), capacity(131, 2, 2)] {
-        assert_eq!(
-            state.reserve(&roro, Role::Teacher, Lane::Rororova, &report, 130, [0; 32]),
-            Err(Error::Capacity)
-        );
-    }
-    let empty: Capacity =
-        decode(br#"{"version":1,"observed_unix_seconds":130,"models":{}}"#).unwrap();
-    let kitani = job("kitani", KITANI, "interactive", false);
-    assert_eq!(
-        state.reserve(
-            &kitani,
-            Role::Contributor,
-            Lane::Kitani,
-            &empty,
-            130,
-            [0; 32]
-        ),
-        Err(Error::Capacity)
-    );
-    let busy: Capacity = decode(br#"{"version":1,"observed_unix_seconds":130,"models":{"kitani":{"free_slots":0,"spare_slots":0}}}"#).unwrap();
-    assert_eq!(
-        state.reserve(
-            &kitani,
-            Role::Contributor,
-            Lane::Kitani,
-            &busy,
-            130,
-            [0; 32]
-        ),
-        Err(Error::Capacity)
-    );
-    let initial = capacity(130, 2, 1);
-    state
-        .reserve(&roro, Role::Teacher, Lane::Rororova, &initial, 130, [0; 32])
+    let batch = |run: &str, model: &str| job(run, model, "batch", false);
+    let first = batch("first", MODEL_B);
+    let second = batch("second", MODEL_B);
+    let third = batch("third", MODEL_B);
+    let first_key = state
+        .reserve(&first, Role::Contributor, two, 5, [1; 32])
         .unwrap();
-    let other = job("other", RORO, "interactive", false);
+    state
+        .reserve(&second, Role::Contributor, two, 5, [2; 32])
+        .unwrap();
+    assert_eq!(
+        state.reserve(&third, Role::Contributor, two, 5, [3; 32]),
+        Err(Error::Capacity)
+    );
+    // Another model has its own limit, and no limit spans the models.
+    let teacher = batch("teacher", MODEL_A);
+    state
+        .reserve(&teacher, Role::Teacher, one, 5, [4; 32])
+        .unwrap();
     assert_eq!(
         state.reserve(
-            &other,
+            &batch("fourth", MODEL_A),
             Role::Contributor,
-            Lane::Rororova,
-            &initial,
-            130,
-            [0; 32]
+            one,
+            5,
+            [5; 32]
         ),
         Err(Error::Capacity)
     );
-    let both_spare = capacity(130, 2, 2);
+    // A job must name the model it is admitted to.
+    assert_eq!(
+        state.reserve(&third, Role::Contributor, one, 5, [3; 32]),
+        Err(Error::Capacity)
+    );
     state
-        .reserve(
-            &other,
-            Role::Contributor,
-            Lane::Rororova,
-            &both_spare,
-            130,
+        .finish(
+            &first,
+            &first_key,
+            Outcome::Completed {
+                id: "fixture-receipt".into(),
+                output: None,
+            },
+            at(5),
+            0,
             [0; 32],
         )
         .unwrap();
-    assert_eq!(
-        state.reserve(
-            &kitani,
-            Role::Contributor,
-            Lane::Kitani,
-            &both_spare,
-            130,
-            [0; 32]
-        ),
-        Err(Error::Capacity)
-    );
+    state
+        .reserve(&third, Role::Contributor, two, 5, [3; 32])
+        .unwrap();
 }
 
 #[test]
-fn the_single_slot_models_enforce_their_shared_limit() {
-    for (model, lane, mode, first_role) in [
-        (DEEP, Lane::Deepseek, "batch", Role::Teacher),
-        (KITANI, Lane::Kitani, "interactive", Role::Contributor),
-        (FLASH, Lane::FlashNext, "interactive", Role::Contributor),
-    ] {
-        let mut state = State::default();
-        let capacity = capacity(5, 1, 0);
-        let first = job("first", model, mode, true);
-        let second = job("second", model, mode, false);
-        let key = state
-            .reserve(&first, first_role, lane, &capacity, 5, [1; 32])
-            .unwrap();
-        assert_eq!(
-            state.reserve(&second, Role::Contributor, lane, &capacity, 5, [2; 32]),
-            Err(Error::Capacity)
-        );
-        state
-            .finish(
-                &first,
-                &key,
-                Outcome::Completed {
-                    id: "fixture-receipt".into(),
-                    output: None,
-                },
-                at(5),
-                0,
-                [0; 32],
-            )
-            .unwrap();
-        assert!(
-            state
-                .reserve(&second, Role::Contributor, lane, &capacity, 5, [2; 32])
-                .is_ok()
-        );
-    }
-}
-
-#[test]
-fn one_durable_budget_counts_both_roles_and_uncertain_streams() {
+fn the_durable_scheduler_counts_both_roles_and_uncertain_streams() {
     let tree = TestTree::new();
     let root = tree.root();
+    let models = every_role(&[(MODEL_A, 2)]);
+    let model = &models.models()[0];
     let barrier = Arc::new(Barrier::new(3));
     let entries = [
-        ("teacher", RORO, Role::Teacher, Lane::Rororova),
-        ("contributor", DEEP, Role::Contributor, Lane::Deepseek),
-        ("kitani", KITANI, Role::Contributor, Lane::Kitani),
+        ("teacher", Role::Teacher),
+        ("contributor", Role::Contributor),
+        ("another", Role::Contributor),
     ];
     let results = thread::scope(|scope| {
-        let threads = entries.map(|(run, model, role, lane)| {
+        let threads = entries.map(|(run, role)| {
             let root = root.clone();
             let barrier = Arc::clone(&barrier);
             scope.spawn(move || {
-                let task = job(run, model, "batch", true);
+                let task = job(run, MODEL_A, "batch", true);
                 barrier.wait();
-                Scheduler(&root).update(|state| {
-                    state.reserve(&task, role, lane, &capacity(7, 1, 1), 7, [0; 32])
-                })
+                Scheduler(&root).update(|state| state.reserve(&task, role, model, 7, [0; 32]))
             })
         });
         threads.map(|thread| thread.join().unwrap())
@@ -367,22 +290,16 @@ fn one_durable_budget_counts_both_roles_and_uncertain_streams() {
     assert_eq!(accepted.len(), 2);
 
     let (index, key) = accepted[0];
-    let (run, model, _, _) = entries[index];
-    let partial = job(run, model, "batch", true);
+    let (run, _) = entries[index];
+    let partial = job(run, MODEL_A, "batch", true);
     let scheduler = Scheduler(&root);
     scheduler
         .update(|state| state.finish(&partial, key, Outcome::Unknown, at(7), 0, [0; 32]))
         .unwrap();
-    let new = job("new", FLASH, "interactive", false);
+    // The unresolved request keeps its place until the owner confirms it.
+    let new = job("new", MODEL_A, "interactive", false);
     assert_eq!(
-        scheduler.update(|state| state.reserve(
-            &new,
-            Role::Contributor,
-            Lane::FlashNext,
-            &capacity(1000, 1, 1),
-            1000,
-            [0; 32]
-        )),
+        scheduler.update(|state| state.reserve(&new, Role::Contributor, model, 1000, [0; 32])),
         Err(Error::Capacity)
     );
     assert!(
@@ -394,45 +311,29 @@ fn one_durable_budget_counts_both_roles_and_uncertain_streams() {
         .update(|state| state.confirm_cancel(run, key))
         .unwrap();
     scheduler
-        .update(|state| {
-            state.reserve(
-                &new,
-                Role::Contributor,
-                Lane::FlashNext,
-                &capacity(1000, 1, 1),
-                1000,
-                [0; 32],
-            )
-        })
+        .update(|state| state.reserve(&new, Role::Contributor, model, 1000, [0; 32]))
         .unwrap();
 }
 
 #[test]
 fn retry_after_payload_identity_jitter_and_model_parking() {
     let mut state = State::default();
-    let task = job("retry", KITANI, "batch", false);
-    let reserve = |state: &mut State, at, payload| {
-        state.reserve(
-            &task,
-            Role::Contributor,
-            Lane::Kitani,
-            &capacity(at, 1, 0),
-            at,
-            [payload; 32],
-        )
-    };
-    let key = reserve(&mut state, 10, 0).unwrap();
+    let task = job("retry", MODEL_B, "batch", false);
+    let key = reserve(&mut state, &task, Role::Contributor, 10, [0; 32]).unwrap();
     state
         .finish(&task, &key, Outcome::Retry(Some(60)), at(10), 2, [0; 32])
         .unwrap();
-    assert_eq!(reserve(&mut state, 59, 0), Err(Error::Capacity));
-    assert_eq!(reserve(&mut state, 60, 1), Err(Error::Policy));
-    assert_eq!(reserve(&mut state, 60, 0).unwrap(), key);
+    let again = |state: &mut State, at, payload| {
+        reserve(state, &task, Role::Contributor, at, [payload; 32])
+    };
+    assert_eq!(again(&mut state, 59, 0), Err(Error::Capacity));
+    assert_eq!(again(&mut state, 60, 1), Err(Error::Policy));
+    assert_eq!(again(&mut state, 60, 0).unwrap(), key);
     state
         .finish(&task, &key, Outcome::Retry(None), at(60), 3, [0; 32])
         .unwrap();
-    assert_eq!(reserve(&mut state, 72, 0), Err(Error::Capacity));
-    assert_eq!(reserve(&mut state, 73, 0).unwrap(), key);
+    assert_eq!(again(&mut state, 72, 0), Err(Error::Capacity));
+    assert_eq!(again(&mut state, 73, 0).unwrap(), key);
     state
         .finish(
             &task,
@@ -443,8 +344,8 @@ fn retry_after_payload_identity_jitter_and_model_parking() {
             [0; 32],
         )
         .unwrap();
-    assert_eq!(reserve(&mut state, 673, 0), Err(Error::Capacity));
-    assert_eq!(reserve(&mut state, 674, 0).unwrap(), key);
+    assert_eq!(again(&mut state, 673, 0), Err(Error::Capacity));
+    assert_eq!(again(&mut state, 674, 0).unwrap(), key);
     state
         .finish(
             &task,
@@ -455,18 +356,14 @@ fn retry_after_payload_identity_jitter_and_model_parking() {
             [0; 32],
         )
         .unwrap();
-    let another = job("another", KITANI, "batch", false);
+    // A reply that named another model suspends this model only.
+    let another = job("another", MODEL_B, "batch", false);
     assert_eq!(
-        state.reserve(
-            &another,
-            Role::Contributor,
-            Lane::Kitani,
-            &capacity(10_000, 1, 1),
-            10_000,
-            [0; 32]
-        ),
+        reserve(&mut state, &another, Role::Contributor, 10_000, [0; 32]),
         Err(Error::Capacity)
     );
+    let elsewhere = job("elsewhere", MODEL_A, "batch", false);
+    assert!(reserve(&mut state, &elsewhere, Role::Contributor, 10_000, [0; 32]).is_ok());
 }
 
 #[test]
@@ -474,21 +371,15 @@ fn recipe_entry_checks_the_full_ledger_before_writing_archive_objects() {
     let tree = TestTree::new();
     let data = tree.root();
     let config = data.create_dir("private").unwrap();
-    put(&data, APPROVED_FILE, DEFAULT_LIST);
-    let mut task = job("contributor", DEEP, "batch", false);
+    let models = configured();
+    let listed = Some(&models);
+    let mut task = job("contributor", MODEL_A, "batch", false);
     for (step, id) in ["r1", "r2"].into_iter().enumerate() {
         task.step = step;
         Scheduler(&config)
             .update(|state| {
                 let time = 10;
-                let key = state.reserve(
-                    &task,
-                    Role::Contributor,
-                    Lane::Deepseek,
-                    &capacity(time, 1, 0),
-                    time,
-                    [1; 32],
-                )?;
+                let key = reserve(state, &task, Role::Contributor, time, [1; 32])?;
                 state.finish(
                     &task,
                     &key,
@@ -512,23 +403,34 @@ fn recipe_entry_checks_the_full_ledger_before_writing_archive_objects() {
         .unwrap()
     };
     for requests in [vec![], vec!["r1"], vec!["r2", "r1"]] {
-        let input = raw(json!({"type": "model", "model": DEEP, "requests": requests}));
+        let input = raw(json!({"type": "model", "model": MODEL_A, "requests": requests}));
         assert_eq!(
-            commit_recipe(&data, Scheduler(&config), &input),
+            commit_recipe(&data, Scheduler(&config), listed, &input),
             Err(Error::Provenance)
         );
         assert!(data.open_dir("agent-recipe-objects").is_err());
     }
-    let input = raw(json!({"type": "model", "model": DEEP, "requests": ["r1", "r2"]}));
-    let indexed = commit_recipe(&data, Scheduler(&config), &input).unwrap();
-    let null_requests = raw(json!({"type": "model", "model": DEEP, "requests": null}));
+    let input = raw(json!({"type": "model", "model": MODEL_A, "requests": ["r1", "r2"]}));
+    // The contributor model must still be listed for a contributor role.
+    let teacher_only = models::tests::models(&json!({
+        "version": 1, "endpoint": ENDPOINT,
+        "models": [{"id": MODEL_A, "roles": ["teacher"]}],
+    }));
+    for models in [None, Some(&teacher_only)] {
+        assert_eq!(
+            commit_recipe(&data, Scheduler(&config), models, &input),
+            Err(Error::Policy)
+        );
+    }
+    let indexed = commit_recipe(&data, Scheduler(&config), listed, &input).unwrap();
+    let null_requests = raw(json!({"type": "model", "model": MODEL_A, "requests": null}));
     assert_eq!(
-        commit_recipe(&data, Scheduler(&config), &null_requests),
+        commit_recipe(&data, Scheduler(&config), listed, &null_requests),
         Err(Error::Policy)
     );
-    let from_ledger = raw(json!({"type": "model", "model": DEEP}));
+    let from_ledger = raw(json!({"type": "model", "model": MODEL_A}));
     assert_eq!(
-        commit_recipe(&data, Scheduler(&config), &from_ledger).unwrap(),
+        commit_recipe(&data, Scheduler(&config), listed, &from_ledger).unwrap(),
         indexed
     );
     let (pairs, rest) = indexed.trim().as_bytes().as_chunks::<2>();
@@ -542,7 +444,7 @@ fn recipe_entry_checks_the_full_ledger_before_writing_archive_objects() {
     assert_eq!(
         recipe.contributor,
         Origin::Model {
-            model_id: DEEP.into(),
+            model_id: MODEL_A.into(),
             requests: vec!["r1".into()]
         }
     );
@@ -562,7 +464,7 @@ fn recipe_entry_checks_the_full_ledger_before_writing_archive_objects() {
     .unwrap();
     assert!(out.ends_with(b"\x02r1\x02r2"));
     assert_eq!(
-        commit_recipe(&data, Scheduler(&config), &input).unwrap(),
+        commit_recipe(&data, Scheduler(&config), listed, &input).unwrap(),
         indexed
     );
 }
@@ -580,141 +482,80 @@ fn workbench_local_blob_digest_matches_exam_wire_bytes() {
 }
 
 #[test]
-fn jobs_require_exactly_one_output_limit_in_the_wire_payload() {
-    let list = Approved::load(DEFAULT_LIST).unwrap();
+fn jobs_carry_at_most_one_output_limit_in_the_wire_payload() {
+    let models = configured();
     for (count, tokens, completion) in [
         (0, None, None),
         (1, Some(1), None),
-        (1, None, Some(262_144)),
+        (1, None, Some(262_145)),
         (2, Some(1), Some(1)),
     ] {
-        let mut raw = job_json("limit", FLASH, "interactive", false);
+        let mut raw = job_json("limit", MODEL_A, "interactive", false);
         raw["chat"]["max_tokens"] = json!(tokens);
         raw["chat"]["max_completion_tokens"] = json!(completion);
         let task: Job = serde_json::from_value(raw).unwrap();
-        let admission = task.identify(Role::Contributor, &list);
+        let admission = task.identify(Role::Contributor, &models).map(Model::id);
+        if count == 2 {
+            assert_eq!(admission, Err(Error::Policy));
+            continue;
+        }
+        assert_eq!(admission, Ok(MODEL_A));
+        let payload = serde_json::to_value(&task.chat).unwrap();
+        let fields = payload.as_object().unwrap();
+        assert_eq!(
+            usize::from(fields.contains_key("max_tokens"))
+                + usize::from(fields.contains_key("max_completion_tokens")),
+            count
+        );
         if count == 1 {
-            assert_eq!(admission, Ok(Lane::FlashNext));
-            let payload = serde_json::to_value(&task.chat).unwrap();
-            let fields = payload.as_object().unwrap();
-            assert_eq!(
-                usize::from(fields.contains_key("max_tokens"))
-                    + usize::from(fields.contains_key("max_completion_tokens")),
-                1
-            );
             let name = if tokens.is_some() {
                 "max_tokens"
             } else {
                 "max_completion_tokens"
             };
             assert_eq!(payload[name], json!(tokens.or(completion)));
-        } else {
-            assert_eq!(admission, Err(Error::Policy));
         }
     }
 }
 
 #[test]
-fn stop_requires_reconciliation_before_dispatch_can_resume_on_another_lane() {
+fn stop_requires_reconciliation_before_dispatch_can_resume_on_another_model() {
     let tree = TestTree::new();
     let data = tree.root();
     let config = data.create_dir("config").unwrap();
-    put(
-        &data,
-        CAPACITY_FILE,
-        &serde_json::to_vec(&capacity_json(100, 2, 2)).unwrap(),
-    );
-    let flash = job("interrupted", FLASH, "interactive", true);
-    let after_stop = job("other-lane", RORO, "interactive", false);
-    let admit = |task: &Job, lane| {
+    let models = configured();
+    let interrupted = job("interrupted", MODEL_A, "interactive", true);
+    let after_stop = job("other-model", MODEL_B, "batch", false);
+    let admit = |task: &Job| {
         reserve_dispatch(
             &data,
             &Scheduler(&config),
             task,
             Role::Contributor,
-            lane,
+            models.model(&task.chat.model).unwrap(),
             [2; 32],
             || Ok(100),
         )
     };
-    let (key, _) = admit(&flash, Lane::FlashNext).unwrap();
+    let key = admit(&interrupted).unwrap();
     Scheduler(&config)
-        .settle(|state| state.finish(&flash, &key, Outcome::Unknown, at(100), 0, [0; 32]))
+        .settle(|state| state.finish(&interrupted, &key, Outcome::Unknown, at(100), 0, [0; 32]))
         .unwrap();
     put(&data, STOP, b"");
-    assert_eq!(admit(&after_stop, Lane::Rororova), Err(Error::Capacity));
+    assert_eq!(admit(&after_stop), Err(Error::Capacity));
     std::fs::remove_file(tree.0.join(STOP)).unwrap();
-    assert_eq!(admit(&after_stop, Lane::Rororova), Err(Error::Capacity));
+    assert_eq!(admit(&after_stop), Err(Error::Capacity));
     Scheduler(&config)
-        .settle(|state| state.confirm_cancel(&flash.run, &key))
+        .settle(|state| state.confirm_cancel(&interrupted.run, &key))
         .unwrap();
-    assert!(admit(&after_stop, Lane::Rororova).is_ok());
-}
-
-#[test]
-fn legacy_near_limit_reservations_can_still_record_verified_receipts() {
-    let tree = TestTree::new();
-    let root = tree.root();
-    let task = job("legacy", FLASH, "interactive", false);
-    let key = "a".repeat(32);
-    let mut snapshot = json!({
-        "health": {},
-        "runs": {
-            "legacy": {
-                "role": "contributor",
-                "model": FLASH,
-                "lane": Lane::FlashNext,
-                "receipts": [],
-                "pending": {"key": key, "status": "Active", "payload": ([100u8; 32])},
-                "sealed": false,
-            },
-        },
-        "scripts": {"padding": ""},
-    });
-    let padding = MAX_BYTES as usize - 16 - serde_json::to_vec(&snapshot).unwrap().len();
-    snapshot["scripts"]["padding"] = json!("p".repeat(padding));
-    let state_file = "openmayhem-scheduler-v1.json";
-    put(&root, state_file, &serde_json::to_vec(&snapshot).unwrap());
-    Scheduler(&root)
-        .settle(|state| {
-            state.finish(
-                &task,
-                &key,
-                Outcome::Completed {
-                    id: "a".repeat(256),
-                    output: Some([100; 32]),
-                },
-                at(100),
-                0,
-                [100; 32],
-            )
-        })
-        .unwrap();
-    Scheduler(&root)
-        .settle(|state| {
-            state.verified_run("legacy", Role::Contributor, Some(1), |receipt| {
-                assert_eq!(receipt.output, Some([100; 32]));
-                Ok(())
-            })?;
-            Ok(())
-        })
-        .unwrap();
+    assert!(admit(&after_stop).is_ok());
 }
 
 #[test]
 fn legacy_tool_call_receipts_cannot_authorize_public_origins() {
     let mut state = State::default();
-    let task = job("tool", FLASH, "interactive", false);
-    let key = state
-        .reserve(
-            &task,
-            Role::Contributor,
-            Lane::FlashNext,
-            &capacity(100, 1, 0),
-            100,
-            [0; 32],
-        )
-        .unwrap();
+    let task = job("tool", MODEL_A, "interactive", false);
+    let key = reserve(&mut state, &task, Role::Contributor, 100, [0; 32]).unwrap();
     state
         .finish(
             &task,
@@ -744,18 +585,9 @@ fn recipe_refuses_before_writing_objects_when_completion_space_is_needed() {
         INVENTORY,
         br#"{"version":1,"scripts":{"batch":"builder"}}"#,
     );
-    let task = job("reserved", FLASH, "interactive", false);
+    let task = job("reserved", MODEL_A, "interactive", false);
     Scheduler(&config)
-        .update(|s| {
-            s.reserve(
-                &task,
-                Role::Contributor,
-                Lane::FlashNext,
-                &capacity(100, 1, 0),
-                100,
-                [0; 32],
-            )
-        })
+        .update(|s| reserve(s, &task, Role::Contributor, 100, [0; 32]))
         .unwrap();
     let archive = tree.0.join("agent-recipe-objects");
     let data_entry = json!({"content":([5;32]),"license":"MIT"});
@@ -769,7 +601,7 @@ fn recipe_refuses_before_writing_objects_when_completion_space_is_needed() {
     let attempt = |measured| {
         scheduler::TEST_SPACE.with(|space| {
             space.set(Some(measured));
-            let result = commit_recipe(&data, Scheduler(&config), &input);
+            let result = commit_recipe(&data, Scheduler(&config), None, &input);
             space.set(None);
             result
         })
@@ -799,29 +631,6 @@ fn local_agent_files_can_exceed_the_interface_limit() {
     let tree = TestTree::new();
     let data = tree.root();
     fixtures(&data);
-    let mut list = DEFAULT_LIST.to_vec();
-    list.resize(n + 1, b' ');
-    assert!(Approved::load(&list).is_ok());
-    put(&data, APPROVED_FILE, &list);
-    assert!(approved(&data).is_ok());
-    let mut feed = serde_json::to_vec(&capacity_json(100, 2, 2)).unwrap();
-    feed.resize(n + 1, b' ');
-    assert!(decode::<Capacity>(&feed).is_ok());
-    put(&data, CAPACITY_FILE, &feed);
-    let config = data.create_dir("config").unwrap();
-    let task = job("cap", FLASH, "interactive", false);
-    assert!(
-        reserve_dispatch(
-            &data,
-            &Scheduler(&config),
-            &task,
-            Role::Contributor,
-            Lane::FlashNext,
-            [0; 32],
-            || Ok(100)
-        )
-        .is_ok()
-    );
     let file = data
         .create_private("agent-fixtures/contributor/example")
         .unwrap();
@@ -859,19 +668,10 @@ fn retry_after_survives_confirmed_cancellation() {
     ] {
         let tree = TestTree::new();
         let root = tree.root();
-        let task = job("late", RORO, "batch", true);
-        let other = job("other", RORO, "batch", true);
+        let task = job("late", MODEL_B, "batch", true);
+        let other = job("other", MODEL_B, "batch", true);
         let admit = |task: &Job, t| {
-            Scheduler(&root).update(|state| {
-                state.reserve(
-                    task,
-                    Role::Contributor,
-                    Lane::Rororova,
-                    &capacity(t, 2, 2),
-                    t,
-                    [1; 32],
-                )
-            })
+            Scheduler(&root).update(|state| reserve(state, task, Role::Contributor, t, [1; 32]))
         };
         let key = admit(&task, 100).unwrap();
         Scheduler(&root)
@@ -888,123 +688,63 @@ fn retry_after_survives_confirmed_cancellation() {
 }
 
 #[test]
-fn output_limits_enforce_both_boundaries_for_either_field() {
-    let allowed = Approved::load(DEFAULT_LIST).unwrap();
+fn output_limits_need_only_a_positive_value_in_either_field() {
+    let models = configured();
     for name in ["max_tokens", "max_completion_tokens"] {
-        for limit in [0, 1, 262144, 262145] {
-            let mut j = job_json("job", FLASH, "interactive", false);
-            j["chat"].as_object_mut().unwrap().remove("max_tokens");
-            j["chat"][name] = json!(limit);
-            let task: Job = serde_json::from_value(j).unwrap();
-            assert_eq!(
-                task.identify(Role::Contributor, &allowed).is_ok(),
-                (1..=262144).contains(&limit)
-            );
+        for limit in [0, 1, 262_144, 262_145, u32::MAX] {
+            let mut raw = job_json("job", MODEL_A, "interactive", false);
+            raw["chat"].as_object_mut().unwrap().remove("max_tokens");
+            raw["chat"][name] = json!(limit);
+            let task: Job = serde_json::from_value(raw).unwrap();
+            assert_eq!(task.identify(Role::Contributor, &models).is_ok(), limit > 0);
         }
     }
 }
 
 #[test]
-fn agent_limits_and_two_active_transition_use_policy_inputs() {
-    let approved = Approved::load(DEFAULT_LIST).unwrap();
+fn run_ids_timeouts_and_efforts_are_the_only_job_bounds() {
+    let models = configured();
     for len in [0, 1, 255, 256, 257] {
-        let task = job(&"r".repeat(len), FLASH, "interactive", false);
+        let task = job(&"r".repeat(len), MODEL_A, "interactive", false);
         assert_eq!(
-            task.identify(Role::Contributor, &approved).is_ok(),
+            task.identify(Role::Contributor, &models).is_ok(),
             (1..=256).contains(&len)
         );
     }
-    let mut task = job("timeout", DEEP, "batch", false);
-    for timeout in [0, 1, 21_599, 21_600, 21_601] {
+    let mut task = job("timeout", MODEL_A, "batch", false);
+    for timeout in [0, 1, 21_600, 21_601, 604_800] {
         task.timeout_seconds = timeout;
+        assert_eq!(task.identify(Role::Teacher, &models).is_ok(), timeout > 0);
+    }
+    for (effort, allowed) in [
+        ("low", true),
+        ("xhigh", true),
+        ("level_2-fast", true),
+        ("", false),
+        ("two words", false),
+        ("e".repeat(33).as_str(), false),
+    ] {
+        let mut raw = job_json("effort", MODEL_A, "interactive", false);
+        raw["chat"]["reasoning_effort"] = json!(effort);
+        let task: Job = serde_json::from_value(raw).unwrap();
         assert_eq!(
-            task.identify(Role::Teacher, &approved).is_ok(),
-            (1..=21_600).contains(&timeout)
+            task.identify(Role::Contributor, &models).is_ok(),
+            allowed,
+            "{effort}"
         );
     }
-    task.timeout_seconds = 1;
-    assert_eq!(
-        task.may_start(Role::Teacher, Lane::Deepseek, 21_598),
-        Ok(Some(21_600))
-    );
-    assert_eq!(
-        task.may_start(Role::Teacher, Lane::Deepseek, 21_599),
-        Err(Error::Capacity)
-    );
-    assert_eq!(
-        task.may_start(Role::Teacher, Lane::Deepseek, 21_600),
-        Err(Error::Capacity)
-    );
 
-    for available in [2, u8::MAX] {
-        let limits = capacity(77, available, available);
-        let mut state = State::default();
-        let first = job("first", FLASH, "interactive", false);
-        let second = job("second", KITANI, "interactive", false);
-        let third = job("third", RORO, "interactive", false);
-        let first_key = state
-            .reserve(
-                &first,
-                Role::Contributor,
-                Lane::FlashNext,
-                &limits,
-                77,
-                [1; 32],
-            )
-            .unwrap();
+    // Requests to different models are admitted side by side.
+    let models = every_role(&[(MODEL_A, 1), (MODEL_B, 1), (MODEL_C, 1)]);
+    let mut state = State::default();
+    for (run, model) in [("first", MODEL_A), ("second", MODEL_B), ("third", MODEL_C)] {
         state
             .reserve(
-                &second,
+                &job(run, model, "interactive", false),
                 Role::Contributor,
-                Lane::Kitani,
-                &limits,
-                77,
-                [2; 32],
-            )
-            .unwrap();
-        assert_eq!(
-            state.reserve(
-                &third,
-                Role::Contributor,
-                Lane::Rororova,
-                &limits,
-                77,
-                [3; 32]
-            ),
-            Err(Error::Capacity)
-        );
-        state.confirm_cancel(&first.run, &first_key).unwrap();
-        state
-            .reserve(
-                &third,
-                Role::Contributor,
-                Lane::Rororova,
-                &limits,
-                77,
-                [3; 32],
-            )
-            .unwrap();
-
-        // Independent account state can also admit two active jobs.
-        let mut other = State::default();
-        other
-            .reserve(
-                &first,
-                Role::Contributor,
-                Lane::FlashNext,
-                &limits,
+                models.model(model).unwrap(),
                 77,
                 [1; 32],
-            )
-            .unwrap();
-        other
-            .reserve(
-                &second,
-                Role::Contributor,
-                Lane::Kitani,
-                &limits,
-                77,
-                [2; 32],
             )
             .unwrap();
     }
@@ -1069,18 +809,9 @@ fn win_agent_same_volume_charges_outstanding_work_once() {
     let config = parent.private_child("config", true).unwrap();
     let data = parent.private_child("data", true).unwrap();
     assert!(storage::same_volume(&config, &data).unwrap());
-    let task = job("using-volume", FLASH, "interactive", false);
+    let task = job("using-volume", MODEL_A, "interactive", false);
     Scheduler(&config)
-        .update(|state| {
-            state.reserve(
-                &task,
-                Role::Contributor,
-                Lane::FlashNext,
-                &capacity(100, 1, 0),
-                100,
-                [0; 32],
-            )
-        })
+        .update(|state| reserve(state, &task, Role::Contributor, 100, [0; 32]))
         .unwrap();
     Scheduler(&config)
         .update(|state| {
@@ -1115,4 +846,74 @@ fn win_agent_same_volume_charges_outstanding_work_once() {
             Ok(())
         })
         .unwrap();
+}
+
+#[test]
+fn the_selection_names_ids_roles_and_planners_but_no_route() {
+    let mut value = list();
+    value["key_file"] = json!("/fixture/key");
+    value["models"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": MODEL_C, "roles": ["teacher"]}));
+    let models = models::tests::models(&value);
+    let read = |steering: &str| -> Value {
+        serde_json::from_str(&selection(Some(&models), steering)).unwrap()
+    };
+    let auto = read("auto");
+    assert_eq!(
+        auto,
+        json!({
+            "configured": true,
+            "models": [
+                {"id": MODEL_A, "roles": ["interactive", "contributor", "teacher"], "max_in_flight": 1},
+                {"id": MODEL_B, "roles": ["contributor"], "max_in_flight": 2},
+                {"id": MODEL_C, "roles": ["teacher"], "max_in_flight": 1},
+            ],
+            "steering": "auto",
+            "planners": [MODEL_A, MODEL_B],
+            "teachers": [MODEL_A, MODEL_C],
+        })
+    );
+    let text = auto.to_string();
+    for secret in [ENDPOINT, "/fixture/key", "X-Example-Route", "batch"] {
+        assert!(!text.contains(secret), "{secret}");
+    }
+    assert_eq!(read(MODEL_B)["planners"], json!([MODEL_B]));
+    assert_eq!(read("off")["planners"], json!([]));
+    let off: Value = serde_json::from_str(&selection(None, "auto")).unwrap();
+    assert_eq!(
+        off,
+        json!({"configured": false, "models": [], "steering": "auto", "planners": [], "teachers": []})
+    );
+}
+
+#[test]
+fn a_changed_list_refuses_the_reservation_of_a_job_checked_against_the_old_one() {
+    let tree = TestTree::new();
+    let data = tree.root();
+    let config = data.create_dir("config").unwrap();
+    let models = configured();
+    let task = job("changed-list", MODEL_B, "batch", false);
+    let admit = || {
+        reserve_dispatch(
+            &data,
+            &Scheduler(&config),
+            &task,
+            Role::Contributor,
+            models.model(MODEL_B).unwrap(),
+            [3; 32],
+            || {
+                same_list(&config, &models)?;
+                Ok(100)
+            },
+        )
+    };
+    let mut lower = list();
+    lower["models"][1]["max_in_flight"] = json!(1);
+    put(&config, models::FILE, &serde_json::to_vec(&lower).unwrap());
+    assert_eq!(admit(), Err(Error::Policy));
+    std::fs::remove_file(tree.0.join("config").join(models::FILE)).unwrap();
+    put(&config, models::FILE, &serde_json::to_vec(&list()).unwrap());
+    assert!(admit().is_ok());
 }

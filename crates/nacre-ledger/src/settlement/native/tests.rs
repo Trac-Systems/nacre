@@ -16,6 +16,14 @@ impl DisputeChecks for WrongRow {
         Ok(self.0.take())
     }
 
+    fn resolve_compact(
+        &mut self,
+        _: CompactFiling<'_>,
+        _: &ListProof,
+    ) -> Result<Option<MinedSibling>, SettlementError> {
+        Ok(self.0.take())
+    }
+
     fn target_terms(&self) -> Option<SettlementParameters> {
         Some(self.1)
     }
@@ -243,7 +251,46 @@ fn founding_filing(
     improvement: bool,
     index: usize,
 ) -> Option<FilingTerms> {
-    const HEIGHT: u64 = 13_000;
+    let founding = founding_sibling(table, rows, migration, improvement, index, None);
+    let journal = founding
+        .parent
+        .begin_height(&founding.terms, founding.context)
+        .unwrap();
+    journal
+        .filing_preflight(
+            journal.ledger(),
+            REPORTER,
+            1000,
+            &founding.target,
+            &founding.filing,
+            founding.terms,
+        )
+        .unwrap()
+        .map(|preflight| preflight.terms)
+}
+
+const FOUNDING_HEIGHT: u64 = 13_000;
+const REPORTER: Hash = [2; 32];
+
+/// One backed founding sibling, its parent and its compact Filing 1. With
+/// `session`, the reporter also holds that grant as session key 0.
+struct FoundingSibling {
+    terms: SettlementParameters,
+    parent: SettledLedger,
+    context: BlockContext,
+    target: MinedSibling,
+    filing: Vec<u8>,
+}
+
+fn founding_sibling(
+    table: &nacre_rules::ParameterTable,
+    rows: ScoreRows,
+    migration: bool,
+    improvement: bool,
+    index: usize,
+    session: Option<crate::SessionGrant>,
+) -> FoundingSibling {
+    const HEIGHT: u64 = FOUNDING_HEIGHT;
     let terms = SettlementParameters::from_checked_table(&table.encode_to_vec()).unwrap();
     let policy = terms.authority_policy();
     let net = Net::new(1, 0).unwrap();
@@ -277,6 +324,24 @@ fn founding_filing(
             terms.deposit_rate,
         )
         .unwrap();
+    if let Some(grant) = session {
+        let mut entry = crate::SessionEntry {
+            depositor: reporter,
+            rate: terms.deposit_rate,
+            deposit: 0,
+            epoch: 0,
+            grant,
+            spent: nacre_codec::List::new(vec![crate::Ring::default()]).unwrap(),
+        };
+        entry.deposit = entry.required_deposit().unwrap();
+        let mut body = ledger.account(reporter).unwrap().unwrap();
+        body.session_key_next_id = 1;
+        body.session_count = 1;
+        body.balance -= entry.deposit;
+        body.locked_deposit += entry.deposit;
+        ledger.update_account(reporter, body).unwrap();
+        ledger.write_session(reporter, 0, entry, false).unwrap();
+    }
     let parent = SettledLedger::from_state(
         HEIGHT - 1,
         12_959,
@@ -357,11 +422,13 @@ fn founding_filing(
         before: [10; 32],
         after: [11; 32],
     };
-    let journal = parent.begin_height(&terms, context).unwrap();
-    journal
-        .filing_preflight(journal.ledger(), reporter, 1000, &target, &filing, terms)
-        .unwrap()
-        .map(|preflight| preflight.terms)
+    FoundingSibling {
+        terms,
+        parent,
+        context,
+        target,
+        filing,
+    }
 }
 
 #[test]
@@ -418,4 +485,221 @@ fn founding_single_comparison_filings_use_the_founding_width() {
             None
         );
     }
+}
+
+/// The founding production migration sibling whose kind 26 row 1002 the
+/// reporter disputes, with the reporter's session key 0 under `grant`.
+fn session_sibling(grant: Option<crate::SessionGrant>) -> FoundingSibling {
+    let table = nacre_rules::ParameterTable::founding(nacre_rules::SafetyMoney::default()).unwrap();
+    let rows = ScoreRows {
+        migration: true,
+        ..ScoreRows::regular(1008, 0)
+    };
+    founding_sibling(&table, rows, true, false, 1002, grant)
+}
+
+fn session_key() -> HybridSecretKey {
+    HybridSecretKey::from_seeds(&[21; 32], &[22; 32]).unwrap()
+}
+
+fn claim_grant(actions: u64, expiry: u64, limit: u128) -> crate::SessionGrant {
+    crate::SessionGrant {
+        key: Box::new(session_key().public_key().unwrap()),
+        co_key: None,
+        expiry_height: expiry,
+        max_per_day: nacre_codec::List::new(vec![crate::AssetLimit {
+            asset: [0; 32],
+            limit,
+        }])
+        .unwrap(),
+        recipients: Some(nacre_codec::SortedSet::new(vec![]).unwrap()),
+        actions,
+        lane: 2,
+        calls: nacre_codec::SortedSet::new(vec![]).unwrap(),
+    }
+}
+
+/// A Tx 3 sole 55 from the reporter under `signer` at the sibling height.
+fn filing_tx(founding: &FoundingSibling, signer: Signer) -> Vec<u8> {
+    let net = Net::new(1, 0).unwrap();
+    let policy = founding.terms.authority_policy();
+    let session = matches!(signer, Signer::Session { .. });
+    let mut core = 3u16.encode_to_vec();
+    net.network_id().encode(&mut core);
+    net.fork_id().encode(&mut core);
+    TxSender {
+        participant: TxParticipant {
+            account: REPORTER,
+            lane: if session { 2 } else { 0 },
+            nonce: 0,
+            initial: None,
+        },
+        signer,
+    }
+    .encode_with_caps(policy.caps, &mut core)
+    .unwrap();
+    1u128.encode(&mut core);
+    0u128.encode(&mut core);
+    500_000u64.encode(&mut core);
+    FOUNDING_HEIGHT.encode(&mut core);
+    core.extend([0, 1, 55]);
+    core.extend(&founding.filing);
+    core.push(0);
+    let message = crate::AccountSigningContext::from_transaction_core(
+        net,
+        SigningPurpose::Tx,
+        SigningPurpose::Tx.signer_role(),
+        REPORTER,
+        &core,
+        policy,
+    )
+    .unwrap()
+    .message()
+    .clone();
+    let key = if session {
+        session_key()
+    } else {
+        HybridSecretKey::from_seeds(&[4; 32], &[5; 32]).unwrap()
+    };
+    let mut wire = 3u16.encode_to_vec();
+    wire.extend(&core);
+    Proof::new(vec![key.sign(&message).unwrap()])
+        .unwrap()
+        .encode(&mut wire);
+    wire.push(0);
+    wire
+}
+
+/// Include and settle the filing. Return the inclusion error, or the
+/// outcome, the reporter's immature credit and the ring debit.
+fn session_filing(
+    founding: FoundingSibling,
+    signer: Signer,
+) -> Result<(Outcome, Option<LedgerLeaf>, u128), SettlementError> {
+    let net = Net::new(1, 0).unwrap();
+    let wire = filing_tx(&founding, signer);
+    let policy = founding.terms.authority_policy();
+    let tx = SignedTx::read(&mut Reader::new(&wire), policy).unwrap();
+    let remaining = |ledger: &Ledger| {
+        ledger.session(REPORTER, 0).unwrap().map_or(0, |entry| {
+            entry.remaining(FOUNDING_HEIGHT, [0; 32]).unwrap()
+        })
+    };
+    let before = remaining(founding.parent.ledger());
+    let mut journal = founding
+        .parent
+        .begin_height(&founding.terms, founding.context)
+        .unwrap();
+    journal.include_transaction(&tx.request(net, 1))?;
+    journal.execute_filing(
+        &mut WrongRow(Some(founding.target), founding.terms),
+        &founding.terms,
+    )?;
+    let credit = journal
+        .ledger()
+        .get(&LedgerKey::ImmatureCredit {
+            unlock: FOUNDING_HEIGHT + founding.terms.mining.maturity,
+            account: REPORTER,
+        })
+        .unwrap();
+    Ok((
+        journal.receipts()[0].outcome,
+        credit,
+        before - remaining(journal.ledger()),
+    ))
+}
+
+#[test]
+fn founding_session_files_the_score_claim_and_its_account_collects() {
+    let deposit = session_sibling(None).terms.score_deposit;
+    let limit = 10 * deposit;
+    let founding = session_sibling(Some(claim_grant(
+        1 << crate::SCORE_CLAIM,
+        FOUNDING_HEIGHT + 10,
+        limit,
+    )));
+    let (outcome, credit, debit) = session_filing(founding, Signer::Session { key_id: 0 }).unwrap();
+    assert_eq!(outcome, Outcome::Success);
+    // The filing sender is the only collector, even with an empty
+    // recipient list: the session chooses no payee.
+    assert_eq!(
+        credit,
+        Some(LedgerLeaf::ImmatureCredit(crate::ImmatureCredit {
+            amount: 12_500_000
+        }))
+    );
+    // The escrowed deposit and the fee both count on the session ring.
+    assert!(debit > deposit, "{debit} {deposit}");
+
+    // The Master filing of the same claim is unchanged.
+    let founding = session_sibling(None);
+    let (outcome, credit, _) = session_filing(founding, Signer::Master).unwrap();
+    assert_eq!(outcome, Outcome::Success);
+    assert!(credit.is_some());
+}
+
+#[test]
+fn founding_score_claim_refuses_sessions_without_the_bit_or_allowance() {
+    let deposit = session_sibling(None).terms.score_deposit;
+    let session = Signer::Session { key_id: 0 };
+    // A session without the bit cannot file.
+    let founding = session_sibling(Some(claim_grant(
+        1 << 0,
+        FOUNDING_HEIGHT + 10,
+        10 * deposit,
+    )));
+    assert_eq!(
+        session_filing(founding, session.clone()).unwrap_err(),
+        SettlementError::Ledger(Error::InvalidValue("session lane or action permission"))
+    );
+    // An expired session cannot file.
+    let founding = session_sibling(Some(claim_grant(
+        1 << crate::SCORE_CLAIM,
+        FOUNDING_HEIGHT,
+        10 * deposit,
+    )));
+    assert_eq!(
+        session_filing(founding, session.clone()).unwrap_err(),
+        SettlementError::Ledger(Error::InvalidValue("session expired"))
+    );
+    // A revoked session cannot file.
+    let mut founding = session_sibling(Some(claim_grant(
+        1 << crate::SCORE_CLAIM,
+        FOUNDING_HEIGHT + 10,
+        10 * deposit,
+    )));
+    // Tag 4 deletes the entry and returns its deposit to the depositor.
+    let mut ledger = founding.parent.ledger().clone();
+    let entry = ledger.session(REPORTER, 0).unwrap().unwrap();
+    ledger.delete_session(REPORTER, 0).unwrap();
+    let mut body = ledger.account(REPORTER).unwrap().unwrap();
+    body.session_count = 0;
+    body.balance += entry.deposit;
+    body.locked_deposit -= entry.deposit;
+    ledger.update_account(REPORTER, body).unwrap();
+    founding.parent = SettledLedger::from_state(
+        FOUNDING_HEIGHT - 1,
+        12_959,
+        SettlementState {
+            ledger: ledger.root(),
+            ..*founding.parent.state()
+        },
+        ledger,
+    )
+    .unwrap();
+    assert_eq!(
+        session_filing(founding, session.clone()).unwrap_err(),
+        SettlementError::Ledger(Error::InvalidValue("missing session grant"))
+    );
+    // A ring that holds the fee but not the deposit gives status 1 before
+    // scoring, with no collection.
+    let founding = session_sibling(Some(claim_grant(
+        1 << crate::SCORE_CLAIM,
+        FOUNDING_HEIGHT + 10,
+        deposit,
+    )));
+    let (outcome, credit, debit) = session_filing(founding, session).unwrap();
+    assert_eq!(outcome, Outcome::Reverted(0));
+    assert_eq!(credit, None);
+    assert!(debit < deposit);
 }

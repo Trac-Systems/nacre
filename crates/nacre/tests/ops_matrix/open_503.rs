@@ -301,6 +301,69 @@ fn private_main_key_command_queues_the_reviewed_action_once() {
 }
 
 #[test]
+fn exam_post_releases_the_signed_opening_only_inside_the_window() {
+    let fixture = Fixture::new(binaries());
+    let data = fixture.data();
+    write_node_definition(&data);
+    copy_node_catalog(&data);
+    copy_tokenizer(&data);
+    short_definition_with(&data, &[(8, "ExamDeposit", 1000)]);
+    let [prepared, checked] = steps(&fixture, [json!({"step":"prepare"}), advance(SEAL - 1)]);
+    let account = text(&prepared["account"]);
+    restore(&fixture, account);
+    let candidate = text(&prepared["candidates"][0]);
+    let draft = fixture.cli_json(&["exam", "prepare", "--candidate", candidate], 0);
+    let mut terms = submission(&checked["at"], account, 0);
+    terms["budget"]["fee_cap"] = json!("1000014");
+    terms["budget"]["spend_cap"] = draft["data"]["deposit"].clone();
+    terms["budget"]["expiry"] = json!((LAST_OPEN + 1).to_string());
+    terms["budget"]["requests"] = json!(2);
+    let terms = terms.to_string();
+    let action = text(&draft["data"]["action"]);
+    let mut post = Terminal::start(
+        &fixture,
+        &[
+            "exam",
+            "post",
+            "--submit",
+            &terms,
+            "--action",
+            action,
+            "--disclose",
+        ],
+    );
+    unlock(&mut post);
+    post.expect("Exam seal");
+    post.expect("Original ");
+    post.expect("Approve signing and automatically publishing the exact opening");
+    post.answer(CONFIRM, "yes");
+    let posted = result(&post.finish(), 0);
+    let [landed, early] = steps(
+        &fixture,
+        [
+            json!({"step":"land-exam-seal"}),
+            json!({"step":"scheduled-exam"}),
+        ],
+    );
+    assert_eq!(posted["data"], landed);
+    assert_eq!(early, 0);
+
+    let [_, first, _, last] = steps(
+        &fixture,
+        [
+            advance(FIRST_OPEN - 1),
+            json!({"step":"scheduled-exam"}),
+            advance(LAST_OPEN - 1),
+            json!({"step":"scheduled-exam","land":true}),
+        ],
+    );
+    assert_eq!(first, 1);
+    assert_eq!(last, 1);
+    let [late] = steps(&fixture, [json!({"step":"scheduled-exam"})]);
+    assert_eq!(late, 0);
+}
+
+#[test]
 fn open_503() {
     let fixture = Fixture::new(binaries());
     let data = fixture.data();

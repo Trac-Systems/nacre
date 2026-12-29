@@ -10,6 +10,7 @@ use super::{
     codec::{OperationCodec, Value},
     daemon::{Node, object},
     head::ReadIntent,
+    human_tx,
     manifest::schema::Code,
     objects::Reference,
     registry::Start,
@@ -170,6 +171,52 @@ pub(super) fn search(call: Start<'_>) -> Result<Value> {
                         ]))
                     })
                     .collect()
+            },
+        )
+        .map(|page| page.into_value())
+}
+
+/// Transactions this node holds for the next block. Peers do not pass them on
+/// before a block carries them, so the list is about this node only.
+pub(super) fn pending(call: Start<'_>) -> Result<Value> {
+    let (node, intent, input) = call.into_parts::<Node>()?;
+    let intent = intent.read()?;
+    let pin = reopen(&node.0, intent)?;
+    let rows = human_tx::waiting(&node.2, &pin)?;
+    // A cursor belongs to the list it was made from.
+    let mut hasher = blake3::Hasher::new();
+    for row in &rows {
+        hasher.update(&row.id);
+    }
+    let hex = |id| Value::String(blake3::Hash::from_bytes(id).to_hex().to_string());
+    let decimal = |amount: u128| Value::String(amount.to_string());
+    node.1
+        .page_slice(
+            &intent.principal,
+            &OperationCodec::new("chain/pending")?,
+            &input,
+            (intent.branch, intent.at),
+            (&rows, hasher.finalize()),
+            |row| {
+                let (to, asset, amount) = row.transfer.map_or(
+                    (Value::Null, Value::Null, Value::Null),
+                    |(to, asset, amount)| (hex(to), hex(asset), decimal(amount)),
+                );
+                let tags = row.tags.iter().map(|tag| Value::Integer((*tag).into()));
+                Ok(object([
+                    ("at", at_value(pin.at())),
+                    ("id", hex(row.id)),
+                    ("account", hex(row.sender)),
+                    ("tags", Value::Array(tags.collect())),
+                    ("bytes", decimal(row.bytes.into())),
+                    ("units", decimal(row.units.into())),
+                    ("max_base_fee", decimal(row.max_base_fee)),
+                    ("tip", decimal(row.tip)),
+                    ("valid_until", decimal(row.valid_until.into())),
+                    ("to", to),
+                    ("asset", asset),
+                    ("amount", amount),
+                ]))
             },
         )
         .map(|page| page.into_value())

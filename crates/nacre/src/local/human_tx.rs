@@ -59,6 +59,7 @@ pub(super) mod op65;
 mod op67;
 mod op68;
 mod op70;
+pub(in crate::local) mod openings;
 pub(super) mod safety;
 mod submission;
 pub(super) use submission::{Submission, wire};
@@ -226,7 +227,33 @@ pub(super) fn run(
         if exam.is_some() {
             current()?;
         }
-        let disclosure = exam.as_ref().map(op62::ExamReview::disclosure);
+        let scheduled_safety = if operation == Operation::Sign {
+            safety::schedule(root, &subject.principal, &pin, &review)?
+        } else {
+            None
+        };
+        let scheduled_exam = exam
+            .as_ref()
+            .filter(|_| operation == Operation::Sign)
+            .map(|exam| exam.opening(&pin, &review))
+            .transpose()?
+            .flatten();
+        let opening = scheduled_safety
+            .as_ref()
+            .map(|(id, opening, _)| (*id, opening))
+            .or_else(|| scheduled_exam.as_ref().map(|opening| (review.id, opening)));
+        let disclosure = if let Some((_, _, text)) = &scheduled_safety {
+            Some(text.clone())
+        } else {
+            exam.as_ref().map(|exam| {
+                let disclosure = exam.disclosure();
+                match &scheduled_exam {
+                    Some(opening) => format!("{disclosure}\n{}", opening.describe()),
+                    None => disclosure.to_owned(),
+                }
+            })
+        };
+        let disclosure = disclosure.as_deref();
         match operation {
             Operation::Sign | Operation::Sponsor => {
                 let (account, key, message) = review.signer(&pin)?;
@@ -251,9 +278,16 @@ pub(super) fn run(
                                         terminal.check_foreground().map_err(wallet_failure)
                                     },
                                     current,
-                                    || primary.sign(&message).map_err(wallet_failure),
+                                    || {
+                                        primary
+                                            .sign_with_opening(
+                                                &message,
+                                                opening.map(|(_, opening)| opening.message()),
+                                            )
+                                            .map_err(wallet_failure)
+                                    },
                                 )
-                                .and_then(|witness| {
+                                .and_then(|(witness, opening_witness)| {
                                     terminal.check_foreground().map_err(wallet_failure)?;
                                     current()?;
                                     let wire = proof_wire(witness)?;
@@ -264,6 +298,15 @@ pub(super) fn run(
                                             &pin,
                                             &review,
                                             &wire,
+                                        )?;
+                                    }
+                                    if let Some((id, opening)) = opening {
+                                        opening.retain(
+                                            root,
+                                            &subject.principal,
+                                            &pin,
+                                            id,
+                                            opening_witness,
                                         )?;
                                     }
                                     Ok(wire)
@@ -612,16 +655,15 @@ impl<'a> Review<'a> {
             if self.action.is_empty() && self.disclosure.is_none() {
                 return Err(Code::Unverified.into());
             }
-            let mut anchored = vec![0];
-            self.at.block_id.encode(&mut anchored);
-            anchored.extend_from_slice(self.bytes);
+            let anchored = anchored(self.at, self.tx.valid_until(), self.bytes);
             if let Some(previous) = queued_copy(data, self.id)?
                 && previous
-                    .get(..33)
-                    .is_some_and(|header| header[0] == 0 && header != &anchored[..33])
-                && previous.get(33..) == Some(self.bytes)
+                    .get(..ANCHORED)
+                    .is_some_and(|header| header[0] == 0 && header != &anchored[..ANCHORED])
+                && previous.get(ANCHORED..) == Some(self.bytes)
             {
                 let queue = data.wallet_pending(false).map_err(queue_io)?;
+                let _lock = lock_queue(data, &queue)?;
                 foreground()?;
                 private::replace_durable(&queue, &hex(self.id), &anchored).map_err(queue_io)?;
                 return Ok(self.id);
@@ -630,6 +672,21 @@ impl<'a> Review<'a> {
         }
         enqueue(data, self.id, self.bytes, foreground)
     }
+}
+
+/// Header length of a window-bound queue entry: a zero tag, the reviewed
+/// parent and the last height at which the filing may still be included.
+const ANCHORED: usize = 41;
+
+/// A window-bound filing stays queued across new parents and restarts until
+/// it is included at a final height or `until` passes. The reviewed parent
+/// is kept for the record; each candidate parent is checked again.
+fn anchored(at: At, until: u64, bytes: &[u8]) -> Vec<u8> {
+    let mut anchored = vec![0];
+    at.block_id.encode(&mut anchored);
+    until.encode(&mut anchored);
+    anchored.extend_from_slice(bytes);
+    anchored
 }
 
 /// The queued signed copy of a Tx ID, if any. Signing is randomized, so a
@@ -674,6 +731,7 @@ pub(super) fn discard_pending(data: &Root) -> Result<usize, Code> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
         Err(error) => return Err(queue_io(error)),
     };
+    let _lock = lock_queue(data, &queue)?;
     remove_staging(&queue)?;
     let names = queue_names(&queue)?;
     for name in &names {
@@ -690,6 +748,7 @@ pub(super) fn enqueue(
     foreground: impl FnOnce() -> Result<(), Failure>,
 ) -> Result<Hash, Failure> {
     let queue = data.wallet_pending(true).map_err(queue_io)?;
+    let _lock = lock_queue(data, &queue)?;
     let name = hex(id);
     match private::read(&queue, &name, bytes.len() as u64) {
         Ok(raw) => {
@@ -699,7 +758,7 @@ pub(super) fn enqueue(
             sync_queue(&queue).map_err(queue_io)?;
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            // Both the CLI and the foreground producer use the archive writer lock.
+            // The CLI and the running node's producer share the queue lock.
             remove_staging(&queue)?;
             if queue_names(&queue)?.len() >= MAX_PENDING {
                 return Err(Code::LimitExceeded.into());
@@ -771,6 +830,70 @@ fn queue_names(queue: &Root) -> Result<Vec<String>, Code> {
         .map_err(queue_io)?;
     names.sort_unstable();
     Ok(names)
+}
+
+/// How long one queue update waits for another process's update.
+const QUEUE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+#[cfg(windows)]
+const QUEUE_LEASE: &str = "wallet-queue.lease";
+
+/// Excludes other queue writers while one update runs. The CLI publishes
+/// main-key actions into the queue while the running node's producer reads
+/// and prunes it, so each holds this only for its own short update.
+struct QueueLock(
+    #[cfg(unix)]
+    #[allow(dead_code, reason = "Held for its flock")]
+    rustix::fd::OwnedFd,
+    #[cfg(windows)]
+    #[allow(dead_code, reason = "Held for its lease")]
+    nacre_host::windows::lease::Lease,
+);
+
+fn lock_queue(data: &Root, queue: &Root) -> Result<QueueLock, Code> {
+    let deadline = std::time::Instant::now() + QUEUE_WAIT;
+    loop {
+        if let Some(lock) = try_lock_queue(data, queue).map_err(queue_io)? {
+            return Ok(lock);
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(Code::Busy);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+#[cfg(unix)]
+fn try_lock_queue(_: &Root, queue: &Root) -> io::Result<Option<QueueLock>> {
+    use rustix::fs::{self, FlockOperation, Mode, OFlags};
+
+    let dir = fs::openat(
+        queue.launcher_dir(),
+        ".",
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
+    match fs::flock(&dir, FlockOperation::NonBlockingLockExclusive) {
+        Ok(()) => Ok(Some(QueueLock(dir))),
+        Err(rustix::io::Errno::WOULDBLOCK) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// The lease lives beside the data lease, outside the queue's own entries.
+#[cfg(windows)]
+fn try_lock_queue(data: &Root, _: &Root) -> io::Result<Option<QueueLock>> {
+    use nacre_host::windows::{
+        files::Name,
+        lease::{Lease, Mode},
+    };
+
+    let grants = data.storage_root("grants", true)?;
+    Ok(Lease::try_acquire(
+        grants.directory(),
+        &Name::text(QUEUE_LEASE)?,
+        Mode::Exclusive,
+    )?
+    .map(QueueLock))
 }
 
 /// The publication's own staging entry, which is never a queued transaction.
@@ -872,6 +995,107 @@ pub(super) fn pending(data: &Root, pin: &ReadPin<'_>) -> Result<Pending, Code> {
     pending_at(data, pin, true)
 }
 
+/// The public terms of one transaction that waits for a block here.
+pub(super) struct Waiting {
+    pub(super) id: Hash,
+    pub(super) sender: Hash,
+    pub(super) tags: Vec<u8>,
+    pub(super) bytes: u64,
+    pub(super) units: u64,
+    pub(super) max_base_fee: u128,
+    pub(super) tip: u128,
+    pub(super) valid_until: u64,
+    /// Recipient, asset and amount of a transaction that is one plain transfer.
+    pub(super) transfer: Option<(Hash, Hash, u128)>,
+}
+
+/// Queued payments in the order of their IDs. Exam openings and score reports
+/// stay private until a block carries them, so they are not listed. The queue
+/// itself is not pruned here.
+pub(super) fn waiting(data: &Root, pin: &ReadPin<'_>) -> Result<Vec<Waiting>, Code> {
+    let policy = AuthorityPolicy::from_table(pin.parameters()).map_err(fees::quote_error)?;
+    pending_at(data, pin, false)?
+        .payments
+        .iter()
+        .map(|raw| {
+            let signed = signed_tx(raw, policy)?;
+            let tx = UnsignedTx::read(signed.core, policy).map_err(fees::quote_error)?;
+            let transfer = match tx.transfers().collect::<Vec<_>>()[..] {
+                [(asset, [(to, amount)])] if tx.tags().len() == 1 => Some((*to, asset, *amount)),
+                _ => None,
+            };
+            Ok(Waiting {
+                id: signed.identity().0,
+                sender: tx.sender().participant.account,
+                tags: tx.tags().to_vec(),
+                bytes: raw.len() as u64,
+                units: tx.unit_limit(),
+                max_base_fee: tx.max_base_fee(),
+                tip: tx.tip(),
+                valid_until: tx.valid_until(),
+                transfer,
+            })
+        })
+        .collect()
+}
+
+/// Every queued signed transaction that is current on `pin`, for the relay
+/// to announce (11 §2.2). Reading the queue here prunes nothing.
+pub(super) fn relayable(data: &Root, pin: &ReadPin<'_>) -> Result<Vec<Vec<u8>>, Code> {
+    // A filing carries no review anchor: its stored copy is the signed bytes.
+    let pending = pending_at(data, pin, false)?;
+    Ok(pending
+        .claim
+        .into_iter()
+        .chain(pending.exams)
+        .chain(pending.payments)
+        .collect())
+}
+
+/// Where the producer places one signed transaction (11 §2.2).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum TxClass {
+    /// A sole tag 55 filing, kept only for the height its validity ends.
+    Claim,
+    Exam,
+    Payment,
+}
+
+/// The facts the relay reads from one signed transaction under the branch
+/// policy: its ID, producer class, tip and inclusive validity height.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct TxFacts {
+    pub(super) id: Hash,
+    pub(super) class: TxClass,
+    pub(super) tip: u128,
+    pub(super) valid_until: u64,
+    pub(super) domain: (u32, u32),
+}
+
+/// Read a relayed signed transaction exactly, without any queue or review
+/// rule: any consensus-valid transaction may travel between nodes.
+pub(super) fn tx_facts(raw: &[u8], pin: &ReadPin<'_>) -> Result<TxFacts, Code> {
+    let policy = AuthorityPolicy::from_table(pin.parameters()).map_err(fees::quote_error)?;
+    let signed = signed_tx(raw, policy)?;
+    let (id, _) = signed.identity();
+    let tags = signed.tags();
+    let unsigned = UnsignedTx::read(signed.core, policy).map_err(fees::quote_error)?;
+    let class = if tags == [55] {
+        TxClass::Claim
+    } else if op62::is_exam(tags) {
+        TxClass::Exam
+    } else {
+        TxClass::Payment
+    };
+    Ok(TxFacts {
+        id,
+        class,
+        tip: unsigned.tip(),
+        valid_until: unsigned.valid_until(),
+        domain: signed.framed_domain().map_err(fees::quote_error)?,
+    })
+}
+
 /// Next contiguous numbers after the checked nonces and queued payments.
 /// Reading the queue here has no pruning or reservation effects.
 pub(super) fn payment_lanes(
@@ -905,11 +1129,18 @@ fn pending_at(data: &Root, pin: &ReadPin<'_>, prune: bool) -> Result<Pending, Co
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Pending::default()),
         Err(error) => return Err(queue_io(error)),
     };
+    // Pruning removes entries, so it excludes a concurrent publication.
+    let _lock = prune.then(|| lock_queue(data, &queue)).transpose()?;
     let policy = AuthorityPolicy::from_table(pin.parameters()).map_err(fees::quote_error)?;
     let at = pin.at();
+    let finalized = pin.finalized().map_or(0, |point| point.height);
     let mut available = Pending::default();
     for name in queue_names(&queue)? {
-        let stored = match private::read(&queue, &name, policy.large_tx_bytes as u64 + 33) {
+        let stored = match private::read(
+            &queue,
+            &name,
+            policy.large_tx_bytes as u64 + ANCHORED as u64,
+        ) {
             Ok(stored) => stored,
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
             Err(error) if error.kind() == io::ErrorKind::FileTooLarge => {
@@ -929,14 +1160,17 @@ fn pending_at(data: &Root, pin: &ReadPin<'_>, prune: bool) -> Result<Pending, Co
             }
             continue;
         };
-        let expiry = tx.unsigned.valid_until();
-        if tx.anchor.is_some_and(|block| block != at.block_id)
-            || expiry <= at.height
-            || !pin.history_matches(tx.id).is_empty()
-        {
+        let expiry = tx.unsigned.valid_until().min(tx.until.unwrap_or(u64::MAX));
+        let included = pin.history_matches(tx.id);
+        // A window-bound filing included above the final height stays queued:
+        // a reorg can drop that block while its window is still open.
+        let settled = tx.until.is_none() || included.iter().any(|row| row.height <= finalized);
+        if expiry <= at.height || (!included.is_empty() && settled) {
             if prune {
                 remove(&queue, &name)?;
             }
+        } else if !included.is_empty() || (tx.until.is_some() && !still_open(pin, &tx.unsigned)) {
+            continue;
         } else if tx.domain == (at.network, at.fork) {
             if tx.unsigned.tags() == [55] {
                 if at.height.checked_add(1) == Some(expiry)
@@ -945,14 +1179,6 @@ fn pending_at(data: &Root, pin: &ReadPin<'_>, prune: bool) -> Result<Pending, Co
                     return Err(Code::Unverified);
                 }
             } else if op62::is_exam(tx.unsigned.tags()) {
-                if let Some(open) = tx.unsigned.exam_open()
-                    && op61::window(pin, open, tx.unsigned.sender().participant.account).is_err()
-                {
-                    if prune {
-                        remove(&queue, &name)?;
-                    }
-                    continue;
-                }
                 available.exams.push(tx.raw.to_vec());
             } else {
                 available.payments.push(tx.raw.to_vec());
@@ -962,20 +1188,36 @@ fn pending_at(data: &Root, pin: &ReadPin<'_>, prune: bool) -> Result<Pending, Co
     Ok(available)
 }
 
+/// Recheck a window-bound filing at the candidate parent: an exam opening
+/// only inside its opening window and a safety filing only while its checked
+/// reservation predicates hold. A closed check skips the copy without
+/// removing it, so a reorg back into the window can still include it.
+fn still_open(pin: &ReadPin<'_>, tx: &UnsignedTx<'_>) -> bool {
+    let sender = tx.sender().participant.account;
+    if let Some(open) = tx.exam_open() {
+        return op61::window(pin, open, sender).is_ok();
+    }
+    if let Some(action) = tx.safety_action() {
+        return safety::still_open(pin, sender, tx.valid_until(), action);
+    }
+    true
+}
+
 struct QueuedTx<'a> {
     id: Hash,
     domain: (u32, u32),
     raw: &'a [u8],
-    anchor: Option<Hash>,
+    until: Option<u64>,
     unsigned: UnsignedTx<'a>,
 }
 
 impl<'a> QueuedTx<'a> {
     fn read(stored: &'a [u8], name: &str, policy: AuthorityPolicy) -> Result<Self, Code> {
-        let (raw, anchor) = if let Some(payload) = stored.strip_prefix(&[0]) {
+        let (raw, until) = if let Some(payload) = stored.strip_prefix(&[0]) {
             let mut reader = Reader::new(payload);
-            let block = Hash::decode(&mut reader).map_err(fees::quote_error)?;
-            (reader.remaining_bytes(), Some(block))
+            Hash::decode(&mut reader).map_err(fees::quote_error)?;
+            let until = u64::decode(&mut reader).map_err(fees::quote_error)?;
+            (reader.remaining_bytes(), Some(until))
         } else {
             (stored, None)
         };
@@ -983,14 +1225,21 @@ impl<'a> QueuedTx<'a> {
         let (id, _) = signed.identity();
         let tags = signed.tags();
         let unsigned = UnsignedTx::read(signed.core, policy).map_err(fees::quote_error)?;
-        let session =
-            matches!(unsigned.sender().signer, Signer::Session { .. }) && op40::relays(tags);
+        let session = matches!(unsigned.sender().signer, Signer::Session { .. })
+            && (op40::relays(tags) || op40::founding_claim(policy, tags));
         let filing = tags == [55];
         let exam = op62::is_exam(tags);
         let safety = unsigned.safety_action().is_some();
+        // The mining grant command reviews its own 42 setup and 43 close.
+        let grant = matches!(tags, [42 | 43]);
         if hex(id) != name
-            || (!filing && !exam && !session && !matches!(tags, [22..=24]) && !reviewed(tags))
-            || anchor.is_some() != (exam || safety)
+            || (!filing
+                && !exam
+                && !session
+                && !grant
+                && !matches!(tags, [22..=24])
+                && !reviewed(tags))
+            || until.is_some() != (exam || safety)
         {
             return Err(Code::Unverified);
         }
@@ -998,7 +1247,7 @@ impl<'a> QueuedTx<'a> {
             id,
             domain: signed.framed_domain().map_err(fees::quote_error)?,
             raw,
-            anchor,
+            until,
             unsigned,
         })
     }

@@ -5,7 +5,9 @@ run `trainer.py attempt` in the time left before the target registration
 window, run `trainer.py evaluate`, and submit only if the gate passes. A
 submission registers in its window, opens in time and records the network
 verdict. Training of the next cycle overlaps a pending submission; the
-author's turn allows one registration at a time.
+author's turn allows one registration at a time. The node signs the
+commitment, its pledge and the opening with the automation key the person
+granted once; external signer commands in the config are optional.
 
 All decisions are written to the journal before they take effect, and the
 whole state is one atomically replaced file, so a restart resumes where the
@@ -29,6 +31,8 @@ import time
 from . import gate, node as nodes, plan as plans, sources as registry, store
 
 TRAINER_EXIT = {0: "ok", 2: "refused", 3: "out-of-budget", 4: "no-gain"}
+# Filing replies that leave open whether the node holds the signed record.
+AMBIGUOUS = ("filing-unconfirmed", "filing-in-progress", "timeout", "no-reply")
 STATES = ("training", "evaluating", "waiting-window", "submitted", "paused", "stopped", "error")
 PAUSE_TIMEOUT = 10
 HISTORY_LINES = 1000
@@ -41,7 +45,8 @@ class ConfigError(ValueError):
 
 DEFAULTS = {
     "principal": "contributor",
-    "caps": {"seconds": 4 * 3600, "steps": 200000, "memory_gb": 36},
+    # memory_gb has no default: the person sets it for the training machine.
+    "caps": {"seconds": 4 * 3600, "steps": 200000},
     "evaluate_reserve_seconds": 1800,
     "evaluate_seq_len": 256,
     "evaluate_windows": 512,
@@ -95,14 +100,37 @@ def make_config(raw, base="."):
         raise ConfigError("trainer is the command list that runs trainer.py")
     if not isinstance(config["train"], str) or not config["train"]:
         raise ConfigError("train is the directory of prepared training shards")
+    memory = config["caps"].get("memory_gb")
+    if isinstance(memory, bool) or not isinstance(memory, (int, float)) or not memory > 0:
+        raise ConfigError("caps.memory_gb is the trainer's memory cap in GB; choose it for this machine")
     for key, low, high in (("evaluate_seq_len", 2, 2048), ("evaluate_windows", 1, 100000)):
         value = config[key]
         if type(value) is not int or not low <= value <= high:
             raise ConfigError("%s must be an integer in %d..%d" % (key, low, high))
+    # Without signer commands the node signs with the automation key the
+    # person granted once with the main key and installed in its sessions
+    # directory. An external signer stays optional: both commands.
     signer = config.get("signer") or {}
-    for phase in ("commit", "opening"):
-        if not isinstance(signer.get(phase), list) or not signer[phase]:
-            raise ConfigError("signer.%s is the signer command list" % phase)
+    if not isinstance(signer, dict):
+        raise ConfigError("signer is an object")
+    for key in signer:
+        if key not in ("commit", "opening", "session"):
+            raise ConfigError("unknown signer field %r" % key)
+    if "commit" in signer or "opening" in signer:
+        for phase in ("commit", "opening"):
+            if not isinstance(signer.get(phase), list) or not signer[phase]:
+                raise ConfigError("signer.%s is the signer command list" % phase)
+    elif "session" in signer:
+        raise ConfigError("signer.session names the key for external signer commands only")
+    session = signer.get("session")
+    if session is not None:
+        # The automation key the person granted once with the main key
+        # (session permissions 47, 48 and 49). The signer reads its seed
+        # file; the loop only names it.
+        key_id, seed = (session.get(k) if isinstance(session, dict) else None for k in ("key_id", "seed"))
+        if (not isinstance(session, dict) or set(session) != {"key_id", "seed"} or type(key_id) is not int
+                or not 0 <= key_id < 1 << 32 or not isinstance(seed, str) or not os.path.isabs(seed)):
+            raise ConfigError("signer.session is {\"key_id\": <u32>, \"seed\": <absolute path>}")
     config["signer"] = signer
     steer = {"inbox": os.path.join(config["work"], "steer", "inbox"),
              "outbox": os.path.join(config["work"], "steer", "outbox")}
@@ -269,7 +297,7 @@ class Daemon:
                 control["run"] = value["run"]
             if isinstance(value.get("max_memory_gb"), (int, float)) and value["max_memory_gb"] > 0:
                 control["max_memory_gb"] = float(value["max_memory_gb"])
-            if value.get("steering") in ("auto", "deepseek", "flash-next", "off"):
+            if plans.steering_choice_ok(value.get("steering")):
                 control["steering"] = value["steering"]
         return control
 
@@ -371,8 +399,6 @@ class Daemon:
                       "heldout_after": figures.get("heldout_after"), "floor": figures.get("floor")},
             "resources": {"memory_gb": self.memory_gb(), "memory_cap_gb": self.memory_cap(),
                           "gpu": self.config.get("gpu")},
-            "spend_today": self.state.get("spend_today") or {"contributor_usd": 0.0, "teacher_usd": 0.0,
-                                                             "caps_usd": [4, 1]},
             "machine": self.config.get("machine") or socket.gethostname(),
         }
         store.write_json(os.path.join(self.contributor, "status.json"), status, mode=0o644)
@@ -684,16 +710,20 @@ class Daemon:
         steering = {"model": None, "request_ids": []}
         chosen = None
         if isinstance(reply, dict) and reply.get("request") == request:
-            if isinstance(reply.get("spend_today"), dict):
-                self.state["spend_today"] = reply["spend_today"]
             self.take_search(reply)
+            steer = reply.get("steering") if isinstance(reply.get("steering"), dict) else {}
+            model = steer.get("model") if plans.model_id_ok(steer.get("model")) else None
+            choice = self.control()["steering"]
             try:
+                if choice not in plans.STEERING_WORDS and model != choice:
+                    # The person switched the choice while another model answered.
+                    raise plans.PlanError("the plan came from a model the steering choice does not name")
                 chosen = plans.validate(reply.get("plan"), sources=approved, caps=caps,
                                         regions=plans.region_names(inspection),
-                                        bounds=self.config["hyper_bounds"], assist_models=self.assist_models())
+                                        bounds=self.config["hyper_bounds"],
+                                        assist_models=(model,) if model else ())
                 source = "steering"
-                steer = reply.get("steering") if isinstance(reply.get("steering"), dict) else {}
-                steering = {"model": steer.get("model") if isinstance(steer.get("model"), str) else None,
+                steering = {"model": model,
                             "request_ids": [i for i in steer.get("request_ids", []) if isinstance(i, str)][:64]}
             except plans.PlanError as error:
                 self.record("plan-refused", cycle=training["cycle"], reason=str(error))
@@ -704,7 +734,7 @@ class Daemon:
                 chosen = plans.validate(
                     plans.default_plan(training["cycle"], self.history(), approved, inspection, caps),
                     sources=approved, caps=caps, regions=plans.region_names(inspection),
-                    bounds=self.config["hyper_bounds"], assist_models=self.assist_models())
+                    bounds=self.config["hyper_bounds"])
             except plans.PlanError as error:
                 # A refused fallback ends the cycle instead of failing every poll.
                 self.record("plan-refused", cycle=training["cycle"], reason="default plan: %s" % error)
@@ -723,28 +753,37 @@ class Daemon:
                     sources=[d["source"] for d in chosen["data"]], plan=chosen)
         return True
 
-    def assist_models(self):
-        from . import mayhem
-        return tuple(mayhem.MODELS)
-
     def with_teacher_assist(self, chosen):
         """Teacher shards carry their model and request IDs into the recipe.
 
         A teacher shard is a directory <teacher_dir>/<source id>/ whose
-        provenance.json lists {"teacher": [{"model", "request_ids"}]}. All
-        IDs are kept, one record per model; a plan whose complete provenance
-        does not fit the bounds is refused (PlanError), never cut.
+        provenance.json lists {"teacher": [{"model", "request_ids"}]}: one
+        model and at least one request ID. All IDs are kept, one record per
+        model; a plan whose complete provenance is malformed or does not fit
+        the bounds is refused (PlanError), never cut or dropped.
         """
         merged = {}
         for record in chosen["assist"]:
             merged.setdefault(record["model"], []).extend(record["request_ids"])
         root = self.config.get("teacher_dir")
         for item in chosen["data"] if root else []:
-            provenance = store.read_json(os.path.join(root, item["source"], "provenance.json"), None)
-            for record in (provenance or {}).get("teacher", []) if isinstance(provenance, dict) else []:
-                if (isinstance(record, dict) and record.get("model") in self.assist_models()
-                        and isinstance(record.get("request_ids"), list) and record["request_ids"]):
-                    merged.setdefault(record["model"], []).extend(str(i) for i in record["request_ids"])
+            path = os.path.join(root, item["source"], "provenance.json")
+            if not os.path.lexists(path):
+                continue
+            try:
+                provenance = store.read_json(path, None)
+            except ValueError:
+                provenance = None
+            records = provenance.get("teacher") if isinstance(provenance, dict) else None
+            if not isinstance(records, list) or len(records) != 1:
+                raise plans.PlanError("the teacher shard %s does not name exactly one model" % item["source"])
+            for record in records:
+                ids = record.get("request_ids") if isinstance(record, dict) else None
+                if (not plans.model_id_ok(record.get("model") if isinstance(record, dict) else None)
+                        or not isinstance(ids, list) or not ids
+                        or not all(isinstance(i, str) and plans.REQUEST_ID.fullmatch(i) for i in ids)):
+                    raise plans.PlanError("the teacher shard %s lacks its model or request IDs" % item["source"])
+                merged.setdefault(record["model"], []).extend(ids)
         if len(merged) > plans.MAX_ASSIST:
             raise plans.PlanError("the recipe can record only one assisting model across steering and data sources")
         assist = [{"model": model, "request_ids": list(dict.fromkeys(ids))} for model, ids in merged.items()]
@@ -1084,12 +1123,37 @@ class Daemon:
 
     # ---- submission ----------------------------------------------------
 
+    def node_signs(self):
+        """True unless the config names external signer commands."""
+        return not self.config["signer"].get("commit")
+
+    def filing_budget(self, account):
+        """The request budget of a node-signed filing. It adds no limit of
+        its own: the grant in training/policy.json bounds every filing."""
+        return {"account": account, "key_id": 0, "requests": (1 << 32) - 1,
+                "expiry": str(self.config["budget_expiry"]), "fee_cap": str((1 << 128) - 1),
+                "spend_cap": "0"}
+
+    def node_signed_calls(self, submission, prepared):
+        """The work commit arguments of a commitment the node signed."""
+        commit = prepared.get("commit") or {}
+        if not prepared.get("authority") or not commit.get("id"):
+            raise RuntimeError("work commit-prepare returned no node signature")
+        calls = {"commit": commit["id"], "commit_ref": commit, "prepared": prepared["prepared"],
+                 "authority": prepared["authority"], "register_by": prepared["register_by"],
+                 "budget": self.filing_budget(prepared["author"])}
+        store.write_json(os.path.join(submission["dir"], "calls-commit.json"), calls)
+        return calls
+
     def signer(self, phase, submission, extra, timeout=1800):
         state = os.path.join(submission["dir"], "contributor-state.json")
         env = dict(os.environ)
         env.update({"NACRE_CONTRIBUTOR_STATE": state,
                     "NACRE_CONTRIBUTOR_TRAINING": os.path.join(self.config["data"], "training"),
                     "NACRE_CONTRIBUTOR_DATA": self.config["data"], **extra})
+        session = self.config["signer"].get("session")
+        if session:
+            env["NACRE_CONTRIBUTOR_SESSION"] = "%d:%s" % (session["key_id"], session["seed"])
         try:
             done = self.runner(self.config["signer"][phase], capture_output=True, env=env,
                                timeout=max(30, min(1800, timeout)), stdin=subprocess.DEVNULL)
@@ -1130,8 +1194,17 @@ class Daemon:
 
     def agent_json(self):
         account = job_account(self.config["principal"])
-        budget = {"account": account, "key_id": 0, "requests": 20, "expiry": str(self.config["budget_expiry"]),
-                  "fee_cap": "0", "spend_cap": "0"}
+        # Size the request from the node's remaining work allowance: refuse only
+        # when the person's approved requests are used up, and otherwise send
+        # the largest count so that the node applies the person's ceiling alone.
+        try:
+            approval = self.node.call("node", "principal").get("work_approval")
+        except nodes.NodeError:
+            approval = None
+        if approval is not None and int(approval.get("requests_remaining", 1)) < 1:
+            raise RuntimeError("the approved work requests are used up: the owner raises them in the grant")
+        budget = {"account": account, "key_id": 0, "requests": 4294967295,
+                  "expiry": str(self.config["budget_expiry"]), "fee_cap": "0", "spend_cap": "0"}
         return json.dumps({"source": {"head": True}, "profile": "inert", "budget": budget, "signals": 0},
                           separators=(",", ":"))
 
@@ -1186,7 +1259,7 @@ class Daemon:
                 stale = submission.get("built_at") is not None and submission["built_at"] != height
                 if not stale:
                     try:
-                        prepared = self.node.commit_prepare(ref)
+                        prepared = self.node.commit_prepare(ref, sign=self.node_signs())
                     except nodes.NodeError as error:
                         if error.code == "busy":
                             # After a restart the turn may be held by this
@@ -1217,8 +1290,11 @@ class Daemon:
                 store.write_json(prepared_path, {"ok": True, "data": prepared})
                 submission["deadline"] = prepared["deadline"]
                 submission["register_by"] = nodes.number(prepared["register_by"])
-                calls = self.signer("commit", submission, {"NACRE_CONTRIBUTOR_PREPARED": prepared_path},
-                                    timeout=self.blocks_left(submission["register_by"], height))
+                if self.node_signs():
+                    calls = self.node_signed_calls(submission, prepared)
+                else:
+                    calls = self.signer("commit", submission, {"NACRE_CONTRIBUTOR_PREPARED": prepared_path},
+                                        timeout=self.blocks_left(submission["register_by"], height))
                 submission["commit"] = calls["commit"]
                 submission["phase"] = "signed"
                 self.record("signed", cycle=submission["cycle"], commit=calls["commit"],
@@ -1235,6 +1311,16 @@ class Daemon:
                                                calls["prepared"], calls["authority"])
                 except nodes.NodeError as error:
                     if self.adopt_filed(submission):
+                        return
+                    if error.code in AMBIGUOUS:
+                        # The node may hold this exact signed record. Retry the
+                        # same bytes (idempotent by signed ID) while the window
+                        # is open; afterwards release status decides. A fresh
+                        # preparation would orphan a filing the node still has.
+                        self.record("commit-unconfirmed", cycle=submission["cycle"], code=error.code)
+                        if height > submission["register_by"]:
+                            submission["phase"] = "filed"
+                            self.save()
                         return
                     submission["commit_attempts"] += 1
                     self.record("commit-refused", cycle=submission["cycle"], code=error.code)
@@ -1280,7 +1366,8 @@ class Daemon:
                     self.finish_submission(submission, True, "the opening was not signed before %d" % (last - 1),
                                            verdict="missed-window", outcome="missed")
                     return
-                self.signer("opening", submission, {}, timeout=self.blocks_left(last - 1, height))
+                if not self.node_signs():
+                    self.signer("opening", submission, {}, timeout=self.blocks_left(last - 1, height))
                 submission["phase"] = "opened"
                 phase = "opened"
             if phase == "opened":
@@ -1290,12 +1377,30 @@ class Daemon:
                     submission["phase"] = "revealed"
                     self.record("reveal-unconfirmed", cycle=submission["cycle"], height=height)
                     return
-                calls = store.read_json(os.path.join(submission["dir"], "calls-opening.json"))
                 compact = lambda value: json.dumps(value, separators=(",", ":"))
-                self.node.reveal(compact(calls["opening_ref"]), compact(calls["payload"]), compact(calls["budget"]))
+                opening = None
+                try:
+                    if self.node_signs():
+                        # The node builds and signs the opening from its own
+                        # archive. Until the draw is checked and its delay proof
+                        # ready it answers missing-data or busy, and this retries.
+                        filed = store.read_json(os.path.join(submission["dir"], "calls-commit.json"))
+                        reply = self.node.reveal_commit(submission["commit"], compact(filed["budget"]))
+                        opening = (reply or {}).get("id")
+                    else:
+                        calls = store.read_json(os.path.join(submission["dir"], "calls-opening.json"))
+                        opening = calls.get("opening")
+                        self.node.reveal(compact(calls["opening_ref"]), compact(calls["payload"]),
+                                         compact(calls["budget"]))
+                except nodes.NodeError as error:
+                    if error.code != "filing-in-progress":
+                        # An unconfirmed reveal retries the same opening next step.
+                        raise
+                    # The node already holds this disclosure: never disclose twice.
+                    self.record("reveal-unconfirmed", cycle=submission["cycle"], height=height, code=error.code)
                 submission["phase"] = "revealed"
                 self.save()
-                self.record("revealed", cycle=submission["cycle"], opening=calls.get("opening"))
+                self.record("revealed", cycle=submission["cycle"], opening=opening)
                 return
             if phase == "revealed":
                 self.set_state("submitted")

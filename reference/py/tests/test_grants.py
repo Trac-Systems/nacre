@@ -207,6 +207,39 @@ class GrantTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "mining return reconciliation"):
             _ = copy.total
 
+    def test_founding_last_return_closes_a_revoked_grant(self):
+        terms = rewards.Terms(100, 2500, 1000000, 2000000, 4000000, 1000000)
+        other = digest(77)
+        for safety in (terms, None):
+            book = Ledger({self.owner: Account(15000000, self.master.rule), other: Account(5)},
+                          safety_terms=safety)
+            account, grant = open_grant(self.owner, digest(88), book.accounts[self.owner],
+                                        self.miner.public, 10000000, 1000)
+            book.accounts[self.owner] = account
+            book.save_mining_grant(self.owner, grant)
+            events = ()
+            for bond, height in ((1000000, 509), (2000000, 511)):
+                grant, events = reserve_lock(grant, bond, height, events)
+                book.reserve_mining_bond(grant, events[-1])
+            _, grant = close_grant(grant, grant.id, account, events)
+            book.save_mining_grant(self.owner, grant)
+            total = book.total
+            first, last = (event.due for event in events)
+            book.process_due(first)
+            self.assertEqual((book.mining_grant(self.owner).revoked,
+                              book.mining_grant(self.owner).locked), (True, 2000000))
+            book.process_due(last)
+            self.assertEqual(book.total, total)
+            self.assertEqual(book.accounts[other], Account(5))
+            owner = book.accounts[self.owner]
+            if safety is None:
+                self.assertEqual(book.mining_grant(self.owner).locked, 0)
+                self.assertEqual(owner, account)
+                continue
+            self.assertIsNone(book.mining_grant(self.owner))
+            self.assertEqual((owner.balance, owner.locked),
+                             (account.balance + 10000000 + grant.deposit, account.locked - grant.deposit))
+
     def test_twenty_five_locks_parent_check_and_recovery(self):
         amount = self.peak_bond
         for limit in (25 * amount, 26 * amount - 1, 26 * amount):

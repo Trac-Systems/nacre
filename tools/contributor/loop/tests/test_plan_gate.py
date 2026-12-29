@@ -21,7 +21,7 @@ EVALUATION = {"check_local": {"valid": True},
 
 def check(plan, **kwargs):
     return plans.validate(plan, sources=SOURCES, caps=CAPS, regions=kwargs.pop("regions", ["layers.0.mlp"]),
-                          assist_models=("deepseek-ai/deepseek-v4.1-flash-1214",), **kwargs)
+                          assist_models=kwargs.pop("assist_models", ("example-model-a",)), **kwargs)
 
 
 class PlanTest(unittest.TestCase):
@@ -35,8 +35,9 @@ class PlanTest(unittest.TestCase):
             ("data", [{"source": "secret", "weight": 1}]), ("data", [{"source": "wiki-en", "weight": 0}]),
             ("data", [{"source": "wiki-en", "weight": 1, "path": "/etc"}]), ("hyper", {"lr": 1.0}),
             ("hyper", {"command": "x"}), ("hyper", {"lr": True}), ("seed", -1), ("seed", 2 ** 32),
-            ("rationale", "x" * 5000), ("assist", [{"model": "openai/gpt-5", "request_ids": ["a"]}]),
-            ("assist", [{"model": "deepseek-ai/deepseek-v4.1-flash-1214", "request_ids": ["bad id!"]}]),
+            ("rationale", "x" * 5000), ("assist", [{"model": "example-model-b", "request_ids": ["a"]}]),
+            ("assist", [{"model": "example-model-a", "request_ids": ["bad id!"]}]),
+            ("assist", [{"model": "example-model-a", "request_ids": ["r-1\n"]}]),
         ]
         for field, value in cases:
             plan = copy.deepcopy(PLAN)
@@ -108,9 +109,26 @@ class PlanTest(unittest.TestCase):
 
     def test_assist_keeps_every_request_id(self):
         plan = copy.deepcopy(PLAN)
-        plan["assist"] = [{"model": "deepseek-ai/deepseek-v4.1-flash-1214",
+        plan["assist"] = [{"model": "example-model-a",
                            "request_ids": ["r-%d" % i for i in range(70)]}]
         self.assertEqual(len(check(plan)["assist"][0]["request_ids"]), 70)
+
+    def test_without_a_model_list_any_well_formed_model_id_is_recorded(self):
+        plan = copy.deepcopy(PLAN)
+        for model in ("example-model-b", "example-org/model.v2_b", "x" * 128):
+            plan["assist"] = [{"model": model, "request_ids": ["r-1"]}]
+            self.assertEqual(check(plan, assist_models=None)["assist"][0]["model"], model)
+        # The node refuses these in models.json, so no assist can name them.
+        for model in ("", "x" * 129, 7, None, "auto", "OFF", "a:tag", "a b", "model-\u00e9", "a\n"):
+            plan["assist"] = [{"model": model, "request_ids": ["r-1"]}]
+            with self.assertRaises(plans.PlanError, msg=repr(model)):
+                check(plan, assist_models=None)
+
+    def test_steering_choices(self):
+        for value in ("auto", "off", "example-model-a", "x" * 128):
+            self.assertTrue(plans.steering_choice_ok(value), value)
+        for value in ("", "x" * 129, None, 7, ["auto"], "a:tag", "auto\n"):
+            self.assertFalse(plans.steering_choice_ok(value), value)
 
 
 class GateTest(unittest.TestCase):

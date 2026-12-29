@@ -122,6 +122,79 @@ fn snapshot_survives_appends_and_expires_on_replacement() {
 }
 
 #[test]
+fn paid_blocks_follow_the_selected_branch_and_a_restart() {
+    /// The running count at every height against the block pay on the way.
+    fn check(node: &Node, accounts: &[Hash]) {
+        let head = node.read(Select::Head).unwrap().at().height;
+        for height in 0..=head {
+            let pin = node.read(Select::Height(height)).unwrap();
+            for &account in accounts {
+                let events = (1..=height)
+                    .flat_map(|height| pin.wallet_events(height).unwrap().1)
+                    .filter(|event| {
+                        event.kind == nacre_ledger::WalletKind::BlockPay && event.account == account
+                    })
+                    .count();
+                assert_eq!(pin.paid_blocks(account).unwrap(), events as u64, "{height}");
+            }
+        }
+    }
+
+    let _work = crate::work::test_work();
+    let dir = Temp::new();
+    let mut node = dir.current_node();
+    let genesis = parent_id(&node);
+    let common = advance(&mut node, genesis, 2, 1);
+    let old = advance(&mut node, common, 4, 1);
+    node.follow([]).unwrap();
+    let account = |height| {
+        let pin = node.read(Select::Height(height)).unwrap();
+        pin.header().unwrap().producer
+    };
+    let ours = account(1);
+    assert_eq!(account(4), ours);
+    let head = |node: &Node, account| {
+        node.read(Select::Head)
+            .unwrap()
+            .paid_blocks(account)
+            .unwrap()
+    };
+    assert_eq!(head(&node, ours), 4);
+    let snapshot = node.read(Select::Head).unwrap().snapshot();
+
+    // A later block of someone else leaves the count, also on the old snapshot.
+    let tip = advance(&mut node, old, 5, 2);
+    node.follow([]).unwrap();
+    let theirs = node.read(Select::Head).unwrap().header().unwrap().producer;
+    assert_ne!(ours, theirs);
+    assert_eq!((head(&node, ours), head(&node, theirs)), (4, 1));
+    let earlier = node.read_on(snapshot, Select::Head).unwrap();
+    assert_eq!(earlier.paid_blocks(theirs).unwrap(), 0);
+    let unpaid = [0xa5; 32];
+    check(&node, &[ours, theirs, unpaid]);
+
+    // The longer branch undoes heights 3 to 5.
+    let winner = advance(&mut node, common, 6, 2);
+    assert_eq!(head(&node, ours), 4, "a staged branch does not count");
+    assert_eq!(node.follow([]).unwrap().common_height, 2);
+    assert_eq!(parent_id(&node), winner);
+    assert_eq!((head(&node, ours), head(&node, theirs)), (2, 4));
+    check(&node, &[ours, theirs, unpaid]);
+    drop(node);
+
+    let mut node = dir.current_node();
+    assert_eq!((head(&node, ours), head(&node, theirs)), (2, 4));
+    check(&node, &[ours, theirs, unpaid]);
+
+    // The first branch wins again.
+    let back = advance(&mut node, tip, 7, 1);
+    node.follow([]).unwrap();
+    assert_eq!(parent_id(&node), back);
+    assert_eq!((head(&node, ours), head(&node, theirs)), (6, 1));
+    check(&node, &[ours, theirs, unpaid]);
+}
+
+#[test]
 fn live_trials_use_the_pinned_height_and_checked_anchors() {
     let _work = crate::work::test_work();
     let dir = Temp::new();

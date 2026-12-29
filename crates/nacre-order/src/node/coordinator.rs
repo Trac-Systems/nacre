@@ -24,8 +24,13 @@ use capacity_node::{DISPUTE_CHECK, DISPUTE_RECORD, SelectPhase};
 #[path = "fixture_exam_plan.rs"]
 mod fixture_exam_plan;
 #[cfg(any(test, feature = "fixture-replay"))]
+#[path = "fixture_funds.rs"]
+mod fixture_funds;
+#[cfg(any(test, feature = "fixture-replay"))]
 #[path = "fixture_payment.rs"]
 mod fixture_payment;
+#[cfg(feature = "fixture-replay")]
+pub use fixture_funds::fixture_funds;
 #[cfg(feature = "fixture-replay")]
 #[path = "fixture_upgrade.rs"]
 mod fixture_upgrade;
@@ -2713,8 +2718,8 @@ impl<S: CatalogSource, D: Clone> Coordinator<S, D> {
                 "journal registration summary",
             )?;
         }
-        #[cfg(test)]
-        tests::apply_fixture_funds(&mut candidate.state.ledger)?;
+        #[cfg(any(test, feature = "fixture-replay"))]
+        fixture_funds::apply(&mut candidate.state.ledger)?;
         let endpoints: BTreeSet<_> = candidate
             .panel
             .iter()

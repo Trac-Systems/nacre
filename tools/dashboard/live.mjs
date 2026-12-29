@@ -18,7 +18,7 @@ const [binary, out] = process.argv.slice(2);
 if (!out) throw new Error('Name the test binary and an output directory.');
 mkdirSync(out, { recursive: true });
 
-const { ready, stop, pause, terminal } = await hold(binary, 'local::dashboard::tests::hold_a_node_for_a_browser');
+const { ready, stop, pause, owner, mine } = await hold(binary, 'local::dashboard::tests::hold_a_node_for_a_browser');
 try {
   const { url, account, provider, tab_key: tabKey, import: folder } = ready;
   const chrome = await launch();
@@ -33,43 +33,46 @@ try {
   await page.run(`sessionStorage.setItem('nacre-payout', '${account}'); location.reload()`);
   await new Promise(done => setTimeout(done, 500));
   await page.wait("document.querySelector('.shell')", 'the page with a payout');
-  const { open, click, set, text, see, close, agree, line, file } = hands(page);
+  const { open, click, set, text, see, close, agree, file } = hands(page);
 
   // Watch the funded account, then pay with its session key. Every byte of
   // this goes through the daemon's own checks.
   await open('wallet');
-  await click('Watch an account');
+  await click('Watch');
   await set('Address', account);
   await set('Name', 'Fixture');
   await click('Watch account');
-  await page.wait("document.querySelector('main').textContent.includes('Session key 0')", 'the session key of the account');
-  await click('Send');
-  await page.wait("document.querySelector('dialog[open]')?.textContent.includes('spendable')", 'the send form');
-  await set('To', 'cd'.repeat(32));
-  await set('Amount', '0.0025');
-  await agree('Send 0.0025 NACRE', join(out, 'live-send-review.png'));
-  await page.wait("[...document.querySelectorAll('.toast')].some(node => node.textContent.startsWith('Submitted'))", 'the node to take the payment');
-  await page.wait("[...document.querySelectorAll('td')].some(node => node.textContent === 'Sent')", 'the payment in the history', 30);
-  console.log('A payment was approved, sent and landed.');
-
-  await click('Check on the chain');
-  await see('This balance is on the chain');
+  await see('Balance');
+  await open('wallet/security');
+  await see('Spending key 0', 'the spending key of the account');
+  await click('Check my balance');
+  await see('This balance is right');
   await page.shot(join(out, 'live-balance-check.png'), false);
   await close();
   console.log('The balance was proven against the checked state.');
+  await open('wallet');
+  await click('Send');
+  await page.wait("document.querySelector('dialog[open]')?.textContent.includes('ready to spend')", 'the send form');
+  await set('To', 'cd'.repeat(32));
+  await set('Amount', '0.0025');
+  await agree('Send 0.0025 NACRE', join(out, 'live-send-review.png'));
+  await page.wait("[...document.querySelectorAll('.toast')].some(node => node.textContent.startsWith('Sent.'))", 'the node to take the payment');
+  await page.wait("[...document.querySelectorAll('td')].some(node => node.textContent === 'Sent')", 'the payment in the history', 30);
+  console.log('A payment was approved, sent and landed.');
 
   const form = (text, what) => page.wait(`document.querySelector('dialog[open]')?.textContent.includes('${text}')`, what, 60);
   const tab = (deposit, what) => page.wait(`!document.querySelector('dialog[open]') && document.querySelector('main .line.tab b')?.textContent === '${deposit}'`, what, 60);
   // Prepay a registered provider, then add to the tab it opened.
-  await click('Open a tab');
-  await form('Tab key', 'the tab form');
+  await open('wallet/scheduled');
+  await click('Prepay a provider');
+  await form('Prepay a provider', 'the form');
   await set('Provider', provider);
   await set('Deposit', '0.01');
-  await set('Tab key', tabKey);
-  await agree('Open tab with 0.01 NACRE', join(out, 'live-tab-review.png'), 'Paid answers are closed on this node');
+  await set('Key', tabKey);
+  await agree('Prepay 0.01 NACRE', join(out, 'live-tab-review.png'), 'Paid answers are not open yet');
   await tab('0.01 NACRE', 'the open tab');
   await click('Add');
-  await form('Add to a tab', 'the top-up form');
+  await form('Add to a prepaid balance', 'the top-up form');
   await set('Amount', '0.005');
   await agree('Add 0.005 NACRE');
   await tab('0.015 NACRE', 'the larger deposit');
@@ -77,11 +80,11 @@ try {
   console.log('A tab was opened and topped up on the chain.');
 
   // Pay this account itself over 120 blocks, collect a part, then cancel.
-  const card = title => `[...document.querySelectorAll('.card')].find(node => node.querySelector('h2')?.textContent === '${title}')`;
+  const card = title => `[...document.querySelectorAll('.card')].find(node => node.querySelector('h2')?.textContent.trim() === '${title}')`;
   /** Open the first payment of the list, once it is there. */
   const payment = async what => {
-    await page.wait(`${card('Payments over time')}?.querySelector('tbody tr .btn')`, what, 60);
-    await page.run(`${card('Payments over time')}.querySelector('tbody tr .btn').click()`);
+    await page.wait(`${card('Scheduled payments')}?.querySelector('tbody tr .btn')`, what, 60);
+    await page.run(`${card('Scheduled payments')}.querySelector('tbody tr .btn').click()`);
     await form('Earned so far', what);
   };
   await click('Pay over time');
@@ -91,7 +94,7 @@ try {
   await set('Total amount', '0.012');
   await set('Until block', String(from + 120));
   await agree('Start paying 0.012 NACRE', join(out, 'live-overtime-review.png'));
-  await see('it is listed under Payments over time');
+  await see('It starts with the next block.');
   const opened = /[0-9a-f]{64}/.exec(await text())[0];
   await close();
   await payment('the payment on the chain');
@@ -102,92 +105,89 @@ try {
   await agree('Collect', join(out, 'live-collect-review.png'));
   await page.wait("!document.querySelector('dialog[open]')", 'the page', 60);
   // The chain stands still like it does for a stopped node.
-  const settle = async () => { pause(true); await new Promise(done => setTimeout(done, 1500)); await open('home'); await open('wallet'); };
+  const settle = async () => { pause(true); await new Promise(done => setTimeout(done, 1500)); await open('home'); await open('wallet/scheduled'); };
   await new Promise(done => setTimeout(done, 7000));
   await settle();
   await payment('the payment again');
   const collected = /Collected[\d.]+%([\d.]+) NACRE of 0\.012 NACRE/.exec(await text());
   assert.ok(Number(collected?.[1]) > 0, `the list knows what was collected: ${await text()}`);
-  await click('Cancel payment');
-  await see('Comes back to you');
-  await page.shot(join(out, 'live-cancel.png'), false);
-  const back = /Comes back to you([\d.]+) NACRE/.exec(await text())[1];
-  const cancelled = await terminal(await line());
+  await page.shot(join(out, 'live-collected.png'), false);
+  const made = await page.run(`import('/hash.js').then(all => all.objectId('${opened}', 0, 6))`);
+  await close();
+  // Only the main key ends it early. The page then says that it is over.
+  const cancelled = await owner(page, account, 'wallet/stream-cancel', { id: made });
   assert.equal(cancelled.worked, true, cancelled.shown);
-  // The page and the private review name the same amount.
-  assert.equal(Number(/Unearned remainder (\d+) to creator/.exec(cancelled.shown)[1]), Math.round(Number(back) * 1e8), cancelled.shown);
-  await close();
   await settle();
-  await page.wait(`${card('Payments over time')}?.textContent.includes('No payments right now')`, 'the empty list', 60);
+  await page.wait(`${card('Scheduled payments')}?.textContent.includes('No scheduled payments')`, 'the empty list', 60);
   await page.run(`import('/tx.js').then(tx => tx.openTx('${opened}'))`);
-  await see('It was paid out in full or cancelled in an earlier block.');
+  await see('Ended');
   await close();
-  console.log(`A payment over time was opened, ${collected[1]} NACRE were collected, and it was cancelled. ${back} NACRE came back.`);
+  console.log(`A payment over time was opened, ${collected[1]} NACRE were collected, and the page noticed its end.`);
 
-  // Register a name with the main key. The page makes one command, with a cap the node checks.
-  const act = async (press, fields, wanted) => {
+  // Names and stakes are made with the main key as well. The page lists them and finds a name.
+  for (const [operation, values] of [['wallet/name-register', { name: 'coffee-bar', years: 1 }], ['wallet/name-set-target', { name: 'coffee-bar', to: provider }], ['wallet/stake', { provider: false, amount: '1000000', delay: '1008' }]]) {
+    const done = await owner(page, account, operation, values);
+    assert.equal(done.worked, true, done.shown);
     await settle();
-    await press();
-    await page.wait("document.querySelector('dialog[open] form')", `the form for ${wanted}`, 60);
-    for (const [name, value] of Object.entries(fields)) await set(name, value);
-    await click('Make the command');
-    await see(`nacre ${wanted}`);
-  };
-  const row = part => `[...${card('Stakes, names and assets')}.querySelectorAll('tbody tr')].find(row => row.textContent.includes('${part}'))`;
-  await act(() => click('New'), { 'What to do': 'wallet/name-register', Name: 'coffee-bar' }, 'wallet name-register');
-  await page.shot(join(out, 'live-name.png'), false);
-  const named = await terminal(await line());
-  assert.equal(named.worked, true, named.shown);
-  assert.equal(named.deposits, String((171 + 10) * 64), 'the page and the node agree on the size of a name');
-  assert.ok(named.shown.includes('Register name coffee-bar for 1 year'), named.shown);
-  await close();
-  // It is in the list now, and the row knows what can be done with it.
-  await settle();
+  }
+  await open('wallet/assets');
+  const row = part => `[...${card('Names, stakes and assets')}.querySelectorAll('tbody tr')].find(row => row.textContent.includes('${part}'))`;
   await page.wait(row('coffee-bar'), 'the name in the list', 60);
-  await page.run(`${card('Stakes, names and assets')}.scrollIntoView()`);
+  assert.ok((await page.run(`${row('0.01 NACRE')}.textContent`)).includes('Staked'));
   await page.shot(join(out, 'live-holdings.png'), false);
-  await act(() => page.run(`[...${row('coffee-bar')}.querySelectorAll('.btn')].find(node => node.textContent === 'Point').click()`), { Account: provider }, 'wallet name-set-target');
-  const pointed = await terminal(await line());
-  assert.equal(pointed.worked, true, pointed.shown);
-  await close();
-  await settle();
   await set('Look up a name', 'coffee-bar');
   await click('Look up');
-  // The list behind it uses the same words.
   await form('Points to', 'the name');
   assert.ok((await text()).includes(await page.run(`import('/format.js').then(f => f.address('${provider}', ${await page.run("import('/state.js').then(s => s.node.network)")}))`)));
   await close();
-  // A stake and a session key. Both put down exactly what the page allows at most.
-  await act(() => click('New'), { 'What to do': 'wallet/stake', Amount: '0.01' }, 'wallet stake');
-  const staked = await terminal(await line());
-  assert.equal(staked.worked, true, staked.shown);
-  assert.equal(staked.deposits, String(164 * 64), 'the page and the node agree on the size of a stake');
+  console.log('A name and a stake were found in the list, and the name led to its account.');
+
+  // The explorer on a few dozen blocks: the strip, a block, a payment, an account, and the one box that finds each of them.
+  await mine(36);
+  await open('home');
+  await open('blocks');
+  await page.wait("document.querySelectorAll('.cube').length > 20", 'the strip', 60);
+  const top = Number(await page.run("import('/api.js').then(async api => (await api.call('chain/head')).height)"));
+  await see(top.toLocaleString('en-US'), 'the newest block');
+  await page.shot(join(out, 'live-explorer.png'));
+  const find = async what => { await page.run(`(() => { const box = document.getElementById('find'); box.value = ${JSON.stringify(what)}; box.form.requestSubmit(); })()`); };
+  await find(opened);
+  await page.wait("document.querySelector('dialog[open]')?.textContent.includes('Payment over time')", 'the payment behind its ID', 60);
+  await page.shot(join(out, 'live-transaction.png'), false);
   await close();
-  await settle();
-  await page.wait(row('Ask back'), 'the stake in the list', 60);
-  await act(() => click('Add a key'), { 'Public key': tabKey, 'Can spend each day': '0.05', 'Can pay only': provider, 'Ends at block': '20000' }, 'wallet session-key-add');
-  await page.shot(join(out, 'live-key-add.png'), false);
-  const cap = /"spend_cap":"(\d+)"/.exec(await line())[1];
-  const added = await terminal(await line());
-  assert.equal(added.worked, true, added.shown);
-  assert.equal(added.deposits, cap, 'the page and the node agree on the size of a session key');
-  await close();
-  await settle();
-  await page.wait(`${card('Session keys')}?.textContent.includes('Session key 1')`, 'the new key', 60);
-  await page.run(`[...${card('Session keys')}.querySelectorAll('.btn')].filter(node => node.textContent === 'End').at(-1).click()`);
-  await see('nacre wallet session-key-revoke');
-  const revoked = await terminal(await line());
-  assert.equal(revoked.worked, true, revoked.shown);
-  await close();
-  await settle();
-  await page.wait(`${card('Session keys')} && !${card('Session keys')}.textContent.includes('Session key 1')`, 'the list without it', 60);
-  console.log('A name was registered and pointed, a stake was made, and a session key was added and ended, each with one command.');
+  await page.wait(`${card('Transactions in this block')}?.querySelector('tbody a')`, 'the block that has it', 60);
+  await page.shot(join(out, 'live-block.png'));
+  const [, height] = /^#\/blocks\/(\d+)$/.exec(await page.run('location.hash'));
+  const block = await page.run(`import('/api.js').then(async api => (await api.call('chain/block', { source: { height: '${height}' } })).id)`);
+  await open('blocks');
+  await find(block);
+  await page.wait(`location.hash === '#/blocks/${height}'`, 'the block behind its ID', 60);
+  await find(await page.run(`import('/format.js').then(f => f.address('${account}', ${await page.run("import('/state.js').then(s => s.node.network)")}))`));
+  await page.wait(`${card('Activity')}?.querySelector('tbody tr')`, 'the account behind its address', 60);
+  await page.shot(join(out, 'live-account.png'));
+  await find('coffee-bar');
+  await page.wait(`location.hash === '#/blocks/${await page.run(`import('/format.js').then(f => f.address('${provider}', ${await page.run("import('/state.js').then(s => s.node.network)")}))`)}'`, 'the account behind its name', 60);
+  // A payment that no block has yet is in the next block of the strip.
+  await open('wallet');
+  await click('Send');
+  await form('ready to spend', 'the send form');
+  await set('To', 'cd'.repeat(32));
+  await set('Amount', '0.003');
+  await agree('Send 0.003 NACRE');
+  await page.wait("!document.querySelector('dialog[open]')", 'the page', 60);
+  await open('blocks/next');
+  await page.wait(`${card('Waiting for the next block')}?.textContent.includes('0.003 NACRE')`, 'the waiting payment', 60);
+  assert.ok(await page.run("document.querySelector('.cube.next').getAttribute('aria-label').startsWith('Next block, 1 waiting')"));
+  await page.shot(join(out, 'live-next.png'));
+  await mine(1);
+  await page.wait(`${card('Waiting for the next block')}?.textContent.includes('Nothing is waiting')`, 'the empty next block', 60);
+  console.log(`The explorer found a transaction, its block ${height}, an account and a name, and showed a waiting payment.`);
   pause(false);
 
   // Files about an older block, one of each kind.
-  await open('network/chain');
+  await open('advanced/checks');
   for (const [type, name] of [['BalanceProof', 'balance'], ['TxProof', 'transaction'], ['ReceiptProof', 'receipt'], ['Ancestry', 'blocks']]) {
-    await page.run(`[...document.querySelectorAll('.card')].find(node => node.querySelector('h2').textContent === 'Check a proof').querySelector('select').value = '${type}'`);
+    await page.run(`[...document.querySelectorAll('.card')].find(node => node.querySelector('h2').textContent.trim() === 'Check a proof').querySelector('select').value = '${type}'`);
     await file(join(folder, `older-${name}.nbe`));
     await click('Check proof');
     await page.wait("document.querySelector('dialog[open]') || document.querySelector('main .form-error:not([hidden])')", `the ${name} proof`, 60);
@@ -204,29 +204,27 @@ try {
     return all;
   })`);
   assert.deepEqual(said, [['serve/request', 'unsupported'], ['serve/set-price', 'unsupported'], ['serve/start', 'unsupported']]);
-  await open('serve');
-  await see('Paid answers are closed on this node');
+  await open('advanced/answers');
+  await see('The network has not turned on paid answers.');
   assert.equal(await page.run("document.querySelectorAll('main .card').length"), 1, 'the note is the whole screen');
   console.log('The node says that paid answers are closed, whichever way the page asks.');
 
-  for (const path of ['home', 'wallet', 'model', 'model/versions', 'model/copy', 'contribute/trials', 'contribute/mine', 'contribute/train', 'contribute/check', 'contribute/capacity', 'contribute/exams', 'contribute/bounties', 'serve', 'network/chain', 'network/peers', 'settings', 'settings/upgrades', 'settings/operations']) {
+  const paths = ['home', 'blocks', 'wallet', 'wallet/earnings', 'wallet/scheduled', 'wallet/assets', 'wallet/security', 'mining', 'mining/history', 'mining/stake', 'training', 'training/results', 'training/data', 'training/model', 'training/chat', 'settings', 'settings/connection', 'settings/updates', 'settings/advanced',
+    ...['files', 'publish', 'answers', 'rounds', 'improvements', 'bounties', 'questions', 'safety', 'checks', 'limits', 'node', 'log', 'functions'].map(name => `advanced/${name}`), 'approvals'];
+  for (const path of paths) {
     await open(path);
     await page.shot(join(out, `live-${path.replace('/', '-')}.png`));
-    const states = await page.run("[...document.querySelectorAll('.card .state')].map(node => node.textContent).join(' | ')");
+    assert.equal(await page.run("/\\bnacre [a-z]+[ -][a-z-]+|(^|\\s)--[a-z]/.test(document.body.innerText)"), false, `${path} shows no command`);
+    const states = await page.run("[...document.querySelectorAll('.card .state b')].map(node => node.textContent).join(' | ')");
     console.log(`${path}: ${states || 'all cards have data'}`);
   }
-  await open('contribute/exams');
-  if (await page.run("[...document.querySelectorAll('main button')].some(node => node.textContent === 'Show posted questions')")) {
-    await click('Show posted questions');
-    await see('Added to pool');
+  await open('advanced/questions');
+  if (await page.run("[...document.querySelectorAll('main button')].some(node => node.textContent === 'Show questions of people')")) {
+    await click('Show questions of people');
+    await see('Added to');
     await page.shot(join(out, 'live-exam-list.png'), false);
     await close();
-  } else console.log('No trial on this chain has closed its questions yet.');
-  await open('network/chain');
-  await page.run("[...document.querySelectorAll('tr')].find(row => row.textContent.includes('Open') && row.children[3]?.textContent === '1')?.querySelector('button.btn').click()");
-  await page.wait("document.querySelector('dialog[open]')?.textContent.includes('Done')", 'the block with the payment');
-  await page.shot(join(out, 'live-block.png'), false);
-  await page.run("document.querySelector('dialog[open]').close()");
+  } else console.log('No round on this chain has closed its questions yet.');
   // Leave through the page, so the real sign-out path runs too.
   await page.run("location.hash = '#/settings'");
   await page.settle();

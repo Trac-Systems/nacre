@@ -459,6 +459,54 @@ async fn consent_exact() {
     refused(&reply, 400, "invalid-argument");
 }
 
+/// The explorer draws the next block from this list.
+#[tokio::test]
+async fn a_waiting_payment_is_listed_until_a_block_takes_it() {
+    const PENDING: &str = "chain/pending";
+    let paying = Paying::new(&["operator"], &[PENDING, SEND], [2, 1]);
+    let rig = &paying.rig;
+    let session = rig.sign_in_as(OPERATOR, &[PENDING, SEND]).await;
+    let list = async |session: &Browser| {
+        let wire = browser("/v1/chain/pending", session, "{}");
+        accepted(&rig.send(&wire).await)
+    };
+    assert_eq!(
+        list(&session).await,
+        json!({"items": [], "next_cursor": null})
+    );
+
+    let body = paying.payment(paying.payee, 200_000).to_string();
+    let consent = review(rig, &session, SEND, &body).await;
+    assert_eq!(
+        list(&session).await["items"],
+        json!([]),
+        "a review sends nothing"
+    );
+    let sent = accepted(&rig.send(&approved(SEND, &session, &consent, &body)).await);
+    let page = list(&session).await;
+    let row = &page["items"][0];
+    let bytes: u64 = row["bytes"].as_str().unwrap().parse().unwrap();
+    assert!((3_000..10_000).contains(&bytes), "{bytes}");
+    assert_eq!(
+        *row,
+        json!({"at":at_json(paying.head()),"id":sent["id"],"account":hex(paying.agent.account),
+               "tags":[0],"bytes":bytes.to_string(),"units":"1600000","max_base_fee":"1","tip":"0",
+               "valid_until":"10000","to":hex(paying.payee),"asset":"0".repeat(64),
+               "amount":"200000"})
+    );
+    assert_eq!(page["items"].as_array().unwrap().len(), 1);
+    // Reading the list neither sends nor drops anything.
+    assert_eq!(paying.queued(), 1);
+
+    paying.mine();
+    assert_eq!(list(&session).await["items"], json!([]));
+
+    // The grant decides, as for every other read.
+    let narrow = rig.sign_in_as(OPERATOR, &[SEND]).await;
+    let wire = browser("/v1/chain/pending", &narrow, "{}");
+    refused(&rig.send(&wire).await, 403, "permission-denied");
+}
+
 /// The page has no control that needs the main key. It starts and stops the
 /// host miner only through its own routes, each with the page's confirmation.
 #[tokio::test]

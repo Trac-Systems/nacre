@@ -10,6 +10,11 @@
 //! archive. `work/commit` with `prepared` and the signer's `authority`
 //! then files exactly that core.
 //!
+//! With `sign` the node signs the core itself with the author's installed
+//! automation session (permission 48, and 47 for a version 8 pledge) and
+//! returns the signed commitment's reference and authority, so no outside
+//! signer is needed. Without such a session it refuses before preparing.
+//!
 //! One prepared record per principal is kept. A new preparation replaces
 //! it, so an earlier unsigned core can no longer be filed.
 //!
@@ -61,6 +66,9 @@ pub(in crate::local) struct PrepareIntent {
     net: Net,
     payload: Reference,
     repair_only: bool,
+    /// The predicted parent model, signed into the core. A repair needs one.
+    expected: Option<Hash>,
+    sign: bool,
 }
 
 /// The principal's prepared record. The review fields are exactly those an
@@ -93,7 +101,39 @@ pub(in crate::local) fn admit(node: &Node, check: &Check<'_, (), Intent>) -> Res
             .get("repair_only")
             .and_then(Value::as_bool)
             .unwrap_or_default(),
+        expected: check
+            .input
+            .get("expected")
+            .map(|value| {
+                value
+                    .as_str()
+                    .and_then(|text| blake3::Hash::from_hex(text).ok())
+                    .map(|hash| *hash.as_bytes())
+                    .ok_or(Code::InvalidArgument)
+            })
+            .transpose()?,
+        sign: check
+            .input
+            .get("sign")
+            .and_then(Value::as_bool)
+            .unwrap_or_default(),
     })))
+}
+
+/// Check an explicit predicted parent before anything is stamped. A repair
+/// must name one; it lands only at position zero, so the only parent it can
+/// match is the checked model at the head now. A prediction that is already
+/// stale cannot land and is refused.
+fn check_prediction(
+    repair_only: bool,
+    expected: Option<Hash>,
+    current: Hash,
+) -> Result<Option<Hash>, Code> {
+    match expected {
+        None if repair_only => Err(Code::InvalidArgument),
+        Some(model) if model != current => Err(Code::StaleReference),
+        expected => Ok(expected),
+    }
 }
 
 pub(in crate::local) fn run(call: Start<'_>) -> Result<Value, Code> {
@@ -118,6 +158,21 @@ pub(in crate::local) fn run(call: Start<'_>) -> Result<Value, Code> {
         return Err(Code::WrongBranch);
     }
     let next = pin.next_registration().map_err(|error| read_code(&error))?;
+    let pledged = next.wire.authority.safety;
+    // The node's own signer, found before any work so a missing session
+    // refuses at once.
+    let signer = plan
+        .sign
+        .then(|| {
+            crate::local::session::training::installed(
+                node,
+                &pin,
+                plan.net,
+                grant.account,
+                crate::local::session::training::commitment_permissions(pledged),
+            )
+        })
+        .transpose()?;
     // A filing this node still holds for the author's turn
     // occupies it as the chain does, so it is never replaced.
     if pin.training_turn_occupied(&grant.account)
@@ -176,9 +231,13 @@ pub(in crate::local) fn run(call: Start<'_>) -> Result<Value, Code> {
         carrying_ledger: ledger,
         group: &[],
     };
+    let current = pin
+        .header()
+        .map_or(pin.genesis().zero_model, |header| header.model);
     let mut proposal = commit::Proposal::new(grant.account);
     proposal.rebase = rebase;
-    if next.wire.authority.safety {
+    proposal.expected = check_prediction(plan.repair_only, plan.expected, current)?;
+    if pledged {
         proposal.pledge = Some(commit::PledgeTerms {
             deposit: ledger.safety_terms().ok_or(Code::Unverified)?.author_pledge,
             repair_only: plan.repair_only,
@@ -197,6 +256,10 @@ pub(in crate::local) fn run(call: Start<'_>) -> Result<Value, Code> {
         return Err(Code::TooLarge);
     }
     let prepared = blake3::derive_key("nacre/local/prepared-commitment/v1", core);
+    let authority = signer
+        .as_ref()
+        .map(|signer| signer.commitment_tail(core, pledged, next.wire.authority.caps))
+        .transpose()?;
     let initial = ledger
         .account(grant.account)
         .map_err(|_| Code::Unverified)?
@@ -240,6 +303,20 @@ pub(in crate::local) fn run(call: Start<'_>) -> Result<Value, Code> {
     let number = |value: u128| Value::String(value.to_string());
     let hash = |value: Hash| Value::String(blake3::Hash::from_bytes(value).to_hex().to_string());
     use base64::Engine as _;
+    let base64 = |bytes: &[u8]| {
+        Value::String(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes))
+    };
+    let (commit, authority) = match authority {
+        Some(tail) => {
+            let mut hasher = nacre_codec::Hasher::new(HashContext::Commit);
+            hasher.update(core);
+            hasher.update(&tail);
+            let length = (core.len() + tail.len()) as u64;
+            let reference = Reference::declared("Commitment", length, hasher.finalize())?;
+            (reference.into_value(), base64(&tail))
+        }
+        None => (Value::Null, Value::Null),
+    };
     Ok(object([
         ("at", super::super::branch::at_value(at)),
         ("prepared", hash(prepared)),
@@ -254,15 +331,14 @@ pub(in crate::local) fn run(call: Start<'_>) -> Result<Value, Code> {
         ("stamp", number(unsigned.stamp.into())),
         ("rebase", Value::Bool(unsigned.rebase)),
         ("initial", Value::Bool(initial)),
-        (
-            "core",
-            Value::String(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(core)),
-        ),
+        ("core", base64(core)),
+        ("commit", commit),
+        ("authority", authority),
     ]))
 }
 
 /// The device milliseconds the filing grant can still reserve: its
-/// lifetime allowance less what is used and held.
+/// lifetime or current period's allowance less what is used and held.
 fn remaining_device(
     journal: &crate::local::journal::Journal,
     grant: &super::Grant,
@@ -281,7 +357,7 @@ fn remaining_device(
                 .map_err(journal_error)?
                 .get(Resource::DeviceMillis),
         );
-    Ok(u128::from(grant.device_millis).saturating_sub(committed))
+    Ok(u128::from(grant.allowance(true).2).saturating_sub(committed))
 }
 
 /// Publish the whole record in one durable rename. A test can interrupt a
@@ -422,6 +498,30 @@ fn code(error: commit::Error) -> Code {
 
 #[cfg(test)]
 pub(in crate::local) mod tests {
+    use super::Code;
+
+    #[test]
+    fn a_repair_needs_a_current_predicted_parent_and_an_edit_may_name_one() {
+        let (current, other) = ([5; 32], [6; 32]);
+        assert_eq!(
+            super::check_prediction(true, None, current),
+            Err(Code::InvalidArgument)
+        );
+        assert_eq!(
+            super::check_prediction(true, Some(other), current),
+            Err(Code::StaleReference)
+        );
+        assert_eq!(
+            super::check_prediction(true, Some(current), current),
+            Ok(Some(current))
+        );
+        assert_eq!(super::check_prediction(false, None, current), Ok(None));
+        assert_eq!(
+            super::check_prediction(false, Some(other), current),
+            Err(Code::StaleReference)
+        );
+    }
+
     use std::cell::Cell;
 
     thread_local! {

@@ -5,7 +5,9 @@
 //! follower by peer and request number, hands peers' requests to the serving
 //! owner and forwards commands, including its answers. The daemon keeps
 //! manual peer keys across restarts. A peer whose Hello does not advertise
-//! headers and bodies is listed but is no follow source. Only direct mode 0
+//! headers and bodies is listed but is no follow source. Kind 74 inventories
+//! of pending signed items go to the relay owner (11 §2.2), which fetches,
+//! checks and stages them in the bounded pool held here. Only direct mode 0
 //! is enabled: relay modes 1 and 2 stay unsupported until the 11 §7 vendor
 //! gate passes.
 
@@ -23,17 +25,18 @@ use std::{
 
 use nacre_codec::{Decode, Encode, Hash};
 use nacre_p2p::{
-    AckStatus, Control, CoreMessage, Data, DataProtocol, Find, Get, Hello, Locate, Message,
-    PeerHints, PendingRequest, RelayKeys, RelayMode, Route, Sidecar, SidecarMessage,
+    AckStatus, Control, CoreMessage, Data, DataProtocol, Download, Find, Get, Hello, Inv, Locate,
+    Message, PeerHints, PendingRequest, RelayKeys, RelayMode, Route, Sidecar, SidecarMessage,
 };
 use serde::{Deserialize, Serialize};
 
 use super::{
     codec::Value,
     manifest::schema::Code,
-    private,
+    private, relay,
     roots::Root,
     telemetry::{LogPosition, TransportEvent, TransportLog},
+    training_host::Landing,
 };
 use crate::proofs::{
     Disputes, ItemLocation,
@@ -149,6 +152,8 @@ struct Entry {
     hello: Option<(u64, Vec<u8>)>,
     /// Whether that Hello advertises the owner copies the follower fetches.
     source: bool,
+    /// Whether that Hello advertises pending signed items (11 §2.2).
+    relays: bool,
 }
 
 #[derive(Default)]
@@ -244,6 +249,10 @@ struct Shared {
     /// Peer requests for the serving owner, once it runs.
     inbound: Mutex<Option<mpsc::SyncSender<Inbound>>>,
     relayed_disputes: Mutex<BTreeMap<Hash, ItemLocation>>,
+    /// Pending signed items staged for relay and inclusion (11 §2.2).
+    relay: Mutex<relay::Pool>,
+    /// Peers' kind 74 inventories for the relay owner, once it runs.
+    offers: Mutex<Option<mpsc::SyncSender<(u64, Hash, Inv)>>>,
     generation: AtomicU64,
     stop: AtomicBool,
     worker: Mutex<Option<JoinHandle<()>>>,
@@ -267,6 +276,8 @@ impl Network {
             commands: Mutex::new(None),
             inbound: Mutex::new(None),
             relayed_disputes: Mutex::new(BTreeMap::new()),
+            relay: Mutex::new(relay::Pool::default()),
+            offers: Mutex::new(None),
             generation: AtomicU64::new(0),
             stop: AtomicBool::new(false),
             worker: Mutex::new(None),
@@ -346,6 +357,7 @@ impl Network {
         self.0.stop.store(true, Ordering::Release);
         lock(&self.0.commands).take();
         lock(&self.0.inbound).take();
+        lock(&self.0.offers).take();
         if let Some(worker) = lock(&self.0.worker).take() {
             let _ = worker.join();
         }
@@ -652,6 +664,150 @@ impl Network {
         sent
     }
 
+    /// The bounded pool of pending signed items (11 §2.2).
+    pub(super) fn relay_pool(&self) -> MutexGuard<'_, relay::Pool> {
+        lock(&self.0.relay)
+    }
+
+    /// The relayed transactions and commitments the producer tries at `next`.
+    pub(super) fn relayed(&self, next: u64) -> relay::Relayed {
+        self.relay_pool().relayed(next)
+    }
+
+    /// The relayed openings landing at `next`, once per parent.
+    pub(super) fn relayed_openings(
+        &self,
+        pin: &nacre_order::node::ReadPin<'_>,
+        next: u64,
+    ) -> Vec<Landing> {
+        self.relay_pool().openings(pin.at().block_id, next)
+    }
+
+    /// Relay counts while a transport runs.
+    pub(super) fn relay_counts(&self) -> Option<relay::Counts> {
+        let running = lock(&self.0.state).running;
+        running.then(|| self.relay_pool().counts())
+    }
+
+    /// Hand peers' kind 74 inventories to the relay owner from now on.
+    pub(super) fn offers(&self) -> mpsc::Receiver<(u64, Hash, Inv)> {
+        let (send, receive) = mpsc::sync_channel(relay::OFFERS);
+        *lock(&self.0.offers) = Some(send);
+        receive
+    }
+
+    /// The child generation that authenticates the current peers.
+    pub(super) fn current_generation(&self) -> u64 {
+        self.generation()
+    }
+
+    /// Connected peers whose Hello on the current child advertises pending
+    /// signed items, with that generation.
+    pub(super) fn relay_peers(&self) -> (u64, Vec<Hash>) {
+        let generation = self.generation();
+        let state = lock(&self.0.state);
+        let peers = state
+            .peers
+            .iter()
+            .filter(|(_, entry)| {
+                entry.up
+                    && entry.relays
+                    && entry
+                        .hello
+                        .as_ref()
+                        .is_some_and(|(seen, _)| *seen == generation)
+            })
+            .map(|(key, _)| *key)
+            .collect();
+        (generation, peers)
+    }
+
+    /// Announce one staged item to `peer`, unless its child was replaced.
+    pub(super) fn announce_pending(&self, generation: u64, peer: Hash, id: Hash, length: u64) {
+        let Some(route) = self.local().map(|local| local.route) else {
+            return;
+        };
+        let packet = Control::Inv(Inv {
+            net: route.net,
+            kind: relay::KIND,
+            id,
+            length,
+        });
+        let message = CoreMessage::SendControl {
+            route,
+            peer,
+            packet,
+        };
+        let _ = self.command(Command::Reply {
+            generation,
+            message,
+        });
+    }
+
+    /// Count one copy from `peer` that its owner confirmed invalid, under
+    /// the existing peer exclusion rule (11 Parameters, Ban).
+    pub(super) fn invalid_copy(&self, peer: Hash) {
+        let _ = self.command(Command::Invalid(peer));
+    }
+
+    /// Fetch every part of an announced pending item from `peer` and check
+    /// the bytes against its locator and length.
+    pub(super) fn fetch_pending(
+        &self,
+        key: Hash,
+        inv: Inv,
+        timeout: Duration,
+    ) -> Result<Vec<u8>, relay::Fetch> {
+        let local = self.local().ok_or(relay::Fetch::Absent)?;
+        let generation = self.generation();
+        let hello = {
+            let state = lock(&self.0.state);
+            state
+                .peers
+                .get(&key)
+                .filter(|entry| entry.up && entry.relays)
+                .and_then(|entry| entry.hello.clone())
+                .filter(|(seen, _)| *seen == generation)
+                .map(|(_, raw)| raw)
+        }
+        .ok_or(relay::Fetch::Absent)?;
+        let peer = Peer::new(&local, &hello, key, generation).map_err(|_| relay::Fetch::Absent)?;
+        let mut download = Download::new(
+            local.route,
+            key,
+            relay::KIND,
+            inv.id,
+            Some(inv.length),
+            nacre_p2p::gossip::PENDING_BYTES,
+        )
+        .map_err(|_| relay::Fetch::Invalid)?;
+        let mut wire = self.wire(timeout);
+        let mut request = 0u64;
+        while let Some(offset) = download.missing() {
+            request += 1;
+            let get = download
+                .get(request, offset)
+                .map_err(|_| relay::Fetch::Invalid)?;
+            let reply =
+                sync::Wire::fetch(&mut wire, peer, get).map_err(|_| relay::Fetch::Absent)?;
+            match &reply {
+                SidecarMessage::FetchResult { data, .. } if data.content.is_some() => {}
+                _ => return Err(relay::Fetch::Absent),
+            }
+            download
+                .accept(get, reply)
+                .map_err(|_| relay::Fetch::Invalid)?;
+        }
+        let bytes = download
+            .finish()
+            .map_err(|_| relay::Fetch::Invalid)?
+            .ok_or(relay::Fetch::Absent)?;
+        if relay::locator(&bytes) != inv.id {
+            return Err(relay::Fetch::Invalid);
+        }
+        Ok(bytes)
+    }
+
     /// Hand peers' Locate, Find and Get requests to the serving owner from
     /// now on. A full queue drops a request: the peer retries.
     pub(super) fn inbound(&self) -> mpsc::Receiver<Inbound> {
@@ -814,6 +970,7 @@ fn pump(sidecar: Sidecar, shared: &Shared, commands: &mpsc::Receiver<Command>) {
     }
     lock(&shared.commands).take();
     lock(&shared.inbound).take();
+    lock(&shared.offers).take();
     // A Unix run ignores the child's shutdown reply. A Windows run reports
     // it, as the earlier foreground daemon did.
     let shutdown = sidecar.shutdown();
@@ -894,12 +1051,24 @@ fn observe(shared: &Shared, generation: u64, message: SidecarMessage) {
                         let entry = state.entry(peer);
                         entry.hello = Some((generation, hello.encode_to_vec()));
                         entry.source = SOURCE_KINDS.iter().all(|kind| kinds.contains(kind));
+                        entry.relays = kinds.contains(&relay::KIND);
                         state.touch();
                     }
                     return;
                 }
                 Control::Page(page) => page.request,
                 Control::Found { query, .. } => query.request,
+                // A pending signed item is fetched and checked by the relay
+                // owner. A full queue drops it until the next announcement.
+                Control::Inv(inv) if inv.kind == relay::KIND => {
+                    if authenticated(shared, &state, generation, route, peer)
+                        && state.peers.get(&peer).is_some_and(|entry| entry.relays)
+                        && let Some(queue) = lock(&shared.offers).as_ref()
+                    {
+                        let _ = queue.try_send((generation, peer, *inv));
+                    }
+                    return;
+                }
                 // The serving owner answers retained history.
                 Control::Locate(query) => {
                     if authenticated(shared, &state, generation, route, peer) {

@@ -15,73 +15,40 @@ pub(super) use windows::Client;
 
 use serde::{
     Deserialize, Deserializer,
-    de::{IgnoredAny, MapAccess, SeqAccess, Visitor},
+    de::{DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor},
 };
 
 use super::{
     Error, MAX_BYTES, Result, identifier,
-    policy::{ENDPOINT, Job, Role},
+    models::{Endpoint, Model, Models},
+    policy::Job,
     scheduler::{Outcome, deadline},
 };
 use crate::local::{private, roots::Root};
 
 const UTF8_BOM: &[u8] = b"\xef\xbb\xbf";
-/// The role credentials live in `nacre-agent-private/credentials` in the
-/// account home (spec 09 §7).
-const ACCOUNT_DIRECTORY: &str = "nacre-agent-private";
-const CREDENTIAL_ROOT: &str = "credentials";
+const MAX_KEY_BYTES: u64 = 4096;
 
-/// Open the private credential folder in `home`. The account folder and the
-/// approved and config roots may not contain one another.
-fn credential_root(home: &Path, approved: &[&Root], config: &Root) -> Result<Root> {
-    let account = open_home(home)
-        .and_then(|home| private_child(&home, ACCOUNT_DIRECTORY))
-        .map_err(credential_error)?;
-    let dir = private_child(&account, CREDENTIAL_ROOT).map_err(credential_error)?;
-    account.check_outside(approved).map_err(credential_error)?;
-    account.check_outside(&[config]).map_err(credential_error)?;
-    for root in approved.iter().copied().chain([config]) {
-        root.check_outside(&[&account]).map_err(credential_error)?;
-    }
-    Ok(dir)
-}
-
-#[cfg(unix)]
-fn open_home(home: &Path) -> std::io::Result<Root> {
-    Root::approve(home.to_str().ok_or(std::io::ErrorKind::InvalidInput)?, None)
-}
-
-#[cfg(windows)]
-fn open_home(home: &Path) -> std::io::Result<Root> {
-    Root::open_native(home)
-}
-
-#[cfg(unix)]
-fn private_child(parent: &Root, name: &str) -> std::io::Result<Root> {
-    let dir = parent.open_dir(name)?;
-    private::check_private_dir(&dir)?;
-    Ok(dir)
-}
-
-#[cfg(windows)]
-fn private_child(parent: &Root, name: &str) -> std::io::Result<Root> {
-    parent.private_child(name, false)
-}
-
+/// The key for the configured endpoint, read from the person's key file
+/// right before a request and sent only in its Authorization header.
 pub(super) struct Credential(String);
 
 impl Credential {
-    pub(super) fn load(approved_roots: &[&Root], config: &Root, role: Role) -> Result<Self> {
-        #[cfg(unix)]
-        let home = private::account_home().map_err(|_| Error::Credential)?;
-        #[cfg(windows)]
-        let home = nacre_host::windows::security::profile_dir().map_err(|_| Error::Unavailable)?;
-        Self::read(&credential_root(&home, approved_roots, config)?, role)
+    /// Read `path`, the `key_file` of `models.json`. The file must be private
+    /// to the effective user, with one link and no link in its place, and it
+    /// may not lie inside an approved data, import, export or backup root.
+    pub(super) fn load(path: &Path, approved: &[&Root]) -> Result<Self> {
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or(Error::Credential)?;
+        let dir = key_dir(path).map_err(credential_error)?;
+        dir.check_outside(approved).map_err(credential_error)?;
+        Self::read(&dir, name)
     }
 
-    pub(super) fn read(dir: &Root, role: Role) -> Result<Self> {
-        private::check_private_dir(dir).map_err(credential_error)?;
-        let bytes = private::read(dir, role.credential(), 4096).map_err(credential_error)?;
+    pub(super) fn read(dir: &Root, name: &str) -> Result<Self> {
+        let bytes = private::read(dir, name, MAX_KEY_BYTES).map_err(credential_error)?;
         let mut key = String::from_utf8(bytes).map_err(|_| Error::Credential)?;
         key.truncate(key.trim_end_matches(['\r', '\n']).len());
         if key.is_empty()
@@ -95,6 +62,24 @@ impl Credential {
     }
 }
 
+/// The key file's folder, resolved once and then opened without links.
+#[cfg(unix)]
+fn key_dir(path: &Path) -> std::io::Result<Root> {
+    let parent = path
+        .parent()
+        .ok_or(std::io::ErrorKind::InvalidInput)?
+        .canonicalize()?;
+    Root::approve(
+        parent.to_str().ok_or(std::io::ErrorKind::InvalidInput)?,
+        None,
+    )
+}
+
+#[cfg(windows)]
+fn key_dir(path: &Path) -> std::io::Result<Root> {
+    Root::open_native(path.parent().ok_or(std::io::ErrorKind::InvalidInput)?)
+}
+
 fn credential_error(error: std::io::Error) -> Error {
     #[cfg(windows)]
     if matches!(
@@ -105,6 +90,25 @@ fn credential_error(error: std::io::Error) -> Error {
     }
     let _ = error;
     Error::Credential
+}
+
+/// Where one request goes and what it carries besides the body: the
+/// configured endpoint, the key if the list names a key file, and the
+/// model's own headers.
+pub(super) struct Route<'a> {
+    pub endpoint: &'a Endpoint,
+    pub key: Option<&'a Credential>,
+    pub headers: &'a [(String, String)],
+}
+
+impl<'a> Route<'a> {
+    pub(super) fn new(models: &'a Models, model: &'a Model, key: Option<&'a Credential>) -> Self {
+        Self {
+            endpoint: models.endpoint(),
+            key,
+            headers: model.headers(),
+        }
+    }
 }
 
 pub(super) fn payload(job: &Job) -> Result<Vec<u8>> {
@@ -144,16 +148,16 @@ impl Client {
         &self,
         job: &Job,
         body: &[u8],
-        key: &Credential,
+        route: &Route<'_>,
         idempotency: &str,
         stopped: impl Fn(bool) -> bool,
     ) -> Result<PipeReply> {
-        let mut child = command(job.timeout_seconds)
+        let mut child = command(route.endpoint, job.timeout_seconds)
             .spawn()
             .map_err(|_| Error::Capacity)?;
         let input = child.stdin.take().ok_or(Error::Transport)?;
         let output = child.stdout.take().ok_or(Error::Transport)?;
-        exchange_pipes(input, output, job, body, key, idempotency, |ready| {
+        exchange_pipes(input, output, job, body, route, idempotency, |ready| {
             let complete = loop {
                 match child.try_wait() {
                     Ok(Some(status)) => break status.success(),
@@ -177,17 +181,23 @@ impl Client {
         &self,
         job: &Job,
         body: &[u8],
-        key: &Credential,
+        route: &Route<'_>,
         idempotency: &str,
         stopped: impl Fn(bool) -> bool,
     ) -> Delivery {
         if stopped(true) {
             return Delivery::failed(Outcome::Unsent);
         }
-        match self.exchange(job, body, key, idempotency, stopped) {
+        match self.exchange(job, body, route, idempotency, stopped) {
             Ok(reply) => Delivery {
                 refusal: reply.refusal,
-                ..check_response(&reply.bytes, job, key, SystemTime::now(), reply.complete)
+                ..check_response(
+                    &reply.bytes,
+                    job,
+                    route.key,
+                    SystemTime::now(),
+                    reply.complete,
+                )
             },
             Err(error) => {
                 let unsent = error == Error::Capacity;
@@ -217,13 +227,13 @@ fn exchange_pipes(
     output: impl Read + Send,
     job: &Job,
     body: &[u8],
-    key: &Credential,
+    route: &Route<'_>,
     idempotency: &str,
     wait: impl FnOnce(bool) -> Result<bool>,
 ) -> Result<PipeReply> {
     thread::scope(|scope| {
         let config = thread::Builder::new().spawn_scoped(scope, move || {
-            write_config(&mut input, job, body, key, idempotency)
+            write_config(&mut input, job, body, route, idempotency)
         });
         let reader = thread::Builder::new().spawn_scoped(scope, move || read_response(output));
         let exited = wait(config.is_ok() && reader.is_ok());
@@ -258,15 +268,20 @@ fn read_response(output: impl Read) -> (Vec<u8>, Result<()>) {
     (bytes, status)
 }
 
-fn curl_args<'a>(timeout: &'a str, size: &'a str) -> [&'a str; 27] {
+/// The arguments that pin curl to `endpoint`: no configuration files, no
+/// proxy, no redirect and no URL globbing, one protocol and bounded time and
+/// size. Everything else, the key included, arrives on standard input.
+fn curl_args<'a>(endpoint: &'a Endpoint, timeout: &'a str, size: &'a str) -> [&'a str; 29] {
     [
         "--disable",
         "--silent",
         "--no-buffer",
         "--include",
         "--http1.1",
+        "--globoff",
+        "--path-as-is",
         "--proto",
-        "=https",
+        endpoint.protocol(),
         "--proto-redir",
         "-all",
         "--proxy",
@@ -284,18 +299,19 @@ fn curl_args<'a>(timeout: &'a str, size: &'a str) -> [&'a str; 27] {
         "--request",
         "POST",
         "--url",
-        ENDPOINT,
+        endpoint.url(),
         "--config",
         "-",
     ]
 }
 
 #[cfg(unix)]
-fn command(timeout_seconds: u64) -> Command {
+fn command(endpoint: &Endpoint, timeout_seconds: u64) -> Command {
     let mut command = Command::new("/usr/bin/curl");
     command
         .env_clear()
         .args(curl_args(
+            endpoint,
             &timeout_seconds.to_string(),
             &MAX_BYTES.to_string(),
         ))
@@ -305,44 +321,53 @@ fn command(timeout_seconds: u64) -> Command {
     command
 }
 
-fn request_headers(job: &Job, key: &Credential, idempotency: &str) -> Vec<String> {
+/// The node's own headers, then the model's configured ones, which may not
+/// repeat any of them. Without a key file no Authorization header is sent.
+fn request_headers(job: &Job, route: &Route<'_>, idempotency: &str) -> Vec<String> {
     let accept = if job.chat.stream {
         "Accept: text/event-stream"
     } else {
         "Accept: application/json"
     };
-    vec![
-        format!("Authorization: Bearer {}", key.0),
-        format!("Idempotency-Key: {idempotency}"),
-        "Content-Type: application/json".into(),
-        accept.into(),
-        "X-Mayhem-Max-Wait-Ms: 0".into(),
-    ]
+    let mut headers = Vec::with_capacity(4 + route.headers.len());
+    if let Some(key) = route.key {
+        headers.push(format!("Authorization: Bearer {}", key.0));
+    }
+    headers.push(format!("Idempotency-Key: {idempotency}"));
+    headers.push("Content-Type: application/json".into());
+    headers.push(accept.into());
+    headers.extend(
+        route
+            .headers
+            .iter()
+            .map(|(name, value)| format!("{name}: {value}")),
+    );
+    headers
 }
 
 fn write_config(
     input: &mut impl Write,
     job: &Job,
     body: &[u8],
-    key: &Credential,
+    route: &Route<'_>,
     idempotency: &str,
 ) -> Result<()> {
     #[cfg(unix)]
     let pipe_body = false;
     #[cfg(windows)]
     let pipe_body = true;
-    write_request(input, job, body, key, idempotency, pipe_body)
+    write_request(input, job, body, route, idempotency, pipe_body)
 }
 
 fn write_request(
     input: &mut impl Write,
     job: &Job,
     body: &[u8],
-    key: &Credential,
+    route: &Route<'_>,
     idempotency: &str,
     pipe_body: bool,
 ) -> Result<()> {
-    for header in request_headers(job, key, idempotency) {
+    for header in request_headers(job, route, idempotency) {
         flag(input, "header", &header)?;
     }
     flag(input, "header", "Expect:")?;
@@ -376,7 +401,7 @@ fn flag(output: &mut impl Write, name: &str, value: &str) -> std::io::Result<()>
 fn check_response(
     raw: &[u8],
     job: &Job,
-    key: &Credential,
+    key: Option<&Credential>,
     now: SystemTime,
     complete: bool,
 ) -> Delivery {
@@ -421,7 +446,7 @@ fn check_response(
     }
     if !complete
         || !valid_utf8
-        || text.contains(&key.0)
+        || key.is_some_and(|key| mentions(text, streamed, &key.0))
         || streamed != head.event_stream
         || head.event_stream != job.chat.stream
     {
@@ -439,6 +464,194 @@ fn check_response(
         },
         Err(outcome) => Delivery::failed(outcome),
     }
+}
+
+/// Whether the reply body holds `key` in any form a reader could recover:
+/// the raw text, any decoded JSON string or field name of the body or of a
+/// stream event, all of those joined in order, or the streamed text joined.
+/// A key written with escapes such as `\u0041`, or split over two deltas, is
+/// found as well as a plain one.
+fn mentions(text: &str, streamed: bool, key: &str) -> bool {
+    if text.contains(key) {
+        return true;
+    }
+    let mut strings = Vec::new();
+    let mut joined = String::new();
+    let mut visit = |text: &str| {
+        let mut decoder = serde_json::Deserializer::from_str(text);
+        let _ = Strings(&mut strings).deserialize(&mut decoder);
+        if let Ok(packet) = serde_json::from_str::<Packet>(text) {
+            for choice in packet.choices {
+                for message in [choice.message, choice.delta].into_iter().flatten() {
+                    joined.push_str(message.content.as_deref().unwrap_or_default());
+                }
+            }
+        }
+    };
+    if streamed {
+        stream_events(text.as_bytes())
+            .iter()
+            .filter_map(|event| std::str::from_utf8(event).ok())
+            .for_each(&mut visit);
+    } else {
+        visit(text);
+    }
+    nested(&joined, key)
+        || strings.iter().any(|text| nested(text, key))
+        || nested(&strings.concat(), key)
+}
+
+/// Rounds of JSON escape resolution a reply's text gets before the key
+/// check: a reader that parses JSON written inside the text, such as a plan
+/// in a model's answer, decodes one more round each time.
+const ESCAPE_ROUNDS: usize = 4;
+
+/// Whether `text` holds `key`, as written or once JSON escapes in it are
+/// resolved, round by round.
+fn nested(text: &str, key: &str) -> bool {
+    let mut current = std::borrow::Cow::Borrowed(text);
+    for _ in 0..=ESCAPE_ROUNDS {
+        if current.contains(key) {
+            return true;
+        }
+        match unescape(&current) {
+            Some(next) => current = std::borrow::Cow::Owned(next),
+            None => return false,
+        }
+    }
+    false
+}
+
+/// `text` with the JSON string escapes in it resolved, or `None` when it
+/// has none. An escape that names no character stays as written.
+fn unescape(text: &str) -> Option<String> {
+    if !text.contains('\\') {
+        return None;
+    }
+    let mut output = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('\\') {
+        output.push_str(&rest[..at]);
+        let escape = &rest[at..];
+        let mut chars = escape.chars();
+        chars.next();
+        let (resolved, used) = match chars.next() {
+            Some('u') => match escape
+                .get(2..6)
+                .and_then(|hex| u32::from_str_radix(hex, 16).ok())
+                .and_then(char::from_u32)
+            {
+                Some(char) => (Some(char), 6),
+                None => (None, 1),
+            },
+            Some(letter @ ('"' | '\\' | '/')) => (Some(letter), 2),
+            Some('n') => (Some('\n'), 2),
+            Some('t') => (Some('\t'), 2),
+            Some('r') => (Some('\r'), 2),
+            Some('b') => (Some('\u{8}'), 2),
+            Some('f') => (Some('\u{c}'), 2),
+            _ => (None, 1),
+        };
+        match resolved {
+            Some(char) => output.push(char),
+            None => output.push('\\'),
+        }
+        rest = &escape[used..];
+    }
+    output.push_str(rest);
+    (output != text).then_some(output)
+}
+
+/// Every decoded string and field name of a JSON value, in order. A
+/// repeated field name keeps every value.
+struct Strings<'a>(&'a mut Vec<String>);
+
+impl<'de> DeserializeSeed<'de> for Strings<'_> {
+    type Value = ();
+
+    fn deserialize<D: Deserializer<'de>>(self, input: D) -> std::result::Result<(), D::Error> {
+        input.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for Strings<'_> {
+    type Value = ();
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("a JSON value")
+    }
+
+    fn visit_bool<E>(self, _: bool) -> std::result::Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_i64<E>(self, _: i64) -> std::result::Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_u64<E>(self, _: u64) -> std::result::Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_f64<E>(self, _: f64) -> std::result::Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_unit<E>(self) -> std::result::Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_str<E>(self, value: &str) -> std::result::Result<(), E> {
+        self.0.push(value.into());
+        Ok(())
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut items: A) -> std::result::Result<(), A::Error> {
+        while items.next_element_seed(Strings(self.0))?.is_some() {}
+        Ok(())
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut fields: A) -> std::result::Result<(), A::Error> {
+        while let Some(name) = fields.next_key::<String>()? {
+            self.0.push(name);
+            fields.next_value_seed(Strings(self.0))?;
+        }
+        Ok(())
+    }
+}
+
+/// The data of each event of a stream, the last one even without its end.
+fn stream_events(body: &[u8]) -> Vec<Vec<u8>> {
+    let mut events = Vec::new();
+    let mut event = Vec::new();
+    let mut has_data = false;
+    let mut after_cr = false;
+    let body = body.strip_prefix(UTF8_BOM).unwrap_or(body);
+    for line in body.split_inclusive(|byte| matches!(byte, b'\r' | b'\n')) {
+        let skip = after_cr && line == b"\n";
+        after_cr = line.ends_with(b"\r");
+        if skip {
+            continue;
+        }
+        let line = line
+            .strip_suffix(b"\n")
+            .or_else(|| line.strip_suffix(b"\r"))
+            .unwrap_or(line);
+        if let Some(data) = line.strip_prefix(b"data:") {
+            if has_data {
+                event.push(b'\n');
+            }
+            has_data = true;
+            event.extend_from_slice(data.strip_prefix(b" ").unwrap_or(data));
+        } else if line.is_empty() && has_data {
+            events.push(std::mem::take(&mut event));
+            has_data = false;
+        }
+    }
+    if has_data {
+        events.push(event);
+    }
+    events
 }
 
 /// A capacity status is replayable only with an empty body or a structured

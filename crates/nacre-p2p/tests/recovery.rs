@@ -434,7 +434,7 @@ fn exchange_keeps_query_directions_separate_and_rejects_stale_or_oversize_packet
     wire.push(0);
     assert!(Packet::decode(route, &wire).is_err());
     let mut get = full.encode_to_vec();
-    for kind in [1, 2, 3, 4, 10, 11, 12, 60, 61, 62, 63, 66, 74] {
+    for kind in [1, 2, 3, 4, 10, 11, 12, 60, 61, 62, 63, 66, 75] {
         get[10] = kind;
         let wire = [&[1, 0, 4], get.as_slice()].concat();
         assert!(Packet::decode(route, &wire).is_err());

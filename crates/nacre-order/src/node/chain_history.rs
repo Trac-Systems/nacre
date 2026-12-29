@@ -100,6 +100,8 @@ impl HistoryTransaction<'_> {
 pub(super) struct Index {
     objects: BTreeMap<Hash, Vec<HistoryMatch>>,
     views: BTreeMap<Hash, u64>,
+    /// Attached blocks by the account that received their block pay.
+    paid: BTreeMap<Hash, u64>,
 }
 
 impl Index {
@@ -114,6 +116,7 @@ impl Index {
                 }],
             )]),
             views: BTreeMap::new(),
+            paid: BTreeMap::new(),
         }
     }
 
@@ -125,6 +128,9 @@ impl Index {
             self.views
                 .entry(view.hash())
                 .or_insert(state.release.point.height);
+        }
+        if let Some(account) = paid(state) {
+            *self.paid.entry(account).or_default() += 1;
         }
     }
 
@@ -144,6 +150,18 @@ impl Index {
                 self.views.remove(&id);
             }
         }
+        if let Some(account) = paid(state) {
+            let blocks = self.paid.get_mut(&account).expect("attached block pay");
+            *blocks -= 1;
+            if *blocks == 0 {
+                self.paid.remove(&account);
+            }
+        }
+    }
+
+    /// Attached blocks whose block pay went to `account`.
+    pub(super) fn paid(&self, account: Hash) -> u64 {
+        self.paid.get(&account).copied().unwrap_or_default()
     }
 
     pub(super) fn matches(&self, id: Hash, through: u64) -> &[HistoryMatch] {
@@ -157,6 +175,15 @@ impl Index {
             .copied()
             .filter(|&height| height <= through)
     }
+}
+
+/// The account that received this block's pay. Genesis pays nobody.
+pub(super) fn paid<D>(state: &Snapshot<D>) -> Option<Hash> {
+    state
+        .wallet_events
+        .iter()
+        .find(|event| event.kind == nacre_ledger::WalletKind::BlockPay)
+        .map(|event| event.account)
 }
 
 pub(super) fn closing_view<D>(state: &Snapshot<D>) -> Option<&nacre_exam::View> {

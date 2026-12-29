@@ -224,6 +224,22 @@ pub(super) fn check_human_spend(
     Ok(())
 }
 
+/// Check the total fee and principal authorized by a paired terminal filing.
+pub(super) fn check_opening_budget(
+    input: &Value,
+    account: Hash,
+    last: u64,
+    reserve: u128,
+    spend: u128,
+) -> Result<(), Code> {
+    check_human_spend(input, account, last, reserve, spend)?;
+    let budget = RequestedBudget::from_input(input)?.ok_or(Code::InvalidArgument)?;
+    if budget.requests < 2 {
+        return Err(Code::LimitExceeded);
+    }
+    Ok(())
+}
+
 impl From<journal::Error> for Code {
     fn from(error: journal::Error) -> Self {
         journal_error(error)

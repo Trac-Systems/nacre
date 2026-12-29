@@ -18,12 +18,12 @@ from .history import History, Release, ReleaseIndex
 
 # 10 §2 file selectors are independent of versions on the encoded objects.
 FORMAT_VERSIONS = (8, 3, 5, 6, 7, 8, 8, 8, 8, 8, 9, 8, 8, 8, 5, 8)
-PREPARED_FORMATS = bytes.fromhex("35090e4b8e0be6e718613cdfc1f96433c3efe4557f8359660a894ec4e88f8aa6")
+PREPARED_FORMATS = bytes.fromhex("11621547e70cdc70989430a368930dd62c54936ba993f2538fd31eaf2be46200")
 LEGACY_FORMATS = bytes.fromhex("5dee356ce7d2baf914c59b00d58bdfb37632d5883be0381c2d2a0255e8f86003")
 LEGACY_FORMAT_VERSIONS = (7, 3, 5, 5, 7, 7, 7, 7, 7, 7, 8, 7, 7, 7, 5, 7)
 FOUNDING_FORMAT_VERSIONS = (10,) * 16
-SOURCE_REVISION = "561ede8f900a34b45d45d2a80701a8853ed9f18ebd65608f203cb9a8f60a4527"
-TINY_GENESIS = "f8807b0bdb9498ba60cbb21cddb7e8288a04bd9054b3b0f99fd62f434b8c4938"
+SOURCE_REVISION = "c93b9a0e552289a09fa30cc30a0db1e81a6caf338ffae67a8b9853717980cc47"
+TINY_GENESIS = "49362988ddc224e8c1e25261d49d7534e4f35f8bee1f24385656e5edca232c8d"
 
 
 @dataclass(frozen=True)

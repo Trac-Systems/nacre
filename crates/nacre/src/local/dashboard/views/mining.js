@@ -1,0 +1,361 @@
+// Mining: one switch, what it earned, and the blocks it found. What the miner
+// tried and its stake have tabs of their own.
+
+import { call, collect, everything, propose, served } from '/api.js';
+import { bins, coin, columns, segments, trace } from '/charts.js';
+import { h } from '/dom.js';
+import { ago, blocks, compact, count, money, until, words } from '/format.js';
+import { big } from '/plan.js';
+import { canReadHeaders, follows, headers, miner, minerSays, node, sample, startFollowing, stopNode } from '/state.js';
+import { account, button, confirm, dialog, empty, explain, facts, form, id, kindName, kv, lead, paged, pages, pill, sections, stats, table, toast } from '/ui.js';
+import { makeAccount } from '/views/wallet.js';
+
+const MODES = { idle: 'Idle', rowless: 'Plain block', full: 'With improvements', backed: 'With improvements, on stake' };
+
+/** The account that improvements and votes on these screens are about. */
+export function choosePayout({ label = 'Account', hint = 'Rewards go here.', yes = 'Show' } = {}) {
+  const own = [...node.own];
+  return form({
+    network: node.network,
+    fields: [own.length ? { name: 'payout', label, hint, options: own.map(([value, name]) => [value, name || `Account ${value.slice(0, 6)}`]) } : { name: 'payout', label, kind: 'account', example: 'Address', hint }],
+    yes, tone: 'sec',
+    submit: ({ payout }) => { node.setPayout(payout); redraw(); },
+  });
+}
+const redraw = () => dispatchEvent(new HashChangeEvent('hashchange'));
+
+/** After every block the miner needs a moment for the next one. Only a long wait is a problem. */
+let waiting = null;
+function settled(status) {
+  if (status.warning !== 'stale-template') waiting = null;
+  else if (Date.now() - (waiting ??= Date.now()) < 60000) return { ...status, warning: '', next: true };
+  return status;
+}
+
+/** Speeds this page saw, by payout address. */
+const speeds = new Map();
+function speed(payout, status) {
+  const { state } = miner(status);
+  if (state === 'off' || !speeds.has(payout)) speeds.set(payout, []);
+  const seen = speeds.get(payout);
+  // A waiting miner searches nothing.
+  const now = state === 'waiting' ? 0 : status.hash_rate;
+  if (state !== 'off' && now !== null && now !== undefined) sample(seen, { y: Number(now) });
+  return seen;
+}
+
+/** Hashes per second, as people write them. */
+export const rate = value => (value === null || value === undefined ? 'Measuring' : `${compact(value)} H/s`);
+
+// The page starts and stops the miner of a running node. The node keeps the
+// choice in its protected mining file, so its next start mines the same way.
+const START_MINING = 'work/mining-start';
+const STOP_MINING = 'work/mining-stop';
+
+const UNMINED = {
+  'not-found': ['This account is not on this node.', 'Pick another one, or make one.'],
+  'limit-exceeded': ['This computer has less power for it.', 'Choose a lower setting.'],
+  busy: ['This node makes training blocks already.', 'It cannot mine at the same time.'],
+  unavailable: ['This node cannot mine.', ''],
+  'permission-denied': ['Mining is set up for a private network here.', ''],
+};
+
+function unmined(error) {
+  const [title, next] = UNMINED[error.code] ?? [];
+  return title ? { title, next } : explain(error);
+}
+
+/** Two steps, as for a payment: the node checks the request, the person confirms it here. */
+async function order(operation, input, ask) {
+  let step;
+  try {
+    step = await propose(operation, input);
+  } catch (error) {
+    const { title, next } = unmined(error);
+    throw new Error(`${title} ${next}`.trim());
+  }
+  confirm({
+    ...ask,
+    run: async () => {
+      try {
+        await step.approve();
+      } catch (error) {
+        const { title, next } = unmined(error);
+        toast(`${title} ${next}`.trim(), 'bad');
+        return;
+      }
+      ask.done();
+    },
+  });
+}
+
+/** Four steps from easy to everything, and the setting in force if it is another one. */
+function power(cores, now, usual) {
+  const steps = [['Low', Math.max(1, Math.round(cores / 4))], ['Medium', usual], ['High', Math.max(1, Math.round(cores * 0.8))], ['Full', cores]];
+  const list = steps.filter(([, threads], i) => steps.findIndex(([, other]) => other === threads) === i);
+  if (now && !list.some(([, threads]) => threads === now)) list.push(['Custom', now]);
+  return list.sort((a, b) => a[1] - b[1]).map(([name, threads]) => [String(threads), `${name}, ${count(threads)} of ${count(cores)} cores`]);
+}
+
+const RESTART = 'Mining starts again by itself after a restart, until you stop it here.';
+
+/** The form that starts the miner. */
+function starter({ setup, accounts }, reload) {
+  const own = accounts.filter(item => !item.watch_only).concat(accounts.filter(item => item.watch_only));
+  const made = () => { reload(); redraw(); };
+  if (!own.length) return empty('You need an account first', 'Mined coins go there.', button('Make an account', () => makeAccount(made), { small: true, glyph: 'plus', tone: 'go' }));
+  const cores = Number(setup.cores);
+  const chosen = own.find(item => item.account === (setup.payout ?? node.payout)) ?? own[0];
+  return form({
+    fields: [
+      { name: 'payout', label: 'Pay to', half: true, value: chosen.account, options: own.map(item => [item.account, `${item.label || 'Account'} ${item.address.slice(0, 14)}…${item.watch_only ? ' (watched)' : ''}`]), hint: 'Mined coins go to this account.' },
+      { name: 'threads', label: 'Computer power', half: true, value: String(setup.threads ?? setup.default_threads), options: power(cores, setup.threads, setup.default_threads), hint: 'More power finds blocks more often and leaves less for other programs.' },
+    ],
+    yes: 'Start mining',
+    submit: async ({ payout, threads }) => {
+      const share = Number(threads);
+      await order(START_MINING, { payout, threads: share }, {
+        title: 'Start mining?', why: RESTART,
+        body: facts(kv('Pay to', account(payout, node.network)), kv('Computer power', `${count(share)} of ${count(cores)} cores`)),
+        yes: 'Start mining', tone: 'go',
+        done: () => { toast('Mining starts'); node.setPayout(payout); redraw(); },
+      });
+    },
+  });
+}
+
+/** One card for the miner: whether it is on, its numbers and its one switch. */
+function machine(scope) {
+  const hosted = served(START_MINING) && served(STOP_MINING) && served('work/mining-setup') && served('wallet/accounts');
+  return scope.panel({
+    title: 'Mining', wide: true, every: 5, live: true, needs: ['work/mining-status'],
+    why: 'Your computer searches for the next block. Whoever finds it gets the block reward.',
+    load: async () => {
+      const setup = hosted ? await call('work/mining-setup') : null;
+      // Stop needs no chain state. Only the start form lists the accounts, all of them.
+      const accounts = setup?.available && !setup.running && !setup.start ? await everything('wallet/accounts') : [];
+      const payout = (setup?.running || setup?.start) && setup.payout ? setup.payout : node.payout;
+      const status = payout ? settled(await call('work/mining-status', { payout })) : null;
+      return { setup, accounts, status: status && { ...status, paged: setup?.available === true, speeds: speed(payout, status), resync: follows(node.status).start && served('node/sync') } };
+    },
+    render: ({ setup, accounts, status }, reload) => {
+      const seen = status ? miner(status) : { state: 'off' };
+      const starting = Boolean(setup?.start) && !setup.running;
+      const state = seen.state === 'off' && (setup?.running || starting) ? 'starting' : seen.state;
+      const on = state !== 'off';
+      const [title, label, tone] = { on: ['Mining is on', 'On', 'ok'], waiting: ['Mining is waiting', 'Waiting', 'warn'], starting: ['Mining starts', 'Starting', 'warn'], off: ['Mining is off', 'Off', 'off'] }[state];
+      const failed = setup?.problem && !setup.running;
+      const stop = () => order(STOP_MINING, {}, {
+        title: 'Stop mining?', why: 'The node keeps running and stays in sync.', body: h('p', { class: 'say' }, 'It stays off until you start it here.'),
+        yes: 'Stop mining', tone: 'warn', done: () => { toast('Mining stops'); reload(); },
+      }).catch(error => toast(error.message, 'bad'));
+      return [
+        h('div', { class: 'line' }, h('div', null, h('b', { class: 'big' }, title), on && status && h('small', null, 'Pays ', account(status.payout, node.network))), pill(label, tone)),
+        failed && h('div', { class: 'notice' }, h('div', null, h('b', null, 'Mining stopped by itself'), h('p', null, (UNMINED[setup.problem] ?? ['Start it again.']).join(' ').trim()))),
+        seen.problem && h('div', { class: 'notice' }, h('div', null, h('b', null, seen.problem), seen.next && h('p', null, seen.next),
+          seen.more && h('div', { class: 'row' }, status.warning === 'not-following' && status.resync ? startFollowing(reload) : h('a', { class: 'btn sec small', href: seen.more[0] }, seen.more[1])))),
+        on && status && [
+          stats(
+            state === 'on' && lead(rate(status.hash_rate), 'Speed', undefined, 'How many tries your computer makes each second.'),
+            lead(count(status.blocks_won ?? 0), 'Blocks found', undefined, 'All blocks in the chain that paid this account, also those from before a restart.'),
+            lead(count(status.stale_work ?? 0), 'Too late', undefined, 'Someone else found the same block a moment earlier. Counted since mining was last started.')),
+          state === 'on' && status.speeds.length > 2 && trace({ label: 'Mining speed', unit: 'tries per second', points: status.speeds, show: count })],
+        setup?.available ? on ? h('div', { class: 'row' }, button('Stop mining', stop, { glyph: 'stop' })) : starter({ setup, accounts }, reload)
+          // A miner that is one program with the node ends with it.
+          : on && !status.paged && served('node/stop') ? h('div', { class: 'row' }, button('Stop mining and the node', stopNode, { glyph: 'stop' }))
+            : !on && empty('This node cannot mine from here', 'It is set up for something else.'),
+      ];
+    },
+  });
+}
+
+// ---- what it earned
+
+/** Chart groups. Three colors stay apart for every reader, so tips share one. */
+const PAY = [
+  ['Block reward and tips', 'var(--c1)', ['block-pay', 'tips']],
+  ['Improvement share', 'var(--c3)', ['producer-cut']],
+  ['Training reward', 'var(--c2)', ['author']],
+];
+const DAY = 144n;
+
+/** Income by block in at most 24 groups. Every kind keeps its color. */
+export function earnings(scope, owner, title, { keep = () => true, operation = 'wallet/earnings', why, none = 'Rewards show up here.' } = {}) {
+  return scope.panel({
+    title, why,
+    needs: [operation],
+    wide: true,
+    live: true,
+    load: () => collect(operation, { account: owner }, 400),
+    render: all => {
+      const rows = all.filter(entry => keep(entry) && /^0+$/.test(entry.asset));
+      if (!rows.length) return empty('Nothing yet', none);
+      const seen = [...new Set(rows.map(entry => entry.kind))];
+      const groups = PAY.filter(([, , kinds]) => kinds.some(kind => seen.includes(kind)));
+      const rest = seen.filter(kind => !PAY.some(([, , kinds]) => kinds.includes(kind)));
+      if (rest.length) groups.push([rest.length === 1 ? kindName(rest[0]) : 'Other', groups.length ? 'var(--quiet)' : 'var(--c2)', rest]);
+      const sum = list => list.reduce((total, entry) => total + BigInt(entry.amount), 0n);
+      const head = big(node.status.head.height);
+      const locked = sum(rows.filter(entry => entry.unlock !== null && big(entry.unlock) > head));
+      return [
+        stats(lead(coin(sum(rows.filter(entry => big(entry.at.height) > head - DAY))), 'Today'), lead(coin(sum(rows)), all.length >= 400 ? 'Lately' : 'In all'),
+          rows.some(entry => entry.unlock !== null) && lead(coin(locked), 'Not ready yet', undefined, 'You can spend mined coins after 100 blocks, about 17 hours.')),
+        columns({
+          label: title, unit: 'NACRE', series: groups.map(([name]) => name), colors: groups.map(([, color]) => color),
+          rows: bins(rows, entry => groups.findIndex(([, , kinds]) => kinds.includes(entry.kind)), groups.length, entry => BigInt(entry.amount)).map(bin => ({ ...bin, parts: bin.sums.map(units => Number(units) / 1e8) })),
+          show: n => compact(+n.toFixed(4)),
+        }),
+      ];
+    },
+  });
+}
+
+/** What the live network pays (spec 07). A test network can pay something else. */
+const TERMS = 'Each block pays 0.25 NACRE and its tips. If it makes the model better, the miner also gets one eighth of that reward.';
+export const miningPay = (scope, owner, title) => earnings(scope, owner, title, { keep: entry => ['block-pay', 'producer-cut', 'tips'].includes(entry.kind), why: node.network === 1 ? TERMS : `On the live network: ${TERMS}`, none: 'Your first block shows up here.' });
+
+/** The blocks this account mined, newest first. */
+const found = (scope, owner) => canReadHeaders() && scope.panel({
+  title: 'Blocks you found', wide: true, live: true, needs: ['wallet/earnings'],
+  load: async () => {
+    const rows = await collect('wallet/earnings', { account: owner }, 400);
+    const won = rows.filter(row => row.kind === 'block-pay').slice(0, 20);
+    const all = new Map((await headers(won.slice(0, 10).map(row => row.at))).map(row => [row.id, row]));
+    const paid = at => rows.filter(row => row.at.height === at && ['block-pay', 'producer-cut', 'tips'].includes(row.kind)).reduce((sum, row) => sum + BigInt(row.amount), 0n);
+    return won.slice(0, 10).map(row => ({ height: row.at.height, time: all.get(row.at.block_id)?.time, paid: paid(row.at.height), unlock: row.unlock }));
+  },
+  render: rows => (rows.length ? table(['Block', 'Mined', 'Reward', 'State'], rows.map(row => [
+    h('a', { class: 'row-link', href: `#/blocks/${row.height}` }, count(row.height)), row.time ? ago(row.time) : '', coin(row.paid),
+    row.unlock === null || big(row.unlock) <= big(node.status.head.height) ? pill('Ready to spend', 'ok') : pill(`Ready ${until(row.unlock, node.status.head.height).replace(/^in [\d,]+ blocks?, about/, 'in about')}`)]))
+    : empty('No blocks yet', 'It can take a while. Everyone who mines competes for each block.')),
+});
+
+// ---- what the miner tried
+
+const JOB = {
+  selected: ['Found', 'ok'], reversed: ['Undone', 'bad'], unmined: ['Not found yet', 'off'], superseded: ['Someone else was faster', 'off'], abandoned: ['Dropped', 'off'],
+};
+
+/** What the miner worked on lately and what came of it. */
+function history(scope) {
+  const { payout } = node;
+  if (!payout) return none();
+  return scope.panel({
+    title: 'Latest tries',
+    why: 'Each block your miner worked on, and whether it found it.',
+    needs: ['work/mining-templates'],
+    wide: true,
+    live: true,
+    every: 15,
+    load: () => call('work/mining-templates', { payout }),
+    render: ({ items, truncated, at }) => {
+      if (!items.length) return empty('No tries yet', 'Start mining to see them here.');
+      const won = items.filter(item => item.state === 'selected');
+      const undone = items.filter(item => item.state === 'reversed');
+      const share = (item, state) => (state.includes(item.state) ? Number(item.producer_award) / 1e8 : 0);
+      return [
+        stats(
+          lead(`${count(won.length)} of ${count(items.length)}`, 'Found', truncated && 'Newest tries only'),
+          lead(coin(won.reduce((sum, item) => sum + big(item.producer_award), 0n)), 'Earned'),
+          undone.length > 0 && lead(coin(undone.reduce((sum, item) => sum + big(item.forfeited_producer_award), 0n)), 'Undone', undefined, 'Another version of the newest blocks won, so these no longer count.')),
+        columns({
+          label: 'Reward each block would pay', unit: 'NACRE', foot: 'Try', series: ['Found', 'Undone', 'Not found'], colors: ['var(--c3)', 'var(--c1)', 'var(--quiet)'],
+          rows: items.map(item => ({ from: Number(item.job), to: Number(item.job), parts: [share(item, ['selected']), share(item, ['reversed']), share(item, ['unmined', 'superseded', 'abandoned'])], notes: [[`Block ${count(big(item.parent.height) + 1n)}`, '']] })),
+          show: n => compact(+n.toFixed(4)),
+        }),
+        pages(items.toReversed(), item => h('div', { class: 'line' },
+          h('div', null, h('b', null, `Block ${count(big(item.parent.height) + 1n)}`), h('small', null, `${MODES[item.mode] ?? words(item.mode)}, `, coin(item.producer_award))),
+          pill(...(JOB[item.state] ?? [words(item.state), 'off'])),
+          button('Details', () => openWork(item, at.height), { small: true, tone: 'ghost' }))),
+      ];
+    },
+  });
+}
+
+function openWork(item, head) {
+  const reward = big(item.producer_award);
+  const [text, tone] = JOB[item.state] ?? [words(item.state), 'off'];
+  dialog({
+    title: `Try for block ${count(big(item.parent.height) + 1n)}`,
+    className: 'big',
+    body: [
+      h('div', { class: 'line' }, h('div', null, h('b', { class: 'big' }, money(reward)), h('small', null, 'Paid to ', account(item.payout, node.network))), pill(text, tone)),
+      segments({ label: 'Reward', parts: [
+        { name: 'Block reward', value: big(item.block_pay), color: 'var(--c1)', text: money(item.block_pay) },
+        { name: 'Improvement share', value: big(item.cut), color: 'var(--c3)', text: money(item.cut) },
+        { name: 'Tips', value: big(item.tips), color: 'var(--c2)', text: money(item.tips) },
+      ] }),
+      facts(
+        kv('Kind', MODES[item.mode] ?? words(item.mode), item.warning && minerSays(item.warning)),
+        item.mined && kv('Block', id(item.mined, 'Block ID')),
+        kv('Ready to spend', `Block ${count(item.award_unlock)}`, until(item.award_unlock, head)),
+        item.gross !== '0' && kv('Improvement reward', money(item.gross), `${money(item.authors)} of it to whoever trained it`),
+        item.state === 'reversed' && kv('Lost', money(item.forfeited_producer_award), item.forfeited_author_pool !== '0' && `Trainers lost ${money(item.forfeited_author_pool)}`),
+        item.required !== '0' && kv('Stake used', money(item.bond), `${money(item.required)} needed`),
+        item.parent_free !== null && kv('Free stake', money(item.parent_free), item.post_tx_free !== null && `${money(item.post_tx_free)} after its transactions`),
+        item.bond_return !== null && kv('Stake returns', `Block ${count(item.bond_return)}`, until(item.bond_return, head)),
+        kv('Block before', id(item.parent.block_id, 'Block ID'), `Block ${count(item.parent.height)}`),
+        item.grant && kv('Stake key', id(item.grant)),
+        kv('Try', id(item.template))),
+    ],
+  });
+}
+
+// ---- the stake
+
+const STAKE = 'Mining works without one. With a stake, a miner can include larger improvements before it has checked them in full. A wrong block costs part of the stake.';
+
+function stake(scope) {
+  const { payout } = node;
+  if (!payout) return none();
+  return [
+    scope.panel({
+      title: 'Mining stake', why: STAKE, wide: true, live: true, every: 10, needs: ['work/mining-status'],
+      load: () => call('work/mining-status', { payout }),
+      render: status => {
+        if (big(status.limit) === 0n) return empty('No stake', 'You can mine without one.');
+        const terms = status.authority;
+        return [
+          segments({ label: 'Mining stake', parts: [
+            { name: 'Free', value: big(status.free), color: 'var(--c3)' },
+            { name: 'Locked', value: big(status.locked), color: 'var(--c2)' },
+            { name: 'Lost', value: big(status.lost), color: 'var(--c1)' },
+          ] }),
+          facts(
+            kv('In this block', coin(status.bond), big(status.required) > 0n && [coin(status.required), ' needed']),
+            status.return_height !== null && kv('Comes back', `Block ${count(status.return_height)}`, until(status.return_height, status.at.height)),
+            kv('Can still be lost', coin(status.remaining_risk), undefined, 'The most a block that turns out wrong can cost.'),
+            terms && [kv('Locked for', blocks(terms.bond_lock_blocks), undefined, 'After each block that uses it.'), kv('Key', id(terms.key_fingerprint, 'Key fingerprint'))]),
+        ];
+      },
+    }),
+    scope.panel({
+      title: 'Stake keys',
+      needs: ['work/mining-status', 'work/mining-exposure'],
+      wide: true,
+      live: true,
+      // Both reads have to be about the same block.
+      load: async () => (await call('work/mining-status', { payout })).at,
+      render: at => paged({
+        operation: 'work/mining-exposure', input: { payout, source: { at } },
+        head: ['Stake', 'Added', 'Lost', 'Returned', 'State'],
+        row: row => [id(row.grant), coin(row.limit), coin(row.lost), coin(row.returned),
+          row.closed === null ? pill('Open', 'ok') : pill(row.pinned ? `Closed at block ${count(row.closed)}` : 'Closing', row.pinned ? 'off' : 'warn')],
+        none: empty('No stake keys', 'You can mine without one.'),
+      }),
+    }),
+  ];
+}
+
+const none = () => h('section', { class: 'card wide' }, h('div', { class: 'card-body' }, empty('You need an account first', 'Start mining to set one up.', h('a', { class: 'btn go small', href: '#/mining' }, 'Set up mining'))));
+
+const VIEWS = {
+  overview: ['Overview', scope => [machine(scope), node.payout && [miningPay(scope, node.payout, 'Earnings'), found(scope, node.payout)]]],
+  history: ['History', history], stake: ['Stake', stake],
+};
+
+export default (scope, section) => {
+  if (!node.status) return empty('Starting', 'Waiting for the node to answer.');
+  const open = VIEWS[section] ? section : 'overview';
+  return [sections('mining', open, Object.entries(VIEWS).map(([name, [text]]) => [name, text])), h('div', { class: 'grid' }, VIEWS[open][1](scope))];
+};

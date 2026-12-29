@@ -1,12 +1,14 @@
 //! Human CLI for the H rows wallet/mining-grant (42) and wallet/mining-close
 //! (43). RPC and MCP keep returning human-action-required for both.
 //!
-//! The command runs with the foreground node stopped. It reads the checked
-//! head under the writer lock, reviews the exact action on the private
-//! terminal once, signs with the wallet Master and keeps the signed bytes in
-//! the mining host directory for the human submission path. A confirmed
-//! setup binds its Tx ID as the host's configured grant and records the key
-//! so it is never enrolled again. The host signer is not opened here.
+//! The command runs while no miner runs on this host; a running node keeps
+//! following and serving. It reads the checked head (13 §3), reviews the
+//! exact action on the private terminal once, signs with the wallet Master,
+//! keeps the signed bytes in the mining host directory and queues them for
+//! the node's producer. A confirmed setup binds its Tx ID as the host's
+//! configured grant and records the key so it is never enrolled again. The
+//! command reports the Tx ID only once the running node's chain includes it.
+//! The host signer is not opened here.
 
 use std::{collections::BTreeMap, io, path::Path, process::ExitCode};
 
@@ -294,8 +296,12 @@ pub(super) fn command(
         Ok((signed.0, signed.1, kind))
     })?;
     terminal.check_foreground().map_err(wallet_failure)?;
-    // Keep the exact signed bytes for the human submission path.
+    // Keep the exact signed bytes beside the host and queue them for the
+    // producer, as the reviewed human submission path does.
     private::replace(&host, &format!("grant-tx-{}.nbe", hex(&id)), &wire).map_err(denied)?;
+    crate::local::human_tx::enqueue(root, id, &wire, || {
+        terminal.check_foreground().map_err(wallet_failure)
+    })?;
     if let (Action::Setup { key, .. }, Kind::Setup { .. }) = (&action, kind) {
         record.keys.push(hex(&fingerprint(key)));
         let bytes = serde_json::to_vec(&record).map_err(|_| Code::Internal)?;
@@ -309,6 +315,18 @@ pub(super) fn command(
     host.launcher_dir().sync_all().map_err(denied)?;
     #[cfg(windows)]
     private::sync(&host).map_err(denied)?;
+    // A miner the page starts now may include it: release the host.
+    drop(publisher);
+    let _ = crate::wallet::PrivateTerminal::warn(
+        &mut terminal,
+        &format!(
+            "Queued transaction {}. Waiting until this node's chain includes it.",
+            hex(&id)
+        ),
+    );
+    confirm(&super::endpoint(&launcher), id, request.valid_until, || {
+        std::thread::sleep(INCLUSION_POLL)
+    })?;
     let id = hex(&id);
     if json {
         Ok(failure::success_json(failure::JsonString(&id)))
@@ -317,9 +335,97 @@ pub(super) fn command(
     }
 }
 
+/// How often the command asks the running node about inclusion.
+const INCLUSION_POLL: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Wait until the running node's chain includes `id`. The only bound is the
+/// Tx's own `valid_until`: once the head reaches it the Tx can no longer
+/// land. Without a running node the queued Tx stays unconfirmed.
+fn confirm(
+    node: &dyn super::RunningNode,
+    id: Hash,
+    valid_until: u64,
+    mut wait: impl FnMut(),
+) -> Result<(), Failure> {
+    loop {
+        let Some(head) = node.head()? else {
+            return Err(Code::FilingUnconfirmed.into());
+        };
+        if node.includes(id)? {
+            return Ok(());
+        }
+        if head.height >= valid_until {
+            return Err(Code::Expired.into());
+        }
+        wait();
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
+    use nacre_order::node::At;
+
     use super::*;
+
+    /// A node whose head rises by one per poll and that includes the Tx
+    /// from `included` on.
+    struct Chain {
+        height: Cell<u64>,
+        included: Option<u64>,
+        running: bool,
+    }
+
+    impl super::super::RunningNode for Chain {
+        fn head(&self) -> Result<Option<At>, Failure> {
+            Ok(self.running.then(|| At {
+                network: 1,
+                fork: 0,
+                height: self.height.get(),
+                block_id: [0; 32],
+            }))
+        }
+
+        fn serves(&self, _: At) -> Result<bool, Failure> {
+            Ok(true)
+        }
+
+        fn includes(&self, _: Hash) -> Result<bool, Failure> {
+            Ok(self
+                .included
+                .is_some_and(|height| self.height.get() >= height))
+        }
+    }
+
+    /// The command reports success only after inclusion, refuses once the
+    /// Tx's own `valid_until` passed, and stays unconfirmed without a node.
+    #[test]
+    fn grant_success_waits_for_inclusion() {
+        let chain = |included, running| Chain {
+            height: Cell::new(10),
+            included,
+            running,
+        };
+        let code = |result: Result<(), Failure>| result.err().map(|error| error.details().1);
+        let landing = chain(Some(13), true);
+        let mut polls = 0;
+        let waited = confirm(&landing, [1; 32], 20, || {
+            polls += 1;
+            landing.height.set(landing.height.get() + 1);
+        });
+        assert!(waited.is_ok());
+        assert_eq!(polls, 3, "no success before the including block");
+        let never = chain(None, true);
+        let expired = confirm(&never, [1; 32], 12, || {
+            never.height.set(never.height.get() + 1);
+        });
+        assert_eq!(code(expired), Some(Code::Expired));
+        assert_eq!(
+            code(confirm(&chain(Some(0), false), [1; 32], 20, || {})),
+            Some(Code::FilingUnconfirmed)
+        );
+    }
 
     fn fields(action: &[u8]) -> BTreeMap<String, Value> {
         BTreeMap::from([(

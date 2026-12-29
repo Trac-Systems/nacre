@@ -204,8 +204,11 @@ impl Step<'_> {
             )?;
             body.principal.to
         } else {
+            // A session refunds only an expired escrow. The payee and arbiter
+            // keep their early refund under Master.
             require(
-                height >= body.deadline || [body.principal.to, body.arbiter].contains(&self.sender),
+                height >= body.deadline
+                    || (!self.session && [body.principal.to, body.arbiter].contains(&self.sender)),
                 "escrow refund",
             )?;
             body.creator

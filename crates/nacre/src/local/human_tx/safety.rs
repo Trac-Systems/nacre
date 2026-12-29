@@ -9,7 +9,7 @@ use nacre_order::node::{At, Coordinator};
 use super::*;
 use crate::local::{
     branch::{at_value, hash, read_code},
-    cli::with_stopped_archive,
+    cli::with_live_archive,
     codec::decode_document,
     daemon::object,
     manifest::{SAFETY_COMMIT, SAFETY_OPEN, SAFETY_TRAINING_VERSION},
@@ -472,7 +472,7 @@ impl PledgeCore {
 fn preview_pledge(launcher: &Launcher, input: &Value, json: bool) -> Result<ExitCode, Failure> {
     let at = super::super::branch::at(input.get("at").ok_or(Code::InvalidArgument)?)?;
     let raw = wire(input, "pledge_core")?;
-    with_stopped_archive(launcher, false, |node, same_archive| {
+    with_live_archive(launcher, false, |node, same_archive| {
         if node.conflict().is_some() {
             return Err(Code::Unverified.into());
         }
@@ -555,7 +555,7 @@ fn preview(data: Option<&Path>, input: &Value, json: bool) -> Result<ExitCode, F
     }
     let fields = Submission::read(&input)?;
     let action = Action::read(&fields.action)?;
-    with_stopped_archive(&launcher, false, |node, same_archive| {
+    with_live_archive(&launcher, false, |node, same_archive| {
         if node.conflict().is_some() {
             return Err(Code::Unverified.into());
         }
@@ -655,7 +655,7 @@ fn prepare(data: Option<&Path>, input: &Value, json: bool) -> Result<ExitCode, F
     let reporter = hash(&input, "reporter")?;
     let at = super::super::branch::at(input.get("at").ok_or(Code::InvalidArgument)?)?;
     let finding = Finding::exact(&proof)?;
-    with_stopped_archive(&launcher, false, |node, same_archive| {
+    with_live_archive(&launcher, false, |node, same_archive| {
         if node.conflict().is_some() {
             return Err(Code::Unverified.into());
         }
@@ -725,7 +725,7 @@ fn prepare_open(launcher: &Launcher, input: &Value, json: bool) -> Result<ExitCo
     let reporter = hash(input, "reporter")?;
     let reservation = hash(input, "reservation")?;
     let at = super::super::branch::at(input.get("at").ok_or(Code::InvalidArgument)?)?;
-    with_stopped_archive(launcher, false, |node, same_archive| {
+    with_live_archive(launcher, false, |node, same_archive| {
         if node.conflict().is_some() {
             return Err(Code::Unverified.into());
         }
@@ -906,8 +906,8 @@ pub(super) fn quote(
     {
         return Err(Code::InvalidArgument);
     }
-    let reserve = base_rate
-        .checked_mul(tx.unit_limit().into())
+    let reserve = nacre_ledger::base_fee(base_rate, tx.unit_limit())
+        .ok()
         .and_then(|amount| amount.checked_add(tx.tip()))
         .ok_or(Code::LimitExceeded)?;
     let principal = if tx.tags() == [COMMIT] {
@@ -1011,28 +1011,79 @@ pub(super) fn quote(
     })
 }
 
+fn retained_open(
+    root: &Root,
+    principal: &str,
+    review: &Review<'_>,
+) -> Result<Option<(Hash, nacre_ledger::evidence::SafetyAction)>, Failure> {
+    use nacre_ledger::evidence::{SafetyAction, SafetyOpen, SafetyProof};
+    let Some(SafetyAction::Commit(commit)) = review.tx.safety_action() else {
+        return Ok(None);
+    };
+    let material = Obligations::open(root)?.safety_material(principal, commit.hidden)?;
+    let mut reader = Reader::new(material.expose());
+    version(&mut reader).map_err(fees::quote_error)?;
+    let reporter = Hash::decode(&mut reader).map_err(fees::quote_error)?;
+    let salt = Hash::decode(&mut reader).map_err(fees::quote_error)?;
+    let proof = SafetyProof::decode_exact(reader.remaining_bytes()).map_err(fees::quote_error)?;
+    if reporter != review.tx.sender().participant.account
+        || proof.probe.target != commit.target
+        || proof.seal(reporter, salt) != commit.hidden
+    {
+        return Err(Code::Unverified.into());
+    }
+    let open = SafetyAction::Open(Box::new(SafetyOpen {
+        reservation: review.id,
+        salt,
+        proof,
+    }));
+    Ok(Some((commit.hidden, open)))
+}
+
 pub(super) fn check_material(
     root: &Root,
     principal: &str,
     review: &Review<'_>,
 ) -> Result<(), Failure> {
-    use nacre_ledger::evidence::SafetyAction;
-    if let Some(SafetyAction::Commit(commit)) = review.tx.safety_action() {
-        let material = Obligations::open(root)?.safety_material(principal, commit.hidden)?;
-        let mut reader = Reader::new(material.expose());
-        version(&mut reader).map_err(fees::quote_error)?;
-        let reporter = Hash::decode(&mut reader).map_err(fees::quote_error)?;
-        let salt = Hash::decode(&mut reader).map_err(fees::quote_error)?;
-        let proof = nacre_ledger::evidence::SafetyProof::decode_exact(reader.remaining_bytes())
-            .map_err(fees::quote_error)?;
-        if reporter != review.tx.sender().participant.account
-            || proof.probe.target != commit.target
-            || proof.seal(reporter, salt) != commit.hidden
-        {
-            return Err(Code::Unverified.into());
-        }
-    }
-    Ok(())
+    retained_open(root, principal, review).map(drop)
+}
+
+pub(super) fn schedule(
+    root: &Root,
+    principal: &str,
+    pin: &ReadPin<'_>,
+    review: &Review<'_>,
+) -> Result<Option<(Hash, super::openings::Opening, String)>, Failure> {
+    let Some((hidden, action)) = retained_open(root, principal, review)? else {
+        return Ok(None);
+    };
+    let (mut ledger, posted) = pin.transaction_opening().map_err(|_| Code::Unverified)?;
+    let first = posted.checked_add(1).ok_or(Code::LimitExceeded)?;
+    let last = posted
+        .checked_add(nacre_ledger::evidence::OPEN_WINDOW)
+        .ok_or(Code::LimitExceeded)?;
+    let account = review.tx.sender().participant.account;
+    let Some(nacre_ledger::evidence::SafetyAction::Commit(commit)) = review.tx.safety_action()
+    else {
+        return Err(Code::Internal.into());
+    };
+    let pledge = ledger
+        .safety_terms()
+        .ok_or(Code::Unsupported)?
+        .reporter_principal;
+    ledger
+        .reserve(review.id, account, commit.target.into(), hidden, posted)
+        .map_err(|_| Code::Unverified)?;
+    let disclosure = review_filing(&ledger, account, last, first, &action)?.text;
+    let spend = review
+        .quote
+        .deposits
+        .checked_add(pledge)
+        .ok_or(Code::LimitExceeded)?;
+    let opening =
+        super::openings::Opening::new(pin, review, action.encode_to_vec(), first, last, spend)?;
+    let description = format!("{disclosure}\n{}", opening.describe());
+    Ok(Some((hidden, opening, description)))
 }
 
 pub(super) fn record_submission(
@@ -1091,6 +1142,19 @@ pub(super) fn record_submission(
         review.tx.valid_until(),
         opening,
     )?)
+}
+
+/// Whether a queued safety filing can still be included at the child of
+/// this parent. This repeats the settled-holdings review for the new parent.
+pub(super) fn still_open(
+    pin: &ReadPin<'_>,
+    account: Hash,
+    valid_until: u64,
+    action: &nacre_ledger::evidence::SafetyAction,
+) -> bool {
+    pin.at().height.checked_add(1).is_some_and(|next| {
+        review_filing(pin.ledger().ledger(), account, valid_until, next, action).is_ok()
+    })
 }
 
 /// The settled-holdings part of [`check_filing`] for a filing included at

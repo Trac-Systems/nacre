@@ -53,9 +53,10 @@ impl TransactionAuthority {
                         check(step, tag)?;
                     }
                 }
-                9..=13 | 36 | 37 | 39 => {
+                9..=13 | 15 | 27 | 29 | 36..=39 => {
                     let fields = ordinary.next().expect("framed action");
                     let mut step = Step::new(&mut inclusion, sender, net, policy.deposit_rate)?;
+                    step.session = true;
                     step.apply(tag, fields, height, self.id(), index as u16)?;
                     check(step, tag)?;
                 }
@@ -80,6 +81,9 @@ pub(super) struct Step<'a> {
     created: Vec<Hash>,
     net: Net,
     deposit_rate: u128,
+    /// A session signs this step: the founding claim permissions keep
+    /// only their session-scoped effects (16 Session claim permissions).
+    pub(super) session: bool,
 }
 
 impl<'a> Step<'a> {
@@ -102,6 +106,7 @@ impl<'a> Step<'a> {
             created: Vec::new(),
             net,
             deposit_rate,
+            session: false,
         })
     }
 

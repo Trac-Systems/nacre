@@ -35,6 +35,7 @@ fn record() -> Record {
         edit_outcome: None,
         exam_expires: None,
         safety: None,
+        scheduled_opening: None,
     }
 }
 

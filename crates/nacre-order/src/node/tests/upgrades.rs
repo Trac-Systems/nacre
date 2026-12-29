@@ -2114,7 +2114,7 @@ fn catalog_frontiers_and_rollback_replay_from_retained_objects() {
     }
     assert_eq!(
         h(HashContext::UpgradeSpec, &visits),
-        parse_hash("134fc9db1f191e699c9eeab4b4dde834b2f6aedda25cc610247b935f5d40e9b8").unwrap(),
+        parse_hash("2f7668a9a0429b59980aa21c15c33ea8796a9268425d62eb76e3d66d39cade4d").unwrap(),
     );
 
     let action = proposal_action(&good);

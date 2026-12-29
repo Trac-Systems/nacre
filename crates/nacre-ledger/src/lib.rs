@@ -24,14 +24,15 @@ pub use allocation::{CreationCounter, ObjectSpace};
 #[cfg(test)]
 pub use auth::verify_score;
 pub use auth::{
-    AccountSigningContext, AssetLimit, AuthRule, AuthorityAction, AuthorityCaps, AuthorityContent,
-    AuthorityPolicy, CallRule, PendingRecovery, Proof, ResolvedSigningKey, Ring, RingSlot,
-    SAFETY_SIGNED_TX_BYTES, SESSION_ACTIONS, ScoreAttestation, ScoreTemplate, SessionEntry,
-    SessionGrant, SessionKeys, SignedTx, SignedTxFrame, Signer, SigningContext, TrainingAttempt,
-    TrainingDelegationScope, TransactionAuthority, TransactionRequest, TxParticipant, TxSender,
-    UnsignedTx, VerifiedCommitment, WeightedKey, apply_authority_action, decode_tx,
-    training_delegation_core, verify_commitment, verify_mining_score, verify_pledged_commitment,
-    verify_reveal,
+    ANNOUNCE_RENEWAL, AccountSigningContext, AssetLimit, AuthRule, AuthorityAction, AuthorityCaps,
+    AuthorityContent, AuthorityPolicy, CallRule, ESCROW_REFUND, FOUNDING_SESSION_ACTIONS,
+    NAME_RENEW, PendingRecovery, Proof, ResolvedSigningKey, Ring, RingSlot, SAFETY_SESSION_ACTIONS,
+    SAFETY_SIGNED_TX_BYTES, SCORE_CLAIM, SESSION_ACTIONS, STAKE_WITHDRAW, ScoreAttestation,
+    ScoreTemplate, SessionEntry, SessionGrant, SessionKeys, SignedTx, SignedTxFrame, Signer,
+    SigningContext, TAB_REDEEM, TRAINING_PLEDGE, TrainingAttempt, TrainingDelegationScope,
+    TransactionAuthority, TransactionRequest, TxParticipant, TxSender, UnsignedTx,
+    VerifiedCommitment, WeightedKey, apply_authority_action, decode_tx, training_delegation_core,
+    verify_commitment, verify_mining_score, verify_pledged_commitment, verify_reveal,
 };
 pub use auth::{
     BACKED_HEADER_BYTES, MINING_PROOF_BYTES, SCORE_CORE_BYTES, SCORE_PREFIX_BYTES,

@@ -343,7 +343,7 @@ async fn foreground_training_owner() {
 
 /// A training daemon on `launcher`'s fixture with the trace's training
 /// files for `operator`, attached with `scope`.
-fn training_daemon(
+pub(super) fn training_daemon(
     launcher: &Launcher,
     scope: &[&str],
 ) -> (
@@ -797,6 +797,47 @@ async fn prepare_sign_and_file_on_one_head() {
     assert_eq!(busy["error"]["code"], "busy", "{busy}");
 }
 
+/// An explicit predicted parent is checked before anything is stamped and
+/// signed into the prepared core; a repair cannot be prepared without one.
+#[tokio::test]
+async fn prepare_binds_an_explicit_predicted_parent() {
+    let (_tree, launcher) = fixture();
+    let (admission, bearer, terms, _) = built(&launcher);
+    let post =
+        |operation: &str, input: serde_json::Value| dispatch(&admission, &bearer, operation, input);
+    let model = admission
+        .update(|_, node| {
+            let pin = node.0.read(nacre_order::node::Select::Head).unwrap();
+            pin.header()
+                .map_or(pin.genesis().zero_model, |header| header.model)
+        })
+        .unwrap();
+    let stale = post(
+        "work/commit-prepare",
+        json!({"payload":terms.payload,"expected":training_input::hex([9; 32])}),
+    );
+    assert_eq!(stale["error"]["code"], "stale-reference", "{stale}");
+    let malformed = post(
+        "work/commit-prepare",
+        json!({"payload":terms.payload,"expected":"zz"}),
+    );
+    assert_eq!(malformed["ok"], false, "{malformed}");
+    let prepared = post(
+        "work/commit-prepare",
+        json!({"payload":terms.payload,"expected":training_input::hex(model)}),
+    );
+    assert_eq!(prepared["ok"], true, "{prepared}");
+    use base64::Engine as _;
+    let core = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(prepared["data"]["core"].as_str().unwrap())
+        .unwrap();
+    assert!(
+        core.windows(33)
+            .any(|window| window[0] == 1 && window[1..] == model),
+        "the core carries Some(expected)"
+    );
+}
+
 /// A commitment whose registration window has passed is
 /// refused before anything is written, with a message that says so. A
 /// newer preparation replaces an unsigned one.
@@ -1023,7 +1064,7 @@ pub(super) fn dispatch(
 const FILING: Hash = [9; 32];
 
 /// Stage `stage`'s trace blocks `heights` and follow them.
-fn stage_trace(
+pub(super) fn stage_trace(
     admission: &Admission<Node>,
     traces: &'static nacre_replay::Traces,
     stage: nacre_replay::Stage,

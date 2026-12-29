@@ -50,6 +50,9 @@ pub use candidate_status::{
     CandidateObservation, MiningActivity, MiningCandidateStatus, MiningMode, MiningObservation,
 };
 pub use chain_history::{HistoryKind, HistoryMatch, HistoryTransaction};
+/// Credit the fixture account at height one of a disposable test network.
+#[cfg(feature = "fixture-replay")]
+pub use coordinator::fixture_funds;
 pub use coordinator::{
     At, BranchSnapshot, BudgetChecks, BudgetReport, BudgetStatus, CheckedRows, Comparison,
     Coordinator, DeliveryPoints, FilingReview, FinalityChoice, FinalityConflict, FinalityHistory,

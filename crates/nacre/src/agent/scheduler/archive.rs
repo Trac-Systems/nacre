@@ -2,24 +2,21 @@ use std::io::{self, BufReader, Seek};
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use super::{Entry, Error, Live, Receipt, Result, Run, Status, Update};
+use super::{Entry, Error, Live, Receipt, Result, Run, Update};
 use crate::local::{
     agent::{
-        HashReader, digest, hex, identifier,
+        digest, hex, identifier,
         storage::{self, FileExt},
     },
     private,
     roots::Root,
 };
 
-const LEDGER: &str = "openmayhem-ledger-v1";
-const IMPORT: &str = "openmayhem-ledger-import-v1";
-const LIVE: &str = "openmayhem-scheduler-v2.json";
-const NEXT: &str = "openmayhem-scheduler-next-v2.json";
-const STAGED: &str = "openmayhem-scheduler-staged-v2.json";
-const IMPORT_SOURCE: &str = "source.json";
+const LEDGER: &str = "agent-ledger-v1";
+const LIVE: &str = "agent-scheduler-v1.json";
+const NEXT: &str = "agent-scheduler-next-v1.json";
+const STAGED: &str = "agent-scheduler-staged-v1.json";
 const LIVE_DIGEST: &str = "live-digest";
-const LEGACY: &str = "openmayhem-scheduler-v1.json";
 const HEAD: &str = "head.json";
 const SEGMENT_STEPS: usize = 128;
 
@@ -153,12 +150,8 @@ pub(super) fn receipts(
 pub(super) struct Transaction {
     live: Live,
     updates: std::collections::BTreeMap<String, Update>,
-    #[serde(default)]
-    importing: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     parent: Option<Parent>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    import_source: Option<[u8; 32]>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -172,14 +165,11 @@ impl Transaction {
         config: &Root,
         live: Live,
         updates: std::collections::BTreeMap<String, Update>,
-        importing: bool,
     ) -> Result<Self> {
         Ok(Self {
             live,
             updates,
-            importing,
             parent: Some(current_parent(config)?),
-            import_source: None,
         })
     }
 
@@ -250,20 +240,17 @@ pub(super) fn load(config: &Root) -> Result<Live> {
     recover(config)?;
     let live = read::<Live>(config, LIVE)?;
     verify_live(config, live.as_ref())?;
-    if let Some(mut live) = live {
-        // Only the archive uses the revisions. The scheduler modifies the live fields.
-        live.revision = None;
-        live.ledger_revision = None;
-        return Ok(live);
-    }
-    migrate(config)
+    let Some(mut live) = live else {
+        return Ok(Live::default());
+    };
+    // Only the archive uses the revisions. The scheduler modifies the live fields.
+    live.revision = None;
+    live.ledger_revision = None;
+    Ok(live)
 }
 
 fn recover(config: &Root) -> Result<()> {
     if let Some(transaction) = read::<Transaction>(config, NEXT)? {
-        if outdated_import(config, &transaction)? {
-            return remove_journal(config, NEXT);
-        }
         return apply(config, &transaction);
     }
     let mut file = match private::open(config, STAGED) {
@@ -275,10 +262,6 @@ fn recover(config: &Root) -> Result<()> {
         drop(file);
         return remove_journal(config, STAGED);
     };
-    if outdated_import(config, &transaction)? {
-        drop(file);
-        return remove_journal(config, STAGED);
-    }
     let live = read::<Live>(config, LIVE)?;
     verify_live(config, live.as_ref())?;
     if !transaction.extends_live(live.as_ref())? {
@@ -313,7 +296,7 @@ pub(super) fn commit(
     updates: std::collections::BTreeMap<String, Update>,
     reserve_space: bool,
 ) -> Result<()> {
-    let transaction = Transaction::new(config, live, updates, false)?;
+    let transaction = Transaction::new(config, live, updates)?;
     let bytes = encode(&transaction)?;
     if reserve_space {
         Space::measure(config)?.reserve(
@@ -609,26 +592,7 @@ fn remove_journal(config: &Root, name: &str) -> Result<()> {
 }
 
 fn publish_archive(config: &Root, transaction: &Transaction, live_digest: &[u8; 32]) -> Result<()> {
-    if transaction.importing && ledger(config, false)?.is_none() {
-        let staged = config.open_dir(IMPORT)?;
-        private::check_private_dir(&staged)?;
-        verify_import_source(&staged, transaction)?;
-        #[cfg(unix)]
-        storage::rename(config, IMPORT, LEDGER)?;
-        #[cfg(windows)]
-        {
-            use nacre_host::windows::files::Name;
-
-            let expected = staged.directory().identity();
-            drop(staged);
-            let dir = config.private_directory()?;
-            dir.rename_matching_entry(&Name::text(IMPORT)?, &Name::text(LEDGER)?, expected)?;
-        }
-    }
     let ledger = ledger(config, true)?.ok_or(Error::Storage)?;
-    if transaction.importing {
-        verify_import_source(&ledger, transaction)?;
-    }
     for (id, update) in &transaction.updates {
         let dir = storage::create_private_dir(&ledger, &hex(&digest(id.as_bytes())))?;
         apply_update(&dir, update)?;
@@ -668,253 +632,6 @@ fn apply_update(dir: &Root, update: &Update) -> Result<()> {
     private::replace(dir, HEAD, &encode(&update.entry)?)?;
     storage::sync(dir)?;
     Ok(())
-}
-
-#[derive(Deserialize)]
-struct Legacy {
-    health: std::collections::BTreeMap<super::Lane, super::Health>,
-    runs: std::collections::BTreeMap<String, LegacyRun>,
-    scripts: std::collections::BTreeMap<String, String>,
-    #[serde(default)]
-    reconciling_stop: bool,
-}
-
-#[derive(Deserialize)]
-struct LegacyRun {
-    role: super::Role,
-    model: String,
-    lane: super::Lane,
-    receipts: Vec<Option<Receipt>>,
-    pending: Option<super::Attempt>,
-    sealed: bool,
-}
-
-fn legacy_file(config: &Root) -> Result<Option<std::fs::File>> {
-    match private::open(config, LEGACY) {
-        Ok(file) => Ok(Some(file)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error.into()),
-    }
-}
-
-fn legacy_digest(config: &Root) -> Result<Option<[u8; 32]>> {
-    let Some(mut file) = legacy_file(config)? else {
-        return Ok(None);
-    };
-    let mut hash = blake3::Hasher::new();
-    io::copy(&mut file, &mut hash)?;
-    Ok(Some(*hash.finalize().as_bytes()))
-}
-
-fn outdated_import(config: &Root, transaction: &Transaction) -> Result<bool> {
-    if !transaction.importing || ledger(config, false)?.is_some() {
-        return Ok(false);
-    }
-    if current_parent(config)? != Parent::Empty {
-        return Err(Error::Storage);
-    }
-    Ok(transaction.import_source.is_none() || legacy_digest(config)? != transaction.import_source)
-}
-
-fn verify_import_source(dir: &Root, transaction: &Transaction) -> Result<()> {
-    if let Some(source) = transaction.import_source
-        && read(dir, IMPORT_SOURCE)? != Some(source)
-    {
-        return Err(Error::Storage);
-    }
-    Ok(())
-}
-
-#[cfg(unix)]
-fn remove_import(config: &Root, name: &str, dir: Root, run_dirs: bool) -> Result<()> {
-    use rustix::fs::{AtFlags, Dir, FileType, statat, unlinkat};
-
-    private::check_private_dir(&dir)?;
-    for item in Dir::read_from(dir.launcher_dir()).map_err(io::Error::from)? {
-        let item = item.map_err(io::Error::from)?;
-        let child = item.file_name().to_str().map_err(|_| Error::Storage)?;
-        if matches!(child, "." | "..") {
-            continue;
-        }
-        let stat = statat(dir.launcher_dir(), child, AtFlags::SYMLINK_NOFOLLOW)
-            .map_err(io::Error::from)?;
-        if FileType::from_raw_mode(stat.st_mode) == FileType::Directory && run_dirs {
-            remove_import(&dir, child, dir.open_dir(child)?, false)?;
-        } else {
-            unlinkat(dir.launcher_dir(), child, AtFlags::empty()).map_err(io::Error::from)?;
-        }
-    }
-    storage::sync(&dir)?;
-    unlinkat(config.launcher_dir(), name, AtFlags::REMOVEDIR).map_err(io::Error::from)?;
-    Ok(storage::sync(config)?)
-}
-
-#[cfg(windows)]
-fn remove_import(config: &Root, name: &str, dir: Root, run_dirs: bool) -> io::Result<()> {
-    use nacre_host::windows::files::Name;
-
-    let directory = dir.private_directory()?;
-    let mut children = Vec::new();
-    directory.entries(|entry| {
-        if entry.reparse {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-        children
-            .try_reserve(1)
-            .map_err(|_| io::ErrorKind::OutOfMemory)?;
-        children.push(entry);
-        Ok(())
-    })?;
-    for entry in children {
-        let text = entry.name.to_str().ok_or(io::ErrorKind::InvalidData)?;
-        let name = Name::text(text)?;
-        let evidence = directory
-            .verify_name(&name, entry.identity)?
-            .require_single_link()?;
-        if evidence.directory {
-            if !run_dirs {
-                return Err(io::ErrorKind::InvalidData.into());
-            }
-            // The import contains one directory level for run heads.
-            remove_import(&dir, text, dir.open_dir(text)?, false)?;
-        } else {
-            directory.remove_matching_entry(&name, evidence)?;
-        }
-    }
-    storage::sync(&dir)?;
-    let parent = config.private_directory()?;
-    let name = Name::text(name)?;
-    let evidence = parent.verify_name(&name, directory.identity())?;
-    // Directory handles held open without delete sharing prevent removal.
-    drop(directory);
-    drop(dir);
-    parent.remove_matching_entry(&name, evidence)?;
-    storage::sync(config)
-}
-
-fn matching_import(config: &Root, source: [u8; 32]) -> Result<Option<Root>> {
-    match config.open_dir(IMPORT) {
-        Ok(dir) => {
-            private::check_private_dir(&dir)?;
-            if read(&dir, IMPORT_SOURCE)? == Some(source) {
-                return Ok(Some(dir));
-            }
-            // No rows from an older or unmarked import may survive a restart.
-            remove_import(config, IMPORT, dir, true)?;
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.into()),
-    }
-    Ok(None)
-}
-
-fn create_import(config: &Root, source: [u8; 32], space: &mut Space) -> Result<Root> {
-    let binding = encode(&source)?;
-    space.charge_file(0)?;
-    space.charge_file(binding.len())?;
-    let dir = storage::create_private_dir(config, IMPORT)?;
-    private::check_private_dir(&dir)?;
-    private::replace(&dir, IMPORT_SOURCE, &binding)?;
-    storage::sync(&dir)?;
-    storage::sync(config)?;
-    Ok(dir)
-}
-
-fn import_run_dir(ledger: &Root, id: &str, space: &mut Space) -> Result<Root> {
-    let name = hex(&digest(id.as_bytes()));
-    let dir = match ledger.open_dir(&name) {
-        Ok(dir) => dir,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            space.charge_file(0)?;
-            storage::create_private_dir(ledger, &name)?
-        }
-        Err(error) => return Err(error.into()),
-    };
-    private::check_private_dir(&dir)?;
-    Ok(dir)
-}
-
-fn import_file(dir: &Root, name: &str, bytes: &[u8], space: &mut Space) -> Result<()> {
-    match private::read(dir, name, bytes.len() as u64) {
-        Ok(prior) if prior == bytes => Ok(()),
-        Ok(_) => Err(Error::Storage),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            space.charge_file(bytes.len())?;
-            Ok(private::replace(dir, name, bytes)?)
-        }
-        Err(error) => Err(error.into()),
-    }
-}
-
-fn migrate(config: &Root) -> Result<Live> {
-    let Some(file) = legacy_file(config)? else {
-        return match config.open_dir(IMPORT) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Live::default()),
-            _ => Err(Error::Storage),
-        };
-    };
-    let mut input = BufReader::new(HashReader {
-        input: file,
-        hash: blake3::Hasher::new(),
-    });
-    let mut legacy: Legacy = serde_json::from_reader(&mut input).map_err(|_| Error::Storage)?;
-    let source = *input.get_ref().hash.finalize().as_bytes();
-    let mut live = Live {
-        health: legacy.health,
-        reconciling_stop: legacy.reconciling_stop,
-        ..Live::default()
-    };
-    for (id, run) in &mut legacy.runs {
-        if run
-            .pending
-            .as_ref()
-            .is_some_and(|attempt| attempt.status == Status::Active)
-        {
-            live.active.insert(
-                id.clone(),
-                super::Reservation {
-                    lane: run.lane,
-                    attempt: run.pending.take().ok_or(Error::Storage)?,
-                },
-            );
-        }
-    }
-
-    let mut transaction = Transaction::new(config, live, Default::default(), true)?;
-    transaction.import_source = Some(source);
-    let journal = encode(&transaction)?;
-    let staged = matching_import(config, source)?;
-    let mut space = Space::measure(config)?;
-    space.reserve(&transaction.live, &transaction.updates, journal.len() + 1)?;
-    let ledger = match staged {
-        Some(dir) => dir,
-        None => create_import(config, source, &mut space)?,
-    };
-    for (id, old) in legacy.runs {
-        let dir = import_run_dir(&ledger, &id, &mut space)?;
-        let mut run = Run::new(old.role, old.model, old.lane);
-        run.sealed = old.sealed;
-        run.pending = old.pending;
-        for steps in old.receipts.chunks(SEGMENT_STEPS) {
-            let segment = Segment::append(&mut run, steps.to_vec())?;
-            import_file(&dir, &segment.name(), &encode(&segment)?, &mut space)?;
-        }
-        import_file(&dir, HEAD, &encode(&Entry::Model(run))?, &mut space)?;
-        storage::sync(&dir)?;
-    }
-    for (id, builder) in legacy.scripts {
-        let dir = import_run_dir(&ledger, &id, &mut space)?;
-        import_file(&dir, HEAD, &encode(&Entry::Script(builder))?, &mut space)?;
-        storage::sync(&dir)?;
-    }
-    storage::sync(&ledger)?;
-    drop(ledger);
-    if legacy_digest(config)? != Some(source) {
-        return Err(Error::Storage);
-    }
-    publish_journal(config, &journal)?;
-    apply(config, &transaction)?;
-    Ok(transaction.live)
 }
 
 // The exact ID is stored in each occupied slot. Hashes choose the initial

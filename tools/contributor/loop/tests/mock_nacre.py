@@ -44,9 +44,12 @@ with open(path + ".lock", "a+") as lock:
         reply({"items": [{"anchor": "cd" * 32, "start": str(start), "trial": "0", "seal": str(start + 1),
                           "draw_height": str(start + 4), "first": str(start + 7), "last": str(start + 17)}],
                "next_cursor": None})
+    if operation == "node/principal":
+        reply({"principal": "contributor", "work_account": "aa" * 32, "work_approval": state.get("work_approval")})
     if operation == "work/build":
         agent = json.loads(argv[argv.index("--agent") + 1])
         assert agent["profile"] == "inert", agent
+        state.setdefault("budgets", []).append(agent["budget"]["requests"])
         policy = json.load(open(os.path.join(args[2], "training", "policy.json")))
         named = policy["grants"][0].get("build_payload")
         state.setdefault("builds", []).append({"payload": bytes(named).hex() if named else None, "height": height})
@@ -60,11 +63,16 @@ with open(path + ".lock", "a+") as lock:
         payload = json.loads(argv[argv.index("--payload") + 1])
         start = height + 1
         state["prepared_payload"] = payload
+        # With --sign the node's automation session signs the core.
+        signed = "--sign" in argv
+        commit = state.get("commit", "c0" * 32)
         reply({"at": at, "prepared": "ee" * 32, "payload": payload["id"], "payload_bytes": payload["bytes"],
                "deadline": {"anchor": "cd" * 32, "start": str(start), "trial": "0", "seal": str(start + 1),
                             "draw_height": str(start + 4), "first": str(start + 7), "last": str(start + 17)},
                "register_by": str(start + 1), "author": "aa" * 32, "payer": "aa" * 32, "fee": "0",
-               "stamp_bits": 9, "stamp": "3", "rebase": False, "initial": True, "core": "AAAA"})
+               "stamp_bits": 9, "stamp": "3", "rebase": False, "initial": not signed, "core": "AAAA",
+               "commit": {"type": "Commitment", "id": commit, "bytes": "900"} if signed else None,
+               "authority": "Tk9ERQ" if signed else None})
     if operation == "work/commit":
         state["committed"] = argv
         state.setdefault("release", {})[state.get("commit", "c0" * 32)] = {

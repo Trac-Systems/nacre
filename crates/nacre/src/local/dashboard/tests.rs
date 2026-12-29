@@ -751,32 +751,47 @@ fn the_page_lists_what_this_build_runs() {
     }
 }
 
-/// Each change the page hands to the main key is one named command.
+/// A person on this page never sees a command or a file to edit. What the page
+/// can do has a control, and what it cannot do is left out.
 #[test]
-fn the_page_names_a_terminal_command_for_every_main_key_change() {
-    let manifest: Value = serde_json::from_slice(manifest()).unwrap();
-    let pages = [
-        include_str!("human.js"),
-        include_str!("owner.js"),
-        include_str!("views/home.js"),
-        include_str!("views/wallet.js"),
-        include_str!("views/serve.js"),
-    ]
-    .concat();
-    let mut named = 0;
-    for row in OPERATIONS.iter().filter(|row| row.role.human_guarded()) {
-        if !pages.contains(&format!("'{}'", row.name)) {
-            continue;
+fn the_page_shows_no_command() {
+    let groups: BTreeSet<_> = OPERATIONS
+        .iter()
+        .map(|row| row.name)
+        .chain(LOCAL_ENTRIES.iter().map(|entry| entry.command))
+        .filter_map(|name| name.split(['/', ' ']).next())
+        .collect();
+    assert!(groups.contains("wallet") && groups.contains("mining"));
+    for asset in ASSETS
+        .iter()
+        .filter(|asset| asset.mime == JS || asset.mime == HTML)
+    {
+        let text = std::str::from_utf8(asset.body).unwrap();
+        // The one place that names a command recognizes a sentence of the node,
+        // so that the page can say it in other words.
+        for line in text
+            .lines()
+            .filter(|line| !line.contains("/Stopped before activation"))
+        {
+            for group in &groups {
+                assert!(
+                    !line.contains(&format!("nacre {group} ")),
+                    "{}: {line}",
+                    asset.path
+                );
+            }
+            for file in [
+                "nacre dashboard",
+                "grants.json",
+                "policy.json",
+                "mining.json",
+                "limits.json",
+                ".nacre/",
+            ] {
+                assert!(!line.contains(file), "{}: {line}", asset.path);
+            }
         }
-        named += 1;
-        let shown = &manifest["operations"][row.name];
-        assert_eq!(shown["terminal"], true, "{}", row.name);
-        assert_eq!(shown["served"], false, "{}", row.name);
     }
-    // Eleven for titles, seven for the account and its keys, four for open
-    // payments, two for a mining stake, one for a tab and one for the history
-    // after a finality stop.
-    assert_eq!(named, 26);
 }
 
 /// `PROBES` in service.js: whichever of these a page may ask tells it whether
@@ -1032,15 +1047,8 @@ fn the_manual_approves_what_the_page_uses() {
     for name in &listed {
         assert!(shipped.contains(name), "{name} is not in this build");
     }
-    // The page only prints the terminal commands of these, or reads what one did.
-    let by_hand = [
-        "wallet/batch-send",
-        "work/build",
-        "work/check-trial",
-        "work/commit",
-        "work/commit-prepare",
-        "work/reveal",
-    ];
+    // The page only names what these did, for example in a list of tasks.
+    let by_hand = ["wallet/batch-send", "work/build", "work/check-trial"];
     for asset in ASSETS.iter().filter(|asset| asset.mime == JS) {
         let text = std::str::from_utf8(asset.body).unwrap();
         for name in shipped.iter().filter(|name| !by_hand.contains(name)) {

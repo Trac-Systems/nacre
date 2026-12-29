@@ -90,7 +90,7 @@ pub(in crate::local) fn run(
                         .then(|| AuthRule::Single(Box::new(key.clone())));
                     let core = fields.core(net, role, initial, policy)?;
                     let review = Review::new(&pin, Operation::Sign, &core, &history)?.check_safety(node, &pin)?;
-                    safety::check_material(root, &subject.principal, &review)?;
+                    let scheduled = safety::schedule(root, &subject.principal, &pin, &review)?;
                     let (_, expected, message) = review.signer(&pin)?;
                     if key != expected {
                         return Err(Code::PermissionDenied.into());
@@ -98,6 +98,9 @@ pub(in crate::local) fn run(
                     fields.verify_sponsor(&opening, net, &core, policy)?;
                     let spend = spend_bound(&fields, tag, &opening, &review.quote)?;
                     check_human_spend(input, fields.account, height, review.quote.reserve, spend)?;
+                    if let Some((_, opening, _)) = &scheduled {
+                        opening.check_budget(input, &review, spend)?;
+                    }
                     let queued = queued_copy(root, review.id)?;
                     if queued.is_none() {
                         check_queue_room(root, review.id)?;
@@ -106,14 +109,16 @@ pub(in crate::local) fn run(
                     if let Some(disclosure) = &review.disclosure {
                         terminal.approve(disclosure).map_err(wallet_failure)?;
                     }
-                    terminal
-                        .approve(&format!(
-                            "{}\nApprove signing and queueing this transaction for the local producer.",
-                            review.describe()
-                        ))
-                        .map_err(wallet_failure)?;
+                    let description = match &scheduled {
+                        Some((_, _, disclosure)) => format!("{}\n{disclosure}\nApprove signing and queueing the reservation for the local producer.", review.describe()),
+                        None => format!("{}\nApprove signing and queueing this transaction for the local producer.", review.describe()),
+                    };
+                    terminal.approve(&description).map_err(wallet_failure)?;
                     terminal.check_foreground().map_err(wallet_failure)?;
                     same_archive()?;
+                    let (witness, opening_witness) = primary.sign_with_opening(
+                        &message, scheduled.as_ref().map(|(_, opening, _)| opening.message())
+                    ).map_err(wallet_failure)?;
                     let bytes = match queued {
                         Some(bytes) => {
                             let queued = QueuedTx::read(&bytes, &hex(review.id), policy)?;
@@ -127,13 +132,16 @@ pub(in crate::local) fn run(
                         }
                         None => {
                             let proof =
-                                Proof::new(vec![primary.sign(&message).map_err(wallet_failure)?])
+                                Proof::new(vec![witness])
                                     .map_err(fees::quote_error)?;
                             fields.signed(&core, &proof.encode_to_vec(), policy)?
                         }
                     };
                     let submit = Review::new(&pin, Operation::Submit, &bytes, &history)?.check_safety(node, &pin)?;
                     same_archive()?;
+                    if let Some((id, opening, _)) = &scheduled {
+                        opening.retain(root, &subject.principal, &pin, *id, opening_witness)?;
+                    }
                     safety::record_submission(root, &subject.principal, &pin, &submit)?;
                     submit.enqueue(root, || terminal.check_foreground().map_err(wallet_failure))
                 },

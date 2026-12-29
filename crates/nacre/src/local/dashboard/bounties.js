@@ -11,7 +11,7 @@ import { fromAccount, move, pay } from '/money.js';
 import { TEST as LIMIT, bounty, bountyTest } from '/nbe.js';
 import { budget, value } from '/plan.js';
 import { node } from '/state.js';
-import { account, button, dialog, empty, facts, form, id, kindName, kv, paged, pill, table } from '/ui.js';
+import { account, button, dialog, empty, facts, form, id, kindName, kv, notice, paged, pill, table } from '/ui.js';
 
 /** Blocks between the end of tagging and the last block that may show the test (08 §6.2). */
 const WINDOW = 16n;
@@ -19,9 +19,9 @@ const WINDOW = 16n;
 const SHARE = 10n;
 
 const TEST = { name: 'file', label: 'Test file', kind: 'file' };
-const KEEP = 'Keep the test file. Only it can show the test, and nobody can make it again.';
+const KEEP = 'Keep the test file. Without it nobody can show the test.';
 
-const ticks = gain => `${count(gain)} ${BigInt(gain) === 1n ? 'tick' : 'ticks'}`;
+const ticks = gain => `${count(gain)} ${BigInt(gain) === 1n ? 'point' : 'points'}`;
 
 async function chosenTest(file) {
   const test = bountyTest(await load(file));
@@ -35,9 +35,9 @@ function writer(use) {
   const draw = () => {
     const all = texts.reduce((sum, { ids }) => sum + ids.length, 0);
     fill(list, texts.map((item, i) => h('div', { class: 'line' },
-      h('div', null, h('b', null, `Text ${count(i + 1)}`), h('small', null, `${count(item.ids.length)} tokens. ${item.text.slice(0, 60).trim()}${item.text.length > 60 ? '…' : ''}`)),
+      h('div', null, h('b', null, `Text ${count(i + 1)}`), h('small', null, `${count(item.ids.length)} word pieces. ${item.text.slice(0, 60).trim()}${item.text.length > 60 ? '…' : ''}`)),
       button('Remove', () => { texts.splice(i, 1); draw(); }, { small: true, tone: 'ghost' }))),
-    texts.length > 0 && [h('p', { class: 'note' }, `${count(all)} of ${count(LIMIT.ids)} tokens used, ${count(texts.length)} of ${count(LIMIT.texts)} texts.`),
+    texts.length > 0 && [h('p', { class: 'wait' }, `${count(all)} of ${count(LIMIT.ids)} word pieces, ${count(texts.length)} of ${count(LIMIT.texts)} texts`),
       h('div', { class: 'row' }, button('Save the test and use it', () => {
         const bytes = new TextEncoder().encode(JSON.stringify(texts.map(({ ids }) => ids)));
         save(bytes, 'bounty-test.json');
@@ -46,14 +46,14 @@ function writer(use) {
       }, { tone: 'go' }))]);
   };
   const add = form({
-    fields: [{ name: 'text', label: 'Text', kind: 'long', raw: true, hint: `At least ${count(LIMIT.least)} tokens, a few hundred words are plenty. The last ${count(LIMIT.least - 1)} tokens are scored.` }],
+    fields: [{ name: 'text', label: 'Text', kind: 'long', raw: true, hint: 'A few hundred words are plenty. The end of the text is what counts.' }],
     yes: 'Add this text', tone: 'sec',
     submit: async ({ text }) => {
       if (texts.length === LIMIT.texts) throw new Error(`A test has at most ${LIMIT.texts} texts.`);
       const { ids } = await call('bounty/tokenize', { text });
-      if (ids.length < LIMIT.least) throw new Error(`This text has ${count(ids.length)} tokens. It needs at least ${count(LIMIT.least)}.`);
+      if (ids.length < LIMIT.least) throw new Error(`This text is too short. It has ${count(ids.length)} word pieces and needs at least ${count(LIMIT.least)}.`);
       const left = LIMIT.ids - texts.reduce((sum, item) => sum + item.ids.length, 0);
-      if (ids.length > left) throw new Error(`This text has ${count(ids.length)} tokens, and ${count(left)} are left for this test.`);
+      if (ids.length > left) throw new Error(`This text is too long. It has ${count(ids.length)} word pieces, and ${count(left)} are left for this test.`);
       texts.push({ text, ids });
       add.inputs.text.value = '';
       draw();
@@ -61,14 +61,15 @@ function writer(use) {
   });
   const box = dialog({
     title: 'Write a test', className: 'big',
-    body: [h('p', { class: 'note' }, 'Use texts the model gets wrong and nobody else has. Only your own node sees them. It turns them into the tokens the chain compares.'), add, list],
+    why: 'Use texts the model gets wrong and nobody else has. Only your own node sees them.',
+    body: [add, list],
   });
 }
 
 /** Blocks from registering an edit to its landing, from the newest trial. */
 async function trialBlocks() {
   const trials = await collect('chain/trials', { source: HEAD }, 40);
-  if (!trials.length) throw new Error('No trial is live yet. Try again after the next block.');
+  if (!trials.length) throw new Error('No round is open yet. Try again after the next block.');
   const { start, last } = trials.at(-1);
   return BigInt(last) - BigInt(start) + 1n;
 }
@@ -82,18 +83,18 @@ async function create(changed) {
   const plan = {
     ...move('bounty/open'),
     fits: key => key.recipients === null,
-    misfit: 'Opening one needs a key that can pay anyone and lists this action. Add one in the terminal.',
+    misfit: 'Opening a bounty needs a spending key that can pay anyone.',
     fields: [
       ...move('bounty/open').fields,
-      { ...TEST, hint: 'JSON with one list of token IDs for each text. 1 to 16 texts, each longer than 128 tokens. The file stays in this browser.' },
+      { ...TEST, hint: 'A test you wrote before. It stays in this browser.' },
       served('bounty/tokenize') && { part: inputs => h('div', { class: 'row' }, button('Write one from text', () => writer(file => {
         const chosen = new DataTransfer();
         chosen.items.add(file);
         inputs().file.files = chosen.files;
       }), { small: true })) },
-      { name: 'gain', label: 'Smallest gain that counts', kind: 'number', half: true, unit: 'ticks', example: '1' },
-      { name: 'cost', label: 'Most work to score it', kind: 'number', half: true, unit: 'raw work', value: String(fits), hint: `Held free in blocks until the test is shown. The next block takes at most ${count(fits)}.` },
-      { name: 'openUntil', label: 'Takes edits until block', kind: 'number', half: true, value: String(next + wait + WINDOW / 2n) },
+      { name: 'gain', label: 'Smallest gain that counts', kind: 'number', half: true, unit: 'points', example: '1' },
+      { name: 'cost', label: 'Most work to score it', kind: 'number', half: true, unit: 'work', value: String(fits), hint: `The next block takes at most ${count(fits)}.` },
+      { name: 'openUntil', label: 'Open until block', kind: 'number', half: true, value: String(next + wait + WINDOW / 2n) },
       { name: 'revealBy', label: 'Show the test by block', kind: 'number', half: true, value: String(next + wait + WINDOW) },
     ].filter(Boolean),
     read: async v => {
@@ -102,21 +103,21 @@ async function create(changed) {
       const [open, show] = [BigInt(v.openUntil), BigInt(v.revealBy)];
       const now = BigInt((await call('chain/head')).height) + 1n;
       if (v.amount === 0n || BigInt(v.gain) === 0n || BigInt(v.cost) === 0n) throw new Error('The reward, the gain and the work have to be more than zero.');
-      if (open >= show) throw new Error('The last block for the test has to come after the last block for edits.');
-      if (open < now + wait) throw new Error(`No edit can land before block ${count(now + wait)}. Take edits at least until then.`);
+      if (open >= show) throw new Error('The test has to be shown after the bounty closes.');
+      if (open < now + wait) throw new Error(`Nobody can win before block ${count(now + wait)}. Keep it open at least until then.`);
       if (show > now + wait + WINDOW) throw new Error(`The test has to be shown by block ${count(now + wait + WINDOW)} at the latest.`);
     },
     rows: v => [
-      kv('Test', id(v.test, 'Test ID'), 'Only this ID goes on the chain now'),
+      kv('Test', id(v.test, 'Test ID'), undefined, 'Only this fingerprint is public until you show the test.'),
       kv('Smallest gain that counts', ticks(v.gain)),
-      kv('Most work to score it', `${count(v.cost)} raw work`, 'Stays the same if the limits of a block shrink')],
-    terms: v => [['First edit can land at', next + wait], ['Takes edits until', v.openUntil], ['Show the test by', v.revealBy]],
+      kv('Most work to score it', count(v.cost))],
+    terms: v => [['First result at', next + wait], ['Open until', v.openUntil], ['Show the test by', v.revealBy]],
     last: v => BigInt(v.openUntil) - wait,
-    note: `The reward leaves this account now. It comes back if no edit is tagged for this bounty, or if none does better. If the test is not shown in time, all tagged edits share it. ${KEEP}`,
+    note: `The reward leaves this account now. It comes back if nobody does better. If you do not show the test in time, everyone who entered shares it. ${KEEP}`,
   };
   await fromAccount(plan.title, from => pay({
     move: plan, from, network: node.network,
-    done: () => { changed(); dialog({ title: 'Bounty sent', body: [h('p', null, 'It is open when a block takes it.'), h('p', null, KEEP)] }); },
+    done: () => { changed(); dialog({ title: 'Bounty sent', body: notice('Keep the test file', 'Without it nobody can show the test.') }); },
   }));
 }
 
@@ -138,7 +139,7 @@ export function payout({ amount, creator, tags, revealed, gains, gain }) {
 /** What the next block allows. */
 function stage(record, next) {
   if (record.revealed) return { text: 'Test shown', tone: 'ok', pay: true };
-  if (next <= record.openUntil) return { text: 'Takes edits', tone: 'ok' };
+  if (next <= record.openUntil) return { text: 'Open', tone: 'ok' };
   if (next <= record.revealBy) return { text: 'Waiting for the test', tone: 'warn', show: true };
   return { text: 'Test never shown', tone: 'bad', pay: true };
 }
@@ -160,17 +161,17 @@ async function open(entry, changed) {
       if (test.hash !== record.test) throw new Error('This is not the test of this bounty. Nothing was sent.');
       v.test = test.bytes;
     },
-    rows: v => [kv('Test', id(testHash(v.test), 'Test ID'), 'Matches the bounty')],
+    rows: v => [kv('Test', id(testHash(v.test), 'Test ID'), 'Matches')],
     last: () => record.revealBy,
-    note: 'Everyone can read the test once this is sent. The network then scores each tagged edit on it.',
+    note: 'Everyone can read the test once this is sent.',
   };
   const shares = record && payout(record);
   const settle = {
     ...move('bounty/settle'),
     pays: (key, from) => key.recipients === null || shares.every(share => share.account === from || key.recipients.includes(share.account)),
-    misfit: 'The key may not pay everyone who gets a part. Use one without a list of accounts, or one that lists them.',
+    misfit: 'The spending key may not pay everyone who gets a part.',
     rows: () => shares.map(share => kv(share.back ? 'Goes back to' : 'Goes to', account(share.account, node.network), money(share.amount))),
-    note: 'It pays out what the chain already decided, whoever sends this.',
+    note: 'It pays out what is already decided.',
   };
   const box = dialog({
     title: 'Bounty',
@@ -181,21 +182,21 @@ async function open(entry, changed) {
         facts(
           kv('Funded by', account(record.creator, node.network)),
           kv('Smallest gain that counts', ticks(record.gain)),
-          kv('Takes edits until', `Block ${count(record.openUntil)}`, until(record.openUntil, height)),
+          kv('Open until', `Block ${count(record.openUntil)}`, until(record.openUntil, height)),
           kv('Test must be shown by', `Block ${count(record.revealBy)}`, until(record.revealBy, height)),
-          kv('Test', id(record.test, 'Test ID'), record.revealed ? 'Shown on the chain' : 'Hidden until its owner shows it'),
-          kv('Most work to score it', `${count(record.cost)} raw work`),
-          kv('Storage deposit', money(record.deposit), 'Goes back to whoever funded it')),
-        h('h3', null, 'Tagged edits'),
-        record.tags.length ? table(['Edit', 'Author', 'Landed', 'Gain on the test', now.pay ? 'Gets' : ''], record.tags.map((tag, i) => [
-          id(tag.commit, 'Edit ID'), account(tag.author, node.network), `Block ${count(tag.height)}`, record.revealed ? ticks(record.gains[i] ?? 0n) : 'Not known yet',
-          now.pay ? money(shares.find(share => share.commit === tag.commit)?.amount ?? 0n) : ''])) : h('p', { class: 'note' }, 'None. At most two edits can be tagged.'),
-        now.pay && shares[0].back && h('p', { class: 'note' }, 'The whole reward goes back to whoever funded it.'),
-      ] : empty('Unknown format', 'This page cannot read the bounty. Update the node.'),
+          kv('Test', id(record.test, 'Test ID'), record.revealed ? 'Shown' : 'Still hidden'),
+          kv('Most work to score it', count(record.cost)),
+          kv('Deposit', money(record.deposit), undefined, 'Goes back to whoever funded it.')),
+        h('h3', null, 'Improvements that entered'),
+        record.tags.length ? table(['Improvement', 'By', 'Accepted', 'Points', now.pay ? 'Gets' : ''], record.tags.map((tag, i) => [
+          id(tag.commit, 'Improvement ID'), account(tag.author, node.network), `Block ${count(tag.height)}`, record.revealed ? ticks(record.gains[i] ?? 0n) : 'Not known yet',
+          now.pay ? money(shares.find(share => share.commit === tag.commit)?.amount ?? 0n) : ''])) : empty('None yet'),
+        now.pay && shares[0].back && facts(kv('Reward', 'Goes back to whoever funded it')),
+      ] : empty('Cannot show this', 'It needs a newer version of Nacre.'),
       h('div', { class: 'row' },
         now?.show && served('bounty/reveal') && button('Show the test', sign(show), { tone: 'go', chain: true }),
         now?.pay && served('bounty/settle') && button('Pay it out', sign(settle), { tone: 'go', chain: true })),
-      now && !now.show && !now.pay && h('p', { class: 'note' }, `The test can be shown from block ${count(record.openUntil + 1n)} on, ${until(record.openUntil + 1n, height)}.`),
+      now && !now.show && !now.pay && facts(kv('Test can be shown', `From block ${count(record.openUntil + 1n)}`, until(record.openUntil + 1n, height))),
     ],
   });
 }
@@ -205,6 +206,7 @@ export function bounties(scope) {
   const reload = () => list?.reload();
   return scope.panel({
     title: 'Bounties',
+    why: 'Someone locks a reward for a test the model fails. Improvements that do better on it share the reward.',
     needs: ['bounty/list', 'bounty/show', 'jobs/read'],
     wide: true,
     tools: served('bounty/open') && served('chain/trials') && served('compute/budget') && button('Open a bounty', () => create(reload), { small: true, glyph: 'plus', chain: true }),
@@ -212,7 +214,7 @@ export function bounties(scope) {
       scope, operation: 'bounty/list', input: { source: HEAD }, head: ['Bounty', 'Reward', 'State', 'Test shown by', ''],
       row: entry => [id(entry.id), money(entry.amount, entry.asset), kindName(entry.kind), entry.unlock === null ? 'Not set' : [`Block ${count(entry.unlock)}`, h('small', null, until(entry.unlock, node.status.head.height))],
         button('Details', () => open(entry, reload), { small: true, tone: 'ghost' })],
-      none: empty('No open bounties', 'Someone can lock a reward for a test the model fails. Edits that do better on it share the reward.'),
+      none: empty('No open bounties', 'Open one if you know something the model gets wrong.'),
     })),
   });
 }

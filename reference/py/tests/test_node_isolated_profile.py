@@ -179,7 +179,7 @@ class ProfileStaging(TestCase):
 
     def test_exact_profiles_and_genesis(self):
         self.assertEqual(self.unapproved.parent.id.hex(), TINY_GENESIS)
-        self.assertEqual(self.net.parent.id.hex(), "102545d65350a54766e91ca07005cac47fd67a7a4f5f4b301a26bbad4532f39c")
+        self.assertEqual(self.net.parent.id.hex(), "d62d5abce1cd9ec90c269e6c552f5ee4dd03d8ae3218f322f86dc8e636947827")
         for enabled, puzzle, digest in (
                 (False, None, parameters.DEFAULT_ID), (False, parameters.PUZZLE, parameters.TINY_ID),
                 (True, None, "9b1a16ad879046755794c7ebd7c90fd5c84ee7e9c882fe0c1aef3ff54b81d1aa"),
@@ -310,11 +310,11 @@ class ProfileStaging(TestCase):
         rebuilt = path_visits(staging._active(self.net, p.book) | objects, rid, prior=p.rules,
                               bridge=bridge, evidence=report)
         self.assertEqual(checked.visits, rebuilt)
-        self.assertEqual(checked.stage_usage, (24_321_678, 7_341, 7_360))
+        self.assertEqual(checked.stage_usage, (24_331_912, 7_341, 7_360))
         ordered = b"".join(u8(kind) + digest + u64(length) for (kind, digest), length in checked.visits)
         self.assertEqual(len(ordered), 300_981)
         self.assertEqual(H("upgrade-spec", ordered).hex(),
-                         "197f08ba934f7fcb52cc92dc192e52dd8af4afd93cfbf1ee5c1a6cc427e58585")
+                         "dd3701aa14ab579e67b10b0233de01f96241823751ccda74b0faf50ec0450e34")
         self.assertEqual(tuple(postings.stage.attempted.items()), rebuilt)
         self.assertEqual(checked.stage_usage, tuple(postings.stage.totals))
         with patch.object(staging.CatalogTraversal, "visit", side_effect=AssertionError("duplicate traversal")):

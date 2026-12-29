@@ -68,12 +68,6 @@ def read_json(path, default=None):
         return default
 
 
-def owner_only(path):
-    """True if PATH is a regular file that only its owner can read or write."""
-    info = os.stat(path)
-    return (info.st_mode & 0o077) == 0 and os.path.isfile(path)
-
-
 class BoundedLog:
     """A line log that rotates at MAX_BYTES and keeps FILES old copies."""
 

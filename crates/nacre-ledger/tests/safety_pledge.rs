@@ -1,11 +1,12 @@
 //! The author pledge authority of Commitment 8 under the safety profile.
 
-use nacre_codec::{Encode, Error, Hash, h_fixture_unchecked};
+use nacre_codec::{Encode, Error, Hash, List, SortedSet, h_fixture_unchecked};
 use nacre_crypto::{HybridSecretKey, Key, Net, Sig, SigningMessage, SigningPurpose};
 use nacre_ledger::{
-    Account, AccountSigningContext, AuthRule, AuthorityContent, AuthorityPolicy, Ledger, LedgerKey,
-    LedgerLeaf, Proof, Signer, TrainingAttempt, training_delegation_core,
-    verify_pledged_commitment, verify_reveal,
+    Account, AccountSigningContext, AssetLimit, AuthRule, AuthorityContent, AuthorityPolicy,
+    Ledger, LedgerKey, LedgerLeaf, Proof, Ring, SessionEntry, SessionGrant, Signer,
+    TRAINING_PLEDGE, TrainingAttempt, training_delegation_core, verify_pledged_commitment,
+    verify_reveal,
 };
 use nacre_rules::{
     PledgedCore, pledged_reveal_wire,
@@ -99,8 +100,10 @@ fn core<'a>(author: Hash, payer: Hash, fee: u128, declaration: &'a [u8]) -> Pled
     }
 }
 
-/// Only the author's own Master rule can pledge. A session, a training
-/// delegate, a fee sponsor or the commit-sign authority itself cannot.
+/// Without a session holding the training pledge permission only the
+/// author's own Master rule can pledge. A session the account never
+/// granted, a training delegate, a fee sponsor or the commit-sign authority
+/// itself cannot.
 #[test]
 fn delegate_cannot_pledge() {
     let policy = policy();
@@ -157,7 +160,10 @@ fn delegate_cannot_pledge() {
         Signer::Session { key_id: 0 },
         None,
     );
-    assert_eq!(verify(&session).unwrap_err(), refused);
+    assert_eq!(
+        verify(&session).unwrap_err(),
+        Error::InvalidValue("missing session grant")
+    );
     let delegate = Key::new(payer_key.public_key().unwrap(), policy.caps.key_bytes).unwrap();
     let grant = Sig::new(
         author_key
@@ -433,5 +439,472 @@ fn payer_cannot_fund_the_principal() {
             legacy
         )
         .is_err()
+    );
+}
+
+/// The automation authority: one session key holding the training pledge,
+/// commitment and reveal permissions.
+const AUTOMATION: u64 = (1 << TRAINING_PLEDGE) | (1 << 48) | (1 << 49);
+
+fn session_grant(key: &HybridSecretKey, actions: u64, expiry: u64, limit: u128) -> SessionGrant {
+    SessionGrant {
+        key: Box::new(key.public_key().unwrap()),
+        co_key: None,
+        expiry_height: expiry,
+        max_per_day: List::new(vec![AssetLimit {
+            asset: [0; 32],
+            limit,
+        }])
+        .unwrap(),
+        recipients: None,
+        actions,
+        lane: 1,
+        calls: SortedSet::new(vec![]).unwrap(),
+    }
+}
+
+/// Install `author` under its Master `rule` at authority `epoch`, with
+/// `grant` as session key 0 of epoch 0 when given. Without a grant the key
+/// ID stays issued, as after its revocation.
+fn install_with_session(
+    ledger: &mut Ledger,
+    author: Hash,
+    rule: &AuthRule,
+    balance: u128,
+    epoch: u64,
+    grant: Option<SessionGrant>,
+) {
+    let mut body = Account::with_balance(balance);
+    body.auth = Some(rule.clone());
+    body.auth_epoch = epoch;
+    body.session_key_next_id = 1;
+    body.session_count = u8::from(grant.is_some());
+    ledger
+        .insert(
+            LedgerKey::Account(author),
+            LedgerLeaf::Account(Box::new(body)),
+        )
+        .unwrap();
+    if let Some(grant) = grant {
+        let mut entry = SessionEntry {
+            depositor: author,
+            rate: 1,
+            deposit: 0,
+            epoch: 0,
+            grant,
+            spent: List::new(vec![Ring::default()]).unwrap(),
+        };
+        entry.deposit = entry.required_deposit().unwrap();
+        ledger.fixture_write_session(author, 0, entry).unwrap();
+    }
+}
+
+fn session_remaining(ledger: &Ledger, author: Hash, height: u64) -> u128 {
+    ledger
+        .session(author, 0)
+        .unwrap()
+        .unwrap()
+        .remaining(height, [0; 32])
+        .unwrap()
+}
+
+/// After the one Master grant, the automation session signs the
+/// commitment, the pledge and the opening. The pledge stays the author's
+/// own principal, and a session pledge posts it with the self-paid fee as a
+/// gross debit on that session's ring. A Master pledge still works and
+/// never enters a ring.
+#[test]
+fn automation_session_fills_the_pledge_commitment_and_opening() {
+    let policy = policy();
+    let (attempt, context) = attempt();
+    let main = HybridSecretKey::from_seeds(&[1; 32], &[2; 32]).unwrap();
+    let automation = HybridSecretKey::from_seeds(&[21; 32], &[22; 32]).unwrap();
+    let main_rule = rule(&main);
+    let author = account(&main_rule);
+    let limit = 3 * PLEDGE;
+    let mut ledger = Ledger::new();
+    install_with_session(
+        &mut ledger,
+        author,
+        &main_rule,
+        PLEDGE + FEE,
+        0,
+        Some(session_grant(&automation, AUTOMATION, 1000, limit)),
+    );
+    let declaration = [2, 0];
+    let wire = core(author, author, FEE, &declaration).wire();
+    let session = Signer::Session { key_id: 0 };
+    let author_auth = signed(
+        &automation,
+        SigningPurpose::CommitSign,
+        &wire,
+        session.clone(),
+        None,
+    );
+    let risk = signed(
+        &automation,
+        SigningPurpose::SafetyPledge,
+        &wire,
+        session.clone(),
+        None,
+    );
+    let commit =
+        verify_pledged_commitment(&ledger, attempt, &wire, &author_auth, None, &risk, policy)
+            .unwrap();
+    assert_eq!(
+        (
+            commit.author(),
+            commit.payer(),
+            commit.fee(),
+            commit.deposit()
+        ),
+        (author, author, FEE, Some(PLEDGE))
+    );
+    let mut budget = ledger.clone();
+    commit.reserve_fee(&mut budget, policy).unwrap();
+    assert_eq!(budget.spendable(author).unwrap(), 0);
+    assert_eq!(
+        session_remaining(&budget, author, attempt.start),
+        limit - PLEDGE - FEE
+    );
+
+    // The same session opens the edit under reveal-sign at the landing
+    // recheck, without a second debit.
+    let open = pledged_reveal_wire(RevealCore {
+        context,
+        commit: commit.id(),
+        author,
+        draw: [9; 32],
+        salt: [10; 32],
+        payload: [11; 32],
+        length: 76,
+        signals: 0,
+    });
+    let reveal = signed(
+        &automation,
+        SigningPurpose::RevealSign,
+        &open,
+        session.clone(),
+        None,
+    );
+    verify_reveal(&budget, 200, &commit, &open, &reveal, policy).unwrap();
+    // The pledge signature does not double as the opening, nor the reverse.
+    let as_pledge = signed(
+        &automation,
+        SigningPurpose::SafetyPledge,
+        &open,
+        session.clone(),
+        None,
+    );
+    assert!(verify_reveal(&budget, 200, &commit, &open, &as_pledge, policy).is_err());
+    assert!(
+        verify_pledged_commitment(
+            &ledger,
+            attempt,
+            &wire,
+            &author_auth,
+            None,
+            &author_auth,
+            policy
+        )
+        .is_err()
+    );
+
+    // The main key still pledges, next to a session commitment or alone.
+    let master_risk = signed(
+        &main,
+        SigningPurpose::SafetyPledge,
+        &wire,
+        Signer::Master,
+        None,
+    );
+    let mixed = verify_pledged_commitment(
+        &ledger,
+        attempt,
+        &wire,
+        &author_auth,
+        None,
+        &master_risk,
+        policy,
+    )
+    .unwrap();
+    let mut budget = ledger.clone();
+    mixed.reserve_fee(&mut budget, policy).unwrap();
+    assert_eq!(
+        session_remaining(&budget, author, attempt.start),
+        limit - FEE
+    );
+    let master_auth = signed(
+        &main,
+        SigningPurpose::CommitSign,
+        &wire,
+        Signer::Master,
+        None,
+    );
+    let manual = verify_pledged_commitment(
+        &ledger,
+        attempt,
+        &wire,
+        &master_auth,
+        None,
+        &master_risk,
+        policy,
+    )
+    .unwrap();
+    let mut budget = ledger.clone();
+    manual.reserve_fee(&mut budget, policy).unwrap();
+    assert_eq!(budget.spendable(author).unwrap(), 0);
+    assert_eq!(session_remaining(&budget, author, attempt.start), limit);
+    // A session pledge next to a Master commitment posts the principal only.
+    let pledged_only =
+        verify_pledged_commitment(&ledger, attempt, &wire, &master_auth, None, &risk, policy)
+            .unwrap();
+    let mut budget = ledger.clone();
+    pledged_only.reserve_fee(&mut budget, policy).unwrap();
+    assert_eq!(
+        session_remaining(&budget, author, attempt.start),
+        limit - PLEDGE
+    );
+}
+
+/// The main key ends the automation authority at any time: a revoked
+/// session, one past its expiry or one of an earlier authority epoch can
+/// neither pledge nor open an edit it pledged.
+#[test]
+fn revoked_expired_or_stale_automation_session_is_refused() {
+    let policy = policy();
+    let (attempt, context) = attempt();
+    let main = HybridSecretKey::from_seeds(&[1; 32], &[2; 32]).unwrap();
+    let automation = HybridSecretKey::from_seeds(&[21; 32], &[22; 32]).unwrap();
+    let main_rule = rule(&main);
+    let author = account(&main_rule);
+    let declaration = [2, 0];
+    let wire = core(author, author, FEE, &declaration).wire();
+    let session = Signer::Session { key_id: 0 };
+    let sign = |purpose, bytes: &[u8]| signed(&automation, purpose, bytes, session.clone(), None);
+    let author_auth = sign(SigningPurpose::CommitSign, &wire);
+    let risk = sign(SigningPurpose::SafetyPledge, &wire);
+    // A Master commitment isolates the pledge slot.
+    let master_auth = signed(
+        &main,
+        SigningPurpose::CommitSign,
+        &wire,
+        Signer::Master,
+        None,
+    );
+    let ledger_with = |epoch: u64, expiry: Option<u64>| {
+        let mut ledger = Ledger::new();
+        install_with_session(
+            &mut ledger,
+            author,
+            &main_rule,
+            PLEDGE + FEE,
+            epoch,
+            expiry.map(|expiry| session_grant(&automation, AUTOMATION, expiry, 3 * PLEDGE)),
+        );
+        ledger
+    };
+    let verify = |ledger: &Ledger, authority: &AuthorityContent| {
+        verify_pledged_commitment(ledger, attempt, &wire, authority, None, &risk, policy)
+    };
+
+    let live = ledger_with(0, Some(190));
+    let commit = verify(&live, &author_auth).unwrap();
+    let revoked = ledger_with(0, None);
+    let expired = ledger_with(0, Some(attempt.start));
+    let rotated = ledger_with(1, Some(190));
+    for authority in [&author_auth, &master_auth] {
+        assert_eq!(
+            verify(&revoked, authority).unwrap_err(),
+            Error::InvalidValue("missing session grant")
+        );
+        assert_eq!(
+            verify(&expired, authority).unwrap_err(),
+            Error::InvalidValue("session expired")
+        );
+        assert_eq!(
+            verify(&rotated, authority).unwrap_err(),
+            Error::InvalidValue("stale session epoch")
+        );
+    }
+
+    // The landing recheck refuses the opening once the pledge session ended,
+    // even though the opening itself is signed by the main key.
+    let opening = |commit: Hash| {
+        pledged_reveal_wire(RevealCore {
+            context,
+            commit,
+            author,
+            draw: [9; 32],
+            salt: [10; 32],
+            payload: [11; 32],
+            length: 76,
+            signals: 0,
+        })
+    };
+    let open = opening(commit.id());
+    let reveal = sign(SigningPurpose::RevealSign, &open);
+    verify_reveal(&live, 189, &commit, &open, &reveal, policy).unwrap();
+    assert!(verify_reveal(&live, 190, &commit, &open, &reveal, policy).is_err());
+    let pledged = verify(&live, &master_auth).unwrap();
+    let open = opening(pledged.id());
+    let main_reveal = signed(
+        &main,
+        SigningPurpose::RevealSign,
+        &open,
+        Signer::Master,
+        None,
+    );
+    verify_reveal(&live, 189, &pledged, &open, &main_reveal, policy).unwrap();
+    for ended in [&revoked, &rotated] {
+        assert!(verify_reveal(ended, 189, &pledged, &open, &main_reveal, policy).is_err());
+    }
+    assert!(verify_reveal(&live, 190, &pledged, &open, &main_reveal, policy).is_err());
+}
+
+/// A session without the pledge permission, a session whose daily limit
+/// cannot carry the pledge, an unissued key ID and a mismatched key or
+/// selector still cannot pledge. The permission exists only under the
+/// founding profile.
+#[test]
+fn other_keys_and_sessions_still_cannot_pledge() {
+    let policy = policy();
+    let (attempt, _) = attempt();
+    let main = HybridSecretKey::from_seeds(&[1; 32], &[2; 32]).unwrap();
+    let automation = HybridSecretKey::from_seeds(&[21; 32], &[22; 32]).unwrap();
+    let main_rule = rule(&main);
+    let author = account(&main_rule);
+    let declaration = [2, 0];
+    let wire = core(author, author, FEE, &declaration).wire();
+    let session = Signer::Session { key_id: 0 };
+    let session_auth = signed(
+        &automation,
+        SigningPurpose::CommitSign,
+        &wire,
+        session.clone(),
+        None,
+    );
+    let master_auth = signed(
+        &main,
+        SigningPurpose::CommitSign,
+        &wire,
+        Signer::Master,
+        None,
+    );
+    let risk = signed(
+        &automation,
+        SigningPurpose::SafetyPledge,
+        &wire,
+        session.clone(),
+        None,
+    );
+    let ledger_for = |actions: u64, limit: u128| {
+        let mut ledger = Ledger::new();
+        install_with_session(
+            &mut ledger,
+            author,
+            &main_rule,
+            PLEDGE + FEE,
+            0,
+            Some(session_grant(&automation, actions, 1000, limit)),
+        );
+        ledger
+    };
+    let verify = |ledger: &Ledger, authority: &AuthorityContent, risk: &AuthorityContent| {
+        verify_pledged_commitment(ledger, attempt, &wire, authority, None, risk, policy)
+    };
+
+    // Commitment and reveal permissions alone do not pledge.
+    let plain = ledger_for((1 << 48) | (1 << 49), 3 * PLEDGE);
+    assert_eq!(
+        verify(&plain, &session_auth, &risk).unwrap_err(),
+        Error::InvalidValue("session pledge permission")
+    );
+    let master_risk = signed(
+        &main,
+        SigningPurpose::SafetyPledge,
+        &wire,
+        Signer::Master,
+        None,
+    );
+    verify(&plain, &session_auth, &master_risk).unwrap();
+    // The pledge alone does not sign the commitment.
+    let pledge_only = ledger_for(1 << TRAINING_PLEDGE, 3 * PLEDGE);
+    verify(&pledge_only, &master_auth, &risk).unwrap();
+    assert!(verify(&pledge_only, &session_auth, &risk).is_err());
+
+    // The person's daily limit bounds the pledge and the fee the same
+    // session pays; nothing else bounds it.
+    let exact = ledger_for(AUTOMATION, PLEDGE + FEE);
+    verify(&exact, &session_auth, &risk).unwrap();
+    let short = ledger_for(AUTOMATION, PLEDGE + FEE - 1);
+    assert_eq!(
+        verify(&short, &session_auth, &risk).unwrap_err(),
+        Error::InvalidValue("session pledge allowance")
+    );
+    let pledge_limit = ledger_for(AUTOMATION, PLEDGE);
+    verify(&pledge_limit, &master_auth, &risk).unwrap();
+    let below = ledger_for(AUTOMATION, PLEDGE - 1);
+    assert_eq!(
+        verify(&below, &master_auth, &risk).unwrap_err(),
+        Error::InvalidValue("session pledge allowance")
+    );
+
+    let live = ledger_for(AUTOMATION, 3 * PLEDGE);
+    // The session key under a Master selector, the main key under the
+    // session selector, and an unissued key ID.
+    let as_master = signed(
+        &automation,
+        SigningPurpose::SafetyPledge,
+        &wire,
+        Signer::Master,
+        None,
+    );
+    assert!(verify(&live, &master_auth, &as_master).is_err());
+    let main_as_session = signed(
+        &main,
+        SigningPurpose::SafetyPledge,
+        &wire,
+        session.clone(),
+        None,
+    );
+    assert!(verify(&live, &master_auth, &main_as_session).is_err());
+    let unissued = signed(
+        &automation,
+        SigningPurpose::SafetyPledge,
+        &wire,
+        Signer::Session { key_id: 1 },
+        None,
+    );
+    assert!(verify(&live, &master_auth, &unissued).is_err());
+    // A session pledge carries no initial rule.
+    let with_initial = signed(
+        &automation,
+        SigningPurpose::SafetyPledge,
+        &wire,
+        session,
+        Some(main_rule.clone()),
+    );
+    assert!(verify(&live, &master_auth, &with_initial).is_err());
+    verify(&live, &master_auth, &risk).unwrap();
+
+    // Only the founding profile grants the pledge permission.
+    let grant = session_grant(&automation, AUTOMATION, 1000, 3 * PLEDGE);
+    grant.validate(100, policy).unwrap();
+    let legacy = AuthorityPolicy {
+        safety: false,
+        ..policy
+    };
+    assert_eq!(
+        grant.validate(100, legacy).unwrap_err(),
+        Error::InvalidValue("session grant constraints")
+    );
+    session_grant(&automation, (1 << 48) | (1 << 49), 1000, 3 * PLEDGE)
+        .validate(100, legacy)
+        .unwrap();
+    assert!(
+        session_grant(&automation, AUTOMATION | (1 << 46), 1000, 3 * PLEDGE)
+            .validate(100, policy)
+            .is_err()
     );
 }

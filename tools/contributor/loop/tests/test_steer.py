@@ -14,7 +14,10 @@ import urllib.parse
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 
-from contributor_loop import mayhem, plan as plans, sources, steer, store  # noqa: E402
+from contributor_loop import chat, plan as plans, sources, steer, store  # noqa: E402
+
+MODEL_A = "example-model-a"
+MODEL_B = "example-model-b"
 
 SOURCES = {"wiki-en": {"name": "Wikipedia (en)", "license": "cc-by-sa-4.0"},
            "code-a": {"name": "Code", "license": "mit"}}
@@ -34,19 +37,37 @@ GOOD = {"plan": {"method": "gradient", "regions": ["layers.1.mlp"], "data": [{"s
 
 
 class FakeClient:
-    def __init__(self, answers):
+    """Answers from a queue. The node's selection is STEERING with its
+    PLANNERS (an AccessError: the node refuses the list). An answer that is
+    a function is called with the client first, to change the selection
+    while the model answers."""
+
+    def __init__(self, answers, steering="auto", planners=(MODEL_A, MODEL_B), refusal=None):
         self.answers = list(answers)
         self.calls = []
+        self.steering = steering
+        self.planners = planners
+        self.refusal = refusal
 
-    def complete(self, role, model, messages, **kwargs):
-        self.calls.append((role, model, messages, kwargs))
+    def select(self, steering, planners=None):
+        self.steering = steering
+        self.planners = (() if steering == "off" else (steering,) if steering != "auto" else (MODEL_A, MODEL_B)) \
+            if planners is None else planners
+
+    def selection(self):
+        if self.refusal is not None:
+            raise self.refusal
+        return chat.Selection({"configured": True, "steering": self.steering,
+                               "planners": [] if self.steering == "off" else list(self.planners), "teachers": []})
+
+    def complete(self, role, model, run, step, messages, max_tokens=None):
+        self.calls.append((role, model, messages, {"max_tokens": max_tokens}, run, step))
         answer = self.answers.pop(0)
+        if callable(answer) and not isinstance(answer, Exception):
+            answer = answer(self)
         if isinstance(answer, Exception):
             raise answer
-        return {"content": answer, "model": model, "request_ids": ["r-%d" % len(self.calls)], "cost": 0.001}
-
-    def spend_today(self):
-        return {"contributor_usd": 0.002, "teacher_usd": 0.0, "caps_usd": [4.0, 1.0]}
+        return {"content": answer, "model": model, "request_id": "r-%d" % len(self.calls)}
 
 
 class SteeringTest(unittest.TestCase):
@@ -56,67 +77,126 @@ class SteeringTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             steer.extract_json("no object")
 
-    def test_answer_records_model_and_request_ids(self):
+    def test_answer_records_model_request_ids_and_the_choice(self):
         client = FakeClient([json.dumps(GOOD)])
         reply = steer.Steering(client).answer(REQUEST)
         self.assertEqual(reply["request"], REQUEST["id"])
-        self.assertEqual(reply["plan"]["assist"], [{"model": mayhem.DEEPSEEK, "request_ids": ["r-1"]}])
-        self.assertEqual(reply["steering"], {"model": mayhem.DEEPSEEK, "request_ids": ["r-1"]})
+        self.assertEqual(reply["plan"]["assist"], [{"model": MODEL_A, "request_ids": ["r-1"]}])
+        self.assertEqual(reply["steering"], {"model": MODEL_A, "request_ids": ["r-1"], "choice": "auto"})
+        self.assertEqual(set(reply), {"request", "plan", "search", "propose", "steering"})
         self.assertEqual(reply["search"], {"query": "multilingual encyclopedia text"})
         self.assertEqual(reply["plan"]["budget"]["memory_gb"], 20)
-        role, model, messages, kwargs = client.calls[0]
-        self.assertEqual((role, model), ("contributor", mayhem.DEEPSEEK))
-        self.assertFalse(kwargs["interactive"])
-        self.assertNotIn("tools", kwargs)
+        role, model, messages, kwargs, run, step = client.calls[0]
+        self.assertEqual((role, model, step), ("contributor", MODEL_A, 0))
+        self.assertEqual(run, chat.run_id("steer", REQUEST["id"], MODEL_A))
+        self.assertEqual(kwargs, {"max_tokens": None})
         self.assertIn("held-out", messages[0]["content"])
 
-    def test_busy_model_falls_through_the_preference_order(self):
-        client = FakeClient([mayhem.Busy("parked"), json.dumps(GOOD)])
+    def test_a_refusing_model_falls_through_the_preference_order(self):
+        client = FakeClient([chat.AccessError("limit-exceeded: busy"), json.dumps(GOOD)])
         reply = steer.Steering(client).answer(REQUEST)
-        self.assertEqual([call[1] for call in client.calls], [mayhem.DEEPSEEK, mayhem.RORO])
-        self.assertEqual(reply["steering"]["model"], mayhem.RORO)
+        self.assertEqual([call[1] for call in client.calls], [MODEL_A, MODEL_B])
+        self.assertEqual(reply["steering"]["model"], MODEL_B)
+        self.assertEqual(client.calls[1][4], chat.run_id("steer", REQUEST["id"], MODEL_B))
 
-    def test_invalid_answer_gets_one_repair_turn(self):
+    def test_invalid_answer_gets_one_repair_turn_in_the_same_run(self):
         bad = json.loads(json.dumps(GOOD))
         bad["plan"]["data"] = [{"source": "unapproved", "weight": 1}]
         client = FakeClient([json.dumps(bad), json.dumps(GOOD)])
         reply = steer.Steering(client).answer(REQUEST)
         self.assertEqual(reply["steering"]["request_ids"], ["r-1", "r-2"])
         self.assertIn("refused", client.calls[1][2][-1]["content"])
+        self.assertEqual([(call[4], call[5]) for call in client.calls],
+                         [(chat.run_id("steer", REQUEST["id"], MODEL_A), 0),
+                          (chat.run_id("steer", REQUEST["id"], MODEL_A), 1)])
 
     def test_answers_with_extra_fields_or_code_are_refused(self):
         bad = dict(GOOD, run="echo extra field")
-        client = FakeClient([json.dumps(bad), json.dumps(bad)] + [mayhem.Busy("x")] * 3)
+        client = FakeClient([json.dumps(bad), json.dumps(bad)] + [chat.AccessError("x")] * 3)
         self.assertIsNone(steer.Steering(client).answer(REQUEST))
 
-    def test_steering_choice_limits_models(self):
-        self.assertEqual(steer.model_order("deepseek"), (mayhem.DEEPSEEK,))
-        self.assertEqual(steer.model_order("flash-next"), ())
-        self.assertEqual(steer.model_order("flash-next", interactive=True), (mayhem.FLASH,))
-        self.assertEqual(steer.model_order("off"), ())
-        self.assertNotIn(mayhem.FLASH, steer.model_order("auto"))
-        self.assertEqual(steer.model_order("auto", interactive=True)[0], mayhem.FLASH)
-        self.assertIsNone(steer.Steering(FakeClient([])).answer(dict(REQUEST, steering="off")))
+    def test_the_node_choice_picks_the_models_whatever_the_request_says(self):
+        client = FakeClient([json.dumps(GOOD)], steering=MODEL_B, planners=(MODEL_B,))
+        reply = steer.Steering(client).answer(dict(REQUEST, steering=MODEL_A))
+        self.assertEqual([call[1] for call in client.calls], [MODEL_B])
+        self.assertEqual(reply["steering"], {"model": MODEL_B, "request_ids": ["r-1"], "choice": MODEL_B})
+        # The node resolves a removed pin to "auto", so the first contributor model plans.
+        client = FakeClient([json.dumps(GOOD)], steering="auto", planners=(MODEL_B,))
+        reply = steer.Steering(client).answer(dict(REQUEST, steering="example-model-gone"))
+        self.assertEqual(reply["steering"]["model"], MODEL_B)
+        for steering, planners in (("off", ()), ("auto", ())):
+            client = FakeClient([json.dumps(GOOD)], steering=steering, planners=planners)
+            self.assertIsNone(steer.Steering(client).answer(REQUEST))
+            self.assertEqual(client.calls, [])
+
+    def test_a_refused_model_list_asks_nobody(self):
+        client = FakeClient([json.dumps(GOOD)], refusal=chat.AccessError("invalid-argument: models.json"))
+        log = []
+
+        class Log:
+            def write(self, event, **fields):
+                log.append((event, fields))
+        self.assertIsNone(steer.Steering(client, log=Log()).answer(REQUEST))
+        self.assertEqual(client.calls, [])
+        self.assertEqual(log[0][0], "steer-refused")
+
+    def test_a_switch_during_a_reply_takes_effect_before_the_next_request(self):
+        def to_b(client):
+            client.select(MODEL_B)
+            return json.dumps(GOOD)
+        client = FakeClient([to_b, json.dumps(GOOD)])
+        reply = steer.Steering(client).answer(REQUEST)
+        # A's reply came after the switch: it is dropped and B is asked.
+        self.assertEqual([call[1] for call in client.calls], [MODEL_A, MODEL_B])
+        self.assertEqual(reply["steering"], {"model": MODEL_B, "request_ids": ["r-2"], "choice": MODEL_B})
+
+        def to_off(client):
+            client.select("off")
+            return json.dumps(GOOD)
+        client = FakeClient([to_off, json.dumps(GOOD)])
+        self.assertIsNone(steer.Steering(client).answer(REQUEST))
+        self.assertEqual(len(client.calls), 1)
+
+        bad = json.loads(json.dumps(GOOD))
+        bad["plan"]["data"] = [{"source": "unapproved", "weight": 1}]
+
+        def off_after(client):
+            client.answers.insert(0, json.dumps(GOOD))
+            return json.dumps(bad)
+        client = FakeClient([off_after])
+        steering = steer.Steering(client)
+        original = steering.allowed
+
+        def allowed(model):
+            # The switch lands between the refused answer and the repair turn.
+            if len(client.calls) == 1 and not getattr(allowed, "seen", False):
+                allowed.seen = True
+                return original(model)
+            client.select("off")
+            return original(model)
+        steering.allowed = allowed
+        self.assertIsNone(steering.answer(REQUEST))
+        self.assertEqual(len(client.calls), 1)
+
+    def test_max_tokens_is_passed_only_when_set(self):
+        client = FakeClient([json.dumps(GOOD)])
+        steer.Steering(client, max_tokens=512).answer(REQUEST)
+        self.assertEqual(client.calls[0][3], {"max_tokens": 512})
 
     def test_the_next_model_starts_from_the_original_prompt(self):
         bad = json.loads(json.dumps(GOOD))
         bad["plan"]["data"] = [{"source": "unapproved", "weight": 1}]
         client = FakeClient([json.dumps(bad), json.dumps(bad), json.dumps(GOOD)])
         reply = steer.Steering(client).answer(REQUEST)
-        self.assertEqual(reply["steering"], {"model": mayhem.RORO, "request_ids": ["r-3"]})
+        self.assertEqual(reply["steering"], {"model": MODEL_B, "request_ids": ["r-3"], "choice": "auto"})
         self.assertEqual(len(client.calls[2][2]), 2)
-        self.assertEqual(reply["plan"]["assist"], [{"model": mayhem.RORO, "request_ids": ["r-3"]}])
+        self.assertEqual(reply["plan"]["assist"], [{"model": MODEL_B, "request_ids": ["r-3"]}])
 
-    def test_a_reply_without_a_request_id_is_not_used(self):
-        class NoIds(FakeClient):
-            def complete(self, role, model, messages, **kwargs):
-                reply = super().complete(role, model, messages, **kwargs)
-                if model == mayhem.DEEPSEEK:
-                    reply["request_ids"] = []
-                return reply
-        client = NoIds([json.dumps(GOOD), json.dumps(GOOD)])
+    def test_a_reply_without_a_recordable_request_id_is_not_used(self):
+        client = FakeClient([chat.Invalid("the reply's request ID cannot be recorded"), json.dumps(GOOD)])
         reply = steer.Steering(client).answer(REQUEST)
-        self.assertEqual(reply["steering"]["model"], mayhem.RORO)
+        self.assertEqual(reply["steering"]["model"], MODEL_B)
+        self.assertEqual(reply["plan"]["assist"], [{"model": MODEL_B, "request_ids": ["r-2"]}])
 
     def test_a_source_object_takes_the_repair_turn(self):
         bad = json.loads(json.dumps(GOOD))
@@ -126,9 +206,14 @@ class SteeringTest(unittest.TestCase):
         self.assertEqual(reply["steering"]["request_ids"], ["r-1", "r-2"])
 
     def test_a_stop_ends_the_answer(self):
-        client = FakeClient([mayhem.Stopped("stop"), json.dumps(GOOD)])
+        client = FakeClient([chat.Stopped("stop"), json.dumps(GOOD)])
         self.assertIsNone(steer.Steering(client).answer(REQUEST))
         self.assertEqual(len(client.calls), 1)
+
+    def test_the_prompt_bans_no_material_by_model_family(self):
+        for word in ("Claude", "GPT", "Gemini", "Llama", "Mistral"):
+            self.assertNotIn(word, steer.SYSTEM)
+        self.assertIn("never propose text generated by a language model", steer.SYSTEM)
 
 
 class MirrorTest(unittest.TestCase):
@@ -142,7 +227,8 @@ class MirrorTest(unittest.TestCase):
         self.mac = os.path.join(self.root, "mac", "contributor")
         self.exchange = os.path.join(self.root, "exchange")
         self.client = FakeClient([json.dumps(GOOD)])
-        self.mirror = steer.Mirror(steer.LocalTransport(self.machine), self.mac, self.exchange, self.client)
+        self.mirror = steer.Mirror(steer.LocalTransport(self.machine), self.mac, self.exchange,
+                                   resolve=steer.Steering(self.client).choice)
 
     def machine_path(self, *parts):
         return os.path.join(self.machine, *parts)
@@ -155,17 +241,17 @@ class MirrorTest(unittest.TestCase):
             {"id": "wiki-en", "name": "W", "url": "u", "revision": "r", "license": "cc-by-sa-4.0",
              "license_evidence_url": "e", "size_bytes": 1, "origin": "starter", "provenance_note": ""}])
         store.write_json(os.path.join(self.mac, "control.json"),
-                         {"run": True, "max_memory_gb": 20, "steering": "deepseek"})
+                         {"run": True, "max_memory_gb": 20, "steering": MODEL_B})
+        self.client.select(MODEL_B)
         store.write_json(self.machine_path("contributor-loop", "steer", "outbox", "request-%s.json" % REQUEST["id"]),
                          REQUEST)
         report = self.mirror.sync()
         status = store.read_json(os.path.join(self.mac, "status.json"))
-        self.assertEqual(status["state"], "training")
-        self.assertEqual(status["spend_today"]["contributor_usd"], 0.002)
+        self.assertEqual(status, {"version": 1, "state": "training"})
         with open(os.path.join(self.mac, "history.jsonl")) as handle:
             self.assertEqual(handle.read(), '{"method": "grow"}\n')
         self.assertEqual(sources.load(self.mac)[0]["status"], "pending")
-        self.assertEqual(store.read_json(self.machine_path("contributor", "control.json"))["steering"], "deepseek")
+        self.assertEqual(store.read_json(self.machine_path("contributor", "control.json"))["steering"], MODEL_B)
         self.assertEqual(report["requests"], ["request-%s.json" % REQUEST["id"]])
         # The human approves on the Mac; the next sync carries it to the machine,
         # where the daemon merges it under its lock.
@@ -192,15 +278,59 @@ class MirrorTest(unittest.TestCase):
         # The same request is not answered twice.
         self.assertEqual(steer.serve_once(steer.Steering(self.client), self.mirror), [])
 
+    def test_the_node_steering_choice_reaches_the_request(self):
+        store.write_json(self.machine_path("contributor-loop", "steer", "outbox", "request-%s.json" % REQUEST["id"]),
+                         REQUEST)
+        store.write_json(os.path.join(self.mac, "control.json"), {"run": True, "steering": MODEL_B})
+        self.client.select(MODEL_B)
+        self.assertEqual(steer.serve_once(steer.Steering(self.client), self.mirror), [REQUEST["id"]])
+        self.assertEqual([call[1] for call in self.client.calls], [MODEL_B])
+
+    def test_the_machine_gets_the_choice_the_node_has_in_force(self):
+        # The person pinned a model that models.json no longer lists with the
+        # contributor role: the dashboard and the node show "auto", so does the machine.
+        store.write_json(os.path.join(self.mac, "control.json"),
+                         {"run": True, "max_memory_gb": 20, "steering": "example-model-gone"})
+        self.client.select("auto")
+        self.mirror.sync()
+        self.assertEqual(store.read_json(self.machine_path("contributor", "control.json")),
+                         {"run": True, "max_memory_gb": 20, "steering": "auto"})
+        self.assertEqual(store.read_json(os.path.join(self.mac, "control.json"))["steering"], "example-model-gone")
+        # When the node cannot say, the person's file goes as it is.
+        self.client.refusal = chat.AccessError("unavailable")
+        self.mirror.sync()
+        self.assertEqual(store.read_json(self.machine_path("contributor", "control.json"))["steering"],
+                         "example-model-gone")
+
+    def test_one_host_keeps_the_person_s_control_file(self):
+        data = os.path.join(self.root, "one-host")
+        contributor = os.path.join(data, "contributor")
+        os.makedirs(os.path.join(data, "contributor-loop", "steer", "outbox"))
+        os.makedirs(contributor)
+        store.write_json(os.path.join(contributor, "control.json"), {"run": True, "steering": "example-model-gone"})
+        self.client.select("auto")
+        mirror = steer.Mirror(steer.LocalTransport(data), contributor, os.path.join(self.root, "x"),
+                              resolve=steer.Steering(self.client).choice)
+        mirror.sync()
+        self.assertEqual(store.read_json(os.path.join(contributor, "control.json"))["steering"],
+                         "example-model-gone")
+
     def test_expired_requests_are_skipped(self):
         store.write_json(self.machine_path("contributor-loop", "steer", "outbox", "request-%s.json" % REQUEST["id"]),
                          dict(REQUEST, deadline=1))
         self.assertEqual(steer.serve_once(steer.Steering(FakeClient([])), self.mirror), [])
 
-    def test_steering_switched_off_retires_the_request(self):
+    def test_steering_switched_off_or_a_stopped_run_retires_the_request(self):
         store.write_json(self.machine_path("contributor-loop", "steer", "outbox", "request-%s.json" % REQUEST["id"]),
                          REQUEST)
         store.write_json(os.path.join(self.mac, "control.json"), {"run": True, "steering": "off"})
+        self.client.select("off")
+        self.assertEqual(steer.serve_once(steer.Steering(self.client), self.mirror), [])
+        self.assertEqual(self.client.calls, [])
+        store.write_json(self.machine_path("contributor-loop", "steer", "outbox", "request-%s.json" % REQUEST["id"]),
+                         dict(REQUEST, id="c000004-0123456789ab"))
+        store.write_json(os.path.join(self.mac, "control.json"), {"run": False, "steering": "auto"})
+        self.client.select("auto")
         self.assertEqual(steer.serve_once(steer.Steering(self.client), self.mirror), [])
         self.assertEqual(self.client.calls, [])
 

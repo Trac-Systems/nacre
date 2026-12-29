@@ -2553,6 +2553,8 @@ pub(in crate::local) mod check;
 mod diagnostics;
 mod item_disputes;
 mod mining_ready;
+#[cfg(unix)]
+mod relay;
 mod release;
 mod restart_pending;
 mod serve;
@@ -3207,6 +3209,8 @@ fn listener_startup_reports_errors_with_the_shared_envelope() {
 #[cfg(target_os = "macos")]
 #[path = "tests/agent_fixtures.rs"]
 mod agent_fixtures;
+#[path = "tests/founding_session.rs"]
+mod founding_session;
 mod models;
 mod openai;
 #[path = "tests/training.rs"]

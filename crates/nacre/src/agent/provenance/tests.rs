@@ -3,9 +3,9 @@ use serde_json::{Value, json};
 use super::*;
 use crate::local::agent::{
     BTreeSet, decode,
-    policy::{DEFAULT_LIST, Lane},
+    models::tests::MODEL_A,
     scheduler::Outcome,
-    tests::{RORO, at, capacity, job},
+    tests::{at, configured, job, reserve},
 };
 
 fn encode(text: &str) -> Result<Vec<u32>> {
@@ -86,14 +86,13 @@ pub(in crate::local) fn exam_candidates(
     texts: [&str; 2],
 ) -> [Hash; 2] {
     use crate::local::{
-        agent::{APPROVED_FILE, HISTORY_CHECKPOINT, INVENTORY, hex, tests::put},
+        agent::{HISTORY_CHECKPOINT, INVENTORY, hex, tests::put},
         launcher::RootKind,
     };
 
     let data = launcher.root(RootKind::Data).unwrap();
     let config = launcher.config();
     let tokenizer = nacre_text::Tokenizer::load(launcher.data_path().join("tokenizer")).unwrap();
-    put(data, APPROVED_FILE, DEFAULT_LIST);
     crate::local::agent::tests::fixtures(data);
     let mut reviews = BTreeMap::new();
     let ids = texts.map(|text| {
@@ -131,13 +130,13 @@ fn gate(
     fixtures: BTreeSet<Hash>,
     state: &mut State,
 ) -> Result<Vec<Report>> {
-    let approved = Approved::load(DEFAULT_LIST).unwrap();
+    let models = configured();
     check(
         inventory.verify(&checkpoint(inventory), &encode)?,
         std::slice::from_ref(candidate),
         destination,
         &fixtures,
-        &approved,
+        Some(&models),
         state,
         encode,
     )
@@ -162,7 +161,7 @@ fn rejects_excluded_material_in_both_pool_and_post_and_checks_derived_branches()
             Err(Error::Contamination)
         ));
     }
-    for origin in ["gpt", "claude", "unknown", "mixed", "private"] {
+    for origin in ["vendor", "family", "unknown", "mixed", "private"] {
         let wire = format!(r#"{{"type":"{origin}"}}"#);
         assert!(decode::<Origin>(wire.as_bytes()).is_err());
     }
@@ -320,10 +319,10 @@ fn teacher_publication_uses_exact_finished_receipts_and_public_input_hashes() {
     let text = &"synthetic teacher fixture passage ".repeat(5);
     let candidate = candidate(text);
     let mut state = State::default();
-    let mut task = job("teacher-run", RORO, "batch", false);
+    let mut task = job("teacher-run", MODEL_A, "batch", false);
     let input_records = [
         serde_json::to_string(&task.chat).unwrap(),
-        serde_json::to_string(&job("teacher-run", RORO, "batch", true).chat).unwrap(),
+        serde_json::to_string(&job("teacher-run", MODEL_A, "batch", true).chat).unwrap(),
     ];
     let inputs = input_records
         .each_ref()
@@ -350,16 +349,7 @@ fn teacher_publication_uses_exact_finished_receipts_and_public_input_hashes() {
 
     for (step, (input, id)) in inputs.iter().zip(["r1", "r2"]).enumerate() {
         task.step = step;
-        let key = state
-            .reserve(
-                &task,
-                Role::Teacher,
-                Lane::Rororova,
-                &capacity(10, 1, 1),
-                10,
-                [2; 32],
-            )
-            .unwrap();
+        let key = reserve(&mut state, &task, Role::Teacher, 10, [2; 32]).unwrap();
         state
             .finish(
                 &task,
@@ -426,7 +416,7 @@ fn teacher_publication_uses_exact_finished_receipts_and_public_input_hashes() {
     )
     .unwrap();
     let teacher = report[0].teacher.as_ref().unwrap();
-    assert_eq!(teacher.model, RORO);
+    assert_eq!(teacher.model, MODEL_A);
     assert_eq!(teacher.request_hashes, [digest(b"r1"), digest(b"r2")]);
     assert_eq!(teacher.input_hashes, inputs);
     assert_eq!(teacher.inputs, input_records);
@@ -436,18 +426,9 @@ fn teacher_publication_uses_exact_finished_receipts_and_public_input_hashes() {
 #[test]
 fn private_receipts_never_authorize_public_teacher_material() {
     let mut state = State::default();
-    let mut task = job("private-run", RORO, "batch", false);
+    let mut task = job("private-run", MODEL_A, "batch", false);
     task.public_provenance = false;
-    let key = state
-        .reserve(
-            &task,
-            Role::Teacher,
-            Lane::Rororova,
-            &capacity(10, 1, 1),
-            10,
-            [2; 32],
-        )
-        .unwrap();
+    let key = reserve(&mut state, &task, Role::Teacher, 10, [2; 32]).unwrap();
     state
         .finish(
             &task,
@@ -556,7 +537,7 @@ fn staged_candidates_sharing_historical_ancestry_count_as_one_family() {
                 &batch,
                 Destination::Pool,
                 &BTreeSet::new(),
-                &Approved::load(DEFAULT_LIST).unwrap(),
+                Some(&configured()),
                 &mut State::default(),
                 encode
             ),
@@ -716,14 +697,13 @@ fn pool_gate_requires_unique_sources_and_behavior_branch_material() {
 fn publication_handoff_requires_the_owner_checkpoint_even_for_empty_history() {
     use crate::local::agent::tests::TestTree;
     use crate::local::agent::{
-        APPROVED_FILE, HISTORY_CHECKPOINT, INVENTORY, Scheduler, check_publication,
+        HISTORY_CHECKPOINT, INVENTORY, Scheduler, check_publication,
         tests::{fixtures, put},
     };
 
     let tree = TestTree::new();
     let data = tree.root();
     let config = data.create_dir("config").unwrap();
-    put(&data, APPROVED_FILE, DEFAULT_LIST);
     fixtures(&data);
     let candidate = candidate(&"a".repeat(160));
     let index = inventory(&candidate, json!({"type":"public_human"}));
@@ -732,6 +712,7 @@ fn publication_handoff_requires_the_owner_checkpoint_even_for_empty_history() {
         check_publication(
             &data,
             Scheduler(&config),
+            None,
             std::slice::from_ref(&candidate),
             Destination::Post,
             encode,
@@ -774,17 +755,10 @@ fn win_publication_fixture_releases_root_handles_before_removal() {
 
 impl PublicationTree {
     fn new() -> Self {
-        use crate::local::{
-            agent::tests::TestTree,
-            agent::{
-                APPROVED_FILE,
-                tests::{fixtures, put},
-            },
-        };
+        use crate::local::agent::tests::{TestTree, fixtures};
         let tree = TestTree::new();
         let data = tree.root();
         let config = data.create_dir("config").unwrap();
-        put(&data, APPROVED_FILE, DEFAULT_LIST);
         fixtures(&data);
         Self { data, config, tree }
     }
@@ -794,6 +768,7 @@ impl PublicationTree {
         check_publication(
             &self.data,
             Scheduler(&self.config),
+            None,
             std::slice::from_ref(candidate),
             destination,
             encode,
@@ -999,14 +974,13 @@ fn paged_inventory_distinguishes_verified_empty_from_incomplete() {
 fn legacy_inventory_over_one_message_still_uses_its_owner_checkpoint() {
     use crate::local::agent::tests::TestTree;
     use crate::local::agent::{
-        APPROVED_FILE, HISTORY_CHECKPOINT, INVENTORY, MAX_BYTES, Scheduler, check_publication,
+        HISTORY_CHECKPOINT, INVENTORY, MAX_BYTES, Scheduler, check_publication,
         tests::{fixtures, put},
     };
 
     let tree = TestTree::new();
     let data = tree.root();
     let config = data.create_dir("config").unwrap();
-    put(&data, APPROVED_FILE, DEFAULT_LIST);
     fixtures(&data);
     let fresh = candidate(&"a".repeat(160));
     let index = inventory(&fresh, json!({"type":"public_human"}));
@@ -1021,6 +995,7 @@ fn legacy_inventory_over_one_message_still_uses_its_owner_checkpoint() {
     let result = check_publication(
         &data,
         Scheduler(&config),
+        None,
         std::slice::from_ref(&fresh),
         Destination::Post,
         encode,
@@ -1143,32 +1118,39 @@ fn publication_comparison_can_run_while_scheduler_is_unlocked() {
     work.pack(&inventory(&post, json!({"type":"public_human"})));
     let scheduler = Scheduler(&work.config);
     scheduler.update(|_| Ok(())).unwrap();
-    let lock_name = "openmayhem-scheduler-v1.lock";
+    let lock_name = "agent-scheduler-v1.lock";
     #[cfg(unix)]
     let lock = work.config.open_read(lock_name).unwrap();
     let checked = std::cell::Cell::new(false);
-    check_publication(&work.data, scheduler, &[post], Destination::Post, |text| {
-        const EXPECT_FREE: &str = "publication comparisons must leave the scheduler lock free";
-        #[cfg(unix)]
-        {
-            lock.try_lock().expect(EXPECT_FREE);
-            lock.unlock().unwrap();
-        }
-        #[cfg(windows)]
-        {
-            use nacre_host::windows::{
-                files::Name,
-                lease::{Lease, Mode},
-            };
-            let directory = work.config.private_directory().unwrap();
-            let name = Name::text(lock_name).unwrap();
-            let _lease = Lease::try_acquire(&directory, &name, Mode::Exclusive)
-                .expect("open the scheduler lease")
-                .expect(EXPECT_FREE);
-        }
-        checked.set(true);
-        encode(text)
-    })
+    check_publication(
+        &work.data,
+        scheduler,
+        None,
+        &[post],
+        Destination::Post,
+        |text| {
+            const EXPECT_FREE: &str = "publication comparisons must leave the scheduler lock free";
+            #[cfg(unix)]
+            {
+                lock.try_lock().expect(EXPECT_FREE);
+                lock.unlock().unwrap();
+            }
+            #[cfg(windows)]
+            {
+                use nacre_host::windows::{
+                    files::Name,
+                    lease::{Lease, Mode},
+                };
+                let directory = work.config.private_directory().unwrap();
+                let name = Name::text(lock_name).unwrap();
+                let _lease = Lease::try_acquire(&directory, &name, Mode::Exclusive)
+                    .expect("open the scheduler lease")
+                    .expect(EXPECT_FREE);
+            }
+            checked.set(true);
+            encode(text)
+        },
+    )
     .unwrap();
     assert!(checked.get());
 }
@@ -1367,6 +1349,7 @@ fn rev_c97c_checkpoint_switch() {
         let first = check_publication(
             &work.data,
             Scheduler(&work.config),
+            None,
             std::slice::from_ref(&draft),
             Destination::Post,
             |text| {

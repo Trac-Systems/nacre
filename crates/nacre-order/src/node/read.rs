@@ -2436,6 +2436,20 @@ impl<D> ReadPin<'_, D> {
         Ok((entry.state.release.into(), &entry.state.wallet_events))
     }
 
+    /// Blocks up to this pin whose block pay went to `account`. The running
+    /// count is for the published head, so only later blocks are read.
+    pub fn paid_blocks(&self, account: Hash) -> Result<u64> {
+        let mut blocks = self.history.paid(account);
+        for height in self.at().height + 1..=self.publication.head.height {
+            let id = self.order.id_at(height).ok_or(Failure::MissingData)?;
+            let later = self.nodes.get(&id).ok_or(Failure::MissingData)?;
+            if chain_history::paid(&later.state) == Some(account) {
+                blocks = blocks.checked_sub(1).ok_or(Failure::Unverified)?;
+            }
+        }
+        Ok(blocks)
+    }
+
     pub fn genesis(&self) -> &Genesis {
         self.genesis
     }

@@ -18,6 +18,7 @@
 //! list. A recent release needs an explicit selection that this operation
 //! does not carry, so it is refused rather than served by default.
 
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use nacre_codec::{Decode, Hash, List, Reader};
 use nacre_crypto::Net;
 use nacre_ledger::{
@@ -27,7 +28,7 @@ use nacre_ledger::{
 use nacre_order::node::{At, BranchSnapshot, Failure, ReadPin, Select, ServiceBand as Band};
 use nacre_store::Release;
 
-use super::Running;
+use super::{Provider, Running, Started};
 use crate::local::{
     admit::{Authorized, Check, Hosting, Identity, JobBinding},
     branch::{hash, read_code},
@@ -435,7 +436,10 @@ fn provider(
         return Err(Code::HumanActionRequired);
     }
     let plan = if check.operation == START {
-        if host.running.is_some() {
+        if host.running.as_ref().is_some_and(|running| {
+            running.started.account == provider.account
+                && authorized_state(node, &pin, &running.started).is_ok()
+        }) {
             return Err(Code::Busy);
         }
         let reference = Reference::from_value(
@@ -455,11 +459,10 @@ fn provider(
         }
     } else {
         // Only the running service of this provider account reprices.
-        if !host
-            .running
-            .as_ref()
-            .is_some_and(|running| running.account == provider.account)
-        {
+        if !host.running.as_ref().is_some_and(|running| {
+            running.started.account == provider.account
+                && authorized_state(node, &pin, &running.started).is_ok()
+        }) {
             return Err(Code::NotFound);
         }
         Plan::Price { prices }
@@ -721,10 +724,90 @@ fn hex(id: Hash) -> Value {
     Value::String(blake3::Hash::from_bytes(id).to_hex().to_string())
 }
 
-/// The provider's Service value with its current enablement and prices.
-fn service(node: &Node, pin: &ReadPin<'_>) -> Result<Value> {
-    let (provider, enabled) = node.19.advertised()?;
-    service_value(pin.ledger().ledger(), provider, enabled)
+fn authorized_state(node: &Node, pin: &ReadPin<'_>, started: &Started) -> Result<()> {
+    let at = pin.at();
+    if node.0.conflict().is_some() || (at.network, at.fork) != (started.network, started.fork) {
+        return Err(Code::WrongBranch);
+    }
+    let net = Net::new(at.network, at.fork).map_err(|_| Code::Unverified)?;
+    let grant = node.19.operator_grant(&started.principal, net)?;
+    if grant.grant != started.grant || at.height >= grant.expiry {
+        return Err(Code::PermissionDenied);
+    }
+    let provider = pin
+        .ledger()
+        .ledger()
+        .active_provider(started.account, at.height)
+        .map_err(|_| Code::Unverified)?;
+    if provider.is_none_or(|(provider, _)| provider.body.epoch != started.epoch) {
+        return Err(Code::StaleReference);
+    }
+    checked_release(node, pin, started.release()?)
+}
+
+pub(in crate::local) fn advertised(
+    node: &Node,
+    pin: &ReadPin<'_>,
+) -> Result<(Option<Provider>, bool)> {
+    let provider = node.19.provider()?;
+    if node.19.profile_open()
+        && let (Some(provider), Some(running)) = (provider, &node.19.running)
+        && provider.account == running.started.account
+        && authorized_state(node, pin, &running.started).is_ok()
+    {
+        return Ok((
+            Some(Provider {
+                prices: running.started.prices,
+                ..provider
+            }),
+            true,
+        ));
+    }
+    Ok((provider, false))
+}
+
+/// Reacquire the stored Release under the same live operator and provider.
+pub(in crate::local) fn resume(node: &mut Node) -> Result<()> {
+    if !node.19.profile_open() || node.19.running.is_some() {
+        return Ok(());
+    }
+    let Some(started) = node.19.load_started()? else {
+        return Ok(());
+    };
+    let pin = node
+        .0
+        .read(Select::Head)
+        .map_err(|error| read_code(&error))?;
+    let provider = node.19.provider()?.ok_or(Code::HumanActionRequired)?;
+    if provider.account != started.account || provider.prices != started.prices {
+        return Err(Code::HumanActionRequired);
+    }
+    authorized_state(node, &pin, &started)?;
+    let version = install::open(&node.15.engine().model)?
+        .pin(&started.release()?, |_| Ok(()))
+        .map_err(install::store_failure)?;
+    node.19.running = Some(Running {
+        started,
+        _pin: version,
+    });
+    Ok(())
+}
+
+pub(in crate::local) fn refresh(node: &mut Node) {
+    if let Some(running) = &node.19.running {
+        let valid = node.0.read(Select::Head).is_ok_and(|pin| {
+            authorized_state(node, &pin, &running.started).is_ok()
+                && node
+                    .19
+                    .provider()
+                    .ok()
+                    .flatten()
+                    .is_some_and(|provider| provider.account == running.started.account)
+        });
+        if !valid {
+            node.19.running = None;
+        }
+    }
 }
 
 /// serve/start: pin the exact Release in the local model store, start the
@@ -742,10 +825,30 @@ pub(in crate::local) fn start(call: Start<'_>) -> Result<Value> {
     else {
         return Err(Code::Internal);
     };
+    refresh(node);
     let pin = node
         .0
         .read_on(*branch, Select::At(*at))
         .map_err(|error| branch_error(&error))?;
+    let net = Net::new(at.network, at.fork).map_err(|_| Code::Unverified)?;
+    let grant = node.19.operator_grant(principal, net)?;
+    let (provider, _) = pin
+        .ledger()
+        .ledger()
+        .active_provider(*account, at.height)
+        .map_err(|_| Code::Unverified)?
+        .ok_or(Code::HumanActionRequired)?;
+    let started = Started {
+        principal: principal.clone(),
+        grant: grant.grant,
+        account: *account,
+        network: at.network,
+        fork: at.fork,
+        epoch: provider.body.epoch,
+        prices: *prices,
+        release: URL_SAFE_NO_PAD.encode(release.encode()),
+    };
+    authorized_state(node, &pin, &started)?;
     let version = install::open(&node.15.engine().model)?
         .pin(release, |_| Ok(()))
         .map_err(install::store_failure)?;
@@ -753,7 +856,7 @@ pub(in crate::local) fn start(call: Start<'_>) -> Result<Value> {
     getrandom::fill(&mut id).map_err(|_| Code::Unavailable)?;
     let binding = JobBinding {
         id,
-        net: Net::new(at.network, at.fork).map_err(|_| Code::Unverified)?,
+        net,
         grant: None,
         hosting: Hosting::Standalone,
     };
@@ -764,24 +867,29 @@ pub(in crate::local) fn start(call: Start<'_>) -> Result<Value> {
         expiry: None,
     };
     node.7.queue(binding, principal, &pin, caps, 0, None)?;
-    let mut finished = node.7.begin(principal, id);
-    if finished.is_ok() {
-        node.19.running = Some(Running {
+    let service = service_value(
+        pin.ledger().ledger(),
+        Some(Provider {
             account: *account,
             prices: *prices,
+        }),
+        true,
+    )?;
+    let raw = crate::local::codec::encode_document(&service, "Service")?;
+    let finished = node.7.begin(principal, id).and_then(|()| {
+        node.19.save_started(Some(&started))?;
+        node.19.running = Some(Running {
+            started,
             _pin: version,
         });
-        finished = service(node, &pin)
-            .and_then(|value| crate::local::codec::encode_document(&value, "Service"))
-            .and_then(|raw| {
-                node.7
-                    .finish_publication(principal, id, &node.0, ("Service", raw), None)
-                    .map(drop)
-            });
-    }
+        node.7
+            .finish_publication(principal, id, &node.0, ("Service", raw), None)
+            .map(drop)
+    });
     if let Err(code) = finished {
-        // A service whose start job did not complete does not serve.
-        node.19.running = None;
+        if node.19.running.take().is_some() {
+            node.19.save_started(None)?;
+        }
         let _ = node.7.fail(principal, id, code);
         return Err(code);
     }
@@ -795,9 +903,14 @@ pub(in crate::local) fn price(call: Start<'_>) -> Result<Value> {
     let Plan::Price { prices } = plan(intent)? else {
         return Err(Code::Internal);
     };
-    let running = node.19.running.as_mut().ok_or(Code::NotFound)?;
-    let accepted = running.prices != *prices;
-    running.prices = *prices;
+    let running = node.19.running.as_ref().ok_or(Code::NotFound)?;
+    let mut started = running.started.clone();
+    let accepted = started.prices != *prices;
+    if accepted {
+        started.prices = *prices;
+        node.19.save_started(Some(&started))?;
+        node.19.running.as_mut().ok_or(Code::Internal)?.started = started;
+    }
     Ok(object([("accepted", Value::Bool(accepted))]))
 }
 
@@ -851,6 +964,10 @@ pub(in crate::local) fn stop(call: Start<'_>) -> Result<Value> {
     if !matches!(intent, Intent::ServiceStop) {
         return Err(Code::Internal);
     }
-    let accepted = node.19.running.take().is_some();
+    let accepted = node.19.running.is_some() || node.19.load_started()?.is_some();
+    if accepted {
+        node.19.save_started(None)?;
+        node.19.running = None;
+    }
     Ok(object([("accepted", Value::Bool(accepted))]))
 }

@@ -273,6 +273,33 @@ node's allowlist and shows the default policy when the node is unavailable.
 An agent that gets `human-action-required` for a read should ask you once and
 wait for a decision.
 
+### Record a standing consent for filings
+
+An agent that trains or posts bounties for days files many requests. To let a
+named agent principal make its own training and bounty filings without an
+approval for each request, save `agent-standing.json` with mode 0600 in the
+configuration directory, beside `grants.json`:
+
+```json
+{"version":1,"grants":[{"principal":"assistant","client":"mcp",
+  "rows":["work/build","work/commit-prepare","work/commit","work/reveal","jobs/import"],
+  "until_ms":"1893456000000"}]}
+```
+
+Each entry names one principal and client (`cli`, `mcp` or `dashboard`), the
+rows it covers and an optional expiry in Unix milliseconds. Only `work/build`,
+`work/commit-prepare`, `work/commit`, `work/reveal`, `jobs/import`,
+`bounty/open`, `bounty/reveal` and `bounty/settle` can be listed: they file,
+prepare or import your own work. The consent stands in for the approval of
+each request only. The grant must still name each row, and the limits you set
+in `training/policy.json`, the session policy and the bounty grant still
+apply. Payments to someone else, anything that runs or publishes model output,
+wallet operations and human CLI operations always ask. The node checks the
+file at start, where a malformed file or another row stops the start with
+`invalid-argument`, and reads it again for each request, so a change applies
+without a restart. A file that stops parsing while the node runs grants
+nothing. Remove the file to withdraw the consent.
+
 ## Dashboard
 
 The node serves its own dashboard on its loopback address. Run `nacre dashboard`
@@ -289,14 +316,14 @@ by name. This grant covers everything the page can use in this build:
   "approval/approve","approval/deny","approval/list","approval/show",
   "bounty/list","bounty/open","bounty/reveal","bounty/settle","bounty/show",
   "bounty/tokenize","chain/block","chain/blocks","chain/head","chain/item-proof",
-  "chain/receipts","chain/relay-dispute","chain/search","chain/trials","chain/tx",
+  "chain/pending","chain/receipts","chain/relay-dispute","chain/search","chain/trials","chain/tx",
   "chat/complete","compute/benchmark","compute/budget","compute/scorer-backends",
   "exam/plan","exam/plan-view","exam/post-status","exam/posts","exam/view",
   "jobs/cancel","jobs/import","jobs/list","jobs/page","jobs/read","jobs/status",
   "model/diff","model/export","model/follow","model/patch","model/pull","model/release",
   "model/selection","model/skipped","model/slices-preview","model/update","model/verify","node/logs","node/peer-add",
   "node/peers","node/principal","node/relay-set","node/relay-status","node/status",
-  "node/stop","node/sync","safety/findings","safety/payments","safety/status","serve/check","serve/check-external","serve/earnings",
+  "node/stop","node/sync","node/transport","safety/findings","safety/payments","safety/status","serve/check","serve/check-external","serve/earnings",
   "serve/providers","serve/request","serve/set-price","serve/start","serve/status",
   "serve/stop","serve/tab-key-create","serve/tab-keys","serve/tabs","upgrade/my-signals",
   "upgrade/proposals","upgrade/set-signals","upgrade/signal-window","verify/ancestry",
@@ -325,11 +352,19 @@ and cannot pay. With several dashboard subjects, select one in a mode-0600
 never gains more than this grant, and it cannot use operations reserved for the human CLI.
 Removing the grant ends open sessions at their next request.
 
-The page calls shared operations. Settings, Operations lists their MCP and CLI
-names and shows whether this build runs them. Hosted and MCP requests to
+The page has six sections. Home says whether the node is in sync, what the wallet
+holds, whether mining is on and what it earned, and whether training is on. Blocks is
+the block explorer: the newest blocks, the next one with the transactions this node
+holds for it (`chain/pending`), and one search box for a block, a transaction, an
+address or a name. Wallet, Mining, Training and Settings follow. Everything most people
+never need is under Settings, Advanced. The page follows the light or dark look of the
+computer, and Settings changes it for the open browser tab.
+
+The page calls shared operations. Settings, Advanced, All functions lists them with
+their MCP names and shows whether this build runs them. Hosted and MCP requests to
 sensitive operations require a private terminal approval or one on the Approvals
-screen. Decisions that need
-the main key show the terminal command.
+screen. The page never shows a command. What needs the main key is done in the
+terminal, and the page shows the result.
 
 The page asks before every request that can cost something. The node checks the request
 first and starts nothing. It then accepts exactly the request you approved, once and
@@ -340,6 +375,28 @@ and the node needs that key and a limit for the dashboard's principal in its pri
 what each may still spend. Each request it sends ends its own budget right after the
 payment, so another client that pays with the same approval in between asks for a new review.
 
+### Create a session key
+
+A session key lets the node pay or file for one account within limits you set, without the
+main key. Set one up once, on the private terminal:
+
+1. Find the account's next session key ID: 0 for its first session key, otherwise
+   `session_key_next_id` in `nacre wallet session-status` for one of its approved keys.
+   IDs are never reused, even after a revocation.
+2. Run `nacre wallet session-key-new --account ACCOUNT --key-id ID` with that ID. It asks
+   you to confirm, writes the secret seed as `sessions/key-<account>-<ID>.seed` in the
+   approved data directory (readable only by you; an existing seed is never replaced) and
+   prints only the public key.
+3. Install that public key with the main key: paste it into the page's "Add a session key"
+   form, which prepares `nacre wallet session-key-add` with its limits, and run that command.
+   The new key must get the same ID. If another key took that ID first, the node never signs
+   with the seed; create a new one for the next ID.
+4. Approve which principal may use it: add a grant naming that account and key ID with its
+   requests, expiry, fees and spend to `sessions/policy.json`.
+
+The seed signs only within the key's on-chain limits and the grant you wrote. Revoking the
+key with the main key ends it at once.
+
 To check a proof, a score report or a paid answer you got as a file, copy it into the
 approved import directory and choose the same file on the page. The proof can be about
 any block this node has checked.
@@ -349,8 +406,8 @@ To publish a model release or patch, name the dashboard's principal with client
 
 A payment over time or in installments starts from the page with a session key. The wallet
 lists the live ones for the account that pays and for the one that is paid, with what was
-collected. Cancelling needs the main key, so the page prepares the command
-`nacre wallet stream-cancel` or `nacre wallet schedule-cancel` for the terminal.
+collected. Cancelling needs the main key: `nacre wallet stream-cancel` or
+`nacre wallet schedule-cancel` in the terminal.
 
 Time locks, locks with a secret and escrow start from the page with a session key too. The
 wallet lists what an account locked itself. Everyone else in a lock opens it with the
@@ -358,35 +415,35 @@ transaction ID of the person who made it. These lists, and the one of stakes, na
 assets, need a session key of the account that is approved for the dashboard's principal.
 The page can make the secret of a lock. It
 shows the secret once and never sends it before you release the lock with it. Releasing or
-sending back an escrow needs the main key, so the page prepares the command
-`nacre wallet escrow-release` or `nacre wallet escrow-refund` for the terminal. To plan a
+sending back an escrow needs the main key: `nacre wallet escrow-release` or
+`nacre wallet escrow-refund` in the terminal. To plan a
 swap, save `BTC.json`, `TAP.json`, `ETH.json` or `TNK.json` in a mode-0700
 `swap-endpoints` directory of the data directory, readable only by you, with `endpoint`,
 `contract`, `endpoint_unit` and `contract_unit`. Both units are `bitcoin-blocks` for BTC
 and TAP, `unix-seconds` for ETH and `trac-blocks` for TNK.
 
-Opening a tab needs a tab key. Leave its field empty and the page takes one the node made
+Prepaying a provider opens a tab, and a tab needs a tab key. Leave its field empty and the page takes one the node made
 that no tab uses (`serve/tab-keys`), or has it make one with `serve/tab-key-create`. The
 node keeps the secret half and signs your running total with it.
 
-Under Serve, the page starts and stops a provider, changes its prices and sends a question
-to another one. All of this is closed on every network today: the node refuses it, and the
-page shows Closed on this node. Where it is open, the provider account, its prices and the
+Under Advanced, Paid answers, the page starts and stops a provider, changes its prices and
+sends a question to another one. All of this is closed on every network today: the node
+refuses it, and the page shows Not open yet. Where it is open, the provider account, its prices and the
 dashboard's principal under `operators` have to be in `service/policy.json` first. The
 node takes only exactly those prices. A question goes out for a tab that `tabs` in the
 same file names for that principal. Its account needs no session key. The page can also show
 a paid answer to an outside checker that `checkers` names with `disclose`. A paid check stays
 with `serve/paid-check`, because its payment has to be signed somewhere else first.
 
-Under Contribute, Bounties, the page opens a bounty, shows its test and pays it out with a
+Under Advanced, Bounties, the page opens a bounty, shows its test and pays it out with a
 session key that lists these actions. The test is a JSON file with one list of token IDs for
 each text, 1 to 16 texts of more than 128 tokens and 4096 in all. The page can write that
 file from plain texts, which only your own node sees. It puts only the hash of the test on
 the chain. Keep the file, because only it can show the test later.
 
-Under Contribute, Training shows what the contributor loop does: its state, the current plan,
-the local results and what it uses today. Attempts lists the newest 200 attempts with the
-verdict of the network, and Data sources lists the data the loop may learn from. The loop is a
+Training shows what the contributor loop does: its state, the current attempt, the local
+test and the memory it uses. Results lists the newest 200 attempts with the verdict of the
+network, and Data lists the data the loop may learn from. The loop is a
 separate program. It and the node share the files `status.json`, `history.jsonl`, `sources.json`
 and `control.json` in the `contributor` folder of the data directory. The folder and the files
 have to belong to your account, and nobody else may be able to write them.
@@ -399,14 +456,19 @@ their digests, and `nacre work source-decide --id ID --digest DIGEST --approve t
 one. MCP and hosted requests for `work/source-decide`, `work/source-add` and
 `work/training-control` need a fresh approval each time.
 
+Plans come from the steering choice in `control.json`: Automatic (the first model in
+`models.json` that has the role the loop needs), Nobody (built-in plans only) or one model of
+`models.json` by its ID. The page offers the IDs the node read from `models.json` at start,
+and the node refuses any other choice.
+
 An agent run needs an entry in `training/policy.json` and a profile that the operator lists
 in `training/profiles.json`, both for the dashboard's principal. The page shows which
 profiles those are, what one run may use and what is left. The page lists the exam posts of
-its principal with their dates. A post is opened in the terminal, and while its window is
-open the page shows the command.
+its principal with their dates under Advanced, Test questions. A post is opened in the
+terminal with `nacre exam open-seal`.
 
-Model, Chat shows the address of the local Chat Completions endpoint when the node runs with
-`--openai-port`. Its key stays in the terminal: `nacre chat key`.
+Advanced, Model files shows the address of the local Chat Completions endpoint when the node
+runs with `--openai-port`. Its key stays in the terminal: `nacre chat key`.
 
 Every chat runs on one release chosen the same way: in the dashboard, `nacre chat complete`,
 `chat/complete`, MCP chat and the Chat Completions endpoint. By default that is the stable
@@ -439,20 +501,21 @@ release.
 
 If the network accepts an upgrade that this version does not know, Home says so from the
 lock on. The node then stops before its first block and stays read-only. The page keeps
-Stop node, turns off everything that writes to the chain and shows the
-`nacre upgrade reject` command for the stopped node.
+Stop Nacre and turns off everything that writes to the chain. To refuse the upgrade,
+run `nacre upgrade reject --proposal ID --at AT` on the stopped node.
 
 If two final histories disagree, Home shows both, the last block they share and the block
-this node recorded as final. The page cannot choose between them. It fills in one command for
-each history a person can choose, `nacre node finality-recover --history`. Stop the node and
-run it. The terminal asks for the full block ID. The next start follows only that history.
+this node recorded as final. The page cannot choose between them. Stop the node and run
+`nacre node finality-recover --history HISTORY` with `selected` or `alternative` from
+`finality_conflict` in `nacre node status`. The terminal asks for the full block ID. The next start follows only that history.
 
 Stakes, names, assets, session keys, a recovery and closing the account need the main key.
 The page fills in one command for each, such as `nacre wallet name-register`, with the most
 it may cost. Any account can finish a recovery whose time has come and pay for it, so the page
-asks which one signs. Stop the node and run it. The terminal shows every effect and fee, asks for
-the key and queues the transaction. Start the node again to send it. A command is good for
-the block the page made it at, so make it right before you stop the node.
+asks which one signs. Run it in a private terminal while the node keeps running. The terminal
+shows every effect and fee, asks for the key and hands the transaction to the running node,
+which sends it with its next block. Mining, following and serving go on meanwhile. A command
+is good for the block the page made it at, so make it right before you run it.
 
 `nacre mining run` runs the node and mines. Stop a running node first, and save
 `{"version":1,"payout":"..."}` as `mining.json` in the `.nacre` folder of your home
@@ -534,12 +597,62 @@ the file it wrote. Keep an encrypted copy with `nacre wallet backup --path
 PATH` and restore it on a data root without a wallet with `nacre wallet
 restore --backup PATH`. Signing with a wallet key stays unavailable on networks 1 to 3.
 
-The development commands `nacre agent contributor` and `nacre agent teacher` read their
-key from `openmayhem-api-key` or `openmayhem-api-key-teacher` in the folder
-`nacre-agent-private/credentials` of your home folder, on Windows your profile folder.
-Create both folders yourself so that only you can open them (mode 0700 on macOS and
-Linux). Neither may be inside an approved folder or `.nacre`, and no approved folder may
-be inside them. Otherwise the command refuses the job before it sends anything.
+Nacre works with whatever agent or model you use. Your own agent drives the node through
+MCP or the CLI. The development commands `nacre agent contributor` and `nacre agent teacher`
+also have a built-in model client, which is off until you write `models.json` in the `.nacre`
+folder. Only you write that file, readable only by you (mode 0600 on macOS and Linux); no
+agent or request changes it. Without it those commands refuse every job. For example:
+
+```json
+{"version":1,
+ "endpoint":"https://models.example/v1/chat/completions",
+ "key_file":"/home/you/.config/model-key",
+ "models":[
+  {"id":"example-model-a","roles":["interactive","contributor","teacher"]},
+  {"id":"example-model-b","roles":["contributor"],
+   "headers":{"X-Example-Route":"batch"},"max_in_flight":2}]}
+```
+
+- `version` is 1.
+- `endpoint` is required: an `https` address with a host and a path, or an `http` address
+  on `127.0.0.1`, `localhost` or `[::1]` for a model server on this machine. A path with a
+  `.` or `..` segment, plain or percent-escaped, is refused. Every request goes to that one
+  address exactly as written, never through a proxy or a redirect.
+- `key_file` is optional, and an endpoint that needs no key leaves it out. It is the absolute
+  path of a file that holds only the key, owned by you with mode 0600, with one link, not a
+  link itself and not inside an approved folder. The command reads it for each request and
+  sends it only in the `Authorization: Bearer` header. A reply that contains the key is refused,
+  also when a JSON escape spells it or when it is split over streamed parts or adjacent strings.
+- `models` lists 1 to 16 models, in your order of preference for each role. Each `id` is 1 to
+  128 ASCII letters, digits or `/ _ . -`, as an edit recipe records it, never `auto` or `off`
+  in any letter case, and no two are the same.
+- `roles` names one or more of `interactive`, `contributor` and `teacher`. Teacher work
+  needs `teacher` and runs in batch mode. Contributor work needs `interactive` in
+  interactive mode and `contributor` in batch mode.
+- `headers` is optional: up to 8 headers for that model, each name 1 to 64 token characters
+  and each value 1 to 1024 printable ASCII characters without a space at either end. The node
+  sets `Authorization`, `Host`, `Content-Length`, `Content-Type`, `Accept`, `Expect`,
+  `Idempotency-Key`, `Transfer-Encoding`, `Connection` and `Proxy-Authorization` itself, in
+  any letter case, so those names are refused.
+- `max_in_flight` is optional, 1 to 8 and 1 by default: how many requests to that model may
+  run at once, counted across every `nacre agent` call. A request is admitted only while
+  `models.json` is still the list it was checked against.
+
+An unknown field, a missing one or a value out of range refuses the whole file, and the
+message names the field but never a value. The node reads the file when it starts, and an
+invalid file stops the start: node status lists in `training_profiles` the first four models
+the contributor agent may use, and the dashboard offers the models with the `contributor`
+role for planning, besides "Automatic" (`auto`, the first of them) and "Nobody" (`off`). A
+saved choice that names no such model, or no longer does, shows and counts as `auto`. A
+change takes effect at the next start; `nacre agent` reads the file on every call.
+`nacre agent models --data PATH` prints the checked list for a program that sends its model
+requests through the node, such as the contributor loop: each model's `id`, `roles` and
+`max_in_flight`, the steering choice in force, the `planners` it names in order and the
+`teachers`. It never shows the endpoint, the key file or a header. Nacre sets no spending,
+token, request or time-of-day limit. What you spend with your provider is between you and it.
+When the endpoint answers 429 or 503, the command waits as `Retry-After` says or backs off,
+and a reply that names another model than the one asked for stops further requests to that
+model.
 
 Stop any running node before reviewing an MCP launch. The host grants standing
 permission for `nacre_node_start` with a private
@@ -622,14 +735,15 @@ Each archive's operator issues its handle on the archive host. Post
 `/v1/auth/attach` on the archive's private socket with its bootstrap token
 from `api.token` as the bearer, for the subject the archive's `grants.json`
 selects for `cli`, with `operations` set to `["archive/check"]` and `seconds`
-at most 28800. Use the `handle` field of the reply. A handle ends at its
-expiry and when that archive restarts. Issue a new one before then and after
-every restart. Never hand out the bootstrap token: it opens every operation,
-and a sampler refuses it beside a local archive's socket. A source reports
-`unavailable` when its archive is stopped or does not answer within 15
-seconds, `unauthenticated` for an expired handle or one issued before the
-archive's last restart, and `missing-data` when it answers without custody or
-availability.
+set to 0. Give the sampler the reply's `handle` once. The read grant survives
+archive restarts while the scope remains approved for that subject and
+domain. To revoke the grant, post its reply `id` to `/v1/auth/revoke` using
+the archive's bootstrap on the private endpoint. The sampler uses only
+its scoped handle and refuses the bootstrap token. Ordinary timed handles
+still expire or end on restart. A source reports `unavailable` when its
+archive is stopped or does not answer within 15 seconds, `unauthenticated`
+for a revoked or expired handle, and `missing-data` when it answers without
+custody or availability.
 
 The work status describes the next child of the verified block. Its mode
 indicates a full dataset, light cache or skipped work check. Inspect readiness,
@@ -698,5 +812,5 @@ approve it again, since the old approval pinned the removed directory, and
 provision it from the bundle with the trusted genesis ID. Start it with
 `--kind archive --check all` and run `node sync` once. It rebuilds from its
 peers and checks every block again from genesis. Wait until `verified` equals
-the network tip, then issue its sampler operator a new `archive/check`
-handle. The old handle ended with the old process.
+the network tip, then issue a new durable `archive/check` grant for
+the replacement data directory and update the sampler's handle.

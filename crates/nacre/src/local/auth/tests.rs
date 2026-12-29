@@ -283,6 +283,91 @@ fn attach_requires_the_unix_launcher_and_matches_invoker_and_net() {
 }
 
 #[test]
+fn archive_read_grant_survives_expiry_and_restart_until_revoked() {
+    use crate::local::retention::CHECK;
+
+    let mut fixture = Fixture::new();
+    let policy = br#"{"version":1,"grants":[
+        {"principal":"operator","client":"cli","network":7,"fork":42,"operations":["archive/check","node/status"]}
+    ]}"#;
+    fixture.auth.replace_grant_policy(policy).unwrap();
+    let scope = attach_body("operator", "cli", NET, r#"["archive/check"]"#, 0);
+    let issued = fixture.attach_raw(&scope);
+    let bearer = field(&issued, "handle");
+    let id = field(&issued, "id");
+    let ephemeral = fixture.attach(28_800);
+    let ephemeral = field(&ephemeral, "handle");
+    fixture.time.store(30_000_000, Ordering::Relaxed);
+    assert!(
+        fixture
+            .auth
+            .authorize_operation(READER, bearer, CHECK)
+            .is_ok()
+    );
+    assert!(matches!(
+        fixture
+            .auth
+            .authorize_operation(READER, ephemeral, "node/status"),
+        Err(Code::Unauthenticated)
+    ));
+    error(
+        &fixture.attach_raw(&attach_body(
+            "operator",
+            "cli",
+            NET,
+            r#"["archive/check","node/status"]"#,
+            0,
+        )),
+        Code::InvalidArgument,
+    );
+
+    let Fixture {
+        tree: _tree,
+        launcher,
+        auth,
+        ..
+    } = fixture;
+    drop(auth);
+    let net = Net::new(NET.0, NET.1).unwrap();
+    let mut auth = launcher.start_auth(net).unwrap();
+    assert!(auth.authorize_operation(READER, bearer, CHECK).is_ok());
+    assert!(matches!(
+        auth.authorize_operation(READER, bearer, "node/status"),
+        Err(Code::PermissionDenied)
+    ));
+    assert!(matches!(
+        auth.authorize_operation(OTHER, bearer, CHECK),
+        Err(Code::PermissionDenied)
+    ));
+    auth.replace_grant_policy(POLICY).unwrap();
+    assert!(matches!(
+        auth.authorize_operation(READER, bearer, CHECK),
+        Err(Code::PermissionDenied)
+    ));
+    auth.replace_grant_policy(policy).unwrap();
+
+    let bootstrap = launcher.bootstrap_token().unwrap();
+    let reply = control(
+        &mut auth,
+        1,
+        Peer::test_launcher(READER),
+        &bootstrap,
+        &format!(r#"{{"id":{}}}"#, JsonString(id)),
+    );
+    assert_eq!(data(&reply).get("accepted"), Some(&Value::Bool(true)));
+    assert!(matches!(
+        auth.authorize_operation(READER, bearer, CHECK),
+        Err(Code::Unauthenticated)
+    ));
+    drop(auth);
+    let auth = launcher.start_auth(net).unwrap();
+    assert!(matches!(
+        auth.authorize_operation(READER, bearer, CHECK),
+        Err(Code::Unauthenticated)
+    ));
+}
+
+#[test]
 fn validates_lifetimes_and_expires_at_the_exact_millisecond() {
     let mut fixture = Fixture::new();
     error(&fixture.attach(0), Code::InvalidArgument);

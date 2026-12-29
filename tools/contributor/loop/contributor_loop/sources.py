@@ -1,10 +1,14 @@
 """Data sources: the human-approved registry in `contributor/sources.json`
 and the one read-only dataset search the daemon runs for the steering agent.
 
-The loop adds entries only as "pending" and never changes a status. Only the
+The loop adds entries as "pending" and never changes a status. Only the
 human approves or rejects a source (dashboard, or `loop.py sources decide`
-at a terminal). Training uses approved entries only. The shipped starter set
-enters as pending too, so the human approves every source once.
+at a terminal), either one at a time or once for many through a standing
+source policy: `contributor/source-policy.json`, which only the person
+writes, lists accepted license identifiers (and optionally origins and a
+size limit). A new entry that matches it enters approved, recorded as
+decided by "policy"; every other entry waits as pending. Without the file
+every source waits. Training uses approved entries only.
 
 The search is a single fixed endpoint (the Hugging Face Hub dataset search),
 called with a query string only. Results are cut down to name, revision,
@@ -155,6 +159,47 @@ def save(contributor, entries):
     store.write_json(path(contributor), {"version": VERSION, "sources": entries}, mode=0o644)
 
 
+POLICY_ORIGINS = ("starter", "proposed-by-agent")
+
+
+def policy_path(contributor):
+    return "%s/source-policy.json" % contributor
+
+
+def load_policy(contributor):
+    """The person's standing source policy, or None (ask for every source).
+    A malformed file approves nothing."""
+    data = store.read_json(policy_path(contributor), None)
+    if not isinstance(data, dict) or data.get("version") != 1:
+        return None
+    licenses = data.get("licenses")
+    if not isinstance(licenses, list) or not licenses or not all(
+            isinstance(item, str) and 0 < len(item) <= 64 for item in licenses):
+        return None
+    origins = data.get("origins", list(POLICY_ORIGINS))
+    if not isinstance(origins, list) or not set(origins) <= set(POLICY_ORIGINS):
+        return None
+    max_bytes = data.get("max_bytes")
+    if max_bytes is not None and (not isinstance(max_bytes, int) or isinstance(max_bytes, bool)
+                                  or max_bytes <= 0):
+        return None
+    return {"licenses": {item.lower() for item in licenses}, "origins": set(origins), "max_bytes": max_bytes}
+
+
+def policy_matches(policy, entry):
+    """Whether the standing policy approves this exact entry: an accepted
+    license identifier, an allowed origin, a pinned revision and, with a size
+    limit, a known size within it."""
+    if policy is None:
+        return False
+    license_value = entry.get("license")
+    size = entry.get("size_bytes")
+    return (isinstance(license_value, str) and license_value.lower() in policy["licenses"]
+            and entry.get("origin") in policy["origins"]
+            and isinstance(entry.get("revision"), str) and bool(entry["revision"])
+            and (policy["max_bytes"] is None or (isinstance(size, int) and 0 <= size <= policy["max_bytes"])))
+
+
 def public(entry):
     """The contract fields of an entry, in contract order."""
     return {field: entry.get(field) for field in FIELDS}
@@ -162,22 +207,30 @@ def public(entry):
 
 def approved(entries):
     return {entry["id"]: entry for entry in entries if entry.get("status") == "approved"
-            and entry.get("decided_by") == "human"}
+            and entry.get("decided_by") in ("human", "policy")}
 
 
-def add_pending(contributor, new_entries):
-    """Add entries whose IDs are absent, as pending. Never touches existing ones.
+def add_pending(contributor, new_entries, clock=time.time):
+    """Add entries whose IDs are absent: approved when the person's standing
+    source policy matches them, otherwise pending. Never touches existing
+    ones, so an approved pin is reused unchanged.
 
     Re-reads the file right before the write so a decision the dashboard made
     meanwhile is kept.
     """
+    policy = load_policy(contributor)
+
     def change(current):
         known = {entry["id"] for entry in current}
         added = []
         for entry in new_entries:
             if entry["id"] in known:
                 continue
-            entry = public({**entry, "status": "pending", "decided_by": None, "decided_at": None})
+            if policy_matches(policy, entry):
+                decision = {"status": "approved", "decided_by": "policy", "decided_at": int(clock() * 1000)}
+            else:
+                decision = {"status": "pending", "decided_by": None, "decided_at": None}
+            entry = public({**entry, **decision})
             current.append(entry)
             known.add(entry["id"])
             added.append(entry["id"])
@@ -232,7 +285,7 @@ def take_incoming(contributor):
 
 def merge(local, remote):
     """Union of two registries for the mirror. For each ID the later human
-    decision wins; an entry no human decided stays pending."""
+    or policy decision wins; an entry nobody decided stays pending."""
     merged = {}
     order = []
     for entry in list(remote) + list(local):
@@ -245,7 +298,7 @@ def merge(local, remote):
             continue
         old = merged[ident]
         def stamp(item):
-            return item.get("decided_at") if item.get("decided_by") == "human" and isinstance(
+            return item.get("decided_at") if item.get("decided_by") in ("human", "policy") and isinstance(
                 item.get("decided_at"), int) else -1
         if stamp(entry) > stamp(old):
             merged[ident] = entry

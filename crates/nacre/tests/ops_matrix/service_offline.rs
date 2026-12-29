@@ -342,6 +342,18 @@ fn service_offline() {
         ack(false)
     );
     let repriced_status = status(true, ["4", "12"]);
+    control(&mut child, "reopen-service");
+    assert_eq!(control(&mut child, "pinned"), pinned);
+    assert_eq!(clients.same(STATUS, &[], json!({})), repriced_status);
+    control(&mut child, "consent 5 13");
+    control(&mut child, "reopen-service");
+    assert_eq!(control(&mut child, "pinned"), Value::Null);
+    assert_eq!(
+        clients.same(STATUS, &[], json!({})),
+        status(false, ["5", "13"])
+    );
+    control(&mut child, "consent 4 12");
+    control(&mut child, "reopen-service");
     assert_eq!(clients.same(STATUS, &[], json!({})), repriced_status);
     assert_eq!(control(&mut child, "pinned"), pinned);
 

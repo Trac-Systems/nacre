@@ -1285,12 +1285,13 @@ fn python_sibling_routes_size_and_nested_signature_caps() {
 
     let mut reader = Reader::new(fixture!("sibling-low-unit"));
     let signed = SignedTx::read(&mut reader, policy).unwrap();
+    // Spec 08 §5.1 requires the inclusion work limit to cover intrinsic work.
     assert!(matches!(
         signed
             .request(net(), 1)
             .prepare_inclusion(&Ledger::new(), 5, policy),
         Err(nacre_codec::Error::InvalidValue(
-            "transaction fee, work or expiry"
+            "transaction work limit too low"
         ))
     ));
 

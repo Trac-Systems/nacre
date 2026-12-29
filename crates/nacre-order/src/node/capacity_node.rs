@@ -956,10 +956,10 @@ impl<S: CatalogSource, D: Clone> Coordinator<S, D> {
                 None,
                 scoring_memory,
             )?;
-            #[cfg(test)]
+            #[cfg(any(test, feature = "fixture-replay"))]
             let candidate = {
                 let mut candidate = candidate;
-                tests::apply_fixture_funds(&mut candidate.state.ledger)?;
+                super::fixture_funds::apply(&mut candidate.state.ledger)?;
                 candidate
             };
             if let Some(panel) = &candidate.panel {

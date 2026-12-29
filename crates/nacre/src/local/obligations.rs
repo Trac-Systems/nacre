@@ -34,6 +34,7 @@ mod windows;
 
 const KEY: &str = "key";
 const STAGING: &str = "staging";
+const MAX_SCHEDULED_OPENINGS: usize = 64;
 const MAGIC: &[u8] = b"NACRE-OBLIGATION-1\0";
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -207,6 +208,31 @@ struct Record {
     exam_expires: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     safety: Option<SafetyDeadline>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scheduled_opening: Option<ScheduledOpening>,
+}
+
+/// The signed bytes are a suffix of the sealed record material.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ScheduledOpening {
+    #[serde(with = "StoredAt")]
+    pub at: At,
+    pub parent: Hash,
+    pub id: Hash,
+    pub first: u64,
+    pub last: u64,
+    pub length: usize,
+}
+
+impl ScheduledOpening {
+    fn split(self, material: &[u8]) -> Result<(&[u8], &[u8]), Code> {
+        material
+            .len()
+            .checked_sub(self.length)
+            .and_then(|offset| material.split_at_checked(offset))
+            .ok_or(Code::Unverified)
+    }
 }
 
 /// Aggregate results recorded by the trusted edit owner for this signed ID.
@@ -272,6 +298,7 @@ pub(super) struct Obligations {
     records: BTreeMap<Hash, Record>,
     submissions: BTreeSet<Hash>,
     pending: BTreeSet<Hash>,
+    scheduled_openings: BTreeSet<Hash>,
     reopen_required: bool,
     frozen: bool,
     #[cfg(windows)]
@@ -406,6 +433,7 @@ impl Obligations {
             records: BTreeMap::new(),
             submissions: BTreeSet::new(),
             pending: BTreeSet::new(),
+            scheduled_openings: BTreeSet::new(),
             reopen_required: false,
             frozen: false,
             #[cfg(windows)]
@@ -422,6 +450,9 @@ impl Obligations {
                 return Err(invalid());
             }
             store.index(id, record);
+        }
+        if store.scheduled_openings.len() > MAX_SCHEDULED_OPENINGS {
+            return Err(invalid());
         }
         Ok(store)
     }
@@ -561,6 +592,14 @@ impl Obligations {
             self.pending.remove(&id);
         } else {
             self.pending.insert(id);
+        }
+        if record
+            .scheduled_opening
+            .is_some_and(|opening| opening.length != 0)
+        {
+            self.scheduled_openings.insert(id);
+        } else {
+            self.scheduled_openings.remove(&id);
         }
         self.records.insert(id, record);
     }
@@ -855,6 +894,7 @@ impl Obligations {
                 edit_outcome: None,
                 exam_expires: None,
                 safety: None,
+                scheduled_opening: None,
             },
             material,
         )
@@ -896,6 +936,7 @@ impl Obligations {
                 edit_outcome: None,
                 exam_expires: None,
                 safety: Some(deadline),
+                scheduled_opening: None,
             },
             material,
         )
@@ -945,7 +986,12 @@ impl Obligations {
         if record.safety.is_none() {
             return Err(Code::NotFound);
         }
-        Ok(material)
+        match record.scheduled_opening {
+            Some(opening) => Ok(Secret::from_owned(
+                opening.split(material.expose())?.0.to_vec(),
+            )),
+            None => Ok(material),
+        }
     }
 
     pub(super) fn safety_deadline(&self, id: Hash) -> Option<u64> {
@@ -976,6 +1022,8 @@ impl Obligations {
     ) -> Result<(), Code> {
         self.writable()?;
         let id = enrollment.id;
+        let mut combined;
+        let mut material = material;
         let mut record = if self.records.contains_key(&id) {
             let (mut record, previous) = self.owned(principal, id)?;
             if record.history.enrollment.kind != Kind::Exam || record.exam_expires != Some(expires)
@@ -984,6 +1032,12 @@ impl Obligations {
             }
             if record.attempted || (!attempted && previous.expose() == material) {
                 return Ok(());
+            }
+            if let Some(opening) = record.scheduled_opening {
+                let (_, signed) = opening.split(previous.expose())?;
+                combined = material.to_vec();
+                combined.extend_from_slice(signed);
+                material = &combined;
             }
             record.history.enrollment = enrollment;
             record
@@ -1005,6 +1059,7 @@ impl Obligations {
                 edit_outcome: None,
                 exam_expires: Some(expires),
                 safety: None,
+                scheduled_opening: None,
             }
         };
         if attempted {
@@ -1012,6 +1067,78 @@ impl Obligations {
             record.history.progress = Progress::TransmissionUncertain;
         }
         self.write(record, material)
+    }
+
+    pub(super) fn retain_opening(
+        &mut self,
+        principal: &str,
+        id: Hash,
+        opening: ScheduledOpening,
+        signed: &[u8],
+        finalized: u64,
+    ) -> Result<(), Code> {
+        self.writable()?;
+        if signed.is_empty() || signed.len() != opening.length || opening.first > opening.last {
+            return Err(Code::InvalidArgument);
+        }
+        let (mut record, material) = self.owned(principal, id)?;
+        let retained = match record.scheduled_opening {
+            Some(previous) if previous == opening => return Ok(()),
+            Some(previous) if previous.last > finalized => return Err(Code::Busy),
+            Some(previous) => previous.split(material.expose())?.0,
+            None => material.expose(),
+        };
+        if self.scheduled_openings.len() == MAX_SCHEDULED_OPENINGS {
+            let expired: Vec<_> = self
+                .scheduled_openings
+                .iter()
+                .copied()
+                .filter(|id| {
+                    self.records[id]
+                        .scheduled_opening
+                        .is_some_and(|opening| opening.last <= finalized)
+                })
+                .collect();
+            for id in expired {
+                let (mut record, material) = self.read(id).map_err(storage_code)?;
+                let opening = record.scheduled_opening.as_mut().ok_or(Code::Unverified)?;
+                let retained = opening.split(material.expose())?.0;
+                opening.length = 0;
+                self.write(record, retained)?;
+            }
+        }
+        if self.scheduled_openings.len() >= MAX_SCHEDULED_OPENINGS {
+            return Err(Code::LimitExceeded);
+        }
+        record.scheduled_opening = Some(opening);
+        let mut combined = retained.to_vec();
+        combined.extend_from_slice(signed);
+        self.write(record, Secret::from_owned(combined).expose())
+    }
+
+    pub(super) fn scheduled_openings(
+        &self,
+        next: u64,
+    ) -> impl Iterator<Item = (Hash, ScheduledOpening)> {
+        self.scheduled_openings.iter().filter_map(move |id| {
+            let record = &self.records[id];
+            let opening = record.scheduled_opening?;
+            ((opening.first..=opening.last).contains(&next)
+                && record.history.progress != Progress::Cancelled)
+                .then_some((*id, opening))
+        })
+    }
+
+    pub(super) fn scheduled_opening(&self, id: Hash) -> Option<ScheduledOpening> {
+        self.records.get(&id)?.scheduled_opening
+    }
+
+    pub(super) fn signed_opening(&self, id: Hash) -> Result<Secret<Vec<u8>>, Code> {
+        let (record, material) = self.read(id).map_err(storage_code)?;
+        let opening = record.scheduled_opening.ok_or(Code::NotFound)?;
+        Ok(Secret::from_owned(
+            opening.split(material.expose())?.1.to_vec(),
+        ))
     }
 
     pub(super) fn exam_filings(&self) -> impl Iterator<Item = (&str, &HistoryEntry, u64)> {

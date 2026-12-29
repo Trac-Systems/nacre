@@ -1249,7 +1249,8 @@ impl DisputeFilingPlan {
             let effect = claim.effect(&ledger, height, self.reporter, violation)?;
             let units = 2000 + 16 * signed_bytes as u64 + effect.units;
             require(units <= crate::TX_UNITS, "dispute filing units")?;
-            let refund = reserve - base_rate * u128::from(units);
+            let fee = crate::auth::fee_reserve(base_rate, units, 0)?;
+            let refund = reserve.checked_sub(fee).ok_or(Error::LengthOverflow)?;
             effect
                 .ledger
                 .spendable(self.reporter)?

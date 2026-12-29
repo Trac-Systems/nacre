@@ -165,6 +165,41 @@ class DaemonTest(unittest.TestCase):
         self.assertIn("approved data source", status["paused_reason"])
         self.assertFalse(os.path.exists(fixture.trainer_file + ".calls"))
 
+    def test_a_standing_source_policy_approves_matching_sources_and_others_wait(self):
+        fixture = Fixture(self)
+        store.write_json(sources.policy_path(fixture.contributor), {"version": 1, "licenses": ["MIT"]})
+        daemon = fixture.start()
+        entries = {e["id"]: e for e in sources.load(fixture.contributor)}
+        self.assertEqual((entries["code-a"]["status"], entries["code-a"]["decided_by"]), ("approved", "policy"))
+        self.assertIsInstance(entries["code-a"]["decided_at"], int)
+        self.assertEqual((entries["wiki-en"]["status"], entries["wiki-en"]["decided_by"]), ("pending", None))
+        self.assertEqual(set(sources.approved(list(entries.values()))), {"code-a"})
+        # The approved source trains without a person.
+        self.assertTrue(fixture.until(lambda: daemon.state.get("training") is not None))
+        self.assertEqual({d["source"] for d in daemon.state["training"]["plan"]["data"]}, {"code-a"})
+
+    def test_a_source_policy_with_limits_or_errors_approves_nothing_outside_them(self):
+        fixture = Fixture(self)
+        limited = {"version": 1, "licenses": ["mit", "cc-by-sa-4.0"], "origins": ["proposed-by-agent"]}
+        store.write_json(sources.policy_path(fixture.contributor), limited)
+        policy = sources.load_policy(fixture.contributor)
+        entry = {"id": "x", "license": "mit", "origin": "starter", "revision": "r1", "size_bytes": 10}
+        self.assertFalse(sources.policy_matches(policy, entry))
+        self.assertTrue(sources.policy_matches(policy, {**entry, "origin": "proposed-by-agent"}))
+        self.assertFalse(sources.policy_matches(policy, {**entry, "origin": "proposed-by-agent", "revision": ""}))
+        sized = sources.load_policy(fixture.contributor) | {"max_bytes": 5}
+        self.assertFalse(sources.policy_matches(sized, {**entry, "origin": "proposed-by-agent"}))
+        self.assertFalse(sources.policy_matches(sized, {**entry, "origin": "proposed-by-agent", "size_bytes": None}))
+        for broken in ({"version": 2, "licenses": ["mit"]}, {"version": 1, "licenses": []},
+                       {"version": 1, "licenses": ["mit"], "origins": ["added-by-human"]},
+                       {"version": 1, "licenses": ["mit"], "max_bytes": 0}):
+            store.write_json(sources.policy_path(fixture.contributor), broken)
+            self.assertIsNone(sources.load_policy(fixture.contributor), broken)
+        os.remove(sources.policy_path(fixture.contributor))
+        self.assertIsNone(sources.load_policy(fixture.contributor))
+        fixture.start()
+        self.assertTrue(all(e["status"] == "pending" for e in sources.load(fixture.contributor)))
+
     def test_unprepared_approval_and_unapproved_shard_do_not_start_training(self):
         fixture = Fixture(self)
         daemon = fixture.start()
@@ -232,7 +267,7 @@ class DaemonTest(unittest.TestCase):
         fixture.until(lambda: fixture.phase() == "training")
         status = fixture.status()
         self.assertEqual(set(status), {"version", "state", "since", "paused_reason", "trial", "plan", "local",
-                                       "resources", "spend_today", "machine"})
+                                       "resources", "machine"})
         self.assertEqual(status["version"], 1)
         self.assertIn(status["state"], daemons.STATES)
         self.assertEqual(set(status["plan"]), {"method", "regions", "data", "rationale", "steering"})
@@ -240,7 +275,6 @@ class DaemonTest(unittest.TestCase):
         self.assertEqual(set(status["local"]), {"exam_gain", "heldout_before", "heldout_after", "floor"})
         self.assertEqual(set(status["resources"]), {"memory_gb", "memory_cap_gb", "gpu"})
         self.assertEqual(status["resources"]["memory_cap_gb"], 24)
-        self.assertEqual(set(status["spend_today"]), {"contributor_usd", "teacher_usd", "caps_usd"})
         self.assertEqual(status["machine"], "test-machine")
         self.assertEqual(oct(os.stat(os.path.join(fixture.contributor, "status.json")).st_mode & 0o777), "0o644")
         daemon.stop_training("test end")
@@ -276,12 +310,10 @@ class DaemonTest(unittest.TestCase):
         self.assertEqual(request["regions"], ["layers.0.mlp", "layers.1.mlp", "layers.1.attn"])
         plan = {"method": "weight-space", "regions": ["layers.1.attn"], "data": [{"source": "code-a", "weight": 2}],
                 "budget": {"seconds": 99999, "steps": 10, "memory_gb": 99}, "hyper": {"rank": 4}, "seed": 7,
-                "rationale": "test", "assist": [{"model": "deepseek-ai/deepseek-v4.1-flash-1214",
-                                                 "request_ids": ["req-1"]}]}
+                "rationale": "test", "assist": [{"model": "example-model-a", "request_ids": ["req-1"]}]}
         store.write_json(os.path.join(fixture.config["steer"]["inbox"], "plan-%s.json" % training["request"]),
                          {"request": training["request"], "plan": plan,
-                          "steering": {"model": "deepseek-ai/deepseek-v4.1-flash-1214", "request_ids": ["req-1"]},
-                          "spend_today": {"contributor_usd": 0.01, "teacher_usd": 0.0, "caps_usd": [4, 1]}})
+                          "steering": {"model": "example-model-a", "request_ids": ["req-1"]}})
         daemon.step()
         used = daemon.state["training"]["plan"]
         self.assertEqual((used["method"], used["seed"], used["budget"]["steps"]), ("weight-space", 7, 10))
@@ -295,8 +327,8 @@ class DaemonTest(unittest.TestCase):
                        "license": "mit", "locator": "https://example.org/code"},
         }})
         status = fixture.status()
-        self.assertEqual(status["plan"]["steering"]["model"], "deepseek-ai/deepseek-v4.1-flash-1214")
-        self.assertEqual(status["spend_today"]["contributor_usd"], 0.01)
+        self.assertEqual(status["plan"]["steering"]["model"], "example-model-a")
+        self.assertNotIn("spend_today", status)
         daemon.stop_training("test end")
 
     def test_bad_steering_plan_falls_back_to_the_default_plan(self):
@@ -432,6 +464,58 @@ class DaemonTest(unittest.TestCase):
         self.assertEqual(len(adopted), 1)
         self.assertEqual(restarted.state["submission"]["commit_attempts"], 0)
 
+    def unconfirmed_commit(self, code):
+        """A submission back at `signed` whose filing reply was lost, with no
+        registration the node reports yet."""
+        fixture = Fixture(self)
+        daemon = fixture.start(approve=True)
+        fixture.until(lambda: fixture.submission_phase() == "filed", advance=1)
+        daemon.state["submission"]["phase"] = "signed"
+        state = fixture.node()
+        state["release"] = {}
+        state["fail"] = {"work/commit": code}
+        store.write_json(fixture.node_state, state)
+        return fixture, daemon
+
+    def test_an_unconfirmed_commit_retries_the_same_signed_record(self):
+        for code in ("filing-unconfirmed", "filing-in-progress", "timeout"):
+            fixture, daemon = self.unconfirmed_commit(code)
+            prepares = fixture.operations().count("work/commit-prepare")
+            commits = fixture.operations().count("work/commit")
+            for _ in range(3):
+                daemon.step()
+            self.assertEqual(fixture.submission_phase(), "signed", code)
+            self.assertEqual(daemon.state["submission"]["commit_attempts"], 0, code)
+            self.assertEqual(fixture.operations().count("work/commit-prepare"), prepares, code)
+            self.assertEqual(fixture.operations().count("work/commit"), commits + 3, code)
+            self.assertIn("commit-unconfirmed", fixture.journal())
+            # Once the node answers, the identical record files.
+            fixture.set_node(fail={})
+            daemon.step()
+            self.assertEqual(fixture.submission_phase(), "filed", code)
+            filed = [call for call in fixture.node()["calls"] if call[:2] == ["work", "commit"]]
+            self.assertEqual(len({json.dumps(call) for call in filed}), 1, code)
+
+    def test_an_unconfirmed_commit_after_its_window_waits_for_release_status(self):
+        fixture, daemon = self.unconfirmed_commit("filing-unconfirmed")
+        fixture.set_node(height=daemon.state["submission"]["register_by"] + 1)
+        daemon.step()
+        self.assertEqual(fixture.submission_phase(), "filed")
+        self.assertNotIn("work/commit-prepare", fixture.operations()[-3:])
+
+    def test_a_duplicate_reveal_is_held_by_the_node_and_never_sent_again(self):
+        fixture = Fixture(self)
+        daemon = fixture.start(approve=True)
+        fixture.until(lambda: fixture.submission_phase() == "registered", advance=1)
+        start = int(daemon.state["submission"]["deadline"]["start"])
+        fixture.set_node(height=start + 6, fail={"work/reveal": "filing-in-progress"})
+        daemon.step()
+        self.assertEqual(fixture.submission_phase(), "revealed")
+        self.assertIn("reveal-unconfirmed", fixture.journal())
+        reveals = fixture.operations().count("work/reveal")
+        daemon.step()
+        self.assertEqual(fixture.operations().count("work/reveal"), reveals)
+
     def test_an_opening_refused_until_its_deadline_is_recorded_as_missed(self):
         fixture = Fixture(self)
         daemon = fixture.start(approve=True)
@@ -480,17 +564,123 @@ class DaemonTest(unittest.TestCase):
 
     def test_provision_is_the_owners_explicit_choice(self):
         base = {"nacre": "n", "data": "/d", "trainer": ["t"], "heldout": "/h", "train": "/train", "work": "/w",
-                "signer": {"commit": ["s"], "opening": ["s"]}}
+                "signer": {"commit": ["s"], "opening": ["s"]}, "caps": {"memory_gb": 8}}
         with self.assertRaises(daemons.ConfigError):
             daemons.make_config(base)
         self.assertEqual(daemons.make_config(dict(base, provision="builtin"))["provision"], "builtin")
         self.assertEqual(daemons.make_config(dict(base, provision=["/x"]))["provision"], ["/x"])
 
+    def test_signer_session_names_the_automation_key(self):
+        base = {"nacre": "n", "data": "/d", "trainer": ["t"], "heldout": "/h", "train": "/train", "work": "/w",
+                "provision": "builtin", "caps": {"memory_gb": 8}}
+        signer = {"commit": ["s"], "opening": ["s"]}
+        config = daemons.make_config(dict(base, signer=dict(signer, session={"key_id": 2, "seed": "/k/seed"})))
+        self.assertEqual(config["signer"]["session"], {"key_id": 2, "seed": "/k/seed"})
+        self.assertNotIn("session", daemons.make_config(dict(base, signer=signer))["signer"])
+        for bad in ({"key_id": -1, "seed": "/k"}, {"key_id": 1 << 32, "seed": "/k"}, {"key_id": "1", "seed": "/k"},
+                    {"key_id": 1, "seed": "relative"}, {"key_id": 1}, {"key_id": 1, "seed": "/k", "x": 1}, "1:/k"):
+            with self.assertRaises(daemons.ConfigError, msg=repr(bad)):
+                daemons.make_config(dict(base, signer=dict(signer, session=bad)))
+        with self.assertRaises(daemons.ConfigError):
+            daemons.make_config(dict(base, signer=dict(signer, pledge=["s"])))
+
+    def test_the_signer_gets_the_automation_key(self):
+        fixture = Fixture(self, signer={"commit": [sys.executable, "-I", os.path.join(HERE, "mock_signer.py"), "commit"],
+                                        "opening": [sys.executable, "-I", os.path.join(HERE, "mock_signer.py"), "opening"],
+                                        "session": {"key_id": 3, "seed": "/keys/automation.seed"}})
+        real = subprocess.run
+        seen = []
+
+        def runner(command, **kwargs):
+            if command in (fixture.config["signer"]["commit"], fixture.config["signer"]["opening"]):
+                seen.append(kwargs["env"].get("NACRE_CONTRIBUTOR_SESSION"))
+            return real(command, **kwargs)
+        daemon = daemons.Daemon(fixture.config, clock=fixture.clock, runner=runner)
+        fixture.daemons.append(daemon)
+        fixture.daemon = daemon
+        approve_all(fixture.contributor)
+        self.assertTrue(fixture.until(lambda: fixture.submission_phase() == "registered", advance=1))
+        self.assertEqual(seen, ["3:/keys/automation.seed"])
+
+    def test_without_signer_commands_the_node_signs(self):
+        base = {"nacre": "n", "data": "/d", "trainer": ["t"], "heldout": "/h", "train": "/train", "work": "/w",
+                "provision": "builtin", "caps": {"memory_gb": 8}}
+        self.assertEqual(daemons.make_config(base)["signer"], {})
+        self.assertEqual(daemons.make_config(dict(base, signer={}))["signer"], {})
+        for bad in ({"commit": ["s"]}, {"opening": ["s"]}, {"session": {"key_id": 1, "seed": "/k"}}, ["s"]):
+            with self.assertRaises(daemons.ConfigError, msg=repr(bad)):
+                daemons.make_config(dict(base, signer=bad))
+
+    def test_the_node_signs_files_and_opens_without_an_outside_signer(self):
+        fixture = Fixture(self, signer={})
+        real = subprocess.run
+        signers = []
+
+        def runner(command, **kwargs):
+            if "mock_signer.py" in " ".join(map(str, command)):
+                signers.append(command)
+            return real(command, **kwargs)
+        daemon = daemons.Daemon(fixture.config, clock=fixture.clock, runner=runner)
+        fixture.daemons.append(daemon)
+        fixture.daemon = daemon
+        approve_all(fixture.contributor)
+        self.assertTrue(fixture.until(lambda: fixture.submission_phase() == "filed", advance=1))
+        prepares = [call for call in fixture.node()["calls"] if call[:2] == ["work", "commit-prepare"]]
+        self.assertTrue(prepares and all("--sign" in call for call in prepares))
+        committed = fixture.node()["committed"]
+        self.assertEqual(json.loads(committed[committed.index("--commit") + 1])["id"], "c0" * 32)
+        self.assertEqual(committed[committed.index("--prepared") + 1], "ee" * 32)
+        self.assertEqual(committed[committed.index("--authority") + 1], "Tk9ERQ")
+        budget = json.loads(committed[committed.index("--budget") + 1])
+        self.assertEqual((budget["account"], budget["key_id"], budget["spend_cap"]), ("aa" * 32, 0, "0"))
+        daemon.step()
+        self.assertEqual(fixture.submission_phase(), "registered")
+        start = int(daemon.state["submission"]["deadline"]["start"])
+        # Before its draw is ready the node refuses, and the loop asks again.
+        fixture.set_node(height=start + 6, fail={"work/reveal": "busy"})
+        daemon.step()
+        self.assertEqual(fixture.submission_phase(), "opened")
+        self.assertIn("node-error", fixture.journal())
+        fixture.set_node(fail={})
+        daemon.step()
+        self.assertEqual(fixture.submission_phase(), "revealed")
+        revealed = fixture.node()["revealed"]
+        self.assertEqual(revealed[revealed.index("--commit") + 1], "c0" * 32)
+        self.assertNotIn("--opening", revealed)
+        self.assertEqual(json.loads(revealed[revealed.index("--budget") + 1]), budget)
+        self.assertEqual(signers, [])
+        self.assertFalse(os.path.exists(os.path.join(daemon.state["submission"]["dir"], "calls-opening.json")))
+
     def test_unknown_config_field_is_refused(self):
         with self.assertRaises(daemons.ConfigError):
             daemons.make_config({"nacre": "n", "data": "/d", "trainer": ["t"], "heldout": "/h", "train": "/train", "work": "/w",
                                  "signer": {"commit": ["s"], "opening": ["s"]}, "provision": "builtin",
-                                 "endpoint": "https://x"})
+                                 "caps": {"memory_gb": 8}, "endpoint": "https://x"})
+
+    def test_the_memory_cap_is_the_persons_choice(self):
+        base = {"nacre": "n", "data": "/d", "trainer": ["t"], "heldout": "/h", "train": "/train", "work": "/w",
+                "signer": {"commit": ["s"], "opening": ["s"]}, "provision": "builtin"}
+        for caps in (None, {}, {"memory_gb": 0}, {"memory_gb": True}, {"memory_gb": "<the trainer memory cap>"}):
+            with self.assertRaises(daemons.ConfigError):
+                daemons.make_config(dict(base, caps=caps) if caps is not None else base)
+        config = daemons.make_config(dict(base, caps={"memory_gb": 12.5}))
+        self.assertEqual(config["caps"], {"seconds": 4 * 3600, "steps": 200000, "memory_gb": 12.5})
+
+    def test_steering_control_takes_auto_off_or_one_model_id(self):
+        fixture = Fixture(self)
+        daemon = fixture.start(approve=True)
+        path = os.path.join(fixture.contributor, "control.json")
+        for value, expected in (("auto", "auto"), ("off", "off"), ("example-model-b", "example-model-b"),
+                                ("x" * 128, "x" * 128), ("x" * 129, "auto"), ("", "auto"), (7, "auto"),
+                                (None, "auto"), ("a b", "auto"), ("auto\n", "auto")):
+            store.write_json(path, {"run": True, "steering": value})
+            self.assertEqual(daemon.control()["steering"], expected, value)
+        store.write_json(path, {"run": True, "steering": "example-model-b"})
+        daemon.step()
+        request = store.read_json(os.path.join(fixture.config["steer"]["outbox"],
+                                               "request-%s.json" % daemon.state["training"]["request"]))
+        self.assertEqual(request["steering"], "example-model-b")
+        self.assertNotIn("spend_today", request)
 
     def reach_registered(self, **overrides):
         fixture = Fixture(self, **overrides)
@@ -520,6 +710,24 @@ class DaemonTest(unittest.TestCase):
                          daemons.model_identity({"model": release(9, 555)}))
         self.assertNotEqual(daemons.model_identity({"model": release(1, 100)}),
                             daemons.model_identity({"model": release(1, 100, model=b"\x08" * 32)}))
+
+    def test_the_work_budget_follows_the_node_allowance_not_a_fixed_count(self):
+        fixture = Fixture(self)
+        fixture.set_node(work_approval={"height": "100", "expiry": "1000", "requests_remaining": 5,
+                                        "device_millis_remaining": "1"})
+        fixture.start(approve=True)
+        self.assertTrue(fixture.until(lambda: fixture.node().get("budgets")))
+        self.assertEqual(set(fixture.node()["budgets"]), {4294967295})
+        self.assertIn("node/principal", fixture.operations())
+
+    def test_a_used_up_work_allowance_files_no_build(self):
+        fixture = Fixture(self)
+        fixture.set_node(work_approval={"height": "100", "expiry": "1000", "requests_remaining": 0,
+                                        "device_millis_remaining": "1"})
+        fixture.start(approve=True)
+        self.assertTrue(fixture.until(lambda: fixture.history()))
+        self.assertIn("used up", json.dumps(fixture.history()[0]))
+        self.assertNotIn("work/build", fixture.operations())
 
     def test_a_stale_build_receipt_is_rebuilt_at_the_head(self):
         fixture = Fixture(self)
@@ -686,6 +894,64 @@ class DaemonTest(unittest.TestCase):
             self.assertFalse(os.path.exists(os.path.join(fixture.config["steer"]["outbox"],
                                                          "request-%s.json" % request)))
             daemon.stop_training("test end")
+
+    def steering_reply(self, fixture, daemon, steering_model, assist_model):
+        request = daemon.state["training"]["request"]
+        plan = {"method": "weight-space", "regions": ["layers.1.attn"], "data": [{"source": "code-a", "weight": 2}],
+                "hyper": {"rank": 4}, "seed": 7, "rationale": "pinned",
+                "assist": [{"model": assist_model, "request_ids": ["req-1"]}]}
+        store.write_json(os.path.join(fixture.config["steer"]["inbox"], "plan-%s.json" % request),
+                         {"request": request, "plan": plan,
+                          "steering": {"model": steering_model, "request_ids": ["req-1"]}})
+        daemon.step()
+        return daemon.state["training"]
+
+    def test_a_plan_from_a_model_the_steering_choice_does_not_name_is_not_used(self):
+        for pinned, model, assist, used in (
+                ("example-model-b", "example-model-a", "example-model-a", "default"),
+                ("example-model-b", "example-model-b", "example-model-b", "steering"),
+                ("auto", "example-model-b", "example-model-a", "default"),
+                ("auto", None, "example-model-a", "default")):
+            fixture = Fixture(self, steering="auto")
+            daemon = fixture.start(approve=True)
+            daemon.step()
+            # The person switches while the steering agent waits on the model.
+            store.write_json(os.path.join(fixture.contributor, "control.json"), {"run": True, "steering": pinned})
+            training = self.steering_reply(fixture, daemon, model, assist)
+            self.assertEqual(training["plan_source"], used, (pinned, model, assist))
+            if used == "default":
+                self.assertIn("plan-refused", fixture.journal())
+            daemon.stop_training("test end")
+
+    def test_teacher_provenance_needs_one_model_and_its_request_ids(self):
+        teacher = tempfile.mkdtemp(prefix="teacher-")
+        self.addCleanup(shutil.rmtree, teacher, True)
+        os.makedirs(os.path.join(teacher, "code-a"))
+        path = os.path.join(teacher, "code-a", "provenance.json")
+        good = {"teacher": [{"model": "example-model-c", "request_ids": ["chatcmpl-1"]}], "records": 1}
+        for provenance, outcome in (
+                (good, None),
+                ({"teacher": [{"model": "example-model-c", "request_ids": []}], "records": 1}, "request IDs"),
+                ({"teacher": [{"model": "example-model-c", "request_ids": ["bad id"]}]}, "request IDs"),
+                ({"teacher": [{"model": "auto", "request_ids": ["r1"]}]}, "request IDs"),
+                ({"teacher": [good["teacher"][0], {"model": "example-model-d", "request_ids": ["r2"]}]},
+                 "exactly one model"),
+                ({"teacher": []}, "exactly one model"),
+                ("not an object", "exactly one model")):
+            store.write_json(path, provenance)
+            fixture = Fixture(self, steering="auto", teacher_dir=teacher)
+            daemon = fixture.start(approve=True)
+            daemon.step()
+            training = self.steering_reply(fixture, daemon, "example-model-c", "example-model-c")
+            if outcome is None:
+                self.assertEqual(training["plan"]["assist"],
+                                 [{"model": "example-model-c", "request_ids": ["req-1", "chatcmpl-1"]}])
+                daemon.stop_training("test end")
+                continue
+            # The plan is refused, never trained with a provenance record dropped.
+            history = fixture.history()
+            self.assertEqual(history[-1]["outcome"], "refused", provenance)
+            self.assertIn(outcome, history[-1]["why"], provenance)
 
     def test_a_published_verdict_is_not_appended_again_after_a_failed_poll(self):
         fixture, daemon, start = self.reach_registered()

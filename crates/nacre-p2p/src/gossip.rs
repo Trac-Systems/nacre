@@ -59,8 +59,15 @@ impl Net {
 /// Kinds permitted for direct exchange, including advisory 58 and 59.
 /// A much smaller subset may appear in Gossip.
 pub fn enabled(kind: u8) -> bool {
-    matches!(kind, 0 | 5..=9 | 13..=59 | 64..=65 | 67..=73)
+    matches!(kind, 0 | 5..=9 | 13..=59 | 64..=65 | 67..=74)
 }
+
+/// The pending signed item kind (11 §2.2): a signed transaction, training
+/// commitment or training opening not yet on the selected branch, announced
+/// by inventory and fetched by Get. It never travels in Gossip.
+pub const PENDING_KIND: u8 = 74;
+/// The whole object cap of one pending signed item, in four parts.
+pub const PENDING_BYTES: u64 = 4_194_304;
 
 const LIST_PROOF_BYTES: u64 = 19 + 64 * 32;
 const LEDGER_PROOF_BYTES: u64 = 2 + 32 + 1 + 3 + 1_048_576 + 2 + 256 * 32 + 65;
@@ -190,6 +197,7 @@ pub fn object_limit(kind: u8) -> Option<u64> {
         71 => 1_050_680,
         72 => 4_194_304,
         73 => Bridge::MAX_ENCODED_LEN as u64,
+        PENDING_KIND => PENDING_BYTES,
         _ => 1_073_741_824,
     })
 }
@@ -235,7 +243,7 @@ pub fn possible_length(kind: u8, length: u64) -> bool {
 /// A locator whose digest identifies a transport copy. Discover the copy
 /// and its length through inventory before starting a download.
 pub(crate) fn transport_only(kind: u8) -> bool {
-    matches!(kind, 7 | 13 | 53..=59 | 64 | 65 | 67 | 69..=72)
+    matches!(kind, 7 | 13 | 53..=59 | 64 | 65 | 67 | 69..=72 | PENDING_KIND)
 }
 
 /// Selector shared by the inline and historical transport paths.

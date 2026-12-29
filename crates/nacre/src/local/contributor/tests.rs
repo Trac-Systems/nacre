@@ -76,8 +76,8 @@ fn stored(tree: &TestTree) -> Json {
 fn without_a_loop_there_is_only_the_default_control() {
     let (tree, root) = data(&[]);
     assert_eq!(
-        plain(read_status(&root).unwrap()),
-        json!({"loop": null, "control": {"run": true, "max_memory": null, "steering": "auto"}})
+        plain(read_status(&root, None).unwrap()),
+        json!({"loop": null, "control": {"run": true, "max_memory": null, "steering": "auto"}, "models": []})
     );
     assert!(attempts(&root).unwrap().0.is_empty());
     assert!(Registry::read(&root).unwrap().entries.is_empty());
@@ -93,7 +93,7 @@ fn status_keeps_the_known_fields_in_exact_units() {
                  "rationale": "one\ntwo", "steering": {"model": "m", "request_ids": ["r-1"]}},
         "local": {"exam_gain": 41_800_000_000_u64, "heldout_before": 2.5, "heldout_after": 2.25, "floor": "9"},
         "resources": {"memory_gb": 12.5, "memory_cap_gb": 24, "gpu": null},
-        "spend_today": {"contributor_usd": 1.25, "teacher_usd": 0, "caps_usd": [4, 1]},
+        "spend_today": {"contributor_usd": 1.25, "caps_usd": [4, 1]},
         "machine": "studio", "secret": "not a known field",
     });
     let (_tree, root) = data(&[
@@ -103,7 +103,7 @@ fn status_keeps_the_known_fields_in_exact_units() {
             r#"{"run":false,"max_memory_gb":8.5,"steering":"off"}"#,
         ),
     ]);
-    let value = read_status(&root).unwrap();
+    let value = read_status(&root, None).unwrap();
     let shown = plain(value.clone());
     let running = &shown["loop"];
     assert_eq!(running["state"], "training");
@@ -121,10 +121,9 @@ fn status_keeps_the_known_fields_in_exact_units() {
         running["resources"],
         json!({"memory": "12500000000", "memory_cap": "24000000000", "gpu": null})
     );
-    assert_eq!(
-        running["spend"],
-        json!({"contributor": "1250000", "contributor_cap": "4000000", "teacher": "0", "teacher_cap": "1000000"})
-    );
+    // Nothing about money is shown, whatever the file holds.
+    assert!(running.get("spend").is_none());
+    assert!(!shown.to_string().contains("caps"));
     assert!(!shown.to_string().contains("secret"));
     assert!(
         !shown.to_string().contains("r-1"),
@@ -147,7 +146,7 @@ fn strange_values_become_nothing() {
     let long = "x".repeat(10_000);
     let status = json!({
         "state": 5, "since": -1, "trial": [], "plan": {"method": long, "regions": "all", "data": [{"weight": 1}, 7]},
-        "local": {"exam_gain": true, "heldout_before": "2"}, "resources": null, "spend_today": {"caps_usd": 4},
+        "local": {"exam_gain": true, "heldout_before": "2"}, "resources": null,
         "machine": long,
     });
     let line = json!({"time": "soon", "trial": 4, "commit": "zz", "award": -5, "submitted": "yes", "why": long});
@@ -155,7 +154,7 @@ fn strange_values_become_nothing() {
         (STATUS_FILE, &status.to_string()),
         (HISTORY_FILE, &format!("{line}\n")),
     ]);
-    let value = read_status(&root).unwrap();
+    let value = read_status(&root, None).unwrap();
     OperationCodec::new(STATUS)
         .unwrap()
         .encode_result(&value)
@@ -315,7 +314,7 @@ fn a_change_of_the_loop_in_between_wins() {
 #[test]
 fn control_has_the_three_values_the_loop_reads() {
     let (tree, root) = data(&[]);
-    let set = |value: Json| set_control(&root, &control_file(&input(value))?);
+    let set = |value: Json| set_control(&root, &control_file(&input(value), None)?);
     set(json!({"run": false, "max_memory": "12500000000", "steering": "off"})).unwrap();
     let raw = fs::read(tree.0.join(DIRECTORY).join(CONTROL_FILE)).unwrap();
     let file: Json = serde_json::from_slice(&raw).unwrap();
@@ -325,7 +324,7 @@ fn control_has_the_three_values_the_loop_reads() {
     );
     set(json!({"run": true, "steering": "auto"})).unwrap();
     assert_eq!(
-        plain(read_status(&root).unwrap())["control"],
+        plain(read_status(&root, None).unwrap())["control"],
         json!({"run": true, "max_memory": null, "steering": "auto"})
     );
     for wrong in [
@@ -335,6 +334,107 @@ fn control_has_the_three_values_the_loop_reads() {
     ] {
         assert_eq!(set(wrong), Err(Code::InvalidArgument));
     }
+}
+
+#[test]
+fn steering_names_auto_off_or_a_model_of_the_list() {
+    let (tree, root) = data(&[]);
+    let models = Models::parse(
+        br#"{"version":1,"endpoint":"https://models.example/v1/chat/completions",
+            "models":[{"id":"example-model-a","roles":["contributor"]},
+                      {"id":"example-org/example-model-b","roles":["teacher"]},
+                      {"id":"example-model-c","roles":["interactive"]},
+                      {"id":"example-org/example-model-d","roles":["contributor","teacher"]}]}"#,
+    )
+    .unwrap();
+    let listed = Some(&models);
+    let set = |steering: &str, models| {
+        set_control(
+            &root,
+            &control_file(&input(json!({"run": true, "steering": steering})), models)?,
+        )
+    };
+    for choice in [
+        "auto",
+        "off",
+        "example-model-a",
+        "example-org/example-model-d",
+    ] {
+        set(choice, listed).unwrap();
+        let shown = plain(read_status(&root, listed).unwrap());
+        assert_eq!(shown["control"]["steering"], choice);
+        assert_eq!(steering_in_force(&root, listed).unwrap(), choice);
+        // Only the models that may plan unattended attempts are offered.
+        assert_eq!(
+            shown["models"],
+            json!(["example-model-a", "example-org/example-model-d"])
+        );
+    }
+    for wrong in [
+        "example-org/example-model-b",
+        "example-model-c",
+        "example-model-e",
+        "EXAMPLE-MODEL-A",
+        "constructor",
+        "",
+    ] {
+        assert_eq!(set(wrong, listed), Err(Code::InvalidArgument), "{wrong}");
+    }
+    // Without the list only the two words remain.
+    assert_eq!(set("example-model-a", None), Err(Code::InvalidArgument));
+    set("off", None).unwrap();
+    assert_eq!(steering_in_force(&root, None).unwrap(), "off");
+
+    // A choice the list no longer has, or no longer has with the contributor
+    // role, shows as automatic, and the loop reads it the same way.
+    for pinned in ["example-model-a", "example-org/example-model-b"] {
+        fs::write(
+            tree.0.join(DIRECTORY).join(CONTROL_FILE),
+            format!(r#"{{"run":true,"max_memory_gb":null,"steering":"{pinned}"}}"#),
+        )
+        .unwrap();
+        assert_eq!(
+            plain(read_status(&root, None).unwrap())["control"]["steering"],
+            "auto"
+        );
+        assert_eq!(steering_in_force(&root, None).unwrap(), "auto");
+    }
+    assert_eq!(
+        plain(read_status(&root, listed).unwrap())["control"]["steering"],
+        "auto"
+    );
+    assert_eq!(steering_in_force(&root, listed).unwrap(), "auto");
+    fs::write(
+        tree.0.join(DIRECTORY).join(CONTROL_FILE),
+        r#"{"run":true,"max_memory_gb":null,"steering":"example-model-a"}"#,
+    )
+    .unwrap();
+    let value = read_status(&root, listed).unwrap();
+    assert_eq!(
+        plain(value.clone())["control"]["steering"],
+        "example-model-a"
+    );
+    assert_eq!(steering_in_force(&root, listed).unwrap(), "example-model-a");
+    OperationCodec::new(STATUS)
+        .unwrap()
+        .encode_result(&value)
+        .unwrap();
+
+    // An ID as long as the list allows passes the interface.
+    let long = "m".repeat(MAX_ID_BYTES);
+    let models = Models::parse(
+        format!(
+            r#"{{"version":1,"endpoint":"https://models.example/v1/chat/completions",
+            "models":[{{"id":"{long}","roles":["contributor"]}}]}}"#
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    let input = OperationCodec::new(CONTROL)
+        .unwrap()
+        .decode_request(format!(r#"{{"run":true,"steering":"{long}"}}"#).as_bytes())
+        .unwrap();
+    control_file(&input, Some(&models)).unwrap();
 }
 
 #[test]

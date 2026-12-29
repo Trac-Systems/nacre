@@ -12,9 +12,9 @@
 //! stays disabled under 09 §5.
 //!
 //! The policy's `operators` entries delegate starting and repricing the
-//! provider to a principal. A started service lives in memory only:
-//! it keeps its consented prices and the model store pin of its exact
-//! Release until serve/stop or the end of the process.
+//! provider to a principal. The started Release and consented prices
+//! survive a restart. In an enabled profile the node reacquires the
+//! model pin after rechecking the operator and provider on the branch.
 //!
 //! The policy's `checkers` entries are the host's consent to an external
 //! check by one exact checker: disclosure and payment are separate
@@ -22,10 +22,11 @@
 
 use std::{collections::BTreeSet, io};
 
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use nacre_codec::Hash;
 use nacre_crypto::{HybridSecretKey, Net, Secret};
-use nacre_store::PinnedVersion;
-use serde::Deserialize;
+use nacre_store::{PinnedVersion, Release};
+use serde::{Deserialize, Serialize};
 
 use super::{
     journal::{GrantId, Journal},
@@ -35,6 +36,7 @@ use super::{
     spend::journal_error,
 };
 
+const STARTED_FILE: &str = "started.json";
 const POLICY_BYTES: u64 = 64 * 1024;
 pub(super) const MAX_QUOTES: usize = 256;
 pub(super) const MAX_TOTALS: usize = 1024;
@@ -61,7 +63,8 @@ pub(super) use checker::{
 #[cfg(test)]
 pub(super) use control::{Market, Protection};
 pub(super) use control::{
-    PRICE, Plan, REQUEST, START, STOP, authorize, price, request, start, stop,
+    PRICE, Plan, REQUEST, START, STOP, advertised, authorize, price, refresh, request, resume,
+    start, stop,
 };
 
 #[derive(Deserialize)]
@@ -191,11 +194,31 @@ pub(super) struct Provider {
     pub(super) prices: [u128; 2],
 }
 
-/// The started provider service: its consented prices and the store pin
-/// that keeps its exact Release readable while it serves.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Started {
+    principal: String,
+    grant: Hash,
+    account: Hash,
+    network: u32,
+    fork: u32,
+    epoch: u64,
+    prices: [u128; 2],
+    release: String,
+}
+
+impl Started {
+    fn release(&self) -> Result<Release, Code> {
+        let wire = URL_SAFE_NO_PAD
+            .decode(&self.release)
+            .map_err(|_| Code::Unverified)?;
+        Release::decode(&wire).map_err(|_| Code::Unverified)
+    }
+}
+
+/// Keep the exact started Release readable while serving.
 pub(super) struct Running {
-    pub(super) account: Hash,
-    pub(super) prices: [u128; 2],
+    started: Started,
     _pin: PinnedVersion,
 }
 
@@ -384,25 +407,35 @@ impl ServiceHost {
             .ok_or(Code::HumanActionRequired)
     }
 
-    /// The provider serve/status reports, with the running service's prices
-    /// in place of the consented ones, and whether it serves.
-    pub(super) fn advertised(&self) -> Result<(Option<Provider>, bool), Code> {
-        let provider = self.provider()?;
-        Ok(match (&self.running, provider) {
-            (Some(running), Some(provider)) if running.account == provider.account => (
-                Some(Provider {
-                    account: provider.account,
-                    prices: running.prices,
-                }),
-                true,
-            ),
-            (_, provider) => (provider, false),
-        })
+    fn load_started(&self) -> Result<Option<Started>, Code> {
+        let Some(root) = &self.root else {
+            return Ok(None);
+        };
+        match private::read(root, STARTED_FILE, POLICY_BYTES) {
+            Ok(raw) => serde_json::from_slice(&raw).map_err(|_| Code::Unverified),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(storage(error)),
+        }
+    }
+
+    fn save_started(&self, started: Option<&Started>) -> Result<(), Code> {
+        let Some(root) = &self.root else {
+            return if started.is_none() {
+                Ok(())
+            } else {
+                Err(Code::Unavailable)
+            };
+        };
+        let raw = serde_json::to_vec(&started).map_err(|_| Code::Internal)?;
+        if raw.len() as u64 > POLICY_BYTES {
+            return Err(Code::LimitExceeded);
+        }
+        private::replace_durable(root, STARTED_FILE, &raw).map_err(storage)
     }
 
     /// The Release whose model store pin the service holds.
     #[cfg(test)]
-    pub(super) fn pinned(&self) -> Option<nacre_store::Release> {
+    pub(super) fn pinned(&self) -> Option<Release> {
         self.running.as_ref().map(|running| *running._pin.release())
     }
 
@@ -412,9 +445,15 @@ impl ServiceHost {
         self.open_profile = true;
     }
 
-    #[cfg(test)]
     pub(super) fn profile_open(&self) -> bool {
-        self.open_profile
+        #[cfg(test)]
+        {
+            self.open_profile
+        }
+        #[cfg(not(test))]
+        {
+            false
+        }
     }
 
     /// The host's consent to `principal` checking with exactly `checker`.
@@ -549,6 +588,15 @@ impl ServiceHost {
         let dir = root.create_dir("tabs").map_err(storage)?;
         private::check_private_dir(&dir).map_err(storage)?;
         Ok(dir)
+    }
+
+    /// The private journal of provider tab claims due for redemption, if
+    /// the host has a data root.
+    pub(super) fn redemption_dir(&self) -> Result<Option<Root>, Code> {
+        self.root
+            .as_ref()
+            .map(|root| private_dir(root, "redeem"))
+            .transpose()
     }
 
     /// Candidate announcements in name order. A missing directory lists none.

@@ -186,6 +186,13 @@ pub(in crate::local) const LOCAL_ENTRIES: &[LocalEntry] = &[
         "bounded human CLI signing context",
     ),
     LocalEntry::new(
+        "wallet session-key-new",
+        Some(Role::H),
+        fields!(account: "H", key_id: "U"),
+        "Wire<PublicKey>",
+        "human CLI, session seed in the approved sessions directory, public output only",
+    ),
+    LocalEntry::new(
         "mining key-create",
         None,
         &[],

@@ -9,6 +9,15 @@ pub(super) fn window(
     open: &ExamOpen,
     sender: [u8; 32],
 ) -> Result<SealEscrow, Code> {
+    window_until(pin, open, sender).map(|(seal, _)| seal)
+}
+
+/// The checked seal and the last height whose block can include the opening.
+pub(super) fn window_until(
+    pin: &ReadPin<'_>,
+    open: &ExamOpen,
+    sender: [u8; 32],
+) -> Result<(SealEscrow, u64), Code> {
     let ledger = pin.ledger().ledger();
     let seal = ledger.active_exam_seal(&open.seal).ok_or(Code::NotFound)?;
     if seal.sender != sender || !open.matches(seal) || open.terms().base != exam_post::base(pin) {
@@ -27,7 +36,7 @@ pub(super) fn window(
     {
         return Err(Code::StaleReference);
     }
-    Ok(*seal)
+    Ok((*seal, heights.s - 1))
 }
 
 pub(super) fn describe(open: &ExamOpen, seal: SealEscrow) -> String {

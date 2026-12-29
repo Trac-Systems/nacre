@@ -6,7 +6,7 @@ use nacre_order::{
     Trial, TrialProof,
     node::{At, Select},
 };
-use nacre_rules::trials::{TrialHeights, decode_context_for, hiding_preimage_for};
+use nacre_rules::trials::{TrialHeights, hiding_preimage_for};
 use serde::{Deserialize, Serialize};
 
 use crate::training::{Allowance, enroll, enroll::Journal as _, reveal as release};
@@ -329,9 +329,11 @@ fn signed_source(
 /// The protected salt, length and payload must open the signed
 /// core's hiding binding for exactly the reviewed payload. It is checked
 /// before anything is reserved or copied, and again before transmission.
+/// A version 8 record binds them under the version 8 tag.
 fn check_opening(
     core: &nacre_rules::admission::CommitmentCore<'_>,
     version: nacre_rules::trials::TrainingVersion,
+    pledged: bool,
     opening: &[u8],
     review: &CommitReview,
 ) -> Result<(), Code> {
@@ -345,13 +347,11 @@ fn check_opening(
         .map(u64::from_le_bytes)
         .ok_or(Code::Unverified)?;
     let payload = h(HashContext::EditPayload, &opening[40..]);
-    let preimage = Secret::from_owned(hiding_preimage_for(
-        core.context,
-        core.author,
-        salt,
-        payload,
-        version,
-    ));
+    let preimage = Secret::from_owned(if pledged {
+        nacre_rules::trials::pledged_hiding_preimage(core.context, core.author, salt, payload)
+    } else {
+        hiding_preimage_for(core.context, core.author, salt, payload, version)
+    });
     if core.hidden != h(HashContext::CommitHide, preimage.expose())
         || payload != review.payload
         || length != review.payload_bytes
@@ -418,13 +418,12 @@ pub(in crate::local) fn authorize_commit(
         if raw.len() as u64 != reference.bytes() || h(HashContext::Commit, &raw) != id {
             return Err(Code::StaleReference);
         }
-        if raw.starts_with(&crate::local::manifest::SAFETY_TRAINING_VERSION.to_le_bytes()) {
-            return Err(Code::HumanActionRequired);
-        }
-        // The trial's frozen rules select the commitment grammar.
-        let version = trial_version(&pin, &raw)?;
-        let context =
-            decode_context_for(&mut Reader::new(&raw), version).map_err(|_| Code::Unverified)?;
+        // The trial's frozen rules select the commitment grammar. A version
+        // 8 record carries its own pledge authority: the author's Master
+        // rule or an author session with the pledge permission, checked by
+        // the producer's replay below like every other authority.
+        trial_version(&pin, &raw)?;
+        let context = super::record_context(&raw)?;
         if context.start != review.start {
             return Err(Code::StaleReference);
         }
@@ -439,6 +438,7 @@ pub(in crate::local) fn authorize_commit(
         check_opening(
             &core,
             wire.authority.training_version,
+            crate::training::pledged(&raw),
             opening.expose(),
             &review,
         )?;
@@ -646,7 +646,13 @@ pub(in crate::local) fn commit(call: Start<'_>) -> Result<Value, Code> {
         .map_err(|error| read_code(&error))?;
     let (core, _, _) =
         release::decode_registration(plan.signed.bytes(), &wire.edit).map_err(reveal_op::code)?;
-    check_opening(&core, wire.authority.training_version, raw, review)?;
+    check_opening(
+        &core,
+        wire.authority.training_version,
+        crate::training::pledged(plan.signed.bytes()),
+        raw,
+        review,
+    )?;
     let principal = &review.principal;
     node.5.prepare(
         principal,
@@ -715,9 +721,35 @@ pub(in crate::local) fn authorize_reveal(
         Intent::Reveal(plan) => Some(&plan.plan),
         _ => None,
     });
-    reveal_op::authorize_with(
+    // An explicit signed opening and payload, or the commitment alone for
+    // an opening the node signs itself with the installed session.
+    let request = check.input;
+    let signed = match (
+        request.get("opening"),
+        request.get("payload"),
+        request.get("commit"),
+    ) {
+        (Some(_), Some(_), None) => None,
+        (None, None, Some(commit)) => {
+            let commit = commit
+                .as_str()
+                .and_then(|hex| blake3::Hash::from_hex(hex).ok())
+                .ok_or(Code::InvalidArgument)?;
+            Some(super::opening::provision(
+                node,
+                owner,
+                &grant,
+                &pin,
+                check.net,
+                *commit.as_bytes(),
+            )?)
+        }
+        _ => return Err(Code::InvalidArgument),
+    };
+    reveal_op::authorize_signed(
         &check.with_pin(pinned),
         pin.snapshot(),
+        signed,
         |check, opening, payload| {
             let approval: RevealReview =
                 optional_json(root, &name("reveal", opening.id(), "json"), 8192)?
@@ -740,9 +772,6 @@ pub(in crate::local) fn authorize_reveal(
                 return Err(Code::Unavailable);
             }
             let signed: Arc<[u8]> = input(root, "opening", opening.id(), opening.bytes())?.into();
-            if signed.starts_with(&crate::local::manifest::SAFETY_TRAINING_VERSION.to_le_bytes()) {
-                return Err(Code::HumanActionRequired);
-            }
             let core = reveal_core(&pin, &signed)?;
             let commit = core.commit;
             if approval.review.commit != commit {
@@ -1087,6 +1116,106 @@ mod tests {
                 );
             }
             reserve(&mut journal, next, next_attempt, pin.at(), 90).unwrap();
+        });
+    }
+
+    #[test]
+    fn version_8_records_decode_with_their_pledge_terms() {
+        // A version 8 record keeps the shared fields, adds its pledge terms
+        // to the core it signs and binds the opening under the version 8
+        // tag. Only a founding-profile trial takes it.
+        use nacre_rules::{
+            PledgedCore, pledged_reveal_wire,
+            trials::{RevealCore, pledged_hiding_preimage},
+        };
+
+        with_registered_edit(|node, _, id| {
+            let pin = node.read(Select::Head).unwrap();
+            let (bytes, _) = pin.signed_training_registration(1, id).unwrap();
+            let wire = pin.training_wire(1).unwrap();
+            assert!(!wire.authority.safety);
+            let (core, declaration, _) = release::decode_registration(&bytes, &wire.edit).unwrap();
+            let salt = [4; 32];
+            let raw_payload = b"nine byte";
+            let payload = h(HashContext::EditPayload, raw_payload);
+            let hidden = h(
+                HashContext::CommitHide,
+                &pledged_hiding_preimage(core.context, core.author, salt, payload),
+            );
+            let pledged = PledgedCore {
+                context: core.context,
+                rules: core.rules,
+                pool: core.pool,
+                author: core.author,
+                payer: core.payer,
+                hidden,
+                bounty: core.bounty,
+                expected: core.expected,
+                declaration: core.declaration,
+                fee: core.fee,
+                deposit: 4_000_000,
+                repair_only: true,
+                stamp: core.stamp,
+            };
+            let mut signed = pledged.wire();
+            // Stands in for author_auth, the sponsor flag and risk_auth.
+            signed.extend_from_slice(&[0xaa; 40]);
+            let (view, decoded, prefix) =
+                release::decode_registration(&signed, &wire.edit).unwrap();
+            assert_eq!(prefix, pledged.wire().as_slice());
+            assert!(view.hidden == hidden && view.context == core.context);
+            assert!(view.declaration == core.declaration && decoded == declaration);
+            assert_eq!(
+                crate::training::core_wire(&signed, &view),
+                Some(pledged.wire())
+            );
+            assert_eq!(crate::training::core_wire(&signed, &core), None);
+            let trial = heights(pin.trial(1).unwrap());
+            let selected =
+                enroll::Signed::selected(Arc::from(signed.clone()), view, trial).unwrap();
+            assert_eq!(selected.terms().id(), h(HashContext::Commit, &signed));
+            assert_eq!(
+                serde_json::to_value(selected.terms()).unwrap()["core_id"],
+                serde_json::to_value(pledged.core_id()).unwrap()
+            );
+            assert!(enroll::Signed::selected(Arc::from(signed.clone()), core, trial).is_err());
+
+            // This trial is not a founding-profile trial.
+            assert_eq!(trial_version(&pin, &signed), Err(Code::Unverified));
+            let opening_core = RevealCore {
+                context: core.context,
+                commit: id,
+                author: core.author,
+                draw: [3; 32],
+                salt,
+                payload,
+                length: raw_payload.len() as u64,
+                signals: 0,
+            };
+            assert_eq!(
+                reveal_core(&pin, &pledged_reveal_wire(opening_core)),
+                Err(Code::Unverified)
+            );
+
+            // The protected opening binds under the version 8 tag only.
+            let review = CommitReview {
+                principal: "author".into(),
+                grant: [0; 32],
+                start: 1,
+                fee: core.fee,
+                payload,
+                payload_bytes: raw_payload.len() as u64,
+                opening_millis: 0,
+            };
+            let mut opening = salt.to_vec();
+            opening.extend((raw_payload.len() as u64).to_le_bytes());
+            opening.extend(raw_payload);
+            let version = wire.authority.training_version;
+            check_opening(&view, version, true, &opening, &review).unwrap();
+            assert_eq!(
+                check_opening(&view, version, false, &opening, &review),
+                Err(Code::Unverified)
+            );
         });
     }
 

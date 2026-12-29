@@ -114,7 +114,7 @@ impl Signed {
         heights: TrialHeights,
     ) -> Result<Self, Error> {
         // The caller checked the claimed version against the trial's rules.
-        let wire = core.wire_for(super::claimed_version(&bytes).unwrap_or_default());
+        let wire = super::core_wire(&bytes, &core).ok_or(Error::Mismatch)?;
         if core.context.start != heights.start
             || core.context.start > heights.close
             || heights.close >= heights.landing

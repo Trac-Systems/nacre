@@ -165,6 +165,7 @@ fn read_source(check: &Check<'_, (), Intent>, node: &Node) -> Result<Select, Cod
         | "chain/item-proof"
         | "chain/tx"
         | "chain/search"
+        | "chain/pending"
         | "work/mining-status"
         | "work/mining-templates"
         | "node/status"
@@ -285,6 +286,7 @@ fn paged(operation: &str) -> bool {
             | "chain/blocks"
             | "chain/receipts"
             | "chain/search"
+            | "chain/pending"
             | "compute/budget"
             | "exam/plan-view"
             | "work/mining-exposure"
@@ -349,8 +351,7 @@ impl Policy for Node {
         super::contributor::held(&self.2)
     }
 
-    /// A fixture simulates the enabled 09 §5 profile (spec 14 §6.1).
-    #[cfg(test)]
+    /// Use the same private profile gate for admission and restart.
     fn closed_profiles(&self) -> bool {
         !self.19.profile_open()
     }
@@ -370,7 +371,7 @@ impl Policy for Node {
             return Ok(Some(Intent::ServiceStop));
         }
         // The loop's files are not chain data, so a read-only node takes them.
-        if let Some(intent) = super::contributor::admit(check)? {
+        if let Some(intent) = super::contributor::admit(check, self.13.models())? {
             return Ok(Some(intent));
         }
         if check.operation != super::page_actions::MINING_STOP {

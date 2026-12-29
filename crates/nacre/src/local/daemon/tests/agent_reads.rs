@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use super::*;
-use crate::local::{agent_reads, mcp};
+use crate::local::{agent_reads, agent_standing, mcp};
 
 const PAYOUT: &str = "0101010101010101010101010101010101010101010101010101010101010101";
 
@@ -111,7 +111,8 @@ fn start(launcher: &Launcher, mcp: &[&str]) -> (Arc<Admission<Node>>, String) {
         node,
         Hosting::Standalone,
     )
-    .with_reads(reads.unwrap_or_default());
+    .with_reads(reads.unwrap_or_default())
+    .with_standing(agent_standing::Source::config(launcher.config().clone()));
     let genesis = blake3::Hash::from_bytes(at.block_id).to_hex().to_string();
     (Arc::new(admission), genesis)
 }
@@ -518,4 +519,102 @@ fn an_ineligible_or_malformed_allowlist_refuses_the_start() {
             "{contents}"
         );
     }
+    private::remove(launcher.config(), agent_reads::CONFIG).unwrap();
+    for (contents, message) in [
+        (
+            json!({"version":1,"grants":[{"principal":"t","client":"mcp","rows":["wallet/send"]}]})
+                .to_string(),
+            "The standing agent consent names a row that always needs a decision.",
+        ),
+        ("{".to_owned(), "The standing agent consent is invalid."),
+    ] {
+        private::replace(
+            launcher.config(),
+            agent_standing::CONFIG,
+            contents.as_bytes(),
+        )
+        .unwrap();
+        let failure = crate::local::daemon::run_foreground(
+            &launcher,
+            Options::from_fields(&object([])).unwrap(),
+            true,
+            None,
+            None,
+            Default::default(),
+            || panic!("the start must refuse before it reports ready"),
+        )
+        .unwrap_err();
+        let (exit, code, text, _) = failure.details();
+        assert_eq!(
+            (exit, code, text),
+            (3, Code::InvalidArgument, message),
+            "{contents}"
+        );
+    }
+}
+
+/// The person's standing consent stands in for the one-use decision for the
+/// named principal, client and rows only, and a changed file applies without
+/// a restart. Every later check still runs: here the missing import answers.
+#[tokio::test]
+async fn standing_consent_replaces_the_decision_for_named_rows_only() {
+    let (_tree, launcher) = fixture();
+    copy_node_catalog(launcher.data_path());
+    copy_tokenizer(launcher.data_path());
+    let rows = ["jobs/import", "node/status", "work/commit-prepare"];
+    let (admission, _) = start(&launcher, &rows);
+    let import =
+        json!({"path":"missing.nbe","type":"EditPayload","bytes":"1","digest":"0".repeat(64)});
+    let code = |reply: &serde_json::Value| reply["error"]["code"].as_str().unwrap_or("").to_owned();
+    let asked = launched(&admission, &launcher, Client::Mcp, "jobs/import", &import).await;
+    assert_eq!(code(&asked), "human-action-required", "{asked}");
+
+    let consent = |principal: &str, client: &str, until: Option<u64>| {
+        let mut grant = json!({"principal":principal,"client":client,"rows":["jobs/import"]});
+        if let Some(until) = until {
+            grant["until_ms"] = until.to_string().into();
+        }
+        private::replace(
+            launcher.config(),
+            agent_standing::CONFIG,
+            json!({"version":1,"grants":[grant]}).to_string().as_bytes(),
+        )
+        .unwrap();
+    };
+    // Another principal, another client or a past expiry still asks.
+    for (principal, client, until) in [
+        ("operator", "mcp", None),
+        ("assistant", "dashboard", None),
+        ("assistant", "mcp", Some(1)),
+    ] {
+        consent(principal, client, until);
+        let reply = launched(&admission, &launcher, Client::Mcp, "jobs/import", &import).await;
+        assert_eq!(
+            code(&reply),
+            "human-action-required",
+            "{principal} {client}: {reply}"
+        );
+    }
+
+    // The written consent applies to the running node without a restart.
+    consent("assistant", "mcp", Some(4_102_444_800_000));
+    let reply = launched(&admission, &launcher, Client::Mcp, "jobs/import", &import).await;
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_ne!(code(&reply), "human-action-required", "{reply}");
+    // A row the consent does not list still needs its decision.
+    let prepare = json!({"payload":{"type":"EditPayload","id":"0".repeat(64),"bytes":"1"}});
+    let reply = launched(
+        &admission,
+        &launcher,
+        Client::Mcp,
+        "work/commit-prepare",
+        &prepare,
+    )
+    .await;
+    assert_eq!(code(&reply), "human-action-required", "{reply}");
+
+    // A file that stops parsing grants nothing until it is fixed.
+    private::replace(launcher.config(), agent_standing::CONFIG, b"{").unwrap();
+    let reply = launched(&admission, &launcher, Client::Mcp, "jobs/import", &import).await;
+    assert_eq!(code(&reply), "human-action-required", "{reply}");
 }

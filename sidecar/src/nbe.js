@@ -118,8 +118,12 @@ export function validChannel(name) {
 
 export function enabled(kind) {
   return Number.isInteger(kind) && (kind === 0 || kind >= 5 && kind <= 9 || kind >= 13 && kind <= 59 ||
-    kind === 64 || kind === 65 || kind >= 67 && kind <= 73);
+    kind === 64 || kind === 65 || kind >= 67 && kind <= 74);
 }
+
+// Spec 11 §2.2: a pending signed item, announced by inventory and fetched
+// by Get. The core checks it against its checked branch. Never gossip.
+export const PENDING_KIND = 74;
 
 const MAX_U64 = 0xffffffffffffffffn;
 const LIST_PROOF_BYTES = 19 + 64 * 32;
@@ -148,7 +152,7 @@ const limits = {
   55: 2 + TX_PROOF_BYTES + RECEIPT_BYTES + LIST_PROOF_BYTES, 56: 36 + 128 * 3997, 57: RECEIPT_BYTES,
   58: 463 + 2 + 1 + 7856 + 64, 59: 1274 + 3 + 131072, 64: 196608, 65: 43,
   67: TX_PROOF_BYTES, 68: 2 ** 44, 69: 44 + 128 * (45 + LIST_PROOF_BYTES),
-  70: 131168, 71: 1050680, 72: 4194304, 73: 100,
+  70: 131168, 71: 1050680, 72: 4194304, 73: 100, 74: 4194304,
 };
 
 const objectLimit = kind => BigInt(limits[kind] ?? 1073741824);

@@ -10,7 +10,9 @@ use super::{
     HeightJournal, Outcome, PostVerdict, SettlementError, SettlementParameters, WalletEvent,
     WalletKind, WorkReservation,
 };
-use crate::{CompactFiling, ExamChecks, Ledger, LedgerKey, ScoreAttestation, auth::NativeAction};
+use crate::{
+    CompactFiling, ExamChecks, Ledger, LedgerKey, SCORE_CLAIM, ScoreAttestation, auth::NativeAction,
+};
 
 /// Checked 06 inputs for a mined sibling. Verify its score authority against
 /// P (pass P as both snapshots to verify_score). Do not execute its Tx list.
@@ -476,6 +478,19 @@ impl HeightJournal<'_> {
         if filing.equal_units.max(filing.mismatch_units) > r.unit_limit {
             return self.exhausted(r.unit_limit);
         }
+        // A founding-profile session filing posts the escrowed ScoreDeposit
+        // as a gross debit on its own ring on either verdict. A shortfall is
+        // a funding precondition: status 1 before any scoring.
+        let mut mismatch = mismatch;
+        let policy = self.terms.authority_policy();
+        let session_deposit = [([0; 32], filing.deposit)];
+        if r.authority.session_id().is_some()
+            && r.authority
+                .charge_action(&mut mismatch, policy, SCORE_CLAIM, &[], &session_deposit)
+                .is_err()
+        {
+            return self.reverted(dispatch);
+        }
         let unequal = checks.mismatch(&target, proof)?;
         let header = target.score.template();
         let producer = header.producer;
@@ -492,6 +507,15 @@ impl HeightJournal<'_> {
             drop(mismatch);
             let mut equal = self.ledger.clone();
             equal.debit(sender, filing.deposit)?;
+            if r.authority.session_id().is_some() {
+                r.authority.charge_action(
+                    &mut equal,
+                    policy,
+                    SCORE_CLAIM,
+                    &[],
+                    &session_deposit,
+                )?;
+            }
             (filing.equal_units, None, 0, filing.deposit, equal)
         };
         let reporter = (reward > 0).then(|| {

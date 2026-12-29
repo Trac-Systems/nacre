@@ -603,11 +603,22 @@ fn initial_attempt(codec: &OperationCodec, body: &[u8]) -> Result<Attempt, Code>
     getrandom::fill(&mut id).map_err(|_| Code::Internal)?;
     if let Some((field, kind)) = work_filing(codec.operation().name) {
         let input = codec.decode_request(body)?;
-        let reference =
-            Reference::from_value(input.get(field).ok_or(Code::InvalidArgument)?, kind)?;
+        let effect = match (input.get(field), input.get("commit")) {
+            (Some(value), _) => Reference::from_value(value, kind)?.id(),
+            // An opening the node signs itself does not exist yet: its
+            // attempt names the commitment.
+            (None, Some(commit)) if codec.operation().name == "work/reveal" => {
+                let commit = commit
+                    .as_str()
+                    .and_then(|hex| blake3::Hash::from_hex(hex).ok())
+                    .ok_or(Code::InvalidArgument)?;
+                super::training_host::opening::effect(*commit.as_bytes())
+            }
+            _ => return Err(Code::InvalidArgument),
+        };
         return Ok(Attempt::Work {
             id: AttemptId(id),
-            effect: EffectId(reference.id()),
+            effect: EffectId(effect),
             kind: Effect::Filing,
         });
     }

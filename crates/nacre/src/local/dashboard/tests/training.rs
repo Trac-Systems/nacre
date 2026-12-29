@@ -82,9 +82,25 @@ async fn the_page_reads_what_the_loop_wrote() {
     assert_eq!(read("work/data-sources", json!({})).await, empty);
 
     install(&rig);
+    // The person's model list, as the node read it at start. Steering may
+    // name one of the IDs with the contributor role.
+    let models = crate::local::agent::Models::parse(
+        br#"{"version":1,"endpoint":"https://models.example/v1/chat/completions",
+            "models":[{"id":"example-model-a","roles":["interactive","contributor"]},
+                      {"id":"example-model-c","roles":["interactive","teacher"]},
+                      {"id":"example-model-b","roles":["contributor","teacher"]}]}"#,
+    )
+    .unwrap();
+    rig.admission
+        .update(|_, node| node.13.set_models(Some(models)))
+        .unwrap();
     let status = read("work/training-status", json!({})).await;
     assert_eq!(status["loop"]["state"], "training");
     assert_eq!(status["control"]["run"], true);
+    assert_eq!(
+        status["models"],
+        json!(["example-model-a", "example-model-b"])
+    );
 
     // The fake node of the page tools gives these answers (`tools/dashboard/fake.mjs`).
     let mut answers = json!({
@@ -92,7 +108,10 @@ async fn the_page_reads_what_the_loop_wrote() {
         "history": read("work/training-history", json!({"limit": 100})).await["items"],
         "sources": read("work/data-sources", json!({"limit": 100})).await["items"],
     });
-    answers["status"]["loop"]["written"] = "0".into();
+    let shown = answers["status"]["loop"].as_object_mut().unwrap();
+    shown.insert("written".into(), "0".into());
+    // The page shows no spending, so the kept answers have none either.
+    shown.remove("spend");
     if let Ok(path) = std::env::var("NACRE_DASHBOARD_TRAINING") {
         let text = serde_json::to_string_pretty(&answers).unwrap();
         fs::write(path, format!("{text}\n")).unwrap();

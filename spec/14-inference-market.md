@@ -488,10 +488,14 @@ human-action-required). The Release is an imported or scoped object on
 the selected branch at or below the head (else stale-reference or
 wrong-branch). A running service answers busy. Admission debits only
 the request count. At dispatch the node pins the exact Release in its
-local model store (missing-data if not installed), records the running
-service and completes the job with the Service value. The running
-service lives in memory. A restart leaves it stopped, and starting
-again needs a fresh call under current consent.
+local model store (missing-data if not installed), records the exact
+Release and consented prices durably and completes the job with the
+Service value. While the profile is enabled, restart reacquires that
+pin under the same live operator grant and provider epoch on the
+checked branch. A changed price policy, withdrawn grant, inactive
+provider or unavailable Release leaves serving stopped on restart.
+A successful reprice persists the new agreed prices. Explicit stop
+clears the saved start.
 
 To reprice, the host first writes the new prices to the policy. Then a
 principal with an operator grant applies them with `serve/set-price`,

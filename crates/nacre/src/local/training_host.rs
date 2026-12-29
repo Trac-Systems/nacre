@@ -31,13 +31,20 @@ pub(super) mod agents;
 pub(super) mod commit_operation;
 pub(super) mod enrollment;
 mod fixture;
+pub(super) mod opening;
+mod period;
 pub(super) mod prepare;
 mod producer;
 pub(super) mod reveal_operation;
 
 pub(super) use enrollment::{commit, reveal};
+#[cfg(all(test, unix))]
+pub(super) use producer::produce_here;
+#[cfg(all(test, unix))]
+pub(super) use producer::produce_once;
 pub(super) use producer::{
-    Decided, Request, first, pin_trial, record_decisions, trial_rows, trial_target,
+    Decided, Landing, Request, first, local_landings, local_registrations, pin_trial,
+    preview_payout, record_decisions, trial_rows, trial_target,
 };
 #[cfg(test)]
 pub(super) use producer::{publish, trial_hold};
@@ -73,6 +80,14 @@ struct Grant {
     opening_millis: Option<u64>,
     build_payload: Option<Hash>,
     bounty: Option<BountyGrant>,
+    /// Blocks per allowance period, chosen by the person. With a period,
+    /// `requests`, `fees` and `device_millis` apply to each period instead of
+    /// the grant's lifetime (spec 13 §2).
+    #[serde(default)]
+    period: Option<u64>,
+    /// The work and filing grants' usage when the current period began.
+    #[serde(skip)]
+    starts: [period::Start; 2],
 }
 
 #[derive(Clone, Deserialize)]
@@ -110,27 +125,55 @@ impl BountyGrant {
 }
 
 impl Grant {
-    fn limits(&self, filing: bool) -> Limits {
-        let mut amounts = Debit::default();
-        if filing {
-            amounts.fees = BaseAmount::new(self.fees);
+    /// The cumulative requests, fees and device time this grant allows now:
+    /// its lifetime totals, or with a period the usage at the period's start
+    /// plus one allowance.
+    fn allowance(&self, filing: bool) -> (u32, u128, u64) {
+        let fees = if filing { self.fees } else { 0 };
+        match self.period {
+            None => (self.requests, fees, self.device_millis),
+            Some(_) => {
+                self.starts[usize::from(filing)].ceiling(self.requests, fees, self.device_millis)
+            }
         }
+    }
+
+    fn limits(&self, filing: bool) -> Limits {
+        let (requests, fees, _) = self.allowance(filing);
+        let mut amounts = Debit::default();
+        amounts.fees = BaseAmount::new(fees);
         Limits {
             grant: GrantId(if filing { self.filing } else { self.work }),
-            caps: Budget {
-                requests: self.requests,
-                amounts,
-            },
+            caps: Budget { requests, amounts },
             expiry: Some(BudgetExpiry(WorkHeight::new(self.expiry))),
         }
     }
 
     fn ceiling(&self, filing: bool) -> Ceiling {
+        let (_, _, device_millis) = self.allowance(filing);
         let mut cost = Cost::default();
-        cost.set(Resource::DeviceMillis, self.device_millis.into());
+        cost.set(Resource::DeviceMillis, device_millis.into());
         Ceiling {
             expiry: self.expiry,
             cost: cost.with_budget(&self.limits(filing).caps),
+        }
+    }
+
+    /// The ceiling the journal provisions. A periodic grant's live ceiling
+    /// moves each period, so it is provisioned without a lifetime total.
+    fn original(&self, filing: bool) -> Ceiling {
+        if self.period.is_none() {
+            return self.ceiling(filing);
+        }
+        let mut budget = period::unbounded();
+        if !filing {
+            budget.amounts.fees = BaseAmount::new(0);
+        }
+        let mut cost = Cost::default();
+        cost.set(Resource::DeviceMillis, u64::MAX.into());
+        Ceiling {
+            expiry: self.expiry,
+            cost: cost.with_budget(&budget),
         }
     }
 }
@@ -142,6 +185,10 @@ pub(super) struct TrainingHost {
     agents: agents::Agents,
     /// Advanced after each queued commitment and released opening.
     inputs: Arc<AtomicU64>,
+    /// The person's `models.json` as the node read it at start.
+    models: Option<super::agent::Models>,
+    /// Where each periodic grant's current period began.
+    periods: period::Periods,
 }
 
 pub(in crate::local) fn principal_status(
@@ -195,11 +242,28 @@ impl TrainingHost {
         let policy = policy(root.as_ref())?;
         Ok(Self {
             enrollment: enrollment::Enrollments::open(root.as_ref())?,
+            periods: period::Periods::open(root.as_ref())?,
             root,
             payout: policy.and_then(|policy| policy.payout),
             agents: agents::Agents::new(),
             inputs: Arc::default(),
+            models: None,
         })
+    }
+
+    /// The model list the node read at start. Changing it takes a restart.
+    pub(super) fn with_models(mut self, models: Option<super::agent::Models>) -> Self {
+        self.models = models;
+        self
+    }
+
+    pub(super) fn models(&self) -> Option<&super::agent::Models> {
+        self.models.as_ref()
+    }
+
+    #[cfg(all(test, unix))]
+    pub(super) fn set_models(&mut self, models: Option<super::agent::Models>) {
+        self.models = models;
     }
 
     /// Run reviewed agent fixtures in `data`'s training directory, the path
@@ -231,7 +295,24 @@ impl TrainingHost {
         self.inputs.fetch_add(1, Ordering::AcqRel);
     }
 
+    /// [`Self::provision_at`] at the genesis child, for fixtures.
+    #[cfg(test)]
     pub(super) fn provision(&self, journal: &mut Journal, net: Net) -> Result<(), Code> {
+        self.provision_at(journal, net, 0)
+    }
+
+    /// Register every grant the policy holds for `net` and begin the period
+    /// of each periodic grant at the child of `head`. A grant whose terms
+    /// conflict with its registered ones does not stop the others; the first
+    /// such error is returned after all are tried. The node calls this at
+    /// start and at each published head, so a new grant needs no restart.
+    pub(super) fn provision_at(
+        &self,
+        journal: &mut Journal,
+        net: Net,
+        head: u64,
+    ) -> Result<(), Code> {
+        let mut first = Ok(());
         if let Some(policy) = policy(self.root.as_ref())? {
             for grant in policy.grants.iter().filter(|grant| grant.matches(net)) {
                 let owner = Owner {
@@ -245,22 +326,37 @@ impl TrainingHost {
                     let mut owner = owner.clone();
                     owner.key_id = bounty.key_id;
                     let limits = bounty.limits();
-                    journal
+                    let provisioned = journal
                         .provision_metered(limits.grant, owner, bounty.ceiling(&limits))
-                        .map_err(journal_error)?;
+                        .map_err(journal_error);
+                    first = first.and(provisioned);
                 }
                 for filing in [false, true] {
                     let mut owner = owner.clone();
                     if !filing {
                         owner.account = super::jobs::principal_key(&grant.principal);
                     }
-                    journal
-                        .provision_metered(grant.limits(filing).grant, owner, grant.ceiling(filing))
-                        .map_err(journal_error)?;
+                    let provisioned = journal
+                        .provision_metered(
+                            grant.limits(filing).grant,
+                            owner,
+                            grant.original(filing),
+                        )
+                        .map_err(journal_error);
+                    first = first.and(provisioned);
                 }
             }
+            let periodic: Vec<_> = policy
+                .grants
+                .iter()
+                .filter(|grant| grant.matches(net))
+                .filter_map(|grant| grant.period.map(|period| (grant, period)))
+                .flat_map(|(grant, period)| [(grant.work, period), (grant.filing, period)])
+                .collect();
+            self.periods
+                .advance(self.root.as_ref(), journal, head, &periodic)?;
         }
-        Ok(())
+        first
     }
 
     pub(super) fn release_settled_openings(
@@ -297,14 +393,21 @@ impl TrainingHost {
     }
 
     fn grant(&self, principal: &str, net: Net) -> Result<Grant, Code> {
-        policy(self.root.as_ref())?
+        let mut grant = policy(self.root.as_ref())?
             .and_then(|policy| {
                 policy
                     .grants
                     .into_iter()
                     .find(|grant| grant.matches(net) && grant.principal == principal)
             })
-            .ok_or(Code::HumanActionRequired)
+            .ok_or(Code::HumanActionRequired)?;
+        if grant.period.is_some() {
+            grant.starts = [
+                self.periods.start(grant.work),
+                self.periods.start(grant.filing),
+            ];
+        }
+        Ok(grant)
     }
 
     fn work_approval(
@@ -395,6 +498,7 @@ fn policy(root: Option<&Root>) -> Result<Option<PolicyFile>, Code> {
             grant.principal.is_empty()
                 || grant.requests == 0
                 || grant.expiry == 0
+                || grant.period == Some(0)
                 || grant
                     .opening_millis
                     .is_some_and(|opening| opening > grant.device_millis)
@@ -484,22 +588,38 @@ pub(super) use super::trials::timing::clock;
 /// The leading u16 of a commitment or opening locates its trial. That
 /// trial's frozen training rules select the version, and the two must agree
 /// (06:171–175; spec 08 §5, Policy 1 transaction selection), as the object
-/// owners check.
+/// owners check. A version 8 record belongs to a founding-profile trial,
+/// whose rules keep the version 7 grammar around the version 8 tag.
 fn trial_version<D>(
     pin: &nacre_order::node::ReadPin<'_, D>,
     raw: &[u8],
 ) -> Result<nacre_rules::trials::TrainingVersion, Code> {
-    let version = crate::training::claimed_version(raw).ok_or(Code::Unverified)?;
-    let context =
-        nacre_rules::trials::decode_context_for(&mut nacre_codec::Reader::new(raw), version)
-            .map_err(|_| Code::Unverified)?;
+    let context = record_context(raw)?;
     let wire = pin
         .training_wire(context.start)
         .map_err(|error| read_code(&error))?;
-    if wire.authority.training_version != version {
+    let agrees = if crate::training::pledged(raw) {
+        wire.authority.safety
+    } else {
+        crate::training::claimed_version(raw) == Some(wire.authority.training_version)
+    };
+    if !agrees {
         return Err(Code::Unverified);
     }
-    Ok(version)
+    Ok(wire.authority.training_version)
+}
+
+/// The trial context leading a signed commitment or opening of version 6,
+/// 7 or 8.
+fn record_context(raw: &[u8]) -> Result<nacre_rules::trials::TrainingContext, Code> {
+    let mut reader = nacre_codec::Reader::new(raw);
+    if crate::training::pledged(raw) {
+        nacre_rules::trials::decode_pledged_context(&mut reader)
+    } else {
+        let version = crate::training::claimed_version(raw).ok_or(Code::Unverified)?;
+        nacre_rules::trials::decode_context_for(&mut reader, version)
+    }
+    .map_err(|_| Code::Unverified)
 }
 
 /// A signed opening's core under its trial's frozen training version.
@@ -508,8 +628,23 @@ fn reveal_core<D>(
     signed: &[u8],
 ) -> Result<nacre_rules::trials::RevealCore, Code> {
     let version = trial_version(pin, signed)?;
-    nacre_rules::trials::RevealCore::decode_for(&mut nacre_codec::Reader::new(signed), version)
-        .map_err(|_| Code::Unverified)
+    let mut reader = nacre_codec::Reader::new(signed);
+    if crate::training::pledged(signed) {
+        nacre_rules::trials::RevealCore::decode_pledged(&mut reader)
+    } else {
+        nacre_rules::trials::RevealCore::decode_for(&mut reader, version)
+    }
+    .map_err(|_| Code::Unverified)
+}
+
+/// The commitment, payload and trial start a signed opening names, under
+/// its trial's frozen training version on `pin` (11 §2.2 relay checks).
+pub(super) fn opening_fields<D>(
+    pin: &nacre_order::node::ReadPin<'_, D>,
+    signed: &[u8],
+) -> Result<(Hash, Hash, u64), Code> {
+    let core = reveal_core(pin, signed)?;
+    Ok((core.commit, core.payload, core.context.start))
 }
 
 fn snapshot(node: &Node) -> Result<nacre_order::node::ReadPin<'_>, Code> {

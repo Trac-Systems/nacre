@@ -10,8 +10,7 @@ import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { launch } from './chrome.mjs';
-import { WAITS, fake } from './fake.mjs';
-import { TRAINING } from './training.mjs';
+import { ASKED, WAITS, fake } from './fake.mjs';
 
 const [out, ...only] = process.argv.slice(2);
 if (!out) throw new Error('Name an output directory.');
@@ -31,6 +30,8 @@ const HELP = `
       input.value = value; input.dispatchEvent(new Event('input', { bubbles: true })); input.dispatchEvent(new Event('change', { bubbles: true }));
     },
     top: () => [...document.querySelectorAll('dialog[open]')].at(-1)?.textContent ?? '',
+    // What the icons next to its labels explain.
+    why: () => [...([...document.querySelectorAll('dialog[open]')].at(-1) ?? document.querySelector('main')).querySelectorAll('.info')].map(node => node.getAttribute('aria-label')).join(' '),
     asked: [],
     money: new Set(),
   };
@@ -49,7 +50,7 @@ const HELP = `
     return reply;
   };
   // Decisions on the requests of others take the same two steps.
-  fetch('/operations.json').then(reply => reply.json()).then(({ operations }) => { t.money = new Set(Object.entries(operations).filter(([name, row]) => row.money || ['approval/approve', 'approval/deny', ...${JSON.stringify(TRAINING)}].includes(name)).map(([name]) => '/v1/' + name)); });
+  fetch('/operations.json').then(reply => reply.json()).then(({ operations }) => { t.money = new Set(Object.entries(operations).filter(([name, row]) => row.money || ${JSON.stringify(ASKED)}.includes(name)).map(([name]) => '/v1/' + name)); });
   true`;
 
 const chrome = await launch();
@@ -85,26 +86,30 @@ async function session(options = {}, view) {
 }
 
 // The miner on Home and on its own screen, and what the pills of either say.
-const MINES = "[...document.querySelectorAll('.roles li')].find(item => item.querySelector('b').textContent === 'Mine blocks')";
-const MINER = "[...document.querySelectorAll('main .card')].find(item => item.querySelector('h2')?.textContent === 'Miner')";
+const MINES = "[...document.querySelectorAll('.tile')].find(item => item.querySelector('h2').textContent === 'Mining')";
+const MINER = "[...document.querySelectorAll('main .card')].find(item => item.querySelector('h2')?.textContent.trim() === 'Mining')";
 const pills = where => `[...(${where}).querySelectorAll('.pill')].map(item => item.textContent)`;
 
 /** The card with this title. */
-const cardOf = title => `[...document.querySelectorAll('main .card')].find(item => item.querySelector('h2')?.textContent === ${JSON.stringify(title)})`;
+const cardOf = title => `[...document.querySelectorAll('main .card')].find(item => item.querySelector('h2')?.textContent.trim() === ${JSON.stringify(title)})`;
 
 const flows = {
   // Stop and start the training program, and change what it may use. Each change is one reviewed request.
   async training() {
     const { node, page, open, asked, shot, end } = await session();
-    await open('contribute/training');
+    await open('training');
     const text = title => page.run(`${cardOf(title)}.textContent`);
-    for (const part of ['Training', 'studio', 'Running', 'From block 51,228']) assert.ok((await text('Training on this machine')).includes(part), part);
-    for (const part of ['Gradient training', 'Planned by planner-large', 'The exam is weakest on long texts', 'Short stories40%', 'My own letters10%']) assert.ok((await text('Current plan')).includes(part), part);
-    for (const part of ['+18.8K ticks', '8,000 ticksThe network needs', 'Enough to submit', '2.914', '2.842', 'Lower by 0.072']) assert.ok((await text('Results on this machine')).includes(part), part);
-    for (const part of ['21 GB of 48 GB', '$1.37 of $4.00', '$0.42 of $1.00']) assert.ok((await text('What it uses today')).includes(part), part);
+    for (const part of ['Learning', 'studio', 'Running', 'Sent in block51,228']) assert.ok((await text('Training')).includes(part), part);
+    for (const part of ['Learning from data', 'Planned by planner-large', 'The exam is weakest on long texts', 'Short stories40%', 'My own letters10%']) assert.ok((await text('Current attempt')).includes(part), part);
+    for (const part of ['+18.8K points', '8,000 pointsNeeded', 'Good enough to send', '2.914', '2.842', 'Lower by 0.072']) assert.ok((await text('Test on this computer')).includes(part), part);
+    const uses = await text('In use now');
+    for (const part of ['21 GB of 48 GB', 'Apple GPU, 40 cores']) assert.ok(uses.includes(part), part);
+    // Only what this computer uses: no spending, no limits on it and no service by name.
+    for (const part of ['$', 'Planning', 'Examples']) assert.equal(uses.includes(part), false, part);
+    assert.deepEqual(await page.run("[...document.querySelectorAll('main select[name=steering] option')].map(item => item.textContent)"), ['Automatic', 'Nobody, built-in plans only']);
     await page.run("t.click('Stop training')");
     await page.wait("t.top().includes('Stop training?')", 'the question');
-    assert.ok((await page.run('t.top()')).includes('The attempt it works on is dropped'));
+    assert.ok((await page.run('t.why()')).includes('The current attempt is dropped'));
     assert.equal(await asked('work/training-control'), null, 'nothing is sent before the answer');
     await shot('training-stop');
     await page.run("t.click('Deny')");
@@ -115,35 +120,35 @@ const flows = {
     await page.run("t.click('Stop training', 'dialog[open] footer')");
     await page.wait("t.button('Start training')", 'the other button');
     assert.deepEqual(await asked('work/training-control'), { run: false, steering: 'auto' });
-    assert.ok((await text('Training on this machine')).includes('It stops with its next step.'));
+    assert.ok((await text('Training')).includes('Stopping…'));
     // The limits keep the switch where it is.
     await open('home');
-    await open('contribute/training');
-    await page.run("t.set('Memory limit', '32'); t.set('Plans come from', 'off'); t.click('Review')");
+    await open('training');
+    await page.run("t.set('Memory limit', '32'); t.set('Plans come from', 'off'); t.click('Save')");
     await page.wait("t.top().includes('Change how it trains?')", 'the review');
     for (const part of ['TrainingStops', '32 GB', 'Nobody, built-in plans only']) assert.ok((await page.run('t.top()')).includes(part), part);
-    await page.run("t.click('Save')");
+    await page.run("t.click('Save', 'dialog[open]')");
     await page.wait("!document.querySelector('dialog[open]')", 'the page');
     assert.deepEqual(await asked('work/training-control'), { run: false, steering: 'off', max_memory: '32000000000' });
     // A program that writes nothing any more does not look like one that trains.
     node.training.silent = 40;
     await open('home');
-    assert.ok((await page.run("[...document.querySelectorAll('.roles li')].find(item => item.textContent.includes('Improve the model')).textContent")).includes('No answer from the training program'));
-    await open('contribute/training');
-    assert.ok((await text('Training on this machine')).includes('It said nothing for 40 minutes'));
+    assert.ok((await page.run("[...document.querySelectorAll('.tile')].find(item => item.textContent.startsWith('Training')).textContent")).includes('No answer'));
+    await open('training');
+    assert.ok((await text('Training')).includes('Nothing heard for 40 minutes'));
     await shot('training-silent');
     await end();
   },
   async attempts() {
     const { page, open, shot, end } = await session();
-    await open('contribute/attempts');
+    await open('training/results');
     const text = title => page.run(`${cardOf(title)}.textContent`);
-    for (const part of ['15Attempts', '5 of 7Accepted by the network', '0.01570586 NACREAwards']) assert.ok((await text('Gain of each attempt')).includes(part), `${part}: ${await text('Gain of each attempt')}`);
+    for (const part of ['15Attempts', '5 of 7Accepted', '0.0157 NACREEarned']) assert.ok((await text('Your results')).includes(part), `${part}: ${await text('Your results')}`);
     // Every way an attempt can end has its own words.
-    for (const part of ['Landed', 'Did not land', 'Not registered', 'Failed the local exam', 'No gain', 'Refused by the trainer', 'Ran out of time', 'Interrupted', 'The model moved on', 'Failed']) assert.ok((await text('All attempts')).includes(part), part);
-    await page.run(`[...${cardOf('All attempts')}.querySelectorAll('tbody tr')].find(row => row.textContent.includes('Missed the window')).querySelector('.btn').click()`);
+    for (const part of ['Accepted', 'Not accepted', 'Not sent', 'Failed the test here', 'No gain', 'Refused', 'Ran out of time', 'Interrupted', 'The model moved on', 'Failed']) assert.ok((await text('All attempts')).includes(part), part);
+    await page.run(`[...${cardOf('All attempts')}.querySelectorAll('tbody tr')].find(row => row.textContent.includes('Too late')).querySelector('.btn').click()`);
     await page.wait("t.top().includes('On the network')", 'the attempt');
-    for (const part of ['Did not land', 'Lower by 0.047', 'Lower is better', 'Missed the window', '0.000014 NACRE', 'The edit was published after its window.']) assert.ok((await page.run('t.top()')).includes(part), `${part}: ${await page.run('t.top()')}`);
+    for (const part of ['Not accepted', 'Lower by 0.047', 'Too late', '0.000014 NACRE', 'The edit was published after its window.']) assert.ok((await page.run('t.top()')).includes(part), `${part}: ${await page.run('t.top()')}`);
     await shot('attempt');
     await page.run("document.querySelector('dialog[open]').close()");
     await page.run(`[...${cardOf('All attempts')}.querySelectorAll('tbody tr')].find(row => row.textContent.includes('No gain')).querySelector('.btn').click()`);
@@ -154,16 +159,15 @@ const flows = {
   // The agent proposes, a person decides, and a source added by hand waits like any other one.
   async sources() {
     const { node, page, open, asked, shot, end } = await session();
-    await open('contribute/sources');
-    const list = () => page.run(`${cardOf('Data the training may use')}.textContent`);
-    assert.ok((await list()).includes('The agent may propose sources. You decide.'));
+    await open('training/data');
+    assert.ok((await page.run('t.why()')).includes('Training uses only what you approve.'));
     const press = (name, text) => page.run(`[...[...document.querySelectorAll('main .line')].find(row => row.querySelector('b')?.textContent === '${name}').querySelectorAll('.btn')].find(item => item.textContent === '${text}').click()`);
     await press('Open manuals', 'Approve');
-    await page.wait("t.top().includes('Approve this source?')", 'the question');
-    for (const part of ['Open manuals', 'apache-2.0', 'https://example.org/data/open-manuals', 'Proposed by the agent', 'Found by a dataset search']) assert.ok((await page.run('t.top()')).includes(part), part);
+    await page.wait("t.top().includes('Approve this data?')", 'the question');
+    for (const part of ['Open manuals', 'apache-2.0', 'https://example.org/data/open-manuals', 'Found by your agent', 'Found by a dataset search']) assert.ok((await page.run('t.top()')).includes(part), part);
     assert.equal(await asked('work/source-decide'), null, 'nothing is sent before the answer');
     await shot('source-approve');
-    await page.run("t.click('Approve source')");
+    await page.run("t.click('Approve', 'dialog[open]')");
     await page.wait("[...document.querySelectorAll('.stat')].some(item => item.textContent === '5Approved')", 'the decision');
     const sent = await asked('work/source-decide');
     assert.equal(sent.id, 'open-manuals');
@@ -171,13 +175,13 @@ const flows = {
     // An entry that changed since the look is not decided.
     node.training.sources.find(row => row.id === 'starter-notes').digest = 'ab'.repeat(32);
     await press('Public notes', 'Reject');
-    await page.wait("t.top().includes('Reject this source?')", 'the other question');
-    await page.run("t.click('Reject source')");
+    await page.wait("t.top().includes('Reject this data?')", 'the other question');
+    await page.run("t.click('Reject', 'dialog[open]')");
     await page.wait("t.top().includes('This entry changed.')", 'the refusal');
     await page.run("t.click('Close')");
     // One without a license says so first, and answers of a teacher stay on this computer.
     await press('Forum archive', 'Approve');
-    await page.wait("t.top().includes('This source names no license')", 'the warning');
+    await page.wait("t.top().includes('No license')", 'the warning');
     await page.run("t.click('Deny')");
     await press('Teacher answers, first set', 'Details');
     await page.wait("t.top().includes('Kept on this computer')", 'the local source');
@@ -186,12 +190,12 @@ const flows = {
     const links = await page.run("[...document.querySelectorAll('main a[target]')].map(item => [item.href, item.rel])");
     assert.ok(links.length && links.every(([href, rel]) => href.startsWith('https://') && rel === 'noopener noreferrer'), JSON.stringify(links));
     // By hand.
-    await page.run("t.set('Name', 'Village songs'); t.set('License', 'cc0-1.0'); t.set('Link', 'http://example.org/songs'); t.set('Link that shows the license', 'https://example.org/songs/license'); t.set('Version', '2026-12'); t.set('Size', '12'); t.click('Review')");
+    await page.run("t.set('Name', 'Village songs'); t.set('License', 'cc0-1.0'); t.set('Link', 'http://example.org/songs'); t.set('Link to the license', 'https://example.org/songs/license'); t.set('Version', '2026-12'); t.set('Size', '12'); t.click('Add', 'main')");
     await page.wait("document.querySelector('main .form-error:not([hidden])')?.textContent.includes('Link: use a web address that starts with https')", 'the link error');
-    await page.run("t.set('Link', 'https://example.org/songs'); t.click('Review')");
-    await page.wait("t.top().includes('Add this source?')", 'the review');
-    assert.ok((await page.run('t.top()')).includes('Training uses it once you approve it.'));
-    await page.run("t.click('Add source')");
+    await page.run("t.set('Link', 'https://example.org/songs'); t.click('Add', 'main')");
+    await page.wait("t.top().includes('Add this data?')", 'the review');
+    assert.ok((await page.run('t.why()')).includes('Training uses it once you approve it.'));
+    await page.run("t.click('Add', 'dialog[open]')");
     await page.wait("[...document.querySelectorAll('main .line b')].some(item => item.textContent === 'Village songs')", 'the new source');
     assert.deepEqual(await asked('work/source-add'), { name: 'Village songs', license: 'cc0-1.0', url: 'https://example.org/songs', license_evidence_url: 'https://example.org/songs/license', revision: '2026-12', size: '12000000' });
     assert.ok((await page.run("[...document.querySelectorAll('main .line')].find(row => row.textContent.includes('Village songs')).textContent")).includes('Added by you'));
@@ -202,114 +206,176 @@ const flows = {
   // Someone who opens this for the first time gets a next step on every screen and never a bare refusal.
   async newcomer() {
     const { node, page, open, shot, end } = await session({ scene: 'empty', served: 'today' });
+    await page.run("sessionStorage.removeItem('nacre-payout'); window.old = true; location.reload()");
+    await page.wait("!window.old && document.querySelector('.shell')", 'the page without an account');
     const main = "document.querySelector('main').textContent";
     await open('home');
-    assert.ok((await page.run(main)).includes('First step: mine blocks'), await page.run(main));
+    for (const part of ['Connecting', 'Nothing yet', 'Not mining']) assert.ok((await page.run(main)).includes(part), `${part}: ${await page.run(main)}`);
+    assert.ok(await page.run("[...document.querySelectorAll('.tile .btn')].some(item => item.textContent === 'Make an account')"));
     await shot('newcomer-home');
-    await page.run("t.click('Set up mining')");
-    await page.wait("location.hash === '#/contribute/mine'", 'the mining section');
-    // The node keeps edits of other accounts to itself.
-    node.fail('work/my-edits', 'permission-denied');
-    await open('contribute/train');
-    const train = await page.run(main);
-    assert.ok(train.includes('No edits of yours yet') && train.includes('Start a training machine'), train);
-    assert.ok(!train.includes('Permission denied') && !train.includes('does not allow'), train);
-    await shot('newcomer-edits');
-    await page.run("t.click('Choose another account')");
-    await page.wait(`${main}.includes('Author account')`, 'the account form');
-    // Serving is closed and there is nothing to show, so the note is all there is.
-    await open('serve');
+    await page.run("[...document.querySelectorAll('.tile .btn')].find(item => item.textContent === 'Start mining').click()");
+    await page.wait("location.hash === '#/mining'", 'the mining screen');
+    // Every screen names a next step, and none of them a command.
+    for (const path of ['blocks', 'blocks/next', 'wallet', 'mining', 'mining/history', 'training', 'training/results', 'settings/connection', 'advanced/improvements']) {
+      await open(path);
+      assert.ok(await page.run("document.querySelectorAll('main .state b, main .line b.big, main .cube').length > 0"), `${path} says something`);
+      assert.equal(await page.run("/\\bnacre [a-z]+ [a-z]|--[a-z]/.test(document.querySelector('main').innerText)"), false, `${path} shows no command`);
+    }
+    // Paid answers are closed and there is nothing to show, so the note is all there is.
+    await open('advanced/answers');
     assert.equal(await page.run("document.querySelectorAll('main .card').length"), 1);
-    assert.ok((await page.run(main)).includes('Paid answers are closed on this node'));
-    await shot('newcomer-serve');
+    assert.ok((await page.run(main)).includes('The network has not turned on paid answers.'));
+    // The node keeps improvements of other accounts to itself.
+    node.fail('work/my-edits', 'permission-denied');
+    await page.run(`sessionStorage.setItem('nacre-payout', '${node.account}'); window.old = true; location.reload()`);
+    await page.wait("!window.old && document.querySelector('.shell')", 'the page with an account');
+    await open('advanced/improvements');
+    const own = await page.run(main);
+    assert.ok(own.includes('Nothing here for this account') && !own.includes('does not allow'), own);
     page.problems.splice(0, page.problems.length, ...page.problems.filter(text => !text.includes('409') && !text.includes('404')));
     await end();
   },
-  // A training program that is set up and stopped is the first step before mining.
-  async startstep() {
-    const { node, page, open, end } = await session({ waits: null });
+  // The page finds the account it mines for by itself, so nobody types an address.
+  async account() {
+    const { node, page, open, end } = await session();
     await page.run("sessionStorage.removeItem('nacre-payout'); window.old = true; location.reload()");
-    await page.wait("!window.old && document.querySelector('.shell')", 'the page without an account');
-    node.training.status.loop.state = 'stopped';
-    node.finishAgents();
-    await open('settings');
-    await open('home');
-    const main = "document.querySelector('main').textContent";
-    await page.wait(`${main}.includes('First step: start training')`, 'the first step');
-    node.training.status.loop.state = 'training';
-    await open('settings');
-    await open('home');
-    assert.ok(!(await page.run(main)).includes('First step'), 'a node that trains needs no first step');
+    await page.wait("!window.old && document.querySelector('.shell')", 'the page without a choice');
+    await open('mining');
+    await page.wait(`(${MINER})?.textContent.includes('Mining is on')`, 'the miner of the account');
+    assert.equal(await page.run("import('/state.js').then(s => s.node.payout)"), node.account);
+    assert.equal(await page.run("[...document.querySelectorAll('main label')].some(item => /address/i.test(item.textContent))"), false, 'no address to fill in');
     await end();
   },
-  // Six words explain themselves where a screen first uses them, and only there.
-  async words() {
-    const { node, page, open, shot, end } = await session();
-    const all = () => page.run("[...document.querySelectorAll('main .term')].map(item => item.dataset.term)");
-    const found = new Set();
-    for (const path of ['home', 'wallet', 'contribute/trials', 'contribute/mine', 'contribute/training', 'contribute/attempts', 'contribute/exams', 'serve']) {
-      await open(path);
-      await page.run('new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))');
-      const terms = await all();
-      assert.equal(new Set(terms).size, terms.length, `${path} explains a word once: ${terms}`);
-      terms.forEach(term => found.add(term));
-      assert.equal(await page.run("document.querySelectorAll('button .term, a .term, label .term, code .term').length"), 0, `${path} leaves controls alone`);
-    }
-    assert.deepEqual([...found].sort(), ['enroll', 'exam draw', 'landing', 'stake', 'tab', 'trial']);
-    await open('contribute/trials');
-    await page.wait("document.querySelector('main .term[data-term=\"exam draw\"]')", 'the word');
-    const place = await page.run("(() => { const box = document.querySelector('main .term[data-term=\"exam draw\"]').getBoundingClientRect(); return { x: box.left + box.width / 2, y: box.top + box.height / 2 }; })()");
-    await page.on('Input.dispatchMouseEvent', { type: 'mouseMoved', ...place });
-    await page.wait("!document.querySelector('.tip').hidden && document.querySelector('.tip').textContent.includes('the network picks the test questions')", 'the sentence');
-    await shot('words');
-    await page.on('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 5, y: 5 });
-    await page.wait("document.querySelector('.tip').hidden", 'the end of it');
-    // A tap and the keyboard work too, and new blocks do not lose or double the hint.
-    await page.run("document.querySelector('main .term[data-term=trial]').focus()");
-    await page.wait("!document.querySelector('.tip').hidden && document.querySelector('.tip').textContent.startsWith('A round in which')", 'the sentence by keyboard');
-    await page.run('document.activeElement.blur()');
-    for (let i = 0; i < 3; i += 1) node.tick();
+  // Blocks can come in without a sync job. The node then says what it does, and offers the one step that is missing.
+  async alone() {
+    const { node, page, open, asked, shot, end } = await session({ idle: 'not-started' });
+    const tile = "[...document.querySelectorAll('.tile')].find(item => item.querySelector('h2').textContent === 'Node')";
+    const says = () => page.run(`[(${tile}).querySelector('.pill').textContent, (${tile}).querySelector('.figure').textContent, [...(${tile}).querySelectorAll('.btn')].map(item => item.textContent), document.querySelector('.chain .pill').textContent]`);
     await open('home');
-    await open('contribute/trials');
-    await page.wait("document.querySelectorAll('main .term[data-term=trial]').length === 1", 'one hint after new blocks');
+    await page.wait(`(${tile})?.querySelector('.figure')?.textContent === 'Making blocks'`, 'its own block');
+    assert.deepEqual(await says(), ['Sync is off', 'Making blocks', ['Start syncing'], 'Making blocks']);
+    await shot('alone-making');
+    // The next one comes from someone else.
+    node.tick();
+    await page.wait(`(${tile}).querySelector('.figure').textContent === 'Getting blocks'`, 'a block of someone else', 12);
+    assert.deepEqual(await says(), ['Sync is off', 'Getting blocks', ['Start syncing'], 'Getting blocks']);
+    await open('settings/connection');
+    await page.wait(`${cardOf('Sync')}?.textContent.includes('Getting blocks')`, 'the same words with the connection');
+    // Without a block for long it is not in sync, and nothing else.
+    await page.run("import('/state.js').then(({ node }) => { node.grew = 0; node.newest = { ...node.newest, time: '1' }; })");
+    assert.equal(await page.run("import('/state.js').then(({ node, synced }) => synced(node.status)[0])"), 'Not in sync');
+    node.idle('failed');
+    await open('home');
+    await page.wait(`(${tile})?.querySelector('.pill')?.textContent === 'Sync failed'`, 'the failure', 12);
+    await page.run(`t.button('Start syncing', ${tile}).click()`);
+    await page.wait("document.querySelector('.toast')?.textContent.includes('Keeping in sync')", 'the start of its job');
+    assert.deepEqual(await asked('node/sync'), {});
+    node.idle(undefined);
+    await page.wait(`(${tile}).querySelector('.figure').textContent === 'In sync'`, 'the node in sync', 12);
+    assert.deepEqual(await says(), ['On', 'In sync', ['See blocks'], 'In sync']);
     await end();
   },
-  // The manual opens at the part about the section it is opened from.
-  async help() {
-    const { page, open, end } = await session();
-    const places = await page.run("import('/views/contribute.js').then(({ HELP }) => HELP)");
-    const manual = readFileSync(new URL('../../docs/manual.md', import.meta.url), 'utf8').split(/\n(?=## )/).find(part => part.startsWith('## Dashboard')).replaceAll('`', '').replaceAll(/\s+/g, ' ');
-    for (const [section, words] of Object.entries(places)) assert.ok(manual.includes(words), `${section}: ${words}`);
-    for (const section of ['trials', 'mine', 'training', 'attempts', 'sources', 'train', 'check', 'safety', 'capacity', 'exams', 'bounties']) {
-      await open(`contribute/${section}`);
-      await page.run("t.click('Manual', 'main')");
-      await page.wait("document.querySelector('dialog[open] select')?.value === 'Dashboard'", `the manual from ${section}`);
-      if (places[section]) await page.wait(`(() => { const top = document.querySelector('dialog[open]').getBoundingClientRect(); return [...document.querySelectorAll('dialog[open] .host > *')].some(part => { const box = part.getBoundingClientRect(); return part.textContent.includes(${JSON.stringify(places[section])}) && box.top < top.bottom && box.bottom > top.top; }); })()`, `the part about ${section}`);
-      await page.run("document.querySelector('dialog[open]').close()");
-    }
-    await end();
+  // The wallet tile and the last payments are about the same accounts, also when no key is on this node.
+  async tiles() {
+    const tile = "[...document.querySelectorAll('.tile')].find(item => item.querySelector('h2').textContent === 'Wallet')";
+    const fresh = async options => {
+      const all = await session(options);
+      await all.page.run("sessionStorage.removeItem('nacre-payout')");
+      await all.again();
+      await all.open('home');
+      await all.page.wait(`(${tile})?.querySelector('.figure') && ${cardOf('Last payments')}?.querySelector('.line')`, 'the tile and the payments');
+      return { ...all, tile: await all.page.run(`(${tile}).textContent`), href: await all.page.run(`(${tile}).querySelector('.btn').getAttribute('href')`) };
+    };
+    // The miner pays an account from elsewhere.
+    const paid = await fresh({ keyless: 'paid' });
+    const where = await paid.page.run(`import('/format.js').then(f => f.address('${paid.node.account}', 4))`);
+    for (const part of ['Watching', '1,284.55 NACREBalance', 'Ready soon63 NACRE', `Account${where.slice(0, 14)}`]) assert.ok(paid.tile.includes(part), `${part}: ${paid.tile}`);
+    assert.equal(paid.tile.includes('Nothing yet'), false);
+    assert.equal(paid.href, `#/blocks/${where}`, 'the wallet does not list it, the explorer shows it');
+    assert.equal(await paid.page.run(`${cardOf('Last payments')}.querySelector('a.btn').getAttribute('href')`), paid.href);
+    await paid.shot('tile-paid');
+    await paid.end();
+    // Only a watched one.
+    const watched = await fresh({ keyless: 'watched' });
+    for (const part of ['Watching', 'Balance', 'AccountCold storage']) assert.ok(watched.tile.includes(part), `${part}: ${watched.tile}`);
+    assert.equal(watched.href, '#/wallet');
+    await watched.end();
+    // An account with its key here.
+    const own = await fresh({});
+    for (const part of ['Ready to spend', 'Accounts1']) assert.ok(own.tile.includes(part), `${part}: ${own.tile}`);
+    assert.equal(own.tile.includes('Watching'), false);
+    await own.end();
   },
-  async earning() {
+  // Every amount has its unit. A long one is cut, and the exact one is one look away.
+  async amounts() {
     const { page, open, shot, end } = await session();
     await open('home');
-    const text = await page.run(`${cardOf('How you earn')}.textContent`);
-    for (const part of ['0.25 NACRE for each block', 'one eighth', 'after 100 blocks', '0.004 NACRE', '50 NACRE at the 12,960th', '1% for the safety fund', '25% after a two-week review', 'six monthly parts', 'test network']) assert.ok(text.includes(part), part);
-    // The manual opens in the page. Any section of it can be read there.
-    await page.run("t.click('All roles and their pay')");
-    await page.wait("document.querySelector('dialog[open] select')", 'the manual');
-    assert.equal(await page.run("document.querySelector('dialog[open] select').value"), 'Roles and pay');
-    await page.run("t.set('Section', 'Dashboard')");
-    await page.wait("t.top().includes('The node serves its own dashboard')", 'another section');
-    assert.equal(await page.run("document.querySelectorAll('dialog[open] a').length"), 0);
-    await shot('manual');
-    await shot('earning');
+    const tile = name => `[...document.querySelectorAll('.tile')].find(item => item.querySelector('h2').textContent === '${name}')`;
+    await page.wait(`(${tile('Training')})?.textContent.includes('Earned') && (${tile('Mining')})?.textContent.includes('Earned in all')`, 'the tiles');
+    for (const [name, label, text, exact] of [['Wallet', 'Ready soon', '63 NACRE'], ['Mining', 'Earned in all', '26.85 NACRE', '26.852 NACRE'], ['Training', 'Earned', '0.0157 NACRE', '0.01570586 NACRE']]) {
+      const row = `[...(${tile(name)}).querySelectorAll('dl div')].find(item => item.firstChild.textContent === '${label}')`;
+      assert.equal(await page.run(`(${row}).lastChild.textContent`), text);
+      assert.equal(await page.run(`(${row}).querySelector('.cut')?.getAttribute('aria-label') ?? null`), exact ?? null, `${name}, ${label}`);
+    }
+    await page.run(`(${tile('Training')}).querySelector('.cut').focus()`);
+    assert.equal(await page.run("document.querySelector('.tip:not([hidden])')?.textContent"), '0.01570586 NACRE', 'the exact amount');
+    await shot('amount-exact');
+    // On a phone the box stays on the screen, in one line.
+    await page.on('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+    await page.run(`document.activeElement.blur(); (${tile('Training')}).querySelector('.cut').focus()`);
+    const box = await page.run("(({ left, right, height }) => ({ left, right, height }))(document.querySelector('.tip').getBoundingClientRect())");
+    assert.ok(box.left >= 8 && box.right <= 383 && box.height < 45, JSON.stringify(box));
+    await page.on('Emulation.setDeviceMetricsOverride', { width: 1360, height: 900, deviceScaleFactor: 1.5, mobile: false });
+    // No amount without a unit, on any screen that shows some.
+    for (const path of ['home', 'wallet', 'wallet/earnings', 'wallet/scheduled', 'wallet/security', 'mining', 'mining/history', 'mining/stake', 'training/results']) {
+      await open(path);
+      const bare = await page.run("[...document.querySelectorAll('main :is(dd, td, b, small, strong, .figure, .sum)')].filter(node => t.seen(node) && !node.closest('.chart') && /(^|\\s)[\\d,]*\\.\\d{3,}$/.test(node.textContent.trim())).map(node => node.textContent)");
+      assert.deepEqual(bare, [], path);
+    }
+    await end();
+  },
+  // Explanations are behind small icons next to a label: under the pointer, on a tap, with the keyboard and inside dialogs.
+  async tips() {
+    const { page, open, shot, end } = await session();
+    await open('mining');
+    assert.equal(await page.run("document.querySelectorAll('button .info, a .info, label .info, [title]').length"), 0, 'controls carry none');
+    const icon = "[...document.querySelectorAll('main .stat')].find(item => item.textContent.includes('Blocks found')).querySelector('.info')";
+    const place = await page.run(`(() => { const box = (${icon}).getBoundingClientRect(); return { x: box.left + box.width / 2, y: box.top + box.height / 2 }; })()`);
+    await page.on('Input.dispatchMouseEvent', { type: 'mouseMoved', ...place });
+    await page.wait("!document.querySelector('.tip').hidden && document.querySelector('.tip').textContent.includes('All blocks in the chain that paid this account')", 'the sentence');
+    await shot('tip');
+    await page.on('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 5, y: 5 });
+    await page.wait("document.querySelector('.tip').hidden", 'the end of it');
+    await page.run(`(${icon}).focus()`);
+    await page.wait("!document.querySelector('.tip').hidden", 'the sentence by keyboard');
+    await page.run('document.activeElement.blur()');
+    // A dialog covers the page, so its tip belongs to the dialog.
+    await open('wallet');
+    await page.run("t.click('Send', 'main')");
+    await page.wait("t.top().includes('ready to spend')", 'the send form');
+    await page.run("document.querySelector('dialog[open] .info').focus()");
+    await page.wait("document.querySelector('dialog[open] .tip')?.hidden === false && document.querySelector('.tip').textContent.includes('Everyone can read it')", 'the tip in the dialog');
+    await shot('tip-dialog');
+    await end();
+  },
+  // What mining pays stands behind the icon of its card, and the blocks this account found lead to the explorer.
+  async earning() {
+    const { page, open, shot, end } = await session();
+    await open('mining');
+    const why = await page.run('t.why()');
+    for (const part of ['0.25 NACRE', 'one eighth', 'after 100 blocks', 'On the live network']) assert.ok(why.includes(part), `${part}: ${why}`);
+    await page.wait(`${cardOf('Blocks you found')}?.querySelector('tbody tr')`, 'the blocks');
+    const height = await page.run(`${cardOf('Blocks you found')}.querySelector('tbody a').textContent`);
+    await page.run(`${cardOf('Blocks you found')}.querySelector('tbody a').click()`);
+    await page.wait(`${cardOf(`Block ${height}`)}?.textContent.includes('You')`, 'the block in the explorer');
+    await shot('found-block');
     await end();
   },
   async send() {
     const { node, page, open, asked, shot, end } = await session();
     await open('wallet');
     await page.run("t.click('Send', 'main')");
-    await page.wait("t.top().includes('spendable')", 'the send form');
+    await page.wait("t.top().includes('ready to spend')", 'the send form');
     const to = await page.run("import('/format.js').then(f => f.address('ab'.repeat(32), 4))");
     // A wrong address and a mistyped amount never reach the review.
     await page.run(`t.set('To', '${to.slice(0, -1)}q'); t.set('Amount', '12.5'); t.click('Review')`);
@@ -320,17 +386,17 @@ const flows = {
     await page.run("document.querySelector('dialog[open] details').open = true; t.set('Amount', '12.5'); t.set('Tip', '0.001'); t.set('Note', 'Rent'); t.click('Review')");
     await page.wait("t.top().includes('Highest fees')", 'the review');
     const text = await page.run('t.top()');
-    for (const part of ['12.5 NACRE', to, '0.0010001 NACRE', '12.5010001 NACRE', 'Rent', 'Network 4, fork 0']) assert.ok(text.includes(part), `review shows ${part}: ${text}`);
+    for (const part of ['12.5 NACRE', to, '0.0010001 NACRE', '12.5010001 NACRE', 'Rent', 'Can be undoneNo']) assert.ok(text.includes(part), `review shows ${part}: ${text}`);
     assert.equal(await asked('wallet/send'), null, 'nothing is sent before the last button');
     await shot('send-review');
     // Closing the review costs nothing. The form keeps what was typed.
     await page.run("t.click('Deny', 'dialog.review')");
-    await page.wait("t.top().includes('spendable')", 'the form again');
+    await page.wait("t.top().includes('ready to spend')", 'the form again');
     assert.equal(await asked('wallet/send'), null, 'a closed review sends nothing');
     await page.run("t.click('Review')");
     await page.wait("t.top().includes('Highest fees')", 'the second review');
     await page.run("t.click('Send 12.5 NACRE')");
-    await page.wait("document.querySelector('.toast')?.textContent.startsWith('Submitted')", 'the confirmation');
+    await page.wait("document.querySelector('.toast')?.textContent.startsWith('Sent.')", 'the confirmation');
     const { submit, action } = await asked('wallet/send');
     assert.deepEqual(await page.run("t.checked.at(-1)[1]"), { submit, action }, 'the approved request is the reviewed one');
     // Tag 0, recipient, asset zero, then the amount as 16 little-endian bytes.
@@ -343,10 +409,10 @@ const flows = {
     assert.equal(submit.budget.expiry, String(Number(submit.at.height) + 37));
     // Limits count over all payments, so a second one has to work as well.
     await page.run("t.asked.length = 0; t.click('Send', 'main')");
-    await page.wait("t.top().includes('spendable')", 'the form for a second payment');
+    await page.wait("t.top().includes('ready to spend')", 'the form for a second payment');
     await page.run(`t.set('To', '${to}'); t.set('Amount', '0.25'); t.click('Review')`);
     // Both would get the same number, so the second one waits for the block of the first.
-    await page.wait("t.top().includes('A payment of this session key is waiting for its block')", 'the wait for the first payment');
+    await page.wait("t.top().includes('Your last payment still waits for its block')", 'the wait for the first payment');
     node.tick();
     await page.run("t.click('Review')");
     await page.wait("t.top().includes('Highest fees')", 'the review of the second payment');
@@ -358,10 +424,10 @@ const flows = {
     // The page says which limit is too small before the node is asked at all.
     node.tick();
     await page.run("t.click('Send', 'main')");
-    await page.wait("t.top().includes('spendable')", 'the form for a large payment');
+    await page.wait("t.top().includes('ready to spend')", 'the form for a large payment');
     const before = await page.run('t.checked.length');
     await page.run(`t.set('To', '${to}'); t.set('Amount', '199'); t.click('Review')`);
-    await page.wait("t.top().includes('may spend 174.75 NACRE more today')", 'the daily limit');
+    await page.wait("t.top().includes('You can spend 174.75 NACRE more today')", 'the daily limit');
     assert.equal(await page.run('t.checked.length'), before, 'the node is not asked');
     await shot('send-limit');
     await end();
@@ -370,7 +436,7 @@ const flows = {
     const { node, page, open, asked, shot, end } = await session();
     await open('wallet');
     await page.run("t.click('Send', 'main')");
-    await page.wait("t.top().includes('spendable')", 'the send form');
+    await page.wait("t.top().includes('ready to spend')", 'the send form');
     await page.run("t.set('To', 'nobody'); t.set('Amount', '1'); t.click('Review')");
     await page.wait("t.top().includes('Nobody has this name')", 'the unknown name');
     // A name in its grace time is refused, and the person stays signed in.
@@ -393,18 +459,19 @@ const flows = {
   async lock() {
     const { node, page, open, asked, shot, end } = await session({ served: 'today' });
     const named = name => createHash('sha256').update(name).digest('hex');
-    const find = async tx => { await page.run(`t.set('Transaction that locked it', '${tx}'); [...document.querySelectorAll('.card')].find(node => node.querySelector('h2').textContent === 'Locks and escrow').querySelector('form').requestSubmit()`); };
+    const find = async tx => { await page.run(`t.set('Their transaction', '${tx}'); [...document.querySelectorAll('.card')].find(node => node.querySelector('h2')?.textContent.trim() === 'Locked money').querySelector('form').requestSubmit()`); };
     const tag = async operation => Buffer.from((await asked(operation)).action, 'base64url');
-    await open('wallet');
+    await open('wallet/scheduled');
     await page.run("t.click('Lock until a block')");
     await page.wait("t.top().includes('Unlock at block')", 'the lock form');
     await page.run(`t.set('To', '${'ab'.repeat(32)}'); t.set('Amount', '3'); t.set('Unlock at block', '60000'); t.click('Review')`);
     await page.wait("t.top().includes('Unlocks at')", 'the review');
     // The record is 98 + 121 bytes at 1000 a byte.
-    for (const part of ['0.00219 NACRE', '3.00219004 NACRE', 'Nobody can take it back']) assert.ok((await page.run('t.top()')).includes(part), `review shows ${part}: ${await page.run('t.top()')}`);
+    for (const part of ['0.00219 NACRE', '3.00219004 NACRE']) assert.ok((await page.run('t.top()')).includes(part), `review shows ${part}: ${await page.run('t.top()')}`);
+    assert.ok((await page.run('t.why()')).includes('Nobody can take it back'));
     await shot('lock-review');
     await page.run("t.click('Lock 3 NACRE')");
-    await page.wait("t.top().includes('Everyone else in it needs this transaction ID')", 'the ID to pass on');
+    await page.wait("t.top().includes('Give the transaction ID to everyone else in it')", 'the ID to pass on');
     assert.equal((await tag('wallet/time-lock'))[0], 9);
     await page.run("document.querySelector('dialog[open]').close()");
 
@@ -415,7 +482,7 @@ const flows = {
     const field = name => page.run(`document.getElementById([...document.querySelectorAll('dialog[open] label')].find(node => node.textContent === '${name}').htmlFor).value`);
     await page.run("t.click('Make a new secret')");
     await page.wait("t.top().includes('Save this secret now')", 'the secret');
-    const secret = await page.run("document.querySelector('dialog[open] .command code').textContent");
+    const secret = await page.run("document.querySelector('dialog[open] .copybox code').textContent");
     assert.match(secret, /^[0-9a-f]{64}$/);
     const sha = createHash('sha256').update(Buffer.from(secret, 'hex')).digest('hex');
     assert.equal(await field('Hash of the secret'), sha);
@@ -429,7 +496,7 @@ const flows = {
     assert.ok(!(await page.run('t.top()')).includes(secret), 'the review does not show the secret');
     await shot('secret-review');
     await page.run("t.click('Lock 8 NACRE')");
-    await page.wait(`t.top().includes('${secret}') && t.top().includes('Everyone else in it needs')`, 'the secret once more');
+    await page.wait(`t.top().includes('${secret}') && t.top().includes('Give the transaction ID')`, 'the secret once more');
     assert.equal((await tag('wallet/hash-lock')).toString('hex'), `0a${'00'.repeat(32)}0008af2f${'00'.repeat(12)}${'ab'.repeat(32)}00${sha}90c9000000000000`);
     assert.ok(!JSON.stringify(await page.run('t.asked')).includes(secret) && !JSON.stringify(await page.run('t.checked')).includes(secret), 'the secret never goes to the node');
     await page.run("document.querySelector('dialog[open]').close()");
@@ -448,7 +515,7 @@ const flows = {
     await page.wait("t.top().includes('This is not the secret of this lock')", 'the wrong secret');
     assert.equal(await page.run("t.checked.some(([url]) => url === '/v1/wallet/claim')"), false, 'a wrong secret is not even checked by the node');
     await page.run("t.set('Secret', 'open sesame'); t.click('Review')");
-    await page.wait("t.top().includes('Everyone can read it on the chain')", 'the warning about the secret');
+    await page.wait("t.why().includes('Everyone can read it once this is sent')", 'the warning about the secret');
     const [mine, theirs] = await page.run(`import('/format.js').then(f => ['${node.account}', '${named('other account')}'].map(who => f.address(who, 4)))`);
     assert.ok((await page.run('t.top()')).includes(`Goes to${mine}`), 'the review names the recipient');
     await shot('release-review');
@@ -513,26 +580,26 @@ const flows = {
     await page.wait("!document.querySelector('dialog[open]')", 'the page at the end');
     // The list of what this account locked says which ones are settled, also in the transaction.
     const row = text => `[...document.querySelectorAll('main tr')].find(row => row.textContent.includes('${text}'))`;
-    assert.deepEqual(await page.run(`[...document.querySelectorAll('.card')].find(node => node.querySelector('h2').textContent === 'Locks and escrow').querySelectorAll('tbody tr .pill').length`), 4);
+    assert.deepEqual(await page.run(`[...document.querySelectorAll('.card')].find(node => node.querySelector('h2')?.textContent.trim() === 'Locked money').querySelectorAll('tbody tr .pill').length`), 4);
     node.settle('late lock tx');
     node.tick();
     await page.wait(`${row('8 NACRE')}?.textContent.includes('Settled')`, 'the settled lock', 12);
     await shot('lock-list');
     await page.run(`${row('8 NACRE')}.querySelector('.btn').click()`);
-    await page.wait("t.top().includes('The money went out in an earlier block')", 'the settled lock in full');
+    await page.wait("t.top().includes('Settled')", 'the settled lock in full');
     assert.equal(await page.run("Boolean(t.button('Refund', document.querySelector('dialog[open]')))"), false, 'nothing is left to do with it');
     await page.run("document.querySelector('dialog[open]').close()");
     await find(named('late lock tx'));
-    await page.wait("t.top().includes('The money went out in an earlier block')", 'the same from its transaction');
+    await page.wait("t.top().includes('Settled')", 'the same from its transaction');
     page.problems.splice(0, page.problems.length, ...page.problems.filter(text => !text.includes('409')));
     await end();
   },
   async escrow() {
     const { page, open, asked, shot, end } = await session({ served: 'today' });
-    await open('wallet');
+    await open('wallet/scheduled');
     await page.run("t.click('Pay through escrow')");
     await page.wait("t.top().includes('Deadline block')", 'the escrow form');
-    await page.run(`t.set('To', '${'ab'.repeat(32)}'); t.set('Amount', '40'); t.set('Arbiter', '${'cd'.repeat(32)}'); t.click('Review')`);
+    await page.run(`t.set('To', '${'ab'.repeat(32)}'); t.set('Amount', '40'); t.set('Who decides', '${'cd'.repeat(32)}'); t.click('Review')`);
     await page.wait("t.top().includes('Highest fees')", 'the review');
     const [to, arbiter] = await page.run(`import('/format.js').then(f => ['${'ab'.repeat(32)}', '${'cd'.repeat(32)}'].map(who => f.address(who, 4)))`);
     for (const part of [to, arbiter, '0.0025 NACRE', 'Deadline', '30 days']) assert.ok((await page.run('t.top()')).includes(part), `review shows ${part}: ${await page.run('t.top()')}`);
@@ -540,22 +607,15 @@ const flows = {
     await page.run("t.click('Fund escrow 40 NACRE')");
     await page.wait("t.asked.some(([url]) => url === '/v1/wallet/escrow-open')", 'the escrow');
     assert.equal(Buffer.from((await asked('wallet/escrow-open')).action, 'base64url')[0], 13);
-    await page.wait("t.top().includes('Everyone else in it needs')", 'the ID to pass on');
+    await page.wait("t.top().includes('Give the transaction ID')", 'the ID to pass on');
     await page.run("document.querySelector('dialog[open]').close()");
-    // The account that funded it can release it. Sending it back is up to the others until the deadline.
+    // A decision about an escrow needs the main key, so this page shows it and offers nothing.
     const tx = createHash('sha256').update('escrow tx').digest('hex');
-    await page.run(`t.set('Transaction that locked it', '${tx}'); [...document.querySelectorAll('.card')].find(node => node.querySelector('h2').textContent === 'Locks and escrow').querySelector('form').requestSubmit()`);
+    await page.run(`t.set('Their transaction', '${tx}'); [...document.querySelectorAll('.card')].find(node => node.querySelector('h2')?.textContent.trim() === 'Locked money').querySelector('form').requestSubmit()`);
     await page.wait("t.top().includes('Waiting for a decision')", 'the escrow on the chain');
-    assert.equal(await page.run("Boolean(t.button('Send it back'))"), false);
+    assert.deepEqual(await page.run("[...document.querySelectorAll('dialog[open] .btn')].map(node => node.textContent)"), [], 'no control for it');
+    assert.ok((await page.run('t.why()')).includes('signed with the main key'), 'and why');
     await shot('escrow');
-    await page.run("t.click('Release it')");
-    await page.wait("t.top().includes('nacre wallet escrow-release')", 'the command');
-    const line = await page.run("[...document.querySelectorAll('dialog[open] .command code')].at(-1).textContent");
-    const [, submit, action] = /^nacre wallet escrow-release --submit '(.*)' --action ([\w-]+)$/.exec(line);
-    const made = await page.run(`import('/hash.js').then(all => all.objectId('${tx}', 0, 5))`);
-    assert.equal(Buffer.from(action, 'base64url').toString('hex'), `0e${made}`);
-    assert.equal(JSON.parse(submit).lane, 0);
-    await shot('escrow-release');
     assert.deepEqual(await page.run("t.asked.filter(([url]) => /escrow-re/.test(url))"), [], 'the page never asks the node for it');
     await end();
   },
@@ -563,52 +623,40 @@ const flows = {
     // This person controls both sides of a lock. Only one of the accounts has a session key here.
     const { node, page, open, asked, shot, end } = await session({ served: 'today' });
     const named = text => createHash('sha256').update(text).digest('hex');
-    const [mine, theirs] = await page.run(`import('/format.js').then(f => ['${node.account}', '${named('other account')}'].map(who => f.address(who, 4)))`);
-    const find = tx => page.run(`t.set('Transaction that locked it', '${named(tx)}'); [...document.querySelectorAll('.card')].find(node => node.querySelector('h2').textContent === 'Locks and escrow').querySelector('form').requestSubmit()`);
+    const mine = await page.run(`import('/format.js').then(f => f.address('${node.account}', 4))`);
+    const find = tx => page.run(`t.set('Their transaction', '${named(tx)}'); [...document.querySelectorAll('.card')].find(node => node.querySelector('h2')?.textContent.trim() === 'Locked money').querySelector('form').requestSubmit()`);
     const lines = "[...document.querySelectorAll('dialog[open] .line')].map(line => [line.querySelector('b').textContent + ', ' + line.querySelector('small').textContent, [...line.querySelectorAll('button.btn')].map(node => node.textContent)])";
     node.both();
-    await open('wallet');
+    await open('wallet/scheduled');
     await find('secret lock tx');
     await page.wait("t.top().includes('Waiting for the secret')", 'the lock');
     assert.deepEqual(await page.run(lines), [['Cold storage, Locked it', ['Release']], ['Operator, Recipient', ['Release']]], 'one offer for each account');
     await shot('lock-both');
     // The first one has no key. The second one can still do it.
     await page.run("document.querySelectorAll('dialog[open] .line button.btn')[0].click()");
-    await page.wait("t.top().includes('This account has no session key')", 'the account without a key');
+    await page.wait("t.top().includes('Payments from this page are off')", 'the account without a key');
     await page.run("[...document.querySelectorAll('dialog[open]')].forEach(node => node.close())");
     await find('secret lock tx');
     await page.wait("t.top().includes('Waiting for the secret')", 'the lock again');
     await page.run("document.querySelectorAll('dialog[open] .line button.btn')[1].click()");
     await page.wait("t.top().includes('Written as')", 'the release form');
     await page.run("t.set('Written as', 'plain'); t.set('Secret', 'open sesame'); t.click('Review')");
-    await page.wait("t.top().includes('Everyone can read it on the chain')", 'the review');
+    await page.wait("t.why().includes('Everyone can read it once this is sent')", 'the review');
     assert.ok((await page.run('t.top()')).includes(`Paid by${mine}`), 'the recipient pays for it');
     await page.run("t.click('Release', 'dialog.review')");
     await page.wait("t.asked.some(([url]) => url === '/v1/wallet/claim')", 'the release');
     assert.equal((await asked('wallet/claim')).submit.sender, node.account);
     await page.wait("!document.querySelector('dialog[open]')", 'the page');
-    // Before the deadline the creator and the arbiter can release an escrow. Only the arbiter of these two can send it back.
-    await find('shared escrow tx');
-    await page.wait("t.top().includes('Waiting for a decision')", 'the escrow');
-    assert.deepEqual(await page.run(lines), [['Cold storage, Locked it', ['Release it']], ['Operator, Arbiter', ['Release it', 'Send it back']]]);
-    await shot('escrow-both');
-    for (const [at, who, command] of [[0, theirs, 'escrow-release'], [1, mine, 'escrow-release'], [2, mine, 'escrow-refund']]) {
-      if (at) { await find('shared escrow tx'); await page.wait("t.top().includes('Waiting for a decision')", 'the escrow again'); }
-      await page.run(`document.querySelectorAll('dialog[open] .line button.btn')[${at}].click()`);
-      await page.wait(`t.top().includes('nacre wallet ${command}')`, `the command of button ${at}`);
-      assert.ok((await page.run('t.top()')).includes(`Signed by${who}`), `button ${at} is about its own account`);
-      await page.run("[...document.querySelectorAll('dialog[open]')].forEach(node => node.close())");
-    }
     page.problems.splice(0, page.problems.length, ...page.problems.filter(text => !text.includes('404')));
     await end();
   },
   async receipts() {
     const { node, page, open, shot, end } = await session({ served: 'today' });
     const named = text => createHash('sha256').update(text).digest('hex');
-    const find = tx => page.run(`t.set('Transaction that locked it', '${named(tx)}'); [...document.querySelectorAll('.card')].find(node => node.querySelector('h2').textContent === 'Locks and escrow').querySelector('form').requestSubmit()`);
+    const find = tx => page.run(`t.set('Their transaction', '${named(tx)}'); [...document.querySelectorAll('.card')].find(node => node.querySelector('h2')?.textContent.trim() === 'Locked money').querySelector('form').requestSubmit()`);
     const made = await page.run(`import('/hash.js').then(all => all.objectId('${named('time lock tx')}', 0, 4))`);
-    const shows = async () => ({ id: await page.run(`Boolean(document.querySelector('dialog[open] [title^="${made}"]'))`), act: await page.run("Boolean(t.button('Release', document.querySelector('dialog[open]')))"), failed: await page.run("t.top().includes('It failed')") });
-    await open('wallet');
+    const shows = async () => ({ id: await page.run(`Boolean(document.querySelector('dialog[open] [data-value^="${made}"]'))`), act: await page.run("Boolean(t.button('Release', document.querySelector('dialog[open]')))"), failed: await page.run("t.top().includes('Failed')") });
+    await open('wallet/scheduled');
     // 230 transactions of the block come before this one.
     node.crowd(230);
     await find('time lock tx');
@@ -621,7 +669,7 @@ const flows = {
     // Without a receipt it neither worked nor failed. The ID stays, and nothing is offered.
     node.crowd(3, true);
     await find('time lock tx');
-    await page.wait("t.top().includes('Nobody can say yet whether it worked')", 'the unknown outcome');
+    await page.wait("t.top().includes('Not known yet whether it worked')", 'the unknown outcome');
     assert.deepEqual(await shows(), { id: true, act: false, failed: false });
     assert.ok((await page.run('t.top()')).includes('ResultNot known'));
     await shot('receipt-unknown');
@@ -633,13 +681,13 @@ const flows = {
     await page.run("document.querySelector('dialog[open]').close()");
     // A failed one says so.
     await find('failed tx');
-    await page.wait("t.top().includes('It failed, so this payment does not exist.')", 'the failure');
-    assert.equal(await page.run("t.top().includes('Nobody can say yet')"), false);
+    await page.wait("t.top().includes('Failed, nothing was started')", 'the failure');
+    assert.equal(await page.run("t.top().includes('Not known yet')"), false);
     await end();
   },
   async swap() {
     const { page, open, asked, shot, end } = await session({ served: 'today' });
-    await open('wallet');
+    await open('wallet/scheduled');
     await page.run("t.click('Plan a swap')");
     await page.wait("t.top().includes('Their deadline, Bitcoin block')", 'the plan form');
     await page.run("t.set('Your amount', '12.5'); t.set('Your refund from block', '51600'); t.set('Their deadline, Bitcoin block', '912,345'); t.click('Show the plan')");
@@ -661,54 +709,56 @@ const flows = {
     // A chain nobody set up says what is missing.
     await page.run("t.click('Plan a swap')");
     await page.run("t.set('Other chain', 'TNK'); t.set('Your amount', '1'); t.set('Their deadline, Trac block', '5'); t.click('Show the plan')");
-    await page.wait("t.top().includes('swap-endpoints/TNK.json')", 'the missing setup');
+    await page.wait("t.top().includes('Trac Network is not set up')", 'the missing setup');
     await shot('swap-setup');
     page.problems.splice(0, page.problems.length, ...page.problems.filter(text => !text.includes('409')));
     await end();
   },
   async halted() {
-    for (const [kind, title] of [['superior-history', 'The other history'], ['proven-error', 'Proven wrong']]) {
+    for (const [kind, title] of [['superior-history', 'The other version'], ['proven-error', 'Wrong block']]) {
       const { node, page, open, shot, end } = await session({ served: 'today' });
       await open('home');
       node.halt(kind);
-      await page.wait("document.querySelector('.hero')?.textContent.includes('Stopped at block')", 'the stop', 12);
-      const text = await page.run("document.querySelector('.hero').textContent");
-      for (const part of [title, kind === 'proven-error' ? 'Last block before the error' : 'Last block they share', 'Recorded as final', 'Someone has to choose a history on this computer']) assert.ok(text.includes(part), `${kind} shows ${part}: ${text}`);
-      assert.equal(await page.run("[...document.querySelectorAll('.hero button.btn')].map(node => node.textContent).join()"), 'Stop node', 'the page offers no choice of its own');
-      // One command for each history a person can choose. After a proven error only the good part is left.
+      const main = "document.querySelector('main').textContent";
+      await page.wait(`${main}.includes('Stopped at block')`, 'the stop', 12);
+      const text = await page.run(main);
+      for (const part of [title, kind === 'proven-error' ? 'Last good block' : 'Last block they share', 'Final here', 'Someone has to choose on this computer']) assert.ok(text.includes(part), `${kind} shows ${part}: ${text}`);
+      // Both versions with their whole IDs to compare. The page offers no choice of its own, and no command.
       const { selected, alternative } = await page.run("import('/state.js').then(s => s.node.status.finality_conflict)");
-      const commands = await page.run("[...document.querySelectorAll('.hero .command code')].map(node => node.textContent)");
-      assert.deepEqual(commands.map(line => JSON.parse(/^nacre node finality-recover --history '(.*)'$/.exec(line)[1])), kind === 'proven-error' ? [alternative] : [selected, alternative]);
-      assert.ok(text.includes(kind === 'proven-error' ? 'undoes its last 27 blocks for good' : 'undoes its last 31 blocks for good'), `${kind} says what is undone: ${text}`);
+      const ids = await page.run("[...document.querySelectorAll('main table .id')].map(node => node.dataset.value)");
+      for (const { block_id: block } of [selected, alternative]) assert.ok(ids.includes(block), `${kind} shows ${block}`);
+      assert.equal(/nacre |--/.test(text), false, text);
       assert.equal(await page.run("document.querySelector('.chain').textContent.includes('Stopped')"), true);
-      await page.wait("[...document.querySelectorAll('.roles .pill')].filter(node => node.textContent === 'Stopped').length === 4", 'every role that needs the chain');
       await shot(`halted-${kind}`);
+      await open('mining');
+      await open('settings');
+      assert.equal(await page.run("t.button('Stop Nacre').disabled"), false);
       await end();
     }
   },
   async outcomes() {
     const { node, page, open, shot, end } = await session({ served: 'today' });
-    await open('contribute/train');
-    const card = "[...document.querySelectorAll('.card')].find(node => node.querySelector('h2').textContent === 'What became of your edits')";
+    await open('advanced/improvements');
+    const card = "[...document.querySelectorAll('.card')].find(node => node.querySelector('h2')?.textContent.trim() === 'How they ended')";
     await page.wait(`${card}?.textContent.includes('Still open')`, 'the outcomes');
     const text = await page.run(`${card}.textContent`);
     // 37 edits have ended: 27 landed, 6 missed, 4 were cancelled. One is open.
-    for (const part of ['27 of 37', 'Missed', 'Cancelled']) assert.ok(text.includes(part), `the card shows ${part}: ${text}`);
+    for (const part of ['27 of 37', 'Too late', 'Cancelled']) assert.ok(text.includes(part), `the card shows ${part}: ${text}`);
     await page.run(`${card}.scrollIntoView()`);
     await shot('outcomes');
     // A switch takes one of them away. It stays findable, with what is known about it.
     node.undo();
     node.tick();
-    await page.wait(`${card}.textContent.includes('No longer on the chain')`, 'the undone edit', 15);
+    await page.wait(`${card}.textContent.includes('No longer in the chain')`, 'the undone edit', 15);
     await page.run(`${card}.querySelector('.paged .btn').click()`);
-    await page.wait("t.top().includes('The chain switched and this edit fell out')", 'its evidence');
+    await page.wait("t.top().includes('The newest blocks changed')", 'its evidence');
     await shot('undone');
     page.problems.splice(0, page.problems.length, ...page.problems.filter(text => !text.includes('404')));
     await end();
   },
   async landing() {
     const { node, page, open, shot, end } = await session({ served: 'today' });
-    await open('contribute/train');
+    await open('advanced/improvements');
     // A landed edit that this node knows from the chain only.
     const commit = await page.run("import('/api.js').then(async api => (await api.collect('work/my-edits', { account: sessionStorage.getItem('nacre-payout') }, 400)).find(row => row.kind === 'landed').id)");
     await page.run(`import('/edits.js').then(edits => edits.showEdit('${commit}'))`);
@@ -717,16 +767,16 @@ const flows = {
     await page.run("t.hold('work/parent-status')");
     node.tick();
     await page.wait("t.held.get('/v1/work/parent-status').waiting === 1", 'the reads of the new block', 12);
-    assert.deepEqual(await page.run("['Reward', 'Accepted gain', 'Landed'].filter(text => t.top().includes(text))"), [], 'nothing of the last block is left');
+    assert.deepEqual(await page.run("['Reward', 'Better by', 'Accepted'].filter(text => t.top().includes(text))"), [], 'nothing of the last block is left');
     await shot('landing-reading');
     // That answer still says landed. The switch comes before it arrives, so it is an answer about an earlier block.
     node.erase(commit);
     node.tick();
     await page.wait("t.held.get('/v1/work/parent-status').waiting === 2", 'the reads of the branch', 12);
     await page.run("t.free('work/parent-status')");
-    await page.wait("t.top().includes('This edit is no longer on the chain')", 'the state off the chain');
+    await page.wait("t.top().includes('No longer in the chain')", 'the state off the chain');
     await new Promise(resolve => setTimeout(resolve, 400));
-    assert.deepEqual(await page.run("['Reward', 'Accepted gain', 'Lands', 'Unlock'].filter(text => t.top().includes(text))"), []);
+    assert.deepEqual(await page.run("['Reward', 'Better by', 'Decided', 'Ready'].filter(text => t.top().includes(text))"), []);
     await shot('landing-gone');
     // The other branch takes it in as well, and the dialog follows.
     node.erase(null);
@@ -737,18 +787,18 @@ const flows = {
   },
   async outdated() {
     const { node, page, open, asked, shot, end } = await session({ served: 'today' });
-    await open('contribute/train');
-    const card = "[...document.querySelectorAll('.card')].find(node => node.querySelector('h2').textContent === 'Check an edit before you register it')";
-    await page.wait(`${card}?.textContent.includes('Built on the newest block')`, 'the builds', 15);
+    await open('advanced/improvements');
+    const card = "[...document.querySelectorAll('.card')].find(node => node.querySelector('h2')?.textContent.trim() === 'Check before you enter')";
+    await page.wait(`${card}?.textContent.includes('Up to date')`, 'the builds', 15);
     await page.run(`t.button('Check', ${card}).click()`);
-    const ask = async () => { await page.run("t.click('Check it', 'dialog[open]')"); await page.wait("t.top().includes('uses one request')", 'the question'); };
-    const offered = () => page.run("t.top().includes('nacre work commit-prepare') || t.top().includes('This edit fits the rules')");
+    const ask = async () => { await page.run("t.click('Check it', 'dialog[open]')"); await page.wait("t.why().includes('costs nothing')", 'the question'); };
+    const offered = () => page.run("t.top().includes('Your agent can enter it now') || t.top().includes('The network would take it')");
     const later = () => new Promise(resolve => setTimeout(resolve, 1200));
     // Another tip while the check runs. Its answer comes later and is dropped.
     await ask();
     await page.run("t.hold('jobs/status'); t.click('Check it', 'dialog.review')");
     await page.wait("t.held.get('/v1/jobs/status').waiting === 1", 'the running check');
-    await page.run("t.set('Tips in the block it lands in', '0.7')");
+    await page.run("t.set('Tips in its block', '0.7')");
     await page.wait("t.top().includes('The tips changed.')", 'the dropped check');
     await page.run("t.free('jobs/status')");
     await later();
@@ -782,42 +832,40 @@ const flows = {
     node.fillJobs();
     await page.wait("import('/state.js').then(s => s.node.jobs.length === 100)", 'the first page of jobs', 12);
     assert.equal(await page.run(`import('/state.js').then(s => s.node.jobs.some(job => job.operation === 'work/build' && job.at.block_id === s.node.status.head.block_id))`), false, 'the build is not on it');
-    await open('contribute/train');
-    const card = "[...document.querySelectorAll('.card')].find(node => node.querySelector('h2').textContent === 'Check an edit before you register it')";
-    await page.wait(`${card}?.textContent.includes('Built on the newest block')`, 'the build behind 120 other jobs', 20);
+    await open('advanced/improvements');
+    const card = "[...document.querySelectorAll('.card')].find(node => node.querySelector('h2')?.textContent.trim() === 'Check before you enter')";
+    await page.wait(`${card}?.textContent.includes('Up to date')`, 'the build behind 120 other jobs', 20);
     assert.equal(await page.run(`[...${card}.querySelectorAll('button')].filter(node => node.textContent === 'Check').length`), 2);
     assert.ok(await page.run("t.asked.some(([url, input]) => url === '/v1/jobs/list' && input.cursor)"), 'the next page was read');
     await end();
   },
   async review() {
     const { node, page, open, asked, shot, end } = await session({ served: 'today' });
-    await open('contribute/train');
-    const card = "[...document.querySelectorAll('.card')].find(node => node.querySelector('h2').textContent === 'Check an edit before you register it')";
-    await page.wait(`${card}?.textContent.includes('Built on the newest block')`, 'the builds', 15);
+    await open('advanced/improvements');
+    const card = "[...document.querySelectorAll('.card')].find(node => node.querySelector('h2')?.textContent.trim() === 'Check before you enter')";
+    await page.wait(`${card}?.textContent.includes('Up to date')`, 'the builds', 15);
     await page.run(`t.button('Check', ${card}).click()`);
-    await page.wait("t.top().includes('Tips in the block it lands in')", 'the check form');
-    await page.run("t.set('Tips in the block it lands in', '0.5'); t.click('Check it', 'dialog[open]')");
-    await page.wait("t.top().includes('uses one request of your training approval')", 'the question');
+    await page.wait("t.top().includes('Tips in its block')", 'the check form');
+    await page.run("t.set('Tips in its block', '0.5'); t.click('Check it', 'dialog[open]')");
+    await page.wait("t.why().includes('costs nothing')", 'the question');
     assert.equal(await asked('work/check-local'), null, 'nothing runs before the last button');
     await page.run("t.click('Check it', 'dialog.review')");
-    await page.wait("t.top().includes('This edit fits the rules')", 'the verdict');
+    await page.wait("t.top().includes('The network would take it')", 'the verdict');
     const { source, payload, proposed_tips: tips } = await asked('work/check-local');
     assert.deepEqual([payload.type, tips, 'at' in source], ['EditPayload', '50000000', true]);
-    await page.wait("t.top().includes('nacre work commit-prepare')", 'the next step');
+    await page.wait("t.top().includes('Your agent can enter it now')", 'the next step');
     const text = await page.run('t.top()');
-    for (const part of ['1,180,000,000,000', '0.84 NACRE', '1.04 NACRE', 'Needs a stake', 'Exam of the trial from block', 'Calculated from the rules', '12 checked', 'Family', 'Payload bytes24,006', 'fits score allowanceYes']) assert.ok(text.includes(part), `the report shows ${part}: ${text}`);
-    await page.run("document.querySelector('dialog[open] .command').scrollIntoView()");
-    await shot('review-register');
+    for (const part of ['1,180,000,000,000', '0.84 NACRE', '1.04 NACRE', 'Needs a stake', 'Test of the round from block', '12 checked', 'Kinds of task', 'Payload bytes24,006', 'fits score allowanceYes']) assert.ok(text.includes(part), `the report shows ${part}: ${text}`);
     await page.run("document.querySelector('dialog[open] .notice.ok').scrollIntoView()");
     await shot('review-growth');
     // Another tip needs another check, and so does another block.
-    await page.run("t.set('Tips in the block it lands in', '0.6')");
+    await page.run("t.set('Tips in its block', '0.6')");
     await page.wait("t.top().includes('The tips changed.')", 'the dropped report');
-    assert.equal(await page.run("t.top().includes('nacre work commit-prepare')"), false);
+    assert.equal(await page.run("t.top().includes('Your agent can enter it now')"), false);
     await page.run("t.click('Check it', 'dialog[open]')");
-    await page.wait("t.top().includes('uses one request')", 'the second question');
+    await page.wait("t.why().includes('costs nothing')", 'the second question');
     await page.run("t.click('Check it', 'dialog.review')");
-    await page.wait("t.top().includes('nacre work commit-prepare')", 'the second report');
+    await page.wait("t.top().includes('Your agent can enter it now')", 'the second report');
     node.tick();
     await page.wait("t.top().includes('A new block arrived.')", 'the outdated report', 12);
     await shot('review-outdated');
@@ -825,32 +873,32 @@ const flows = {
     // A build the rules refuse, on an older block.
     await page.run(`[...${card}.querySelectorAll('button')].filter(node => node.textContent === 'Check').at(-1).click()`);
     await page.run("t.click('Check it', 'dialog[open]')");
-    await page.wait("t.top().includes('uses one request')", 'the question about the older build');
+    await page.wait("t.why().includes('costs nothing')", 'the question about the older build');
     await page.run("t.click('Check it', 'dialog.review')");
-    await page.wait("t.top().includes('The chain would refuse this edit')", 'the refusal');
-    assert.equal(await page.run("t.top().includes('nacre work commit-prepare')"), false);
+    await page.wait("t.top().includes('The network would refuse it')", 'the refusal');
+    assert.equal(await page.run("t.top().includes('Your agent can enter it now')"), false);
     await end();
   },
   async planned() {
     const { node, page, open, asked, shot, end } = await session({ served: 'today' });
-    await open('contribute/exams');
-    await page.run("t.click('Next to start')");
-    await page.wait("document.querySelector('main').textContent.includes('Takes edits with the next block')", 'the next trial');
+    await open('advanced/questions');
+    await page.run("t.click('Next one')");
+    await page.wait("document.querySelector('main').textContent.includes('Opens with the next block')", 'the next trial');
     const plan = await asked('exam/plan');
     assert.equal(Number(plan.start), Number(plan.source.at.height) + 1, 'seen from the block right before it');
     // The details and the costs belong to that same block.
     for (const name of ['exam/plan-view', 'compute/budget']) assert.deepEqual([(await asked(name)).source.at, (await asked(name)).start], [plan.source.at, plan.start], name);
     const text = await page.run("document.querySelector('main').textContent");
-    for (const part of ['2 of 3 on', 'Scale 2', 'Register until', 'Publish from', '41,800,000,000', '16,384 in', '512 in', 'Off']) assert.ok(text.includes(part), `the plan shows ${part}: ${text}`);
+    for (const part of ['2 of 3 on', 'Scale 2', 'Enter until', 'Testing from', '41,800,000,000', '16,384 in', '512 in', 'Off']) assert.ok(text.includes(part), `the plan shows ${part}: ${text}`);
     await shot('plan');
     // At scale zero nothing generated earns credit, and its work is zero.
     node.scaleOff();
-    await page.run("t.click('Next to start')");
-    await page.wait("[...document.querySelectorAll('main .kv')].some(node => node.textContent.startsWith('Credit for generated answersOff'))", 'the credit switched off');
+    await page.run("t.click('Next one')");
+    await page.wait("[...document.querySelectorAll('main .kv')].some(node => node.textContent.startsWith('Written answers countNo'))", 'the credit switched off');
     // An open edit shows the exam it was registered for.
-    await open('contribute/train');
-    await page.run("[...document.querySelectorAll('tr')].find(row => row.textContent.includes('Live')).querySelector('.btn').click()");
-    await page.wait("t.top().includes('Exam of this trial')", 'the exam of an edit');
+    await open('advanced/improvements');
+    await page.run("[...document.querySelectorAll('tr')].find(row => row.textContent.includes('Open')).querySelector('.btn').click()");
+    await page.wait("t.top().includes('Test of this round')", 'the exam of an edit');
     const { deadline } = await page.run(`import('/api.js').then(async api => api.call('work/parent-status', { commit: t.asked.filter(([url]) => url === '/v1/work/parent-status').at(-1)[1].commit, source: { head: true } }))`);
     assert.equal((await asked('exam/plan')).start, deadline.start, 'the start it was registered for');
     assert.equal(deadline.start, String(Number((await asked('exam/plan')).source.at.height) - 2));
@@ -860,22 +908,22 @@ const flows = {
   },
   async tab() {
     const { node, page, open, asked, shot, end } = await session({ served: 'today' });
-    await open('wallet');
-    await page.run("t.click('Open a tab', 'main')");
-    await page.wait("t.top().includes('Tab key')", 'the tab form');
+    await open('wallet/scheduled');
+    await page.run("t.click('Prepay a provider', 'main')");
+    await page.wait("t.top().includes('Prepay a provider') && Boolean(document.querySelector('dialog[open] form'))", 'the tab form');
     const provider = await page.run("import('/format.js').then(f => f.address('ab'.repeat(32), 4))");
-    await page.run(`t.set('Provider', '${provider}'); t.set('Deposit', '5'); t.set('Tab key', 'AAAA'); t.click('Review')`);
-    await page.wait("t.top().includes('This is not a tab key')", 'the key error');
+    await page.run(`t.set('Provider', '${provider}'); t.set('Deposit', '5'); t.set('Key', 'AAAA'); t.click('Review')`);
+    await page.wait("t.top().includes('This is not a key for this')", 'the key error');
     const key = Buffer.concat([Buffer.from([0]), Buffer.alloc(1984, 9)]);
-    await page.run(`t.set('Tab key', '${key.toString('base64url')}'); t.click('Review')`);
+    await page.run(`t.set('Key', '${key.toString('base64url')}'); t.click('Review')`);
     await page.wait("t.top().includes('Highest fees')", 'the review');
     const text = await page.run('t.top()');
     // The record is 98 + 88 + 2 + 1985 bytes at 1000 a byte. BLAKE3 of the key names it.
     for (const part of ['5 NACRE', provider, '0.02173 NACRE', '5.02173009 NACRE', 'Can be closed from']) assert.ok(text.includes(part), `review shows ${part}: ${text}`);
     await shot('tab-review');
     assert.equal(await asked('wallet/tab-open'), null, 'nothing is sent before the last button');
-    await page.run("t.click('Open tab with 5 NACRE')");
-    await page.wait("document.querySelector('.toast')?.textContent.startsWith('Submitted')", 'the confirmation');
+    await page.run("t.click('Prepay 5 NACRE')");
+    await page.wait("document.querySelector('.toast')?.textContent.startsWith('Sent.')", 'the confirmation');
     const { submit, action } = await asked('wallet/tab-open');
     assert.deepEqual([submit.max_base_fee, submit.unit_limit], ['6', '1500000']);
     const expiry = Buffer.alloc(8);
@@ -883,10 +931,10 @@ const flows = {
     assert.equal(Buffer.from(action, 'base64url').toString('hex'), `24${'ab'.repeat(32)}0065cd1d${'00'.repeat(12)}${expiry.toString('hex')}c10f${key.toString('hex')}`);
     node.tick();
     // A running tab takes more money, an ended one waits, and an old one closes.
-    const rows = "[...document.querySelectorAll('.line')].filter(node => node.textContent.includes('Provider '))";
-    assert.deepEqual(await page.run(`${rows}.map(node => [node.querySelector('.pill').textContent, [...node.querySelectorAll('.btn')].map(item => item.textContent).join()])`), [['Open', 'Add'], ['Ended', ''], ['Can be closed', 'Close tab']]);
+    const rows = "[...document.querySelectorAll('.line')].filter(node => node.textContent.startsWith('Provider', 6) || node.textContent.includes('NACREProvider '))";
+    assert.deepEqual(await page.run(`${rows}.map(node => [node.querySelector('.pill').textContent, [...node.querySelectorAll('.btn')].map(item => item.textContent).join()])`), [['Open', 'Add'], ['Ended', ''], ['Can be closed', 'Close it']]);
     await page.run("t.click('Add', 'main')");
-    await page.wait("t.top().includes('Add to a tab')", 'the top-up form');
+    await page.wait("t.top().includes('Add to a prepaid balance')", 'the top-up form');
     await page.run("t.set('Amount', '1'); t.click('Review')");
     await page.wait("t.top().includes('Highest fees')", 'the top-up review');
     await page.run("t.click('Add 1 NACRE')");
@@ -894,12 +942,12 @@ const flows = {
     assert.equal(Buffer.from((await asked('wallet/tab-top-up')).action, 'base64url')[0], 37);
     await page.wait("!document.querySelector('dialog[open]')", 'the page');
     node.tick();
-    await page.run("t.click('Close tab', 'main')");
-    await page.wait("t.top().includes('Close a tab')", 'the close form');
+    await page.run("t.click('Close it', 'main')");
+    await page.wait("t.top().includes('Close a prepaid balance')", 'the close form');
     await page.run("t.click('Review')");
     await page.wait("t.top().includes('Highest fees')", 'the close review');
     await shot('tab-close');
-    await page.run("t.click('Close tab', 'dialog.review')");
+    await page.run("t.click('Close it', 'dialog.review')");
     await page.wait("t.asked.some(([url]) => url === '/v1/wallet/tab-close')", 'the close');
     const close = await asked('wallet/tab-close');
     assert.equal(Buffer.from(close.action, 'base64url').length, 33);
@@ -907,19 +955,19 @@ const flows = {
   },
   async prepay() {
     const { page, open, shot, end } = await session({ served: 'today' });
-    await open('serve');
-    await page.run("t.click('Open a tab', 'main')");
+    await open('advanced/answers');
+    await page.run("t.click('Prepay', 'main')");
     // This page has a session key for one account, so there is nothing to choose.
-    await page.wait("t.top().includes('Tab key')", 'the tab form');
+    await page.wait("t.top().includes('Prepay a provider') && Boolean(document.querySelector('dialog[open] form'))", 'the tab form');
     assert.match(await page.run("[...document.querySelectorAll('dialog[open] input')][0].value"), /^pnacre1/);
     await shot('tab-form');
     await end();
   },
   async report() {
     const { page, open, asked, shot, end } = await session({ served: 'today' });
-    await open('contribute/check');
+    await open('advanced/checks');
     const again = async position => {
-      await page.run(`[...document.querySelectorAll('.card')].find(node => node.querySelector('h2').textContent === 'Report a wrong score').querySelector('input').id = 'report-block'`);
+      await page.run(`[...document.querySelectorAll('.card')].find(node => node.querySelector('h2')?.textContent.trim() === 'Report a wrong score').querySelector('input').id = 'report-block'`);
       await page.run(`document.getElementById('report-block').value = '51000'; t.set('Item', '${position}'); t.click('Score it again')`);
     };
     await again(0);
@@ -931,7 +979,7 @@ const flows = {
     assert.equal(await asked('chain/relay-dispute'), null, 'nothing is sent before the last button');
     await shot('report');
     await page.run("t.click('Send to the network')");
-    await page.wait("t.top().includes('The report is on the network')", 'the receipt');
+    await page.wait("t.top().includes('The report is sent')", 'the receipt');
     assert.deepEqual(await asked('chain/relay-dispute'), await asked('verify/dispute'), 'the sent proof is the checked one');
     assert.equal((await asked('chain/item-proof')).at.height, '51000');
     await shot('report-sent');
@@ -939,9 +987,9 @@ const flows = {
   },
   async proof() {
     const { page, open, asked, shot, end } = await session({ served: 'today' });
-    await open('network');
+    await open('advanced/checks');
     const pick = (type, bytes) => page.run(`(() => {
-      const card = [...document.querySelectorAll('.card')].find(node => node.querySelector('h2').textContent === 'Check a proof');
+      const card = [...document.querySelectorAll('.card')].find(node => node.querySelector('h2')?.textContent.trim() === 'Check a proof');
       card.querySelector('select').value = '${type}';
       const files = new DataTransfer();
       files.items.add(new File([Uint8Array.from(atob('${Buffer.from(bytes).toString('base64')}'), c => c.charCodeAt(0))], 'proof.nbe'));
@@ -981,26 +1029,26 @@ const flows = {
     await page.wait("t.top().includes('The proof is good')", 'the chain of blocks');
     assert.deepEqual((await asked('verify/ancestry')).at, at);
     await page.run("document.querySelector('dialog[open]').close()");
-    await open('wallet');
-    await page.run("t.click('Check on the chain')");
-    await page.wait("t.top().includes('This balance is on the chain')", 'the balance check');
+    await open('wallet/security');
+    await page.run("t.click('Check my balance')");
+    await page.wait("t.top().includes('This balance is right')", 'the balance check');
     await shot('balance-check');
     await end();
   },
   async publish() {
     const { page, open, asked, shot, end } = await session({ scene: 'trouble' });
-    await open('model/publish');
-    const card = title => `[...document.querySelectorAll('.card')].find(node => node.querySelector('h2').textContent === '${title}')`;
+    await open('advanced/publish');
+    const card = title => `[...document.querySelectorAll('.card')].find(node => node.querySelector('h2')?.textContent.trim() === '${title}')`;
     await page.run(`${card('Release a version')}.querySelector('[type=checkbox]').click(); t.click('Build release')`);
-    await page.wait("document.querySelector('main').textContent.includes('This node may not publish models for you.')", 'the refusal');
+    await page.wait("document.querySelector('main').textContent.includes('This node may not publish models.')", 'the refusal');
     await page.run(`${card('Release a version')}.querySelector('[type=checkbox]').click(); t.click('Build release')`);
-    await page.wait("t.top().includes('It is not published.')", 'the release');
+    await page.wait("t.top().includes('PublishedNo')", 'the release');
     assert.deepEqual(Object.keys(await asked('model/release')), ['source', 'publish']);
     page.problems.splice(0, page.problems.length, ...page.problems.filter(text => !text.includes('409')));
     await end();
     const other = await session();
-    await other.open('model/publish');
-    await other.page.run(`t.set('From block', '51000'); ${card('Patch between two versions')}.querySelector('[type=checkbox]').click(); t.click('Build patch')`);
+    await other.open('advanced/publish');
+    await other.page.run(`t.set('From block', '51000'); ${card('Difference between two versions')}.querySelector('[type=checkbox]').click(); t.click('Build patch')`);
     await other.page.wait("t.top().includes('model-publications/')", 'the patch');
     const { from, to, publish } = await other.asked('model/patch');
     assert.deepEqual([from.height, Number(to.height) > 51000, publish], ['51000', true, true]);
@@ -1008,23 +1056,23 @@ const flows = {
     await other.end();
   },
   async budgetless() {
-    // Without these lines in its approval the page says what to add, and asks the node nothing.
+    // What this page may not do is not there or says so, with the missing names behind the icon. The node is asked nothing.
     const { page, open, shot, end } = await session({ served: 'today', without: ['bounty/open', 'bounty/settle', 'node/logs', 'wallet/time-lock'] });
-    await open('network/logs');
-    await page.wait("document.querySelector('main').textContent.includes('Add node/logs to the grant of the dashboard')", 'the missing approval');
-    await shot('not-approved');
-    await open('contribute/bounties');
+    await open('advanced/log');
+    await page.wait("document.querySelector('main').textContent.includes('Not allowed on this page') && t.why().includes('node/logs')", 'the missing permission');
+    await shot('not-allowed');
+    await open('advanced/bounties');
     assert.equal(await page.run("Boolean(t.button('Open a bounty'))"), false);
-    await open('wallet');
-    await page.wait("document.querySelector('main').textContent.includes('Add wallet/time-lock to the grant')", 'the missing lock approval');
-    await open('settings/operations');
-    await page.run("t.set('Find an operation', 'node/logs')");
-    assert.equal(await page.run("document.querySelector('.ops .pill').textContent"), 'Not approved here');
+    await open('wallet/scheduled');
+    await page.wait("t.why().includes('wallet/time-lock')", 'the missing lock permission');
+    await open('advanced/functions');
+    await page.run("t.set('Find a function', 'node/logs')");
+    assert.equal(await page.run("document.querySelector('.ops .pill').textContent"), 'Not allowed here');
     await end();
   },
   async logs() {
     const { page, open, asked, shot, end } = await session({ served: 'today' });
-    await open('network/logs');
+    await open('advanced/log');
     const first = () => page.run("document.querySelector('main td:last-child').textContent + document.querySelectorAll('main tbody tr').length");
     assert.equal(await first(), 'Home router mode: off20');
     assert.deepEqual(await asked('node/logs'), {});
@@ -1043,45 +1091,36 @@ const flows = {
   },
   async upgrade() {
     const { node, page, open, asked, shot, end } = await session({ served: 'today' });
-    const hero = () => page.run("document.querySelector('.hero').textContent");
+    const main = "document.querySelector('main').textContent";
     await open('home');
     node.rules('coming');
-    await page.wait("document.querySelector('.hero').textContent.includes('New network rules are accepted')", 'the accepted upgrade', 12);
-    assert.equal(await page.run("document.querySelector('.chain').textContent.includes('Up to date')"), true, 'known rules are no problem');
+    await page.wait(`${main}.includes('New network rules from block')`, 'the accepted upgrade', 12);
+    assert.equal(await page.run("document.querySelector('.chain').textContent.includes('In sync')"), true, 'known rules are no problem');
     node.rules('lacking');
-    await page.wait("document.querySelector('.hero').textContent.includes('This version does not know the rules from block')", 'the warning', 12);
-    assert.ok((await hero()).includes('7:BaseMax, 6:TrialBlocks'));
+    await page.wait(`${main}.includes('Nacre needs an update') && ${main}.includes('Otherwise this node stops there')`, 'the warning', 12);
     assert.equal(await page.run("document.querySelector('.chain').textContent.includes('Needs attention')"), true);
     await shot('upgrade-lacking');
     node.rules('stopped');
-    await page.wait("document.querySelector('.hero').textContent.includes('Read-only at block')", 'the stop', 12);
-    const text = await hero();
-    for (const part of ['Network 4, fork 0', 'Checked', 'Missing here7:BaseMax, 6:TrialBlocks', 'Install a version of Nacre that knows the new rules']) assert.ok(text.includes(part), `Home shows ${part}: ${text}`);
-    await page.run("document.querySelector('.hero details').open = true");
-    const line = await page.run("document.querySelector('.hero .command code').textContent");
-    const [, proposal, at] = /^nacre upgrade reject ([0-9a-f]{64}) --at '(.*)'$/.exec(line);
-    assert.ok(text.includes(proposal), 'the whole ID is on the page');
-    assert.deepEqual(JSON.parse(at), await page.run("import('/state.js').then(s => s.node.status.head)"));
-    assert.equal(await page.run("t.button('Stop node').disabled"), false);
-    await page.run("document.querySelector('.scroller').scrollTop = 0");
+    await page.wait(`${main}.includes('Until then you can only look')`, 'the stop', 12);
+    assert.equal(await page.run("/nacre [a-z]+ [a-z]|--[a-z]/.test(document.querySelector('main').innerText)"), false, 'no command');
     await shot('upgrade-stopped');
-    assert.equal(await page.run("[...document.querySelectorAll('.roles .pill')].filter(node => node.textContent === 'Stopped').length"), 4);
     // Nothing that writes to the chain can be pressed. Reading goes on.
     const off = async (path, ...names) => { await open(path); for (const name of names) assert.equal(await page.run(`t.button('${name}', document.querySelector('main'))?.disabled`), true, `${name} is off`); };
-    await off('wallet', 'Send', 'Pay over time', 'Lock until a block', 'Open a tab');
+    await off('wallet', 'Send');
+    await off('wallet/scheduled', 'Pay over time', 'Lock until a block', 'Prepay a provider');
     await shot('upgrade-wallet');
-    await off('contribute/bounties', 'Open a bounty');
-    await off('contribute/train', 'Review');
-    await off('settings/upgrades', 'Save vote');
+    await off('advanced/bounties', 'Open a bounty');
+    await off('advanced/improvements', 'Review');
+    await off('settings/updates', 'Save vote');
     assert.equal(await page.run("t.button('Details').disabled"), false);
     // A request from another place in the page is refused by the node and explained.
     const why = await page.run("Promise.all([import('/api.js'), import('/ui.js')]).then(([api, ui]) => api.call('node/sync').catch(error => ui.explain(error).title))");
-    assert.equal(why, 'The node is read-only.');
+    assert.equal(why, 'Nacre needs an update.');
     assert.equal(await asked('wallet/send'), null);
     node.rules('refused');
     await open('home');
-    await page.wait("document.querySelector('.hero').textContent.includes('This node leaves the others at block')", 'the refused upgrade', 12);
-    assert.ok((await page.run("document.querySelector('main').textContent")).includes('Own branch'));
+    await page.wait(`${main}.includes('This node goes its own way from block')`, 'the refused upgrade', 12);
+    assert.ok((await page.run(main)).includes('This node is on its own version of the chain'));
     await open('wallet');
     assert.equal(await page.run("t.button('Send', document.querySelector('main')).disabled"), false, 'the controls are back');
     page.problems.splice(0, page.problems.length, ...page.problems.filter(text => !text.includes('409')));
@@ -1091,84 +1130,76 @@ const flows = {
     // The sentences of the node, moved to a block that is still to come here.
     const { warnings: say } = JSON.parse(readFileSync(new URL('records.json', import.meta.url), 'utf8').replaceAll('10081', '52366'));
     const split = 'ab'.repeat(32);
-    const hero = "document.querySelector('.hero').textContent";
+    const main = "document.querySelector('main').textContent";
     const { node, page, open, shot, end } = await session({ served: 'today' });
     await open('home');
     // The work check is being prepared, and the node has more to say in the same text.
     node.say([say.known[1], say.lacking, `Selected split ${split}.`, say.known[7], say.yours, 'The clock is off by 90 seconds.'].join(' '));
-    await page.wait(`${hero}.includes('Preparing the work check')`, 'the first warning', 12);
-    const text = await page.run(hero);
-    for (const part of ['This version does not know the rules from block 52,366', '7:BaseMax, 6:TrialBlocks', 'This node is on its own branch', split, 'Training work is still open', '7 of your filings are not settled', 'The clock is off by 90 seconds.']) assert.ok(text.includes(part), `Home shows ${part}: ${text}`);
-    await page.run("document.querySelector('.scroller').scrollTop = 0");
+    await page.wait(`${main}.includes('Getting ready to check blocks')`, 'the first warning', 12);
+    const text = await page.run(main);
+    for (const part of ['Install it before block 52,366', 'This node is on its own version of the chain', split, 'Training work is still open', '7 of your requests are not settled yet', 'The clock is off by 90 seconds.']) assert.ok(text.includes(part), `Home shows ${part}: ${text}`);
     await shot('combined');
     // Between two final histories the page shows the same next to the choice.
     node.halt('superior-history');
-    await page.wait(`${hero}.includes('Stopped at block')`, 'the stop', 12);
-    const stopped = await page.run(hero);
-    for (const part of ['Someone has to choose a history on this computer', 'This version does not know the rules from block 52,366', split, 'The clock is off by 90 seconds.']) assert.ok(stopped.includes(part), `the stop shows ${part}: ${stopped}`);
+    await page.wait(`${main}.includes('Stopped at block')`, 'the stop', 12);
+    const stopped = await page.run(main);
+    for (const part of ['Someone has to choose on this computer', 'Install it before block 52,366', split, 'The clock is off by 90 seconds.']) assert.ok(stopped.includes(part), `the stop shows ${part}: ${stopped}`);
     // So does the read-only stop.
     node.halt(null);
     node.say([say.known[2], say.stopped, `Selected split ${split}.`, 'The clock is off by 90 seconds.'].join(' '));
-    await page.wait(`${hero}.includes('Read-only at block')`, 'the read-only stop', 12);
-    const reading = await page.run(hero);
-    for (const part of ['The work check could not start', split, 'The clock is off by 90 seconds.']) assert.ok(reading.includes(part), `the read-only stop shows ${part}: ${reading}`);
+    await page.wait(`${main}.includes('Until then you can only look')`, 'the read-only stop', 12);
+    const reading = await page.run(main);
+    for (const part of ['Block checks could not start', split, 'The clock is off by 90 seconds.']) assert.ok(reading.includes(part), `the read-only stop shows ${part}: ${reading}`);
+    // A sentence of the node that names a command is not repeated.
+    node.say('The clock is off by 90 seconds. Run nacre node start again.');
+    await page.wait(`!${main}.includes('Until then you can only look')`, 'the next warning', 12);
+    assert.ok((await page.run(main)).includes('The clock is off by 90 seconds.') && !(await page.run(main)).includes('nacre node'));
     await end();
   },
   async follow() {
     const { node, page, open, asked, shot, end } = await session({ served: 'today' });
-    await open('network');
-    const card = "[...document.querySelectorAll('.card')].find(node => node.querySelector('h2').textContent === 'Follow the network')";
-    await page.wait(`${card}.textContent.includes('Another program on this computer started it')`, 'a follower of someone else');
+    await open('settings/connection');
+    const card = "[...document.querySelectorAll('.card')].find(node => node.querySelector('h2')?.textContent.trim() === 'Sync')";
+    await page.wait(`${card}?.textContent.includes('In sync')`, 'a follower of someone else');
     node.idle('waiting-for-peer');
-    await page.wait(`${card}.textContent.includes('as soon as a peer connects')`, 'the reason', 15);
-    assert.equal(await page.run(`Boolean(t.button('Start following', ${card}))`), false, 'starting it again would not help');
+    await page.wait(`${card}.textContent.includes('once another computer connects')`, 'the reason', 15);
+    assert.equal(await page.run(`Boolean(t.button('Start syncing', ${card}))`), false, 'starting it again would not help');
     node.idle('not-started');
-    await page.wait(`t.button('Start following', ${card})`, 'the start', 15);
+    await page.wait(`t.button('Start syncing', ${card})`, 'the start', 15);
     await shot('follow');
-    await page.run("t.click('Start following')");
-    await page.wait(`${card}.textContent.includes('Following the network')`, 'its job', 12);
+    await page.run("t.click('Start syncing')");
+    await page.wait(`${card}.textContent.includes('Keeping in sync')`, 'its job', 12);
     assert.deepEqual(await asked('node/sync'), {});
     await end();
   },
   async archive() {
-    const { page, open, shot, end } = await session({ served: 'today', kind: 'archive' });
-    await open('network');
-    const line = () => page.run("[...document.querySelectorAll('.card')].find(node => node.querySelector('h2').textContent === 'Check this archive').querySelector('.command code').textContent");
-    await page.wait("document.querySelector('main').textContent.includes('Check this archive')", 'the check');
-    const [, challenge, genesis, at] = /^nacre --json archive check --challenge ([0-9a-f]{64}) --genesis ([0-9a-f]{64}) --split null --at '(.*)'$/.exec(await line());
-    assert.equal(genesis, createHash('sha256').update('block 0').digest('hex'));
-    assert.deepEqual(JSON.parse(at), await page.run("import('/state.js').then(s => s.node.status.verified)"));
-    await open('home');
-    await open('network');
-    assert.notEqual(/--challenge (\w+)/.exec(await line())[1], challenge, 'a new number each time');
+    // A light node shows the archives it asks, and what each one says.
+    const { page, open, shot, end } = await session({ served: 'today', kind: 'sampler' });
+    await open('advanced/node');
+    await page.wait("document.querySelector('main').textContent.includes('archive-three')", 'the archives');
+    const text = await page.run("[...document.querySelectorAll('.card')].find(node => node.querySelector('h2')?.textContent.trim() === 'Archives').textContent");
+    for (const part of ['Has all dataNo', 'Can share itYes', 'Checked by itselfYes', 'No answer']) assert.ok(text.includes(part), `shows ${part}: ${text}`);
+    await shot('archives');
     await end();
-    const sampler = await session({ served: 'today', kind: 'sampler' });
-    await sampler.open('network');
-    await sampler.page.wait("document.querySelector('main').textContent.includes('archive-three')", 'the sources');
-    const text = await sampler.page.run("[...document.querySelectorAll('.card')].find(node => node.querySelector('h2').textContent === 'Archive sources').textContent");
-    for (const part of ['Has all its dataNo', 'Can hand it outYes', 'Checked by itselfYes', 'What it said before no longer counts']) assert.ok(text.includes(part), `shows ${part}: ${text}`);
-    await sampler.page.run("[...document.querySelectorAll('.card')].find(node => node.querySelector('h2').textContent === 'Archive sources').scrollIntoView()");
-    await sampler.shot('archive-sources');
-    await sampler.end();
   },
   async ownkey() {
     // The tab key can come from the node. It is made once and offered again until a tab uses it.
     const { node, page, open, again, asked, shot, end } = await session({ served: 'today' });
-    await open('wallet');
+    await open('wallet/scheduled');
     const fill = async () => {
-      await page.run("t.click('Open a tab', 'main')");
-      await page.wait("t.top().includes('Leave this empty and the node makes one')", 'the tab form');
+      await page.run("t.click('Prepay a provider', 'main')");
+      await page.wait("t.why().includes('Leave this empty and the node makes one')", 'the tab form');
       await page.run(`t.set('Provider', '${'ab'.repeat(32)}'); t.set('Deposit', '5'); t.click('Review')`);
-      await page.wait("t.top().includes('Made and kept by this node')", 'the review');
-      assert.equal(await page.run("document.querySelector('dialog.review .sum + .notice b').textContent"), 'Paid answers are closed on this node', 'a tab is of no use while the service is closed, and that comes first');
+      await page.wait("t.top().includes('Kept by this node')", 'the review');
+      assert.equal(await page.run("document.querySelector('dialog.review .sum + .notice b').textContent"), 'Paid answers are not open yet', 'a tab is of no use while the service is closed, and that comes first');
     };
     await fill();
     await shot('tab-own-key');
     await page.run("document.querySelectorAll('dialog[open]').forEach(node => node.close())");
     await fill();
     assert.equal(await page.run("t.asked.filter(([url]) => url === '/v1/serve/tab-key-create').length"), 1, 'an unused key is offered again');
-    await page.run("t.click('Open tab with 5 NACRE')");
-    await page.wait("document.querySelector('.toast')?.textContent.startsWith('Submitted')", 'the tab');
+    await page.run("t.click('Prepay 5 NACRE')");
+    await page.wait("document.querySelector('.toast')?.textContent.startsWith('Sent.')", 'the tab');
     const action = Buffer.from((await asked('wallet/tab-open')).action, 'base64url');
     assert.equal(action.subarray(-1985).toString('hex'), Buffer.concat([Buffer.from([0]), Buffer.alloc(1984, 11)]).toString('hex'));
     // The node lists the key as unused until the tab is on the chain. The page does not take it twice, not even after it was loaded again.
@@ -1176,19 +1207,19 @@ const flows = {
     await again();
     node.tick();
     await fill();
-    await page.run("t.click('Open tab with 5 NACRE')");
+    await page.run("t.click('Prepay 5 NACRE')");
     await page.wait("t.asked.some(([url]) => url === '/v1/wallet/tab-open')", 'the second tab');
     assert.equal(Buffer.from((await asked('wallet/tab-open')).action, 'base64url').at(-1), 12, 'another key');
     // An answer that got lost leaves open whether the tab went out. Its key counts as sent.
     await page.wait("!document.querySelector('dialog[open]')", 'the page');
     node.tick();
     await fill();
-    await page.run(`{ const real = window.fetch; window.fetch = async (url, options) => { const reply = await real(url, options); if (String(url).endsWith('wallet/tab-open') && options.headers['X-Nacre-Consent']) { window.fetch = real; throw new TypeError('lost'); } return reply; }; t.click('Open tab with 5 NACRE'); }`);
+    await page.run(`{ const real = window.fetch; window.fetch = async (url, options) => { const reply = await real(url, options); if (String(url).endsWith('wallet/tab-open') && options.headers['X-Nacre-Consent']) { window.fetch = real; throw new TypeError('lost'); } return reply; }; t.click('Prepay 5 NACRE'); }`);
     await page.wait("t.top().includes('It may have gone out all the same.')", 'the lost answer');
     await page.run("document.querySelectorAll('dialog[open]').forEach(node => node.close())");
     node.tick();
     await fill();
-    await page.run("t.click('Open tab with 5 NACRE')");
+    await page.run("t.click('Prepay 5 NACRE')");
     await page.wait("!document.querySelector('dialog[open]')", 'the fourth tab');
     assert.equal(Buffer.from((await asked('wallet/tab-open')).action, 'base64url').at(-1), 14, 'neither the first, the second nor the lost key');
     page.problems.splice(0, page.problems.length, ...page.problems.filter(text => !text.includes('409')));
@@ -1199,16 +1230,16 @@ const flows = {
     const sha = text => createHash('sha256').update(text).digest('hex');
     const file = text => page.run(`(() => { const files = new DataTransfer(); files.items.add(new File([${JSON.stringify(text)}], 'test.json')); [...document.querySelectorAll('dialog[open] input[type=file]')].at(-1).files = files.files; })()`);
     const good = JSON.stringify([Array(129).fill(0)]);
-    await open('contribute/bounties');
+    await open('advanced/bounties');
     await page.run("t.click('Open a bounty')");
     await page.wait("t.top().includes('Smallest gain that counts')", 'the form');
     const value = name => page.run(`document.getElementById([...document.querySelectorAll('dialog[open] label')].find(node => node.textContent === '${name}').htmlFor).value`);
     const next = node.height() + 1;
     // Edits land 18 blocks after they start, and the test has 16 more.
-    assert.deepEqual([await value('Takes edits until block'), await value('Show the test by block'), await value('Most work to score it')], [String(next + 26), String(next + 34), '4000000000000000']);
-    assert.ok((await page.run('t.top()')).includes('The next block takes at most 4,000,000,000,000,000.'));
+    assert.deepEqual([await value('Open until block'), await value('Show the test by block'), await value('Most work to score it')], [String(next + 26), String(next + 34), '4000000000000000']);
+    assert.ok((await page.run('t.why()')).includes('The next block takes at most 4,000,000,000,000,000.'));
     await page.run("t.set('Reward', '25'); t.set('Smallest gain that counts', '1200')");
-    for (const [text, says] of [['[[1,2,3]]', 'needs at least 129 tokens'], ['words', 'This is not a bounty test'], [JSON.stringify([Array(129).fill(154880)]), 'This is not a bounty test'], [JSON.stringify(Array(2).fill(Array(2049).fill(1))), 'can have 4,096 tokens']]) {
+    for (const [text, says] of [['[[1,2,3]]', 'needs at least 129'], ['words', 'This is not a bounty test'], [JSON.stringify([Array(129).fill(154880)]), 'This is not a bounty test'], [JSON.stringify(Array(2).fill(Array(2049).fill(1))), 'can have 4,096 tokens']]) {
       await file(text);
       await page.run("t.click('Review')");
       await page.wait(`t.top().includes('${says}')`, says);
@@ -1225,10 +1256,11 @@ const flows = {
     await page.wait("t.top().includes('Highest fees')", 'the review');
     const text = await page.run('t.top()');
     // The record is 589 bytes at 1000 a byte.
-    for (const part of ['25 NACRE', '0.00589 NACRE', 'First edit can land at', 'Takes edits until', 'Show the test by', '3,900,000,000,000,000 raw work', 'Keep the test file']) assert.ok(text.includes(part), `review shows ${part}: ${text}`);
+    for (const part of ['25 NACRE', '0.00589 NACRE', 'First result at', 'Open until', 'Show the test by', '3,900,000,000,000,000']) assert.ok(text.includes(part), `review shows ${part}: ${text}`);
+    assert.ok((await page.run('t.why()')).includes('Keep the test file'));
     await shot('bounty-review');
     await page.run("t.click('Open bounty with 25 NACRE')");
-    await page.wait("t.top().includes('It is open when a block takes it')", 'the bounty');
+    await page.wait("t.top().includes('Keep the test file')", 'the bounty');
     const { submit, action } = await asked('bounty/open');
     const bytes = Buffer.from(action, 'base64url');
     assert.deepEqual([bytes[0], bytes.length, bytes.readBigUInt64LE(1), bytes.readBigUInt64LE(65), bytes.readBigUInt64LE(73), bytes.readBigUInt64LE(81)], [22, 89, 2500000000n, 1200n, BigInt(next + 26), BigInt(next + 34)]);
@@ -1238,11 +1270,11 @@ const flows = {
     node.tick();
     // Each state offers only what the next block takes.
     const details = async (name, state) => {
-      await page.run(`[...document.querySelectorAll('main tr')].find(row => row.querySelector('[title^="${sha(`bounty ${name}`)}"]')).querySelector('.btn').click()`);
+      await page.run(`[...document.querySelectorAll('main tr')].find(row => row.querySelector('[data-value^="${sha(`bounty ${name}`)}"]')).querySelector('.btn').click()`);
       await page.wait(`t.top().includes('${state}')`, state);
       return page.run("['Show the test', 'Pay it out'].filter(name => t.button(name))");
     };
-    assert.deepEqual(await details('open', 'Takes edits'), []);
+    assert.deepEqual(await details('open', 'Test can be shown'), []);
     await page.run("document.querySelector('dialog[open]').close()");
     assert.deepEqual(await details('waiting', 'Waiting for the test'), ['Show the test']);
     await shot('bounty-waiting');
@@ -1253,7 +1285,7 @@ const flows = {
     await page.wait("t.top().includes('This is not the test of this bounty')", 'the wrong test');
     await file(good);
     await page.run("t.click('Review')");
-    await page.wait("t.top().includes('Matches the bounty')", 'the right test');
+    await page.wait("t.top().includes('Matches')", 'the right test');
     await page.run("t.click('Show test', 'dialog.review')");
     await page.wait("t.asked.some(([url]) => url === '/v1/bounty/reveal')", 'the shown test');
     const shown = Buffer.from((await asked('bounty/reveal')).action, 'base64url');
@@ -1264,7 +1296,7 @@ const flows = {
     // 10.00000001 NACRE split two to one: the odd unit goes to the larger rest.
     assert.deepEqual(await details('shown', 'Test shown'), ['Pay it out']);
     const table = await page.run("t.top()");
-    for (const part of ['2,400 ticks', '1,200 ticks', '6.66666667 NACRE', '3.33333334 NACRE']) assert.ok(table.includes(part), `shares show ${part}: ${table}`);
+    for (const part of ['2,400 points', '1,200 points', '6.66666667 NACRE', '3.33333334 NACRE']) assert.ok(table.includes(part), `shares show ${part}: ${table}`);
     await shot('bounty-shown');
     await page.run("t.click('Pay it out')");
     await page.wait("t.top().includes('Pay out a bounty')", 'the payout form');
@@ -1277,32 +1309,32 @@ const flows = {
     assert.equal(Buffer.from((await asked('bounty/settle')).action, 'base64url').toString('hex'), `18${sha('bounty shown')}`);
     await page.wait("!document.querySelector('dialog[open]')", 'the page again');
     assert.deepEqual(await details('silent', 'Test never shown'), ['Pay it out']);
-    assert.ok((await page.run('t.top()')).includes('The whole reward goes back'));
+    assert.ok((await page.run('t.top()')).includes('Goes back to whoever funded it'));
     page.problems.splice(0, page.problems.length, ...page.problems.filter(text => !text.includes('400')));
     await end();
   },
   async write() {
     // A test written as text. The node makes the tokens, the person keeps the file.
     const { page, open, asked, shot, end } = await session({ served: 'today' });
-    await open('contribute/bounties');
+    await open('advanced/bounties');
     await page.run(`window.saved = []; const make = URL.createObjectURL; URL.createObjectURL = blob => { blob.text().then(raw => saved.push(raw)); return make.call(URL, blob); }; true`);
     await page.run("t.click('Open a bounty')");
     await page.wait("t.button('Write one from text')", 'the form');
     await page.run("t.click('Write one from text')");
-    await page.wait("t.top().includes('Use texts the model gets wrong')", 'the writer');
+    await page.wait("t.why().includes('Use texts the model gets wrong')", 'the writer');
     const add = async text => page.run(`t.set('Text', ${JSON.stringify(text)}); t.click('Add this text')`);
     await add('too short');
-    await page.wait("t.top().includes('This text has 3 tokens. It needs at least 129.')", 'the short text');
+    await page.wait("t.top().includes('It has 3 word pieces and needs at least 129.')", 'the short text');
     // Spaces at the ends are part of a text.
     await add(`${'word '.repeat(120)}`);
     await page.wait("t.top().includes('Text 1')", 'the first text');
     assert.equal((await asked('bounty/tokenize')).text.length, 600);
     await add('x'.repeat(16000));
-    await page.wait("t.top().includes('This text has 4,000 tokens, and 3,946 are left')", 'the text that does not fit');
+    await page.wait("t.top().includes('It has 4,000 word pieces, and 3,946 are left')", 'the text that does not fit');
     await add('y'.repeat(17000));
     await page.wait("t.top().includes('This text is too long.')", 'the text the node refuses');
     await add('z'.repeat(520));
-    await page.wait("t.top().includes('280 of 4,096 tokens used, 2 of 16 texts.')", 'both texts');
+    await page.wait("t.top().includes('280 of 4,096 word pieces, 2 of 16 texts')", 'both texts');
     await shot('bounty-write');
     await page.run("t.click('Save the test and use it')");
     await page.wait("saved.length === 1 && t.top().includes('Smallest gain that counts')", 'the form with the file');
@@ -1316,11 +1348,11 @@ const flows = {
   },
   async risk() {
     const { node, page, open, asked, shot, end } = await session({ served: 'today' });
-    await open('contribute/train');
-    const card = "[...document.querySelectorAll('.card')].find(node => node.querySelector('h2').textContent === 'Fees at risk')";
-    await page.wait(`${card}?.textContent.includes('Open edits')`, 'the group');
+    await open('advanced/improvements');
+    const card = "[...document.querySelectorAll('.card')].find(node => node.querySelector('h2')?.textContent.trim() === 'Fees at risk')";
+    await page.wait(`${card}?.textContent.includes('Can still be lost')`, 'the group');
     const text = await page.run(`${card}.textContent`);
-    for (const part of ['Not everything is known', '1 link is unknown', 'If the edit does not land', 'Lost for certain', 'Up to 17 later starts']) assert.ok(text.includes(part), `shows ${part}: ${text}`);
+    for (const part of ['There may be more', '1 link is unknown', 'Can still be lost', 'Lost for certain']) assert.ok(text.includes(part), `shows ${part}: ${text}`);
     const sent = await asked('work/predicted-risk');
     assert.deepEqual([sent.attempts.length, sent.attempts[0].depends_on, sent.complete], [1, null, false], 'the page claims nothing it does not know');
     await page.run(`${card}.scrollIntoView()`);
@@ -1328,48 +1360,53 @@ const flows = {
     // Another model won. The deadline and the burned fee stay, and nothing is retried by itself.
     node.miss('busy');
     node.tick();
-    await page.wait(`${card}.textContent.includes('Prediction missed, this attempt cannot land')`, 'the missed prediction', 15);
+    await page.wait(`${card}.textContent.includes('Another model won.')`, 'the missed prediction', 15);
     const missed = await page.run(`${card}.textContent`);
-    assert.ok(/Deadline block/.test(missed) && missed.includes('Cannot land'), missed);
-    assert.equal(await page.run(`t.button('Register independently', ${card}).disabled`), true, 'the account has an open turn');
-    node.miss('free');
-    node.tick();
-    await page.wait(`t.button('Register independently', ${card})?.disabled === false`, 'the separate way', 15);
+    assert.ok(/paid, decided in/.test(missed) && missed.includes('Cannot win'), missed);
     await page.run(`${card}.scrollIntoView()`);
     await shot('risk-missed');
-    await page.run("t.click('Register independently')");
-    await page.wait("t.top().includes('This is a new edit with its own fee')", 'the explanation');
-    assert.equal(await page.run("t.top().includes('--payload REFERENCE')"), true, 'nothing is filled in from the missed one');
     assert.deepEqual(await page.run("t.asked.filter(([url]) => /work\\/commit/.test(url))"), []);
     await end();
   },
   async opening() {
-    // An exam post is opened in the terminal, with a command that fits the next blocks.
-    const { node, page, open, shot, end } = await session({ served: 'today' });
+    // The list of own questions says what has to be done until when.
+    const { page, open, shot, end } = await session({ served: 'today' });
     const sha = text => createHash('sha256').update(text).digest('hex');
-    const row = id => `[...document.querySelectorAll('main tr')].find(row => row.querySelector('[title^="${id}"]'))`;
-    const show = async id => { await page.run(`document.querySelectorAll('dialog[open]').forEach(node => node.close()); ${row(id)}.querySelector('.btn').click()`); await page.wait("document.querySelector('dialog[open] .line')", 'the post'); return page.run('t.top()'); };
-    await open('contribute/exams');
+    const row = id => `[...document.querySelectorAll('main tr')].find(row => row.querySelector('[data-value^="${id}"]'))`;
+    const show = async id => { await page.run(`document.querySelectorAll('dialog[open]').forEach(node => node.close()); ${row(id)}.querySelector('.btn').click()`); await page.wait("document.querySelector('dialog[open] .line')", 'the question'); return page.run('t.top()'); };
+    await open('advanced/questions');
     const post = 'ab'.repeat(32);
-    await page.wait(row(post), 'the posts');
-    // The list says what has to be done until when.
+    await page.wait(row(post), 'the questions');
     for (const [id, text] of [[post, 'Now, until block 51,236'], [sha('returned'), 'Nothing to do'], [sha('fresh post'), 'Waiting for a block']]) assert.ok((await page.run(`${row(id)}.textContent`)).includes(text), text);
-    assert.ok((await show(post)).includes('is burned at block 51,250 unless you open it in time'));
-    const line = await page.run("document.querySelector('dialog[open] .command code').textContent");
-    const [, seal, submit] = /^nacre exam open-seal --seal (\w+) --submit '(.*)' --disclose true$/.exec(line);
-    assert.equal(seal, post);
-    assert.equal(JSON.parse(submit).valid_until, '51236', 'the last block that takes an opening');
-    await shot('exam-open');
-    assert.ok((await show(sha('failed opening'))).includes('The opening in block 51,234 failed. The post still waits.'));
-    assert.ok((await show(sha('returned'))).includes('0.013 NACRE comes back at block 51,350.'));
-    await page.run("document.querySelectorAll('dialog[open]').forEach(node => node.close())");
-    await shot('exam-posts');
-    node.tick();
-    node.tick();
-    await page.run("document.querySelectorAll('dialog[open]').forEach(node => node.close())");
-    await page.wait("document.querySelector('.chain').textContent.includes('51,236')", 'two more blocks', 12);
-    const late = await show(post);
-    assert.ok(late.includes('The time to open it is over.') && !late.includes('nacre exam open-seal'), late);
+    assert.ok((await show(post)).includes('Deposit is lost atBlock 51,250'));
+    await shot('question-own');
+    assert.ok((await show(sha('failed opening'))).includes('Last try to show itBlock 51,234'));
+    assert.ok((await show(sha('returned'))).includes('Deposit comes back atBlock 51,350'));
+    await end();
+  },
+  // An account made here can receive and mine. Paying from it takes a key only its main key can make, so the page says that it is off.
+  async payless() {
+    const { page, open, asked, shot, end } = await session();
+    await open('wallet');
+    assert.equal(await page.run("Boolean(t.button('Send', document.querySelector('main'))) && !document.querySelector('main').textContent.includes('Payments from this page are off')"), true, 'the account with a key can pay');
+    await page.run("t.click('New account', 'main')");
+    await page.wait("t.top().includes('Wallet password')", 'the form');
+    await page.run("t.set('Name', 'Savings'); t.set('Wallet password', 'one'); t.set('Password again', 'one'); t.click('Make account', 'dialog[open]')");
+    await page.wait("t.top().includes('Make this account?')", 'the question');
+    assert.ok((await page.run('t.top()')).includes('Payments from this page OffYou can receive and mine'), await page.run('t.top()'));
+    assert.ok((await page.run('t.why()')).includes('this page never holds that key'));
+    await shot('account-review');
+    await page.run("t.click('Make account', 'dialog[open]')");
+    await page.wait(`${cardOf('Balance')}?.textContent.includes('Payments from this page are off')`, 'the state of the new account', 12);
+    assert.deepEqual(await asked('wallet/new-account'), { label: 'Savings', password: 'one' });
+    const text = await page.run("document.querySelector('main').innerText");
+    assert.equal(/\bnacre [a-z]+ [a-z]|--[a-z]|terminal/i.test(text), false, 'no command');
+    assert.deepEqual(await page.run(`['Send', 'Receive', 'Request payment'].map(name => Boolean(t.button(name, ${cardOf('Balance')})))`), [false, true, true]);
+    assert.equal(await page.run(`${cardOf('Balance')}.querySelector('select')`), null);
+    assert.ok((await page.run('t.why()')).includes('Only the main key of the account can make one'));
+    await shot('account-payless');
+    await open('wallet/security');
+    await page.wait(`${cardOf('Spending keys')}?.textContent.includes('Payments from this page are off')`, 'the same words with the keys');
     await end();
   },
   async nokey() {
@@ -1385,7 +1422,7 @@ const flows = {
     const { page, open, asked, shot, end } = await session();
     await open('wallet');
     await page.run("t.click('Send', 'main')");
-    await page.wait("t.top().includes('spendable')", 'the send form');
+    await page.wait("t.top().includes('ready to spend')", 'the send form');
     await page.run(`t.set('To', '${'ab'.repeat(32)}'); t.set('Amount', '1'); t.click('Review')`);
     await page.wait("t.top().includes('Highest fees')", 'the review');
     // Another review in this session replaces the consent of this one.
@@ -1400,22 +1437,22 @@ const flows = {
   },
   async stop() {
     const { page, open, asked, shot, end } = await session();
-    await open('home');
-    await page.run("t.click('Stop node')");
+    await open('settings');
+    await page.run("t.click('Stop Nacre')");
     await page.wait("t.top().includes('Stop the node?')", 'the question');
     await shot('stop');
     await page.run("t.click('Cancel', 'dialog[open]')");
     assert.equal(await asked('node/stop'), null);
-    await page.run("t.click('Stop node')");
+    await page.run("t.click('Stop Nacre')");
     await page.run("t.click('Stop node', 'dialog[open] footer')");
-    await page.wait("document.querySelector('.gate')?.textContent.includes('The node is stopped')", 'the end screen');
+    await page.wait("document.querySelector('.gate')?.textContent.includes('Nacre is stopped')", 'the end screen');
     await shot('stopped');
     await end();
   },
   async busy() {
     const { page, open, shot, end } = await session({ scene: 'trouble' });
-    await open('home');
-    await page.run("t.click('Stop node'); t.click('Stop node', 'dialog[open] footer')");
+    await open('settings');
+    await page.run("t.click('Stop Nacre'); t.click('Stop node', 'dialog[open] footer')");
     await page.wait("t.top().includes('The node keeps running') && t.top().includes('is open until block')", 'the reason');
     await shot('stop-busy');
     // The refused stop is the one expected network error.
@@ -1424,11 +1461,11 @@ const flows = {
   },
   async jobs() {
     const { page, open, asked, shot, end } = await session();
-    await open('contribute/check');
+    await open('advanced/checks');
     await page.run("t.set('Block', '51000'); t.set('How much', 'all'); t.click('Check block')");
     await page.wait("document.querySelector('.toast')?.textContent === 'Check of block 51,000 started'", 'the start message');
     assert.deepEqual(await asked('verify/block'), { source: { height: '51000' }, check: 'all' });
-    await page.run("document.querySelector('[aria-label=Jobs]').click()");
+    await page.run("document.querySelector('[aria-label=Tasks]').click()");
     await page.wait("t.top().includes('Check of block 51,000')", 'the job list');
     await shot('jobs');
     await page.run("t.click('View result', 'dialog.sheet')");
@@ -1438,10 +1475,10 @@ const flows = {
   },
   async edit() {
     const { page, open, shot, end } = await session();
-    await open('contribute/train');
+    await open('advanced/improvements');
     await page.run("t.click('Details')");
-    await page.wait("t.top().includes('Fee burned')", 'the edit');
-    assert.ok((await page.run('t.top()')).includes('A guard test got worse'), 'the reason an edit cannot land');
+    await page.wait("t.top().includes('Entry fee')", 'the edit');
+    assert.ok((await page.run('t.top()')).includes('Another test got worse'), 'the reason an edit cannot land');
     await new Promise(resolve => setTimeout(resolve, 300));
     await shot('edit');
     await end();
@@ -1449,10 +1486,9 @@ const flows = {
   async serving() {
     // Nobody set up a provider here, and nothing is offered that cannot work.
     const { page, open, asked, shot, end } = await session({ scene: 'empty' });
-    await open('serve');
-    await page.wait("document.querySelector('main').textContent.includes('No provider is set up on this node.')", 'the missing provider');
-    assert.equal(await page.run("Boolean(t.button('Start serving'))"), false);
-    assert.ok((await page.run("document.querySelector('main').textContent")).includes('service/policy.json'));
+    await open('advanced/answers');
+    await page.wait("document.querySelector('main').textContent.includes('Not set up')", 'the missing provider');
+    assert.equal(await page.run("Boolean(t.button('Start answering'))"), false);
     await shot('serve-no-provider');
     assert.equal(await asked('serve/start'), null);
     page.problems.splice(0, page.problems.length, ...page.problems.filter(text => !text.includes('404')));
@@ -1461,17 +1497,17 @@ const flows = {
   async closed() {
     // The networks of today: the node refuses paid answers, and the page says so before anyone fills in a form.
     const { page, open, shot, end } = await session({ served: 'today' });
-    await open('serve');
+    await open('advanced/answers');
     const main = "document.querySelector('main').textContent";
-    await page.wait(`${main}.includes('Paid answers are closed on this node')`, 'the closed service');
-    assert.deepEqual(await page.run("['Start serving', 'Change prices', 'Stop serving', 'Review', 'Ask an outside checker'].filter(name => t.button(name, document.querySelector('main')))"), []);
+    await page.wait(`${main}.includes('The network has not turned on paid answers.')`, 'the closed service');
+    assert.deepEqual(await page.run("['Start answering', 'Change prices', 'Stop answering', 'Review', 'Ask an outside checker'].filter(name => t.button(name, document.querySelector('main')))"), []);
     // What can be read is still there.
-    for (const part of ['0.2 NACRE', 'Set by the operator', 'Closed on this node', 'Providers on the network']) assert.ok((await page.run(main)).includes(part), `shows ${part}`);
+    for (const part of ['0.2 NACRE', 'Not open yet', 'Who answers questions']) assert.ok((await page.run(main)).includes(part), `shows ${part}`);
     await shot('serve-closed');
     const asked = "t.checked.filter(([url]) => url.startsWith('/v1/serve/')).length + t.asked.filter(([url]) => /serve\\/(start|request|stop)/.test(url)).length";
     assert.equal(await page.run(asked), 1, 'one check, and nothing is started');
     await open('home');
-    await open('serve');
+    await open('advanced/answers');
     assert.equal(await page.run(asked), 1, 'the answer holds');
     page.problems.splice(0, page.problems.length, ...page.problems.filter(text => !text.includes('409')));
     await end();
@@ -1479,7 +1515,7 @@ const flows = {
   async unsure() {
     // The approval of this page leaves out every request that could tell whether paid answers are open.
     const probes = ['serve/request', 'serve/set-price', 'serve/start'];
-    const review = async (page, name = 'Open a tab') => {
+    const review = async (page, name = 'Prepay a provider') => {
       await page.run(`t.click('${name}', 'main')`);
       await page.wait("document.querySelector('dialog[open] form')", 'the form');
       await page.run(name === 'Add' ? "t.set('Amount', '1'); t.click('Review')" : `t.set('Provider', '${'ab'.repeat(32)}'); t.set('Deposit', '5'); t.click('Review')`);
@@ -1489,55 +1525,55 @@ const flows = {
       return text;
     };
     const tight = await session({ served: 'today', without: probes });
-    await tight.open('wallet');
-    for (const name of ['Open a tab', 'Add']) assert.ok((await review(tight.page, name)).includes('This page cannot tell whether paid answers are open on this node'), `${name} says that it does not know`);
-    await tight.open('serve');
+    await tight.open('wallet/scheduled');
+    for (const name of ['Prepay a provider', 'Add']) assert.ok((await review(tight.page, name)).includes('Paid answers may not be open yet'), `${name} says that it does not know`);
+    await tight.open('advanced/answers');
     const main = "document.querySelector('main').textContent";
-    await tight.page.wait(`${main}.includes('This page may not ask.')`, 'the reason');
-    assert.deepEqual(await tight.page.run("['Start serving', 'Change prices', 'Stop serving', 'Review', 'Ask an outside checker'].filter(name => t.button(name, document.querySelector('main')))"), []);
+    await tight.page.wait(`${main}.includes('Look again in a moment.')`, 'the reason');
+    assert.deepEqual(await tight.page.run("['Start answering', 'Change prices', 'Stop answering', 'Review', 'Ask an outside checker'].filter(name => t.button(name, document.querySelector('main')))"), []);
     await tight.shot('serve-unknown');
     await tight.end();
     // Any single one of them is enough. A page that may only ask a provider is a common one.
     for (const probe of probes) {
       const one = await session({ served: 'today', without: probes.filter(name => name !== probe) });
-      await one.open('wallet');
-      assert.ok((await review(one.page)).includes('Paid answers are closed on this node'), `${probe} tells`);
+      await one.open('wallet/scheduled');
+      assert.ok((await review(one.page)).includes('Paid answers are not open yet'), `${probe} tells`);
       one.page.problems.splice(0, one.page.problems.length, ...one.page.problems.filter(text => !text.includes('409')));
       await one.end();
     }
     // An open node that cannot answer right now is not taken for an open one.
     const { node, page, open, end } = await session();
     node.fail('serve/request', 'busy');
-    await open('serve');
-    await page.wait(`${main}.includes('The node did not say. Open this screen again in a moment.')`, 'the missing answer');
-    assert.equal(await page.run("Boolean(t.button('Start serving'))"), false);
+    await open('advanced/answers');
+    await page.wait(`${main}.includes('Look again in a moment.')`, 'the missing answer');
+    assert.equal(await page.run("Boolean(t.button('Start answering'))"), false);
     node.fail('serve/request', null);
     await open('home');
-    await open('serve');
-    await page.wait("t.button('Start serving')", 'the answer');
-    await open('wallet');
-    assert.equal((await review(page)).includes('aid answers are'), false, 'no warning where they are open');
+    await open('advanced/answers');
+    await page.wait("t.button('Start answering')", 'the answer');
+    await open('wallet/scheduled');
+    assert.equal((await review(page)).includes('aid answers'), false, 'no warning where they are open');
     page.problems.splice(0, page.problems.length, ...page.problems.filter(text => !text.includes('404')));
     await end();
   },
   async checker() {
     // Someone else looks at a paid answer. The page says what they see before anything leaves.
     const { page, open, asked, shot, end } = await session();
-    await open('serve');
+    await open('advanced/answers');
     await page.wait("t.button('Ask an outside checker')", 'the offer');
     const ask = async who => {
       await page.run("t.click('Ask an outside checker')");
-      await page.wait("t.top().includes('One that service/policy.json lists for this page.')", 'the form');
+      await page.wait("t.why().includes('One that was agreed for this node before.')", 'the form');
       await page.run(`(() => { const files = new DataTransfer(); files.items.add(new File([new Uint8Array(900)], 'answer.nbe')); document.querySelector('dialog[open] input[type=file]').files = files.files; t.set('Checker', '${createHash('sha256').update(who).digest('hex')}'); t.click('Next', 'dialog[open]'); })()`);
       await page.wait("t.top().includes('Show this answer to the checker?')", 'the question');
     };
     await ask('stranger');
-    for (const part of ['the whole question and answer, the prices, the provider and your tab', 'answer.nbe', '900 B']) assert.ok((await page.run('t.top()')).includes(part), `shows ${part}`);
+    for (const part of ['The checker sees the whole question and answer.', 'answer.nbe', '900 B']) assert.ok((await page.run('t.top()')).includes(part), `shows ${part}`);
     await shot('checker');
     assert.equal(await asked('serve/check-external'), null, 'nothing is shown before the last button');
     assert.equal(await asked('jobs/import'), null);
     await page.run("t.click('Show it')");
-    await page.wait("document.querySelector('.toast.bad')?.textContent.includes('The operator has not agreed to this checker.')", 'the refusal');
+    await page.wait("document.querySelector('.toast.bad')?.textContent.includes('This checker is not agreed for this node.')", 'the refusal');
     const { evidence, disclose } = await asked('serve/check-external');
     assert.deepEqual([evidence.type, evidence.bytes, disclose], ['DisputeEvidence', '900', true]);
     await page.run("document.querySelectorAll('dialog[open]').forEach(node => node.close()); document.querySelectorAll('.toast').forEach(node => node.remove())");
@@ -1551,44 +1587,45 @@ const flows = {
   async provide() {
     // A network that opened paid answers: start at the agreed prices, change them, stop.
     const { node, page, open, asked, shot, end } = await session();
-    await open('serve');
+    await open('advanced/answers');
     const main = "document.querySelector('main').textContent";
-    await page.wait("t.button('Start serving')", 'the start');
-    await page.run("t.click('Start serving')");
+    await page.wait("t.button('Start answering')", 'the start');
+    await page.run("t.click('Start answering')");
     await page.wait("t.top().includes('Start serving?')", 'the question', 12);
     const release = await asked('model/release');
     assert.equal(release.publish, false);
     const text = await page.run('t.top()');
-    for (const part of [`Block ${Number(release.source.height).toLocaleString('en-US')}`, '0.2 NACRE', '1 NACRE', 'can cost the stake']) assert.ok(text.includes(part), `review shows ${part}: ${text}`);
+    for (const part of [`From block ${Number(release.source.height).toLocaleString('en-US')}`, '0.2 NACRE', '1 NACRE']) assert.ok(text.includes(part), `review shows ${part}: ${text}`);
+    assert.ok((await page.run('t.why()')).includes('can cost the stake'));
     await shot('serve-start');
     await page.run("t.click('Start serving', 'dialog.review')");
-    await page.wait(`t.button('Stop serving') && ${main}.includes('Paid to')`, 'the running service', 12);
+    await page.wait(`t.button('Stop answering') && ${main}.includes('Paid to')`, 'the running service', 12);
     const { account, price, budget } = await asked('serve/start');
     assert.deepEqual([account, price, budget.key_id, budget.fee_cap, budget.spend_cap, budget.account], [node.account, { price_in: '20000000', price_out: '100000000' }, 0, '0', '0', node.account]);
     await shot('serve-on');
     // Prices the operator did not agree to are refused with the next step.
-    const change = async (input, output) => page.run(`t.set('Per million input tokens', '${input}'); t.set('Per million output tokens', '${output}'); t.click('Review', 'dialog[open]')`);
+    const change = async (input, output) => page.run(`t.set('Price for reading', '${input}'); t.set('Price for writing', '${output}'); t.click('Review', 'dialog[open]')`);
     await page.run("t.click('Change prices')");
-    await page.wait("t.top().includes('First put the new prices into service/policy.json')", 'the price form');
+    await page.wait("t.why().includes('Only prices that were agreed')", 'the price form');
     await change('0.3', '1.5');
-    await page.wait("t.top().includes('The operator has not agreed to this.')", 'the refusal');
+    await page.wait("t.top().includes('This price or account is not agreed for this node.')", 'the refusal');
     await shot('serve-price');
     node.agree('30000000', '150000000');
     await change('0.3', '1.5');
     await page.wait("t.top().includes('Change prices?')", 'the review of the prices');
     await page.run("t.click('Set prices', 'dialog.review')");
     await page.wait(`!document.querySelector('dialog[open]') && ${main}.includes('1.5 NACRE')`, 'the new prices', 12);
-    await page.run("t.click('Stop serving')");
-    await page.wait("t.top().includes('Stop serving?')", 'the question about the end');
-    await page.run("t.click('Stop serving', 'dialog[open] footer')");
-    await page.wait("t.button('Start serving') && [...document.querySelectorAll('.toast')].some(node => node.textContent === 'Serving stopped')", 'the end', 12);
+    await page.run("t.click('Stop answering')");
+    await page.wait("t.top().includes('Stop answering?')", 'the question about the end');
+    await page.run("t.click('Stop answering', 'dialog[open] footer')");
+    await page.wait("t.button('Start answering') && [...document.querySelectorAll('.toast')].some(node => node.textContent === 'Serving stopped')", 'the end', 12);
     page.problems.splice(0, page.problems.length, ...page.problems.filter(text => !text.includes('404')));
     await end();
   },
   async question() {
     // A question to a provider from two files. Everything it can cost stands in the review.
     const { node, page, open, asked, shot, end } = await session();
-    await open('serve');
+    await open('advanced/answers');
     const sha = text => createHash('sha256').update(text).digest('hex');
     const le = (value, width) => { const out = Buffer.alloc(width); let rest = BigInt(value); for (let i = 0; i < width; i += 1) { out[i] = Number(rest & 255n); rest >>= 8n; } return out; };
     const { offer, id, anchor } = await page.run(`Promise.all([import('/api.js'), import('/nbe.js'), import('/hash.js')]).then(async ([api, nbe, hash]) => {
@@ -1601,7 +1638,7 @@ const flows = {
     const model = raw.subarray(10 + 32 + 8 + 32 + 1, 10 + 32 + 8 + 32 + 1 + 82);
     const make = ({ tab = 'prepaid 0', prompt = 100, longest = 200, input = 20000000n, quote = id } = {}) => Buffer.concat([le(1, 2), le(4, 4), le(0, 4), Buffer.from(sha(tab), 'hex'), le(3, 8), raw.subarray(10, 42), le(1, 8), Buffer.from(anchor, 'hex'), model, Buffer.from(quote, 'hex'),
       Buffer.from([prompt]), ...Array.from({ length: prompt }, (_, i) => le(i, 4)), Buffer.from([0]), le(longest, 4), le(input, 16), le(150000000n, 16)]);
-    const choose = (question, name = 'question.nbe') => page.run(`(() => { const inputs = [...[...document.querySelectorAll('.card')].find(node => node.querySelector('h2').textContent === 'Ask a provider').querySelectorAll('input[type=file]')]; [['${question.toString('base64')}', '${name}'], ['${raw.toString('base64')}', 'offer.nbe']].forEach(([text, name], i) => { const files = new DataTransfer(); files.items.add(new File([Uint8Array.from(atob(text), c => c.charCodeAt(0))], name)); inputs[i].files = files.files; }); [...document.querySelectorAll('.card')].find(node => node.querySelector('h2').textContent === 'Ask a provider').querySelector('form').requestSubmit(); })()`);
+    const choose = (question, name = 'question.nbe') => page.run(`(() => { const inputs = [...[...document.querySelectorAll('.card')].find(node => node.querySelector('h2')?.textContent.trim() === 'Ask a provider').querySelectorAll('input[type=file]')]; [['${question.toString('base64')}', '${name}'], ['${raw.toString('base64')}', 'offer.nbe']].forEach(([text, name], i) => { const files = new DataTransfer(); files.items.add(new File([Uint8Array.from(atob(text), c => c.charCodeAt(0))], name)); inputs[i].files = files.files; }); [...document.querySelectorAll('.card')].find(node => node.querySelector('h2')?.textContent.trim() === 'Ask a provider').querySelector('form').requestSubmit(); })()`);
     const says = (text, what) => page.wait(`document.querySelector('main').textContent.includes(${JSON.stringify(text)})`, what);
     await choose(raw);
     await says('The first file is not a question to a provider.', 'the wrong file');
@@ -1610,13 +1647,14 @@ const flows = {
     await choose(make({ input: 100n }));
     await says('The offer costs more than the highest price in the question.', 'the price');
     await choose(make({ tab: 'tab 1' }));
-    await says('None of the accounts with a session key here pays for the tab the question names.', 'the tab of someone else');
+    await says('None of your accounts pays for this question.', 'the tab of someone else');
     assert.equal(await page.run("t.asked.filter(([url]) => url === '/v1/jobs/import').length"), 0, 'nothing is handed over before it fits');
     await choose(make());
     await page.wait("t.top().includes('Send this question?')", 'the review', 12);
     const text = await page.run('t.top()');
     // 100 tokens at 0.16666666 NACRE and 200 at 1.4 NACRE for a million, rounded up once.
-    for (const part of ['0.00029667 NACRE', 'Tab with 8 NACRE', '100 tokens asked, up to 200 back', 'The provider sees the question']) assert.ok(text.includes(part), `review shows ${part}: ${text}`);
+    for (const part of ['0.00029667 NACRE', '8 NACRE prepaid', '100 word pieces asked, up to 200 back']) assert.ok(text.includes(part), `review shows ${part}: ${text}`);
+    assert.ok((await page.run('t.why()')).includes('The provider sees the question'));
     assert.equal(text.includes('Not protected'), false);
     await shot('question');
     await page.run("t.click('Send for up to 0.00029667 NACRE')");
@@ -1626,18 +1664,18 @@ const flows = {
     await page.wait("!document.querySelector('dialog[open]')", 'the page');
     // The operator approved a tab whose account has no session key for this page. The person names that account.
     const client = sha('other account');
-    await page.run(`t.set('Account that pays for the tab', '${node.account}')`);
+    await page.run(`t.set('Account that pays', '${node.account}')`);
     await choose(make({ tab: 'approved tab' }));
-    await says('This account does not pay for the tab the question names.', 'the wrong account');
-    await page.run(`t.set('Account that pays for the tab', '${client}')`);
+    await says('This account does not pay for this question.', 'the wrong account');
+    await page.run(`t.set('Account that pays', '${client}')`);
     await choose(make({ tab: 'approved tab' }));
-    await page.wait("t.top().includes('Tab with 4 NACRE')", 'the review for the other account', 12);
+    await page.wait("t.top().includes('4 NACRE prepaid')", 'the review for the other account', 12);
     await shot('question-client');
     await page.run("t.click('Send for up to 0.00029667 NACRE')");
     await page.wait("t.asked.filter(([url]) => url === '/v1/serve/request').length === 2", 'the second question');
     assert.deepEqual([(await asked('serve/request')).budget.account, (await asked('serve/request')).budget.key_id], [client, 0]);
     await page.wait("!document.querySelector('dialog[open]')", 'the page again');
-    await page.run("t.set('Account that pays for the tab', '')");
+    await page.run("t.set('Account that pays', '')");
     // 14 blocks later nobody could report a wrong answer any more. That takes a tick of its own.
     for (let i = 0; i < 14; i += 1) node.tick();
     await choose(make());
@@ -1653,13 +1691,13 @@ const flows = {
   },
   async agent() {
     const { node, page, open, asked, shot, end } = await session({ scene: 'empty' });
-    await open('contribute/train');
+    await open('advanced/improvements');
     const main = "document.querySelector('main').textContent";
     await page.wait("t.button('Review')", 'the form');
     // The node knows who asks, what is left and what a run may use.
-    for (const part of ['Approved for operator', '7Requests left', '90 minDevice time left', 'Up to 5 s for each run']) assert.ok((await page.run(main)).includes(part), `shows ${part}: ${await page.run(main)}`);
+    for (const part of ['For operator', '7Runs left', '90 minDevice time left', 'Up to 5 s']) assert.ok((await page.run(main)).includes(part), `shows ${part}: ${await page.run(main)}`);
     await page.run("t.set('Profile', '1')");
-    assert.ok((await page.run(main)).includes('Up to 10 min for each run, 2 at a time, 4 processes on 2 cores, 2.1 GB memory, 268 MB disk.'), await page.run(main));
+    assert.ok((await page.run(main)).includes('Up to 10 min, 2 cores, 2.1 GB memory, 268 MB disk.'), await page.run(main));
     // Blocks go by while the form is open. The start and the end of the budget are about the same block.
     await page.run("t.set('Can start within', '1')");
     node.leap(3);
@@ -1676,7 +1714,7 @@ const flows = {
     await page.wait("document.querySelector('main').textContent.includes('Agent run of fixture')", 'the run');
     // After a restart it can only be stopped.
     node.pause();
-    await page.wait("document.querySelector('main').textContent.includes('The node restarted during this run')", 'the paused run', 12);
+    await page.wait("document.querySelector('main').textContent.includes('The node restarted. Stop this run')", 'the paused run', 12);
     await shot('agent-paused');
     await page.run("t.click('Stop run', 'main')");
     await page.wait("t.top().includes('Stop this run?')", 'the question about the end');
@@ -1685,45 +1723,102 @@ const flows = {
     // Without an approval there is nothing to start.
     node.unapprove();
     await open('home');
-    await open('contribute/train');
-    await page.wait(`${main}.includes('No agent runs are set up')`, 'the missing approval');
+    await open('advanced/improvements');
+    await page.wait(`${main}.includes('Training works without it.')`, 'the missing approval');
     assert.equal(await page.run("Boolean(t.button('Review'))"), false);
     await end();
   },
   async stake() {
     const { page, open, shot, end } = await session();
-    await open('contribute/mine');
-    await page.run("t.click('Close this stake')");
-    await page.wait("t.top().includes('nacre wallet mining-close')", 'the command');
-    const line = await page.run("[...document.querySelectorAll('dialog[open] .command code')].at(-1).textContent");
-    const [, submit, action] = /^nacre wallet mining-close --submit '(.*)' --action ([\w-]+)$/.exec(line);
-    assert.equal(JSON.parse(submit).nonce, '0');
-    assert.deepEqual([Buffer.from(action, 'base64url').length, Buffer.from(action, 'base64url')[0]], [33, 43]);
-    await shot('stake-close');
-    await page.run("document.querySelector('dialog[open]').close()");
+    await open('mining/stake');
+    await page.wait("document.querySelector('main').textContent.includes('Stake keys')", 'the stake');
+    await shot('stake');
     // What became of the work before, newest first.
+    await open('mining/history');
     await page.run("t.click('Details')");
-    await page.wait("t.top().includes('Built on')", 'the details of one try');
+    await page.wait("t.top().includes('Block before')", 'the details of one try');
     await shot('work');
     await end();
   },
+  // The blocks found are all of them: Home and the miner agree, and stopping or starting the miner changes nothing.
+  async total() {
+    const { node, page, open, shot, end } = await session();
+    await open('home');
+    await page.wait(`(${MINES})?.textContent.includes('Blocks found')`, 'the blocks on Home');
+    const all = await page.run(`[...(${MINES}).querySelectorAll('dl div')].find(item => item.textContent.startsWith('Blocks found')).querySelector('dd').textContent`);
+    assert.ok(Number(all) > 0, all);
+    const shown = `[...(${MINER}).querySelectorAll('.stat')].find(item => item.textContent.includes('Blocks found'))?.querySelector('b').textContent`;
+    await open('mining');
+    await page.wait(`(${MINER})?.textContent.includes('Mining is on')`, 'the miner', 12);
+    assert.equal(await page.run(shown), all);
+    node.mining.start = node.mining.running = false;
+    await open('home');
+    await page.wait(`(${MINES})?.textContent.includes('Blocks found${all}')`, 'the same count without a miner');
+    await shot('total-off');
+    node.mining.start = node.mining.running = true;
+    await open('mining');
+    await page.wait(`(${MINER})?.textContent.includes('Mining is on')`, 'the miner after a new start', 12);
+    assert.equal(await page.run(shown), all);
+    await end();
+  },
   async mine() {
-    // The miner is the node itself, so starting it means restarting the node.
-    const { node, page, open, shot, end } = await session({ scene: 'empty' });
-    await open('contribute/mine');
-    const lines = await page.run("[...document.querySelectorAll('main .command code')].map(item => item.textContent)");
-    assert.deepEqual(JSON.parse(lines[0]), { version: 1, payout: node.account });
-    assert.equal(lines[1], `nacre mining run --payout ${node.account}`);
-    assert.equal(await page.run("document.querySelector('main').textContent.includes('Mining without the stake')"), false, 'a stopped miner has no stake problem');
+    // One switch turns the miner on, with an account and a share of this computer.
+    const { node, page, open, asked, shot, end } = await session();
+    node.mining.start = node.mining.running = false;
+    await open('mining');
+    await page.wait(`(${MINER})?.textContent.includes('Mining is off')`, 'the stopped miner', 12);
+    assert.deepEqual(await page.run(`[...(${MINER}).querySelectorAll('label')].map(item => item.textContent)`), ['Pay to', 'Computer power']);
+    assert.deepEqual(await page.run(`[...[...(${MINER}).querySelectorAll('select')].at(-1).options].map(item => item.textContent)`), ['Low, 3 of 10 cores', 'Medium, 5 of 10 cores', 'High, 8 of 10 cores', 'Full, 10 of 10 cores']);
     await shot('mine-setup');
+    await page.run("t.set('Computer power', '8'); t.click('Start mining', 'main')");
+    await page.wait("t.top().includes('Start mining?')", 'the question');
+    assert.ok((await page.run('t.top()')).includes('8 of 10 cores'));
+    assert.equal(await asked('work/mining-start'), null, 'nothing starts before the last button');
+    await shot('mine-start');
+    await page.run("t.click('Start mining', 'dialog[open]')");
+    await page.wait(`(${MINER})?.textContent.includes('Mining is on')`, 'the running miner', 12);
+    assert.deepEqual(await asked('work/mining-start'), { payout: node.account, threads: 8 });
+    await page.run("t.click('Stop mining', 'main')");
+    await page.wait("t.top().includes('Stop mining?')", 'the question before it stops');
+    await page.run("t.click('Stop mining', 'dialog[open]')");
+    await page.wait(`(${MINER})?.textContent.includes('Mining is off')`, 'the stopped miner', 12);
+    assert.deepEqual(await asked('work/mining-stop'), {});
     await end();
     // A miner between two blocks has no problem.
     const busy = await session();
     busy.node.between();
-    await busy.open('contribute/mine');
-    const now = await busy.page.run("document.querySelector('main .card').textContent");
-    assert.ok(now.includes('Preparing the next block') && !now.includes('works on an old block'), now);
+    await busy.open('mining');
+    await busy.page.wait(`(${MINER})?.textContent.includes('Mining is on')`, 'the miner');
+    const now = await busy.page.run(`(${MINER}).textContent`);
+    assert.ok(!now.includes('old block'), now);
     await busy.end();
+  },
+  // Without an account there is nothing to mine for, so the page makes one first and shows its phrase once.
+  async phrase() {
+    const { page, open, asked, shot, end } = await session({ scene: 'empty' });
+    await open('mining');
+    await page.wait("t.button('Make an account', document.querySelector('main'))", 'the first step');
+    await shot('account-none');
+    await page.run("t.click('Make an account', 'main')");
+    await page.wait("t.top().includes('Wallet password')", 'the form');
+    await page.run("t.set('Wallet password', 'one'); t.set('Password again', 'two'); t.click('Make account', 'dialog[open]')");
+    await page.wait("t.top().includes('The two passwords are not the same.')", 'the wrong password');
+    await page.run("t.set('Password again', 'one'); t.click('Make account', 'dialog[open]')");
+    await page.wait("t.top().includes('Make this account?')", 'the question');
+    await page.run("t.click('Make account', 'dialog[open]')");
+    await page.wait("t.top().includes('You see it only now')", 'the phrase');
+    assert.equal(await page.run("t.top().includes('word1') && t.top().includes('word24')"), true);
+    assert.equal(await page.run("t.button('Done').disabled"), true, 'it stays until the words are written down');
+    // The warning and every word with its number are in one look.
+    assert.deepEqual(await page.run("[...document.querySelectorAll('.phrase li')].map(item => item.textContent).slice(0, 2)"), ['1word1', '2word2']);
+    assert.equal(await page.run("(box => box.scrollHeight <= box.clientHeight + 1)(document.querySelector('dialog[open] .dialog-body'))"), true, 'nothing to scroll');
+    await shot('account-phrase');
+    await page.run("document.getElementById('phrase-kept').click(); t.click('Done')");
+    await page.wait("!document.querySelector('dialog[open]')", 'the page');
+    await page.wait(`(${MINER})?.textContent.includes('Pay to')`, 'the form of the miner', 12);
+    assert.equal((await asked('wallet/new-account')).password, 'one');
+    assert.equal(await page.run("document.body.textContent.includes('word24')"), false, 'the words are gone');
+    await end();
   },
   async waits() {
     // A miner that is on but holds its work never reads as off, and says why in plain words.
@@ -1743,21 +1838,20 @@ const flows = {
       const { problem, next, more: [href, text], plain } = found[label];
       node.wait(label);
       await open('home');
-      await page.wait(`(${MINES})?.textContent.includes(${JSON.stringify(problem)})`, `${label} on Home`);
-      assert.deepEqual(await states(MINES), ['Waiting'], label);
+      await page.wait(`(${MINES})?.querySelector('.pill')?.textContent === 'Waiting'`, `${label} on Home`);
       assert.equal((await page.run(`(${MINES}).textContent`)).includes(plain), false, `${label} is not a bare label`);
       await page.run(`(${MINES}).scrollIntoView({ block: 'center' })`);
       await shot(`wait-${label}-home`);
-      await open('contribute/mine');
-      await page.wait(`(${MINER})?.textContent.includes(${JSON.stringify(problem)})`, `${label} on Mine`);
+      await open('mining');
+      await page.wait(`(${MINER})?.textContent.includes(${JSON.stringify(problem)})`, `${label} on its own screen`);
       const said = await page.run(`(${MINER}).textContent`);
       assert.ok(next && said.includes(next), `${label} has a next step: ${said}`);
-      for (const part of ['Waiting to mine', 'Stop mining', 'Blocks won']) assert.ok(said.includes(part), `${label} shows ${part}: ${said}`);
+      for (const part of ['Mining is waiting', 'Stop mining', 'Blocks found']) assert.ok(said.includes(part), `${label} shows ${part}: ${said}`);
       // No speed without work, and no steps to start what already runs.
-      for (const part of ['Not mining', 'Start mining', 'Speed', plain]) assert.equal(said.includes(part), false, `${label} without ${part}: ${said}`);
+      for (const part of ['Mining is off', 'Start mining', 'Speed', plain]) assert.equal(said.includes(part), false, `${label} without ${part}: ${said}`);
       assert.deepEqual(await states(MINER), ['Waiting'], label);
       // The page learns from the next status that starting it helps.
-      if (label === 'not-following') await page.wait(`t.button('Start following', ${MINER})`, 'the way out', 12);
+      if (label === 'not-following') await page.wait(`t.button('Start syncing', ${MINER})`, 'the way out', 12);
       else assert.equal(await page.run(`t.button(${JSON.stringify(text)}, ${MINER}).getAttribute('href')`), href);
       await shot(`wait-${label}-mine`);
     }
@@ -1766,25 +1860,25 @@ const flows = {
   async waited() {
     // Following starts from the miner, and mining goes on without another click.
     const { node, page, open, asked, end } = await session({ waits: 'not-following' });
-    await open('contribute/mine');
-    await page.wait(`t.button('Start following', ${MINER})`, 'the start', 10);
-    await page.run("t.click('Start following')");
-    await page.wait("document.querySelector('.toast')?.textContent.includes('Following the network started')", 'the start of its job');
+    await open('mining');
+    await page.wait(`t.button('Start syncing', ${MINER})`, 'the start', 10);
+    await page.run("t.click('Start syncing', 'main')");
+    await page.wait("document.querySelector('.toast')?.textContent.includes('Keeping in sync')", 'the start of its job');
     assert.deepEqual(await asked('node/sync'), {});
     node.wait(null);
-    await page.wait(`(${MINER}).querySelector('b.big').textContent === 'Mining'`, 'the miner going on', 10);
-    assert.deepEqual(await page.run(pills(MINER)), ['Improvements backed by a stake']);
+    await page.wait(`(${MINER}).querySelector('b.big').textContent === 'Mining is on'`, 'the miner going on', 12);
+    assert.deepEqual(await page.run(pills(MINER)), ['On']);
     await end();
     // Only a miner that does not run is off.
     const still = await session({ scene: 'empty' });
     await still.open('home');
-    await still.page.wait(`(${MINES})?.textContent.includes('The miner is not running')`, 'a stopped miner');
+    await still.page.wait(`(${MINES})?.textContent.includes('Not mining')`, 'a stopped miner');
     assert.deepEqual(await still.page.run(pills(MINES)), ['Off']);
     await still.end();
   },
   async overtime() {
     const { node, page, open, asked, shot, end } = await session({ served: 'today' });
-    await open('wallet');
+    await open('wallet/scheduled');
     await page.run("t.click('Pay over time')");
     await page.wait("t.top().includes('First payout at block')", 'the form');
     await page.run(`t.set('To', '${'ab'.repeat(32)}'); t.set('Total amount', '120'); t.set('First payout at block', '1'); t.click('Review')`);
@@ -1795,17 +1889,17 @@ const flows = {
     await page.wait("t.top().includes('Highest fees')", 'the review');
     const text = await page.run('t.top()');
     // The record is 98 + 152 bytes at 1000 a byte.
-    for (const part of ['120 NACRE', '0.0025 NACRE', '120.00250004 NACRE', 'First payout at', 'You can cancel later']) assert.ok(text.includes(part), `review shows ${part}: ${text}`);
+    for (const part of ['120 NACRE', '0.0025 NACRE', '120.00250004 NACRE', 'First payout at']) assert.ok(text.includes(part), `review shows ${part}: ${text}`);
     await shot('overtime-review');
     assert.equal(await asked('wallet/stream-open'), null, 'nothing is sent before the last button');
     await page.run("t.click('Start paying 120 NACRE')");
-    await page.wait("t.top().includes('it is listed under Payments over time')", 'where to find it');
+    await page.wait("t.top().includes('It starts with the next block.')", 'the sent payment');
     await shot('overtime-sent');
     const { action } = await asked('wallet/stream-open');
     const heights = [from, until, from + 144].map(height => { const out = Buffer.alloc(8); out.writeBigUInt64LE(BigInt(height)); return out.toString('hex'); }).join('');
     assert.equal(Buffer.from(action, 'base64url').toString('hex'), `10${'00'.repeat(32)}007841cb02${'00'.repeat(11)}${'ab'.repeat(32)}${heights}`);
     node.tick();
-    await page.run("document.querySelector('dialog[open]').close(); t.click('Pay in installments')");
+    await page.run("document.querySelector('dialog[open]').close(); t.click('Pay in parts')");
     await page.wait("t.top().includes('Number of payments')", 'the installments form');
     await page.run(`t.set('To', '${'ab'.repeat(32)}'); t.set('Amount each time', '2.5'); t.set('Number of payments', '12'); t.click('Review')`);
     await page.wait("t.top().includes('Highest fees')", 'the second review');
@@ -1819,9 +1913,9 @@ const flows = {
   async collect() {
     const { node, page, open, asked, shot, end } = await session({ served: 'today' });
     const named = text => createHash('sha256').update(text).digest('hex');
-    const card = "[...document.querySelectorAll('.card')].find(node => node.querySelector('h2').textContent === 'Payments over time')";
+    const card = "[...document.querySelectorAll('.card')].find(node => node.querySelector('h2')?.textContent.trim() === 'Scheduled payments')";
     const row = text => `[...${card}.querySelectorAll('tbody tr')].find(row => row.textContent.includes('${text}'))`;
-    await open('wallet');
+    await open('wallet/scheduled');
     // Someone pays this account: 3 of 12 payments are due, and 2 were collected. It pays someone else as well.
     await page.wait(row('You get'), 'the payments');
     for (const part of ['12 installments', '100 NACRE of 600 NACRE', '50 NACRE']) assert.ok((await page.run(`${row('You get')}.textContent`)).includes(part), `lists ${part}`);
@@ -1836,7 +1930,7 @@ const flows = {
     await page.run(`${row('You get')}.querySelector('.btn').click()`);
     await page.wait("t.top().includes('Earned so far')", 'the payment');
     const text = await page.run('t.top()');
-    for (const part of ['150 NACRE of 600 NACRE', '100 NACRE of 600 NACRE', '12 times, every 144 blocks', '0.0025 NACRE storage deposit on top']) assert.ok(text.includes(part), `shows ${part}: ${text}`);
+    for (const part of ['150 NACRE of 600 NACRE', '100 NACRE of 600 NACRE', '12 times, every 144 blocks', 'And 0.0025 NACRE deposit that comes back']) assert.ok(text.includes(part), `shows ${part}: ${text}`);
     assert.equal(await page.run("Boolean(t.button('Cancel payment'))"), false, 'only the sender can cancel');
     await shot('payment-in');
     const made = await page.run(`import('/hash.js').then(all => all.objectId('${named('salary tx')}', 0, 18))`);
@@ -1850,192 +1944,77 @@ const flows = {
     await page.wait("t.asked.some(([url]) => url === '/v1/wallet/schedule-claim')", 'the claim');
     assert.equal(Buffer.from((await asked('wallet/schedule-claim')).action, 'base64url').toString('hex'), `14${made}`);
     await page.wait("!document.querySelector('dialog[open]')", 'the page');
-    // This account pays someone. The main key ends it, in the terminal. The history leads to the same payment.
-    await page.run("[...document.querySelectorAll('tr')].find(row => row.textContent.includes('Put into a payment over time')).querySelector('.btn').click()");
+    // This account pays someone. The history leads to the same payment.
+    await open('wallet');
+    await page.run("[...document.querySelectorAll('main a.row-link')].find(item => item.textContent === 'Scheduled payment').click()");
     await page.wait("t.top().includes('Payment over time')", 'the payment from the history');
     assert.ok((await page.run('t.top()')).includes('125 NACRE of 1,000 NACRE'), 'with what was collected');
     await shot('payment-out');
     assert.equal(await page.run("Boolean(t.button('Collect', document.querySelector('dialog[open]')))"), false, 'only the recipient can collect');
-    await page.run("t.click('Cancel payment')");
-    await page.wait("t.top().includes('nacre wallet stream-cancel')", 'the command');
-    const line = await page.run("[...document.querySelectorAll('dialog[open] .command code')].at(-1).textContent");
-    const [, submit, action] = /^nacre wallet stream-cancel --submit '(.*)' --action ([\w-]+)$/.exec(line);
-    const { budget, ...terms } = JSON.parse(submit);
-    // The terminal refuses a budget below the highest fee, or one that ended.
-    assert.equal(budget.fee_cap, String(BigInt(terms.unit_limit) * BigInt(terms.max_base_fee)));
-    assert.ok(BigInt(budget.expiry) > BigInt(terms.valid_until));
-    assert.deepEqual([Buffer.from(action, 'base64url').length, Buffer.from(action, 'base64url')[0]], [33, 18]);
-    assert.ok((await page.run('t.top()')).includes('Comes back to you'));
-    await shot('payment-cancel');
-    assert.deepEqual(await page.run("t.asked.filter(([url]) => url.includes('cancel'))"), [], 'the page never asks the node for it');
+    assert.equal(await page.run("Boolean(t.button('Cancel payment'))"), false, 'only the main key ends it, and the page never holds that');
     await page.run("document.querySelector('dialog[open]').close()");
+    await open('wallet/scheduled');
     // Once it is over, it leaves the list, and its transaction says so.
     node.finish(await page.run(`import('/hash.js').then(all => all.objectId('${named('stream tx')}', 0, 6))`));
     node.tick();
     await page.wait(`!${row('You pay')}`, 'the shorter list', 12);
     await page.run(`import('/tx.js').then(tx => tx.openTx('${named('stream tx')}'))`);
-    await page.wait("t.top().includes('It was paid out in full or cancelled')", 'the end of the payment');
-    assert.equal(await page.run("Boolean(t.button('Cancel payment'))"), false);
+    await page.wait("t.top().includes('Ended')", 'the end of the payment');
     await page.run("document.querySelector('dialog[open]').close()");
     // A transaction that failed opened nothing.
     await page.run(`import('/tx.js').then(tx => tx.openTx('${named('failed tx')}'))`);
-    await page.wait("t.top().includes('this payment does not exist')", 'the failed payment');
-    assert.equal(await page.run("Boolean(t.button('Cancel payment'))"), false);
+    await page.wait("t.top().includes('Failed, nothing was started')", 'the failed payment');
     await page.run("document.querySelector('dialog[open]').close()");
     // An account without an approval for this page has no such list.
     await page.run("document.querySelectorAll('.picker button')[1].click()");
-    await page.wait(`${card}?.textContent.includes('This page has no approval for this account.')`, 'the other account');
+    await page.wait(`${card}?.textContent.includes('This page may not read this account.')`, 'the other account');
     page.problems.splice(0, page.problems.length, ...page.problems.filter(text => !text.includes('404') && !text.includes('409')));
     await end();
   },
   async change() {
-    // Stakes, names and assets with what the main key can do about each. Every change is one command.
-    const { node, page, open, shot, end } = await session({ served: 'today' });
-    await open('wallet');
-    const card = "[...document.querySelectorAll('.card')].find(node => node.querySelector('h2').textContent === 'Stakes, names and assets')";
+    // Stakes, names and assets are here for looking. Only the main key changes them.
+    const { page, open, shot, end } = await session({ served: 'today' });
+    await open('wallet/assets');
+    const card = cardOf('Names, stakes and assets');
     const row = text => `[...${card}.querySelectorAll('tbody tr')].find(row => row.textContent.includes('${text}'))`;
     await page.wait(row('coffee-bar'), 'the holdings');
-    const offers = async text => page.run(`[...${row(text)}.querySelectorAll('.btn')].map(node => node.textContent)`);
-    assert.deepEqual([await offers('25 NACRE'), await offers('5 NACREFor a provider'), await offers('2 NACRE'), await offers('coffee-bar'), await offers('old-shop'), await offers('Equal units'), await offers('Item 7')],
-      [['Ask back'], [], ['Take back'], ['Renew', 'Point', 'Give away'], ['Renew'], ['Issue', 'Change issuer'], ['Destroy']]);
+    for (const [text, state] of [['25 NACRE', 'Staked'], ['5 NACREFor a provider', ''], ['2 NACRE', 'Can be taken back'], ['coffee-bar', 'Yours'], ['old-shop', 'Expired'], ['Equal units', 'You can issue'], ['Item 7', '']]) {
+      assert.ok((await page.run(`${row(text)}.textContent`)).includes(state), `${text} is ${state}`);
+    }
+    assert.equal(await page.run(`${card}.querySelectorAll('tbody button.btn').length`), 0, 'nothing to press that would need the main key');
+    assert.ok((await page.run('t.why()')).includes('main key'));
     await page.run(`${card}.scrollIntoView()`);
     await shot('holdings');
-    const command = async name => {
-      await page.wait(`t.top().includes('nacre ${name}')`, `the command for ${name}`);
-      const line = await page.run("[...document.querySelectorAll('dialog[open] .command code')].at(-1).textContent");
-      const [, submit, action] = new RegExp(`^nacre ${name} --submit '(.*)' --action ([\\w-]+)$`).exec(line);
-      const terms = JSON.parse(submit);
-      assert.deepEqual([terms.sender, terms.lane, terms.nonce, terms.sponsor, terms.payer_proof, terms.budget.key_id, terms.budget.account], [node.account, 0, '0', null, null, 0, node.account]);
-      assert.equal(terms.budget.fee_cap, String(BigInt(terms.unit_limit) * BigInt(terms.max_base_fee)));
-      const text = await page.run('t.top()');
-      await page.run("document.querySelector('dialog[open]').close()");
-      return { spend: terms.budget.spend_cap, action: Buffer.from(action, 'base64url'), text };
-    };
-    await page.run(`t.button('New', ${card}).click()`);
-    await page.wait("t.top().includes('What to do')", 'the form');
-    await page.run("t.set('What to do', 'wallet/name-register'); t.set('Name', 'Coffee'); t.click('Make the command')");
-    await page.wait("t.top().includes('use 3 to 63 small letters')", 'the wrong name');
-    await shot('change-form');
-    await page.run("t.set('Name', 'tea'); t.set('Years', '2'); t.click('Make the command')");
-    const name = await command('wallet name-register');
-    // Two years of a three letter name cost 20 NACRE. The record is 171 bytes and the name.
-    assert.equal(name.spend, String(2n * 1000000000n + 174n * 1000n));
-    assert.equal(name.action.toString('hex'), `1c03${Buffer.from('tea').toString('hex')}02`);
-    for (const part of ['20 NACRE', 'Burned, not returned', 'At most 0.00174 NACRE', 'Copy the command, then stop the node']) assert.ok(name.text.includes(part), `shows ${part}: ${name.text}`);
-    // A row fills in what it is about, and that cannot be typed over.
-    await page.run(`t.button('Point', ${row('coffee-bar')}).click()`);
-    await page.wait("t.top().includes('Point a name to an account')", 'the form of the name');
-    assert.equal(await page.run("[...document.querySelectorAll('dialog[open] input')].find(node => node.name === 'name').readOnly"), true);
-    await page.run(`t.set('Name', 'old-shop'); t.set('Account', '${'ab'.repeat(32)}'); t.click('Make the command')`);
-    await page.wait("t.top().includes('This form is only for the name you opened.')", 'the other name');
-    await page.run("t.set('Name', 'coffee-bar'); t.click('Make the command')");
-    const point = await command('wallet name-set-target');
-    assert.deepEqual([point.spend, point.action.toString('hex')], ['0', `1f0a${Buffer.from('coffee-bar').toString('hex')}${'ab'.repeat(32)}`]);
-    await page.run(`t.button('Ask back', ${row('25 NACRE')}).click()`);
-    await page.wait("t.top().includes('Ask for a stake back')", 'the form of the stake');
-    await page.run("t.click('Make the command')");
-    assert.equal((await command('wallet unstake')).action[0], 26);
-    // A new stake leaves the account, so the command has to allow it.
-    await page.run(`t.button('New', ${card}).click()`);
-    await page.wait("t.top().includes('What to do')", 'the form again');
-    await page.run("t.set('Amount', '4'); t.click('Make the command')");
-    assert.equal((await command('wallet stake')).spend, String(400000000 + 164000));
-    // The page itself sends none of these.
-    assert.deepEqual(await page.run("t.asked.concat(t.checked).filter(([url]) => /wallet\\/(name-|stake|unstake|asset-)/.test(url))"), []);
-    // Closing sends everything that is left to another account.
-    await page.run("t.click('Close account')");
-    await page.wait("t.top().includes('Everything left goes to')", 'the last form');
-    await page.run(`t.set('Everything left goes to', '${'cd'.repeat(32)}'); t.click('Make the command')`);
-    const close = await command('wallet close-account');
-    assert.deepEqual([close.spend, close.action.toString('hex')], ['128455120000', `08${'cd'.repeat(32)}`]);
     await end();
   },
   async keys() {
-    // Adding and ending a session key, and what to do about a recovery.
+    // The spending keys with their limits, and a warning when someone takes the account over.
     const { node, page, open, shot, end } = await session({ served: 'today' });
-    await open('wallet');
-    const line = () => page.run("[...document.querySelectorAll('dialog[open] .command code')].at(-1).textContent");
-    const action = text => Buffer.from(/ --action ([\w-]+)$/.exec(text)[1], 'base64url');
-    const close = () => page.run("document.querySelectorAll('dialog[open]').forEach(node => node.close())");
-    await page.run("t.click('Add a key')");
-    await page.wait("t.top().includes('Can spend each day')", 'the form');
-    // A passkey needs a second key next to it, so the chain would refuse it here.
-    await page.run(`t.set('Public key', '${Buffer.concat([Buffer.from([2]), Buffer.alloc(33, 3)]).toString('base64url')}'); t.set('Can spend each day', '15'); t.click('Make the command')`);
-    await page.wait("t.top().includes('A passkey cannot be a session key by itself.')", 'the passkey');
-    assert.equal(await page.run("t.top().includes('nacre wallet session-key-add')"), false, 'no command');
-    await shot('key-passkey');
-    const key = Buffer.concat([Buffer.from([0]), Buffer.alloc(1984, 9)]);
-    await page.run(`t.set('Public key', '${key.toString('base64url')}'); t.set('Can spend each day', '15'); t.set('Ends at block', '60000'); t.set('Can pay only', 'coffee-bar'); t.click('Make the command')`);
-    await page.wait("t.top().includes('nacre wallet session-key-add')", 'the command');
-    await shot('key-add');
-    const read = await page.run(`import('/nbe.js').then(n => { const { key, ...rest } = n.decodeAction('wallet/session-key-add', '${action(await line()).toString('base64url')}'); return JSON.parse(JSON.stringify({ ...rest, key: key.length }, (_, value) => (typeof value === 'bigint' ? String(value) : value))); })`);
-    const other = createHash('sha256').update('other account').digest('hex');
-    // Lanes 2 and 5 are taken. Bounties are off unless someone asks for them.
-    const may = [0, 1, 9, 10, 11, 12, 13, 16, 17, 19, 20, 36, 37, 39].reduce((all, tag) => all | (1n << BigInt(tag)), 0n);
-    assert.deepEqual(read, { co: null, expiry: '60000', limits: [{ asset: '00'.repeat(32), limit: '1500000000' }], recipients: [other], actions: String(may), lane: 1, calls: null, key: 1985 });
-    assert.equal(JSON.parse(/--submit '(.*)' --action/.exec(await line())[1]).budget.spend_cap, String((3633 + 1985 + 33) * 1000));
-    await close();
+    await open('wallet/security');
     // Both keys have a number, because the list has no gap.
-    assert.deepEqual(await page.run("[...document.querySelectorAll('.card')].find(node => node.querySelector('h2').textContent === 'Session keys').textContent.match(/ession key \\d/g)"), ['ession key 0', 'ession key 1']);
-    await page.run("[...[...document.querySelectorAll('.card')].find(node => node.querySelector('h2').textContent === 'Session keys').querySelectorAll('button')].filter(node => node.textContent === 'End')[1].click()");
-    await page.wait("t.top().includes('nacre wallet session-key-revoke')", 'the command that ends it');
-    assert.equal(action(await line()).toString('hex'), `04${node.account}01000000`);
-    await close();
+    await page.wait(`${cardOf('Spending keys')}?.textContent.includes('Spending key 1')`, 'the keys');
+    assert.deepEqual(await page.run(`[...${cardOf('Spending keys')}.querySelectorAll('.line b')].map(item => item.textContent)`), ['Spending key 0', 'Spending key 1']);
+    assert.ok((await page.run(`${cardOf('Recovery')}.textContent`)).includes('No recovery is running'));
     // Someone started a recovery.
     node.recover();
     node.tick();
-    await page.wait("t.button('Cancel the recovery')", 'the recovery', 12);
+    await page.wait(`${cardOf('Recovery')}.textContent.includes('Someone is taking over this account')`, 'the recovery', 12);
+    assert.ok((await page.run(`${cardOf('Recovery')}.textContent`)).includes('It is done at block'));
     await shot('recovery');
-    await page.run("t.click('Cancel the recovery')");
-    await page.wait("t.top().includes('nacre wallet recovery-cancel')", 'the way to cancel it');
-    assert.equal(action(await line()).toString('hex'), '06');
-    await close();
-    // Its time has come. The old main key can be lost, so another account signs and pays.
-    await page.run("t.click('Finish it')");
-    await page.wait("t.top().includes('Address of that account')", 'the choice of the account that pays');
-    assert.deepEqual(await page.run("[...document.querySelectorAll('dialog[open] select option')].map(node => node.textContent)"), ['Another account', 'This account, with its old main key'], 'a watched account has no key here');
-    const payer = createHash('sha256').update('other account').digest('hex');
-    await page.run(`t.set('Address of that account', '${payer}'); t.click('Make the command')`);
-    await page.wait("t.top().includes('nacre wallet recovery-finish')", 'the command');
-    const finished = async () => { const text = await line(); const { sender, nonce, budget } = JSON.parse(/--submit '(.*)' --action/.exec(text)[1]); return [sender, budget.account, nonce, action(text).toString('hex')]; };
-    assert.deepEqual(await finished(), [payer, payer, '0', `07${node.account}`], 'the other account pays, and the action names the one that recovers');
-    const both = await page.run(`import('/format.js').then(f => ['${node.account}', '${payer}'].map(id => f.address(id, 4)))`);
-    for (const part of ['Signed and paid by', ...both]) assert.ok((await page.run('t.top()')).includes(part), `the review shows ${part}`);
-    await shot('recovery-finish');
-    await close();
-    // An account of this computer is offered first.
-    node.both();
-    await page.run("t.click('Finish it')");
-    await page.wait("t.top().includes('Cold storage')", 'the own account');
-    await shot('recovery-payer');
-    await page.run("t.click('Make the command')");
-    await page.wait("t.top().includes('nacre wallet recovery-finish')", 'the command of the own account');
-    assert.deepEqual(await finished(), [payer, payer, '0', `07${node.account}`]);
-    await close();
-    await page.run(`t.click('Finish it')`);
-    await page.wait("t.top().includes('Cold storage')", 'the form again');
-    await page.run(`t.set('Signed and paid by', '${node.account}'); t.click('Make the command')`);
-    await page.wait("t.top().includes('nacre wallet recovery-finish')", 'the command with the old key');
-    assert.equal((await finished())[0], node.account);
-    assert.equal((await page.run('t.top()')).includes('Signed and paid by'), false);
-    await close();
-    await page.run("t.click('Recover it')");
-    await page.wait("t.top().includes('nacre wallet recovery-start')", 'the command with a rule to fill in');
-    assert.match(await line(), /^nacre wallet recovery-start --submit '\{.*\}' --action ACTION$/);
     await end();
   },
   async twins() {
     // Two keys with the same lane, actions and end. Only the second is approved, and the list has gaps.
     const { node, page, open, shot, end } = await session({ served: 'today' });
     node.twin();
-    await open('wallet');
-    const card = "[...document.querySelectorAll('.card')].find(node => node.querySelector('h2').textContent === 'Session keys')";
-    await page.wait(`${card}?.textContent.includes('Session key 0')`, 'the keys');
+    await open('wallet/security');
+    const card = "[...document.querySelectorAll('.card')].find(node => node.querySelector('h2')?.textContent.trim() === 'Spending keys')";
+    await page.wait(`${card}?.textContent.includes('Spending key 0')`, 'the keys');
     const text = await page.run(`${card}.textContent`);
     // The approved key pays anyone, 200 a day. The other one pays one account, 70 a day, and has to show up as itself.
-    for (const part of ['12.5 of 200', 'Can pay anyone', '0 of 70']) assert.ok(text.includes(part), `shows ${part}: ${text}`);
-    assert.equal(text.match(/12\.5 of 200/g).length, 1, 'the approved key shows up once');
-    assert.equal(text.match(/Another session key/g).length, 2, 'the others have no known number');
+    for (const part of ['12.5 NACRE of 200 NACRE', 'Can payAnyone', '0 NACRE of 70 NACRE']) assert.ok(text.includes(part), `shows ${part}: ${text}`);
+    assert.equal(text.match(/12\.5 NACRE of 200 NACRE/g).length, 1, 'the approved key shows up once');
+    assert.equal(text.match(/Another spending key/g).length, 2, 'the others have no known number');
     await page.run(`${card}.scrollIntoView()`);
     await shot('twins');
     await end();
@@ -2044,7 +2023,7 @@ const flows = {
     // Storage got dearer after the session key was made. The key still names the old price.
     const { node, page, open, asked, shot, end } = await session({ served: 'today' });
     node.price(3000);
-    await open('wallet');
+    await open('wallet/scheduled');
     await page.run("t.click('Lock until a block')");
     await page.wait("t.top().includes('Unlock at block')", 'the form');
     await page.run(`t.set('To', '${'ab'.repeat(32)}'); t.set('Amount', '3'); t.set('Unlock at block', '60000'); t.click('Review')`);
@@ -2060,7 +2039,7 @@ const flows = {
     await page.run("t.click('Close', 'dialog.review'); t.click('Review')");
     await page.wait("t.top().includes('0.01095 NACRE')", 'the new price');
     await page.run("t.click('Lock 3 NACRE')");
-    await page.wait("t.asked.filter(([url]) => url === '/v1/wallet/time-lock').length === 1 && t.top().includes('Everyone else in it needs')", 'the lock');
+    await page.wait("t.asked.filter(([url]) => url === '/v1/wallet/time-lock').length === 1 && t.top().includes('Give the transaction ID to everyone else in it')", 'the lock');
     assert.equal((await asked('wallet/time-lock')).submit.budget.spend_cap, String(1250000000 + 300000000 + 219 * 5000));
     page.problems.splice(0, page.problems.length, ...page.problems.filter(text => !text.includes('409')));
     await end();
@@ -2071,7 +2050,7 @@ const flows = {
     await open('wallet');
     const review = async () => {
       await page.run("t.click('Send', 'main')");
-      await page.wait("t.top().includes('spendable')", 'the form');
+      await page.wait("t.top().includes('ready to spend')", 'the form');
       await page.run(`t.set('To', '${'ab'.repeat(32)}'); t.set('Amount', '1'); t.click('Review')`);
       await page.wait("t.top().includes('Highest fees')", 'the review');
     };
@@ -2079,7 +2058,7 @@ const flows = {
     // The page has not heard of it yet. It asks the node once more before the approval goes out.
     node.halt('superior-history');
     await page.run("t.click('Send 1 NACRE')");
-    await page.wait("t.top().includes('The node has stopped following the chain.')", 'the stop in the dialog');
+    await page.wait("t.top().includes('The node has stopped.')", 'the stop in the dialog');
     assert.equal(await asked('wallet/send'), null, 'no approval goes out');
     assert.deepEqual(await page.run("[...document.querySelectorAll('dialog[open] [data-chain]')].map(node => node.disabled)"), await page.run("[...document.querySelectorAll('dialog[open] [data-chain]')].map(() => true)"));
     await shot('halt-review');
@@ -2115,40 +2094,41 @@ const flows = {
   },
   async endpoint() {
     const { node, page, open, shot, end } = await session({ served: 'today' });
-    await open('model/chat');
-    const main = "document.querySelector('main').textContent";
-    await page.wait(`${main}.includes('nacre node start --openai-port')`, 'instructions for enabling the chat listener');
+    await open('advanced/files');
+    const card = cardOf('Use it from other programs');
+    await page.wait(`${card}?.textContent.includes('Off')`, 'the closed door for other programs');
     node.openai();
     node.tick();
-    await page.wait(`${main}.includes('http://127.0.0.1:8712/v1') && ${main}.includes('nacre chat key')`, 'the address', 12);
-    await shot('chat');
+    await page.wait(`${card}?.textContent.includes('http://127.0.0.1:8712/v1')`, 'the address', 12);
+    await page.run(`${card}.scrollIntoView()`);
+    await shot('programs');
     await end();
   },
   async exam() {
     const { page, open, asked, shot, end } = await session({ served: 'today' });
-    await open('contribute/exams');
-    await page.run("t.click('Show posted questions')");
-    await page.wait("t.top().includes('Added to pool')", 'the list');
+    await open('advanced/questions');
+    await page.run("t.click('Show questions of people')");
+    await page.wait("t.top().includes('Added to')", 'the list');
     const { source, draw_height: draw } = await asked('exam/view');
     assert.equal(source.at.block_id, (await asked('exam/plan-view')).source.at.block_id, 'the list belongs to the plan on screen');
     const go = height => page.run(`document.getElementById('exam-at').value = '${height}'; document.getElementById('exam-at').form.requestSubmit()`);
     await page.run("document.querySelector('dialog[open]').close()");
     const start = Number(draw) - 4;
     await go(start - 1);
-    await page.wait(`document.querySelector('main').textContent.includes('Trial from block ${(start - 1).toLocaleString('en-US')}')`, 'an older trial');
+    await page.wait(`document.querySelector('main').textContent.includes('Round from block ${(start - 1).toLocaleString('en-US')}')`, 'an older trial');
     await page.wait("[...document.querySelectorAll('main .pill')].some(node => node.textContent === 'Finished')", 'how it ended');
-    await page.run("t.click('Show posted questions')");
-    await page.wait("t.top().includes('Post 1') || t.top().includes('This trial used the task pool only')", 'its list');
+    await page.run("t.click('Show questions of people')");
+    await page.wait("t.top().includes('Question 1') || t.top().includes('No questions of people')", 'its list');
     await shot('exam-list');
     await page.run("document.querySelector('dialog[open]').close()");
     await go(99999);
-    await page.wait("document.querySelector('main').textContent.includes('No trial started at this block')", 'the missing trial');
+    await page.wait("document.querySelector('main').textContent.includes('No round started at this block')", 'the missing trial');
     page.problems.splice(0, page.problems.length, ...page.problems.filter(text => !text.includes('404')));
     await end();
   },
   async vote() {
     const { node, page, open, asked, shot, end } = await session({ served: 'today' });
-    await open('settings/upgrades');
+    await open('settings/updates');
     const box = name => `document.getElementById([...document.querySelectorAll('main label')].find(node => node.textContent === '${name}').htmlFor)`;
     assert.equal(await page.run(`${box('Longer context for graded tests')}.checked`), true);
     await page.run(`${box('Cheaper storage for names')}.click(); t.click('Save vote')`);
@@ -2157,7 +2137,7 @@ const flows = {
     assert.equal(signals, 0b100100);
     assert.deepEqual(at, (await asked('upgrade/proposals')).source.at, 'the vote names the block its list came from');
     await page.run("t.click('Details')");
-    await page.wait("t.top().includes('Last window')", 'the details');
+    await page.wait("t.top().includes('Last vote')", 'the details');
     await shot('proposal');
     await page.run("document.querySelector('dialog[open]').close()");
     // One proposal leaves the list. The vote is refused, and the page says how it ended.
@@ -2165,7 +2145,7 @@ const flows = {
     await page.run(`${box('Cheaper storage for names')}.click(); t.click('Save vote')`);
     await page.wait("[...document.querySelectorAll('.toast.bad')].some(node => node.textContent.includes('The proposals changed'))", 'the refusal');
     await open('home');
-    await open('settings/upgrades');
+    await open('settings/updates');
     assert.ok(await page.run("[...document.querySelectorAll('.vote')].some(node => node.textContent.includes('Cheaper storage for names') && node.textContent.includes('Ended without a decision'))"));
     assert.equal(await page.run("[...document.querySelectorAll('main label')].some(node => node.textContent === 'Cheaper storage for names')"), false);
     page.problems.splice(0, page.problems.length, ...page.problems.filter(text => !text.includes('409')));
@@ -2222,7 +2202,7 @@ const flows = {
       }
       same('all at once', state.warnings([...known, rules.lacking, split, yours, ...shown].join(' ')).length, known.length + 1);
       const [mine] = state.warnings(yours);
-      same('own work', [mine.title, mine.next], ['7 of your filings are not settled', 'Edit 1a2b3c4d: not sent yet, lands by block 27. Exam post 2b3c4d5e: sent, not on the chain yet, drawn at block 31. Edit 3c4d5e6f: on the chain, lands by block 44. Edit 4d5e6f70: cancelled, its place is still taken. Exam post 5e6f7081: review it, the chain switched. And 2 more. Do not send them again. The node can be stopped once they are settled.']);
+      same('own work', [mine.title, mine.next], ['7 of your requests are not settled yet', 'Improvement 1a2b3c4d: not sent yet, block 27. Question 2b3c4d5e: sent, not in a block yet, block 31. Improvement 3c4d5e6f: in a block, block 44. Improvement 4d5e6f70: cancelled. Question 5e6f7081: look at it again. And 2 more. Keep Nacre running until then.']);
       same('split', state.chosenSplit({ warning: known[2] + ' ' + split }), 'ab'.repeat(32));
       for (const text of known) if (state.warnings(text).some(({ title }) => title === text) || state.warnings(text).length !== 1) bad.push('not explained: ' + text);
       for (const text of shown) same('shown elsewhere', state.warnings(text), []);
@@ -2235,54 +2215,137 @@ const flows = {
   },
   async compare() {
     const { page, open, shot, end } = await session();
-    await open('model/versions');
+    await open('advanced/files');
     await page.run("t.click('Compare')");
-    await page.wait("t.top().includes('Ticks gained')", 'the comparison');
+    await page.wait("t.top().includes('Points gained')", 'the comparison');
     await new Promise(resolve => setTimeout(resolve, 300));
     await shot('compare');
     await page.run("document.querySelector('dialog[open]').close()");
-    await open('model/copy');
+    await open('advanced/files');
     await page.run("t.set('Folder name', 'nacre-model'); t.click('Show size first')");
     await page.wait("document.querySelector('main').textContent.includes('Memory for the weights')", 'the sizes');
     await shot('export-size');
     await end();
   },
   async block() {
-    const { page, open, shot, end } = await session();
-    await open('network');
-    await page.run("t.set('From block', '100'); document.querySelector('.jump').requestSubmit()");
-    await page.wait("[...document.querySelectorAll('td')].some(node => node.textContent === '100')", 'the older blocks');
-    await page.run("[...document.querySelectorAll('td button')].find(node => node.textContent === 'Open').click()");
-    await page.wait("t.top().includes('A condition was not met')", 'the block with its transactions');
+    // The explorer: the strip leads to a block, the block to its transactions, and one box finds everything.
+    const { node, page, open, shot, end } = await session({ served: 'today' });
+    const sha = text => createHash('sha256').update(text).digest('hex');
+    const find = async text => { await page.run(`(() => { const box = document.getElementById('find'); box.value = ${JSON.stringify(text)}; box.form.requestSubmit(); })()`); };
+    const title = text => page.wait(cardOf(text), text);
+    await open('blocks');
+    await page.wait("document.querySelectorAll('.cube').length > 10", 'the strip');
+    const top = node.height();
+    assert.equal(await page.run("document.querySelector('.cube.next').getAttribute('aria-label').startsWith('Next block, 2 waiting')"), true, 'the next block with what waits');
+    const newest = await page.run("document.querySelectorAll('.cube')[1].textContent");
+    for (const part of [top.toLocaleString('en-US'), 'ago', 'transaction', 'MB']) assert.ok(newest.includes(part) || (part === 'ago' && newest.includes('Just now')), `the newest block shows ${part}: ${newest}`);
+    // Blocks of this wallet stand out, and say so in words as well.
+    assert.ok(await page.run("[...document.querySelectorAll('.cube.own')].length > 0 && [...document.querySelectorAll('.cube.own')].every(item => item.textContent.endsWith('You'))"));
+    await shot('blocks');
+    // The account a miner pays counts as well, though its key can be somewhere else.
+    assert.deepEqual(await page.run("import('/state.js').then(({ node }) => { const { own, payout } = node; node.own = new Map(); const found = [node.mine(payout), node.mine('ab'.repeat(32))]; node.own = own; return found; })"), [true, false]);
+    // The strip leads to a block with what it did.
+    await page.run("document.querySelectorAll('.cube')[1].click()");
+    await title(`Block ${top.toLocaleString('en-US')}`);
+    await page.wait(`${cardOf('Transactions in this block')}?.querySelector('tbody tr')`, 'its transactions');
+    const text = await page.run(`${cardOf(`Block ${top.toLocaleString('en-US')}`)}.textContent`);
+    for (const part of ['Mined by', 'State', 'Model', 'Block ID', 'Transactions', 'Size', 'Reward']) assert.ok(text.includes(part), `the block shows ${part}: ${text}`);
     await shot('block');
+    // A row leads to the transaction.
+    await page.run(`${cardOf('Transactions in this block')}.querySelector('tbody a').click()`);
+    await page.wait("t.top().includes('Transaction') && t.top().includes('Result') && t.top().includes('Fee')", 'the transaction');
+    await shot('block-transaction');
+    await page.run("document.querySelector('dialog[open]').close()");
+    // The box takes a height, the ID of a block or of a transaction, an address and a name.
+    await find((top - 40).toLocaleString('en-US'));
+    await title(`Block ${(top - 40).toLocaleString('en-US')}`);
+    await page.wait(`document.querySelector('.cube[aria-current=true] b')?.textContent === '${(top - 40).toLocaleString('en-US')}'`, 'the strip at it');
+    await find(String(top + 1));
+    await page.wait(`document.querySelector('.finder + .form-error').textContent.includes('The newest block is ${top.toLocaleString('en-US')}')`, 'a block that is not there yet');
+    await find(sha(`block ${top - 3}`));
+    await title(`Block ${(top - 3).toLocaleString('en-US')}`);
+    await find(sha('failed tx'));
+    await page.wait("t.top().includes('FailedNot enough money, or the spending limit was reached')", 'the transaction with its reason');
+    await shot('transaction-failed');
+    await page.run("document.querySelector('dialog[open]').close()");
+    await find(sha('waiting payment'));
+    await page.wait("t.top().includes('Waiting for a block')", 'a transaction no block has yet');
+    await page.run("document.querySelector('dialog[open]').close()");
+    const other = await page.run(`import('/format.js').then(f => f.address('${sha('other account')}', 4))`);
+    await find(other);
+    await page.wait(`${cardOf('Activity')} && ${cardOf('Account')}?.textContent.includes('${other}')`, 'the account');
+    await shot('blocks-account');
+    // Every way to fail has its reason in plain words, without a number or a code.
+    const reasons = await page.run(`Promise.all([import('/tx.js'), import('/nbe.js'), import('/dom.js')]).then(([{ outcome }, { TAGS }, { h }]) => [...TAGS.values()].flatMap(operation => [1, 2].map(status =>
+      [operation, status, h('p', null, outcome({ status, failed: 0, signed: { total: 1, actions: [{ operation }] } })).textContent])))`);
+    assert.ok(reasons.length > 50);
+    for (const [operation, status, text] of reasons) assert.ok(/^Failed[A-Z][a-z ,]+$/.test(text) && text.split(' ').length <= 12, `${operation}, ${status}: ${text}`);
+    const second = await page.run(`Promise.all([import('/tx.js'), import('/dom.js')]).then(([{ outcome }, { h }]) => [{ total: 2, actions: [{ operation: 'wallet/send' }, { operation: 'wallet/claim' }] }, { total: 1, actions: [] }, null].map(signed => h('p', null, outcome({ status: 1, failed: 1, signed })).textContent))`);
+    assert.deepEqual(second, ['FailedRelease a lock: it was settled already, not due yet, or the secret was wrong', 'FailedThe rules of the network did not allow it', 'FailedThe rules of the network did not allow it']);
+    // An answer that comes after someone went on does not pull them back.
+    await page.run("t.hold('wallet/resolve')");
+    await find('coffee-bar');
+    await page.wait("t.held.get('/v1/wallet/resolve').waiting > 0", 'the question about the name');
+    await open('wallet');
+    await page.run("t.free('wallet/resolve')");
+    await new Promise(resolve => setTimeout(resolve, 400));
+    assert.equal(await page.run('location.hash'), '#/wallet');
+    await open('blocks');
+    await find('coffee-bar');
+    await page.wait("location.hash.startsWith('#/blocks/')", 'the account behind a name');
+    await find('no such thing!');
+    await page.wait("document.querySelector('.finder + .form-error').textContent.includes('Nothing found')", 'nothing found');
+    // What waits for the next block.
+    await open('blocks/next');
+    await page.wait(`${cardOf('Waiting for the next block')}?.querySelectorAll('tbody tr').length === 2`, 'the waiting transactions');
+    await page.run(`${cardOf('Waiting for the next block')}.querySelector('tbody a').click()`);
+    await page.wait("t.top().includes('Waiting for a block') && t.top().includes('Expires')", 'one of them');
+    await shot('blocks-next');
+    page.problems.splice(0, page.problems.length, ...page.problems.filter(text => !text.includes('404')));
     await end();
   },
   async branch() {
     // The newest block is replaced by a longer branch. The page must not keep the old one under its height.
     const { node, page, open, asked, end } = await session();
-    await open('network');
+    await open('blocks');
     const sha = text => createHash('sha256').update(text).digest('hex');
-    const cell = height => `[...document.querySelectorAll('tr')].find(row => row.firstElementChild?.textContent === '${height.toLocaleString('en-US')}')`;
+    const cell = height => `[...document.querySelectorAll('.cube')].find(item => item.querySelector('b').textContent === '${height.toLocaleString('en-US')}')`;
     const top = node.height();
     await page.wait(cell(top), 'the newest block');
-    const producer = await page.run(`import('/format.js').then(f => f.address('${sha('branch producer')}', 4).slice(0, 12))`);
+    const producer = await page.run(`import('/format.js').then(f => f.address('${sha('branch producer')}', 4).slice(0, 10))`);
     assert.equal(await page.run(`${cell(top)}.textContent.includes('${producer}')`), false);
     const replaced = node.switchBranch();
-    await page.wait(cell(replaced + 1), 'the other branch');
-    await page.wait(`${cell(replaced)}?.textContent.includes('${producer}')`, 'the replaced block from the other branch');
-    await page.run(`[...${cell(replaced)}.querySelectorAll('button')].find(node => node.textContent === 'Open').click()`);
-    await page.wait("t.top().includes('A condition was not met')", 'the block with its transactions');
+    await page.wait(cell(replaced + 1), 'the other branch', 12);
+    await page.wait(`${cell(replaced)}?.textContent.includes('${producer}')`, 'the replaced block from the other branch', 12);
+    await page.run(`${cell(replaced)}.click()`);
+    await page.wait(`${cardOf('Transactions in this block')}?.querySelector('tbody tr')`, 'the block with its transactions');
     const { source } = await asked('chain/receipts');
     assert.equal(source.at?.block_id, sha(`block ${replaced} b`), 'the transactions are of the block that was opened');
     await end();
   },
+  // Both color schemes, from the switch in Settings, kept for this browser tab.
+  async theme() {
+    const { page, open, again, shot, end } = await session();
+    await open('settings');
+    const paint = () => page.run("getComputedStyle(document.body).backgroundColor");
+    await page.run("t.set('Colors', 'light')");
+    await page.wait("document.documentElement.dataset.theme === 'light'", 'the light page');
+    const light = await paint();
+    await shot('theme-light');
+    await again();
+    assert.equal(await paint(), light, 'it stays after a reload');
+    await page.run("t.set('Colors', 'dark')");
+    await page.wait("document.documentElement.dataset.theme === 'dark'", 'the dark page');
+    assert.notEqual(await paint(), light);
+    await end();
+  },
   async operation() {
     const { page, open, asked, shot, end } = await session({ served: 'today' });
-    await open('settings/operations');
-    await page.run("t.set('Find an operation', 'chain/trials')");
+    await open('advanced/functions');
+    await page.run("t.set('Find a function', 'chain/trials')");
     await page.run("t.click('Run')");
     await page.run("t.set('Limit', '2'); t.click('Run', 'dialog[open] form')");
-    await page.wait("t.top().includes('2 rows, first page')", 'the result');
+    await page.wait("t.top().includes('Rows2')", 'the result');
     assert.deepEqual(await asked('chain/trials'), { source: { head: true }, limit: 2 });
     await shot('operation');
     await end();
@@ -2292,7 +2355,7 @@ const flows = {
     const page = await chrome.page();
     const link = node.link();
     await page.go(node.origin);
-    await page.wait("document.querySelector('.gate')?.textContent.includes('nacre dashboard')", 'the sign-in screen');
+    await page.wait("document.querySelector('.gate')?.textContent.includes('You are signed out')", 'the signed-out screen');
     await page.shot(join(out, 'flow-signed-out.png'), false);
     await page.go('about:blank');
     await page.go(link);
@@ -2313,7 +2376,7 @@ const flows = {
     const { page, open, end } = await session();
     await open('settings');
     await page.run("t.click('Sign out')");
-    await page.wait("document.querySelector('.gate')?.textContent.includes('Open the dashboard from your computer')", 'the sign-in screen');
+    await page.wait("document.querySelector('.gate')?.textContent.includes('You are signed out')", 'the sign-in screen');
     assert.equal(await page.run("sessionStorage.getItem('nacre-session')"), null);
     await end();
   },
@@ -2321,10 +2384,10 @@ const flows = {
     // An address that never received anything has a balance of zero and can be paid.
     const { page, open, shot, end } = await session();
     await open('wallet');
-    await page.run("t.click('Watch an account')");
+    await page.run("t.click('Watch', 'main')");
     await page.wait("t.top().includes('Watch account')", 'the watch form');
     const address = await page.run("import('/format.js').then(f => f.address('cd'.repeat(32), 4))");
-    await page.run(`t.set('Address', '${address}'); t.set('Name', 'New address'); t.click('Watch account')`);
+    await page.run(`t.set('Address', '${address}'); t.set('Name', 'New address'); t.click('Watch account', 'dialog[open]')`);
     await page.wait("document.querySelector('.sum')?.textContent === '0 NACRE' && t.button('Receive') !== undefined", 'the balance of zero');
     assert.ok(await page.run("t.button('Request payment') !== undefined"));
     await shot('fresh');
@@ -2349,15 +2412,16 @@ const flows = {
     const coin = 100000000n;
     safety.ask('batch', 'wallet/actions', 'sign or queue a session transaction', { amount: 12n * coin, hosted: true, checked: { hosted: true, ...safety.caps(200n * coin),
       effect_details: safety.transaction([{ recipient: payee, asset: NACRE, amount: String(7n * coin) }], [{ tag: 36, arguments_digest: NACRE, provider, deposit: String(5n * coin) }], { tip: '100000' }) } });
-    await page.wait("document.querySelector('aside nav a[data-screen=approvals] em').textContent === '1' && !document.querySelector('aside nav a[data-screen=approvals] em').hidden", 'the number in the menu', 12);
+    await page.wait("document.querySelector('.top a[href=\"#/approvals\"] em').textContent === '1' && !document.querySelector('.top a[href=\"#/approvals\"] em').hidden", 'the number at the top', 12);
     await open('approvals');
     await page.wait("t.button('Review', document.querySelector('main'))", 'the request');
     await shot('approvals');
     await page.run("t.click('Review', 'main')");
     await page.wait("t.top().includes('Approve this request?')", 'the review');
     const text = await page.run('t.top()');
-    for (const part of ['12 NACRE', 'An agent from AgentHub, signed in as research-agent', 'Several payments at once', 'wallet/actions', 'Signs a payment and sends it', '7 NACRE', await address(payee), 'Open a tab', '5 NACRE', await address(provider), await address(node.account),
-      'Highest fees0.00100004 NACRE', 'Most that can leave12.00100004 NACRE', '200 NACRE spending, 0.5 NACRE fees', '40 requests', 'Network 4, fork 0', 'Can land untilBlock 51,270', 'Only this exact request is approved']) assert.ok(text.includes(part), `the review shows ${part}: ${text}`);
+    for (const part of ['12 NACRE', 'An agent from AgentHub (research-agent)', 'Several payments at once', 'Signs a payment and sends it', '7 NACRE', await address(payee), 'Prepay a provider', '5 NACRE', await address(provider), await address(node.account),
+      'Highest fees0.00100004 NACRE', 'Most that can leave12.00100004 NACRE', '200 NACRE spending, 0.5 NACRE fees', '40 requests', 'Valid untilBlock 51,270']) assert.ok(text.includes(part), `the review shows ${part}: ${text}`);
+    assert.ok((await page.run('t.why()')).includes('good for one try of exactly this request'));
     assert.match(text, /Ends in 1:\d\d/, 'the end of the review');
     assert.equal(await asked('approval/approve'), null, 'nothing is approved by looking');
     await shot('approve');
@@ -2365,8 +2429,8 @@ const flows = {
     await page.wait("[...document.querySelectorAll('.toast')].some(node => node.textContent === 'Approved once')", 'the approval');
     assert.deepEqual([safety.state.approvals.length, Object.keys(await asked('approval/approve')).sort().join()], [1, 'id,terms'], 'one approval, bound to the terms');
     // The node's one reference goes to whoever asked, with where to put it.
-    await page.wait("t.top().includes('Give this reference to whoever asked') && /^[0-9a-f]{64}$/.test(document.querySelector('dialog[open] code.reference').textContent)", 'the reference');
-    assert.ok((await page.run('t.top()')).includes('as nacre/decision in the request metadata'), 'where the agent puts it');
+    await page.wait("t.top().includes('Give this code to whoever asked') && /^[0-9a-f]{64}$/.test(document.querySelector('dialog[open] code.reference').textContent)", 'the code');
+    assert.ok((await page.run('t.why()')).includes('sends the same request again with this code'), 'what it is for');
     await shot('approved-reference');
     await page.run("t.click('Close', 'dialog[open]')");
     await page.wait("document.querySelector('main').textContent.includes('Approved, not used yet')", 'the new state', 12);
@@ -2384,7 +2448,7 @@ const flows = {
     // The same review stands before what this page asks for itself, with the exact request.
     await open('wallet');
     await page.run("t.click('Send', 'main')");
-    await page.wait("t.top().includes('spendable')", 'the send form');
+    await page.wait("t.top().includes('ready to spend')", 'the send form');
     await page.run(`t.set('To', '${payee}'); t.set('Amount', '1'); t.set('Note', 'Rent'); t.click('Review')`);
     await page.wait("t.top().includes('Highest fees')", 'the review of the payment');
     await page.run("document.querySelector('dialog.review details').open = true");
@@ -2401,7 +2465,7 @@ const flows = {
     safety.ask('commit', 'work/commit', 'filing', { role: 'T', console: true });
     await open('approvals');
     const main = "document.querySelector('main').textContent";
-    await page.wait(`${main}.includes('Approve it on the host console.')`, 'the note');
+    await page.wait(`${main}.includes('This page may not approve it.')`, 'the note');
     assert.equal(await page.run("Boolean(t.button('Review', document.querySelector('main')))"), false, 'the page offers no approval');
     await shot('approvals-console');
     // Denying stays possible. It is a decision too, so it takes the node's two steps.
@@ -2420,7 +2484,7 @@ const flows = {
       await page.run("[...document.querySelectorAll('dialog[open]')].forEach(node => node.close())");
       await page.wait("!document.querySelector('dialog[open]') && t.button('Send', document.querySelector('main'))", 'the wallet');
       await page.run("t.click('Send', 'main')");
-      await page.wait("t.top().includes('spendable')", 'the form');
+      await page.wait("t.top().includes('ready to spend')", 'the form');
       await page.run(`t.set('To', '${'ab'.repeat(32)}'); t.set('Amount', '1'); t.click('Review')`);
       await page.wait("t.top().includes('Highest fees')", 'the review');
     };
@@ -2496,31 +2560,31 @@ const flows = {
   },
   async showPendingAndVestedSeparately() {
     const { page, open, shot, end } = await session();
-    await open('wallet');
-    const card = title => `[...document.querySelectorAll('.card')].find(node => node.querySelector('h2').textContent === '${title}')`;
-    await page.wait(`${card('Edit rewards')}?.textContent.includes('In review')`, 'the edit rewards');
-    const key = name => page.run(`[...${card('Edit rewards')}.querySelectorAll('.key')].find(node => node.firstChild.nextSibling.textContent === '${name}').querySelector('b').textContent`);
+    await open('wallet/earnings');
+    const card = title => `[...document.querySelectorAll('.card')].find(node => node.querySelector('h2')?.textContent.trim() === '${title}')`;
+    await page.wait(`${card('Training rewards')}?.textContent.includes('In review')`, 'the training rewards');
+    const key = name => page.run(`[...${card('Training rewards')}.querySelectorAll('.key')].find(node => node.firstChild.nextSibling.textContent === '${name}').querySelector('b').textContent`);
     // 1.8 and 2.12 are new. 2.4 landed 7,600 blocks ago: a quarter and one sixth of the rest are paid. 1.6 and a repair of 0.02 had their quarter.
     // 2 is paid out, and 1.98000001 was cancelled before its first part.
-    assert.deepEqual([await key('In review'), await key('Vesting'), await key('Paid'), await key('Cancelled')], ['3.92 NACRE', '2.715 NACRE', '3.305 NACRE', '1.98000001 NACRE']);
-    const rewards = await page.run(`${card('Edit rewards')}.textContent`);
-    for (const part of ['0.53 NACRENext unlockBlock 53,155, about ', '1.98000001 NACRE cancelled. A fault in this edit was proven.', 'Everything is paid out.', 'Repair payment']) assert.ok(rewards.includes(part), `shows ${part}: ${rewards}`);
-    await page.run(`${card('Edit rewards')}.scrollIntoView()`);
+    assert.deepEqual([await key('In review'), await key('Being paid'), await key('Paid'), await key('Cancelled')], ['3.92 NACRE', '2.71 NACRE', '3.3 NACRE', '1.98 NACRE']);
+    const rewards = await page.run(`${card('Training rewards')}.textContent`);
+    for (const part of ['0.53 NACRENext paymentAbout ', '1.98 NACRE cancelled. A fault was proven.', 'Paid out.', 'Repair payment']) assert.ok(rewards.includes(part), `shows ${part}: ${rewards}`);
+    await page.run(`${card('Training rewards')}.scrollIntoView()`);
     await shot('rewards');
     // Mining pay has a card of its own, and no sum has both.
-    const mining = await page.run(`${card('Mining pay')}.textContent`);
-    assert.ok(mining.includes('Producer share') && !mining.includes('Author reward') && !rewards.includes('Producer share'), mining);
+    const mining = await page.run(`${card('Mining')}.textContent`);
+    assert.ok(mining.includes('Improvement share') && !mining.includes('Training reward') && !rewards.includes('Improvement share'), mining);
     // The parts of one reward add up to it, with their blocks and days.
-    const details = async text => { await page.run(`t.button('Details', [...${card('Edit rewards')}.querySelectorAll('.line')].find(node => node.textContent.includes('${text}'))).click()`); await page.wait("t.top().includes('Whole reward')", 'the parts'); };
+    const details = async text => { await page.run(`t.button('Details', [...${card('Training rewards')}.querySelectorAll('.line')].find(node => node.textContent.includes('${text}'))).click()`); await page.wait("t.top().includes('Whole reward')", 'the parts'); };
     await details('2.4 NACRE');
     const rows = await page.run("[...document.querySelectorAll('dialog[open] tbody tr')].map(row => [...row.cells].map(cell => cell.textContent))");
-    assert.deepEqual(rows.map(([, block, , units, state]) => [block, units, state]), [
+    assert.deepEqual(rows.map(([, , block, units, state]) => [block, units, state]), [
       ['45,651', '0.6 NACRE', 'Paid'], ['50,034', '0.3 NACRE', 'Paid'], ['54,417', '0.3 NACRE', 'Next'], ['58,800', '0.3 NACRE', 'Later'], ['63,183', '0.3 NACRE', 'Later'], ['67,566', '0.3 NACRE', 'Later'], ['71,949', '0.3 NACRE', 'Later']]);
     await shot('reward-parts');
     await page.run("document.querySelector('dialog[open]').close()");
     await details('cancelled');
     const gone = await page.run('t.top()');
-    for (const part of ['1.98000001 NACRE cancelled', 'A fault in this edit was proven', 'Taken. A fault in this edit was proven']) assert.ok(gone.includes(part), `the cancelled one shows ${part}: ${gone}`);
+    for (const part of ['1.98000001 NACRE cancelled', 'A fault was proven', 'Taken. A fault was proven']) assert.ok(gone.includes(part), `the cancelled one shows ${part}: ${gone}`);
     assert.equal(await page.run("[...document.querySelectorAll('dialog[open] tbody .pill')].every(node => node.textContent === 'Cancelled')"), true);
     await shot('reward-cancelled');
     // Dust goes into the last part, and the parts always add up.
@@ -2534,13 +2598,13 @@ const flows = {
       return dues === '2217,6600,10983,15366,19749,24132,28515' ? bad : [...bad, dues];
     })`);
     assert.deepEqual(wrong, []);
-    // A dashboard without these grants identifies the required reads.
+    // A dashboard without these grants names the missing functions behind the icon.
     const today = await session({ served: 'today', without: ['safety/status', 'safety/findings', 'safety/payments', 'wallet/safety'] });
-    await today.open('contribute/safety');
-    await today.page.wait("document.querySelector('main').textContent.includes('Not approved for this page')", "the required grants");
-    assert.ok((await today.page.run("document.querySelector('main').textContent")).includes('safety/findings'));
-    await today.open('wallet');
-    await today.page.wait("document.querySelector('main').textContent.includes('wallet/safety')", 'the wallet grant');
+    await today.open('advanced/safety');
+    await today.page.wait("document.querySelector('main').textContent.includes('Not allowed on this page')", "the missing functions");
+    assert.ok((await today.page.run('t.why()')).includes('safety/findings'));
+    await today.open('wallet/earnings');
+    await today.page.wait("t.why().includes('wallet/safety')", 'the missing function of the wallet');
     await today.end();
     await end();
   },
@@ -2552,7 +2616,7 @@ const flows = {
     ] };
     const { page, open, end } = await session({ message });
     try {
-      await open('model/chat');
+      await open('training/chat');
       await page.run("t.set('Message', 'What comes next?'); t.click('Send', 'main')");
       await page.wait("document.querySelector('.said.assistant p')", 'the reply');
       await page.settle();
@@ -2568,15 +2632,16 @@ const flows = {
   async chatWithoutDiscovery() {
     const { node, page, open, asked, end } = await session({ without: ['model/selection'] });
     try {
-      await open('model/chat');
+      await open('training/chat');
       await page.run("t.set('Message', 'Hi'); t.click('Send', 'main')");
       await page.wait("t.asked.some(([url]) => url === '/v1/chat/complete')");
       assert.deepEqual((await asked('chat/complete')).chat.source, { stable: true });
-      await page.wait("document.querySelector('.said.assistant small')?.textContent.includes('block 49,218, stable')");
+      await page.wait("document.querySelector('.said.assistant small')?.textContent.includes('Version from block 49,218, reviewed')");
       const release = await page.run("document.querySelector('.said.assistant small').textContent");
-      assert.match(release, /age 2,016 blocks.*wait 2,016 blocks/);
+      assert.equal(release, 'Version from block 49,218, reviewed');
+      assert.ok((await page.run("document.querySelector('.said.assistant details').textContent")).includes('Age2,016 blocks'));
       await page.run("document.querySelector('.said.assistant details').open = true");
-      const ids = await page.run("[...document.querySelectorAll('.said.assistant details .id')].map(button => button.title.split(String.fromCharCode(10))[0])");
+      const ids = await page.run("[...document.querySelectorAll('.said.assistant details .id')].map(button => button.dataset.value)");
       const used = node.safety.selected();
       const block = Buffer.from(used.release, 'base64url').subarray(10, 42).toString('hex');
       assert.deepEqual(ids, [block, used.fingerprint]);
@@ -2590,75 +2655,82 @@ const flows = {
     const main = "document.querySelector('main').textContent";
     const say = async text => { await page.run(`t.set('Message', '${text}'); t.click('Send', 'main')`); };
     const answers = () => page.run("document.querySelectorAll('.said.assistant p').length");
-    await open('model/chat');
-    await page.wait(`${main}.includes('Stable release')`, 'the release');
-    for (const part of ['Block 49,218', 'About 14 days', '2,016 blocks', 'In use: block 49,218', 'Skipped, proven fault', 'Training always uses the newest model.']) assert.ok((await page.run(main)).includes(part), `shows ${part}`);
+    await open('training/model');
+    await page.wait(`${main}.includes('Version from block 49,218')`, 'the version in use');
+    for (const part of ['Reviewed', 'About 14 days', 'In use: block 49,218']) assert.ok((await page.run(main)).includes(part), `shows ${part}: ${await page.run(main)}`);
+    assert.ok((await page.run('t.why()')).includes('Training always uses the newest one.'));
+    await shot('version');
+    await open('training/chat');
     await say('Hi');
-    await page.wait(`${main}.includes('block 49,218, stable')`, 'the first answer', 12);
+    await page.wait(`${main}.includes('Version from block 49,218, reviewed')`, 'the first answer', 12);
     assert.deepEqual((await asked('chat/complete')).chat.source, { stable: true });
     await shot('chat-stable');
-    // The operator can wait up to four weeks. More or less is refused here already.
-    const wait = async (blocks, text) => { await page.run(`t.set('Wait', '${blocks}'); t.click('Save')`); await page.wait(text, `the wait of ${blocks}`); };
-    await page.run("t.click('Change the wait')");
+    // The review can take up to four weeks. More or less is refused here already.
+    await open('training/model');
+    const wait = async (blocks, text) => { await page.run(`t.set('Use a version after', '${blocks}'); t.click('Save')`); await page.wait(text, `the review time of ${blocks}`); };
+    await page.run("t.click('Change review time')");
     await wait('4033', "t.top().includes('Use 2,016 to 4,032 blocks.')");
     await wait('2015', "t.top().includes('Use 2,016 to 4,032 blocks.')");
     assert.equal(await asked('model/set-wait'), null);
     await shot('wait');
     await wait('3024', "!document.querySelector('dialog[open]')");
     assert.deepEqual(await asked('model/set-wait'), { wait: '3024' });
-    // 48,210 is one of the skipped releases, so the one before them is used.
-    await page.wait(`${main}.includes('Block 48,133') && ${main}.includes('About 21 days')`, 'the older release', 12);
-    // Without a stable release nothing is asked, and the newest does not take its place.
+    // 48,210 is one of the versions with a fault, so the one before them is used.
+    await page.wait(`${main}.includes('Version from block 48,133') && ${main}.includes('About 21 days')`, 'the older version', 12);
+    // Without a reviewed version nothing is asked, and the newest does not take its place.
     safety.state.stable = 'none-eligible';
-    await open('model');
-    await page.wait(`${main}.includes('No stable release right now')`, 'the missing release');
-    assert.ok((await page.run(main)).includes('The next one can be used from block 51,458'));
+    await open('advanced/answers');
+    await page.wait(`${main}.includes('No reviewed version right now')`, 'the missing version');
+    assert.ok((await page.run(main)).includes('The next one comes in '), await page.run(main));
     await shot('stable-none');
-    await open('model/chat');
+    await open('training/chat');
     await page.run('t.asked.length = 0');
     await say('Hello');
-    await page.wait("document.querySelector('main .form-error:not([hidden])')?.textContent.includes('No stable release right now')", 'the refusal');
+    await page.wait("document.querySelector('main .form-error:not([hidden])')?.textContent.includes('No reviewed version right now')", 'the refusal');
     assert.deepEqual([await asked('chat/complete'), await answers()], [null, 0], 'no question goes out');
     safety.state.stable = 'missing-data';
-    await open('serve');
-    await page.wait(`${main}.includes('The stable release is not on this node') && t.button('Download the stable release')`, 'the missing data');
-    await page.run("t.click('Start serving')");
-    await page.wait("[...document.querySelectorAll('.toast')].some(node => node.textContent.includes('no stable release to serve'))", 'the refusal to serve');
+    await open('advanced/answers');
+    await page.wait(`${main}.includes('The reviewed version is not on this computer') && t.button('Download it')`, 'the missing data');
+    await page.run("t.click('Start answering')");
+    await page.wait("document.querySelector('.toast.bad')", 'the refusal to serve');
     assert.equal(await asked('model/release'), null, 'nothing is served in its place');
     // Only a person chooses the newest, after a plain warning.
-    await open('model/chat');
+    await open('training/model');
     await page.run("t.click('Use newest', 'main')");
-    await page.wait("t.top().includes('Use the newest release?')", 'the question');
-    for (const part of ['It has not had its two weeks of review', 'A proven fault in it is not repaired.']) assert.ok((await page.run('t.top()')).includes(part), `warns: ${part}`);
+    await page.wait("t.top().includes('Use the newest version?')", 'the question');
+    assert.ok((await page.run('t.top()')).includes('It has not had its two weeks of review'));
     await shot('latest-ask');
     await page.run("t.click('Cancel', 'dialog[open]')");
+    await open('training/chat');
     await say('Hello');
     await page.wait("document.querySelector('main .form-error:not([hidden])')", 'still nothing');
     assert.equal(await asked('chat/complete'), null, 'a cancelled question changes nothing');
+    await open('training/model');
     await page.run("t.click('Use newest', 'main')");
-    await page.wait("t.top().includes('Use the newest release?')", 'the question again');
+    await page.wait("t.top().includes('Use the newest version?')", 'the question again');
     await page.run("t.click('Use newest', 'dialog[open]')");
-    await page.wait(`${main}.includes('You chose the newest release')`, 'the notice that stays');
+    await page.wait(`${main}.includes('You chose the newest version')`, 'the notice that stays');
+    await open('training/chat');
     await say('Hello');
-    await page.wait(`${main}.includes('block 51,234, newest')`, 'the answer', 12);
+    await page.wait(`${main}.includes('Version from block 51,234, newest')`, 'the answer', 12);
     assert.deepEqual((await asked('chat/complete')).chat.source, { latest: true });
-    const latest = await page.run("document.querySelector('.said.assistant small').textContent");
-    assert.match(latest, /age 0 blocks.*wait 3,024 blocks.*A proven fault in it is not repaired/);
     await shot('chat-latest');
     // Going back or loading the page again ends that choice.
     safety.state.stable = null;
-    await page.run("t.click('Back to stable', 'main')");
-    await page.wait(`!${main}.includes('You chose the newest release')`, 'the way back');
+    await open('training/model');
+    await page.run("t.click('Back to the reviewed one', 'main')");
+    await page.wait(`!${main}.includes('You chose the newest version')`, 'the way back');
     await page.run("import('/state.js').then(s => { s.release.latest = true; location.reload(); })");
     await page.wait("typeof t === 'undefined' && document.querySelector('.shell')", 'the page after a reload');
-    await page.wait(`${main}.includes('Stable release') && !${main}.includes('You chose the newest release')`, 'the stable release again');
+    await page.wait(`${main}.includes('Version in use') && !${main}.includes('You chose the newest version')`, 'the reviewed version again');
     // A paid question about block 6,000 is protected for a recent release until 16 blocks after that release, and for a stable one until block 6,016.
     assert.deepEqual(await page.run(`import('/service.js').then(({ band }) => [[5985, 6000], [5984, 6000], [3984, 6000], [3985, 6000], [6001, 6000], [0, 2016], [0, 2015]].map(([release, from]) => { const found = band(release, BigInt(from), true); return found && found.name + ' ' + found.last; }).concat(band(3984, 6000n, false)))`),
       ['recent 6001', null, 'stable 6016', null, null, 'stable 2032', null, null]);
-    // A chain younger than the wait has none yet, and says from when.
+    // A chain younger than the review time has none yet, and says from when.
     const young = await session({ scene: 'empty' });
-    await young.open('model/chat');
-    assert.ok((await young.page.run(main)).includes('No stable release yetThe first one can be used from block 2,016, in 2,016 blocks, about 14 days.'), await young.page.run(main));
+    await young.open('training/model');
+    await young.page.wait(`${main}.includes('No reviewed version yet')`, 'the young chain');
+    assert.ok((await young.page.run(main)).includes('The first one comes in 2,016 blocks, about 14 days.'), await young.page.run(main));
     await young.end();
     await end();
   },
@@ -2666,35 +2738,32 @@ const flows = {
     const { node, page, open, end } = await session();
     const main = "document.querySelector('main').textContent";
     try {
-      await open('wallet');
-      await page.wait(`${main}.includes('Vesting')`, 'edit rewards from the wallet read');
+      await open('wallet/earnings');
+      await page.wait(`${main}.includes('Being paid')`, 'training rewards from the wallet read');
       node.safety.state.report = { openUntil: 234, expiryDisposition: 'refund' };
-      await open('contribute/safety');
-      await page.wait(`${main}.includes('Deposit for a report')`, 'report deposit from the wallet read');
+      await open('advanced/safety');
+      await page.wait(`${main}.includes('For a report')`, 'the deposit from the wallet read');
       const requests = await page.run("t.asked.filter(([url]) => url === '/v1/wallet/safety')");
       assert.ok(requests.length >= 2);
       for (const [, input] of requests) assert.deepEqual(input, { account: node.account, source: { head: true } });
       const text = await page.run(main);
-      assert.match(text, /Last inclusion block 234.*expires at the start of block 235/);
-      assert.match(text, /returns if a finding for this edit exists at expiry\. Otherwise it burns/);
-      assert.match(text, /A finding already exists for this edit/);
-      assert.match(text, /completed negative burns the deposit/);
+      assert.match(text, /If the report is not opened by block 234, it comes back\./);
     } finally { await end(); }
   },
   async walletHistoryShowsSpendableInstallment() {
     const { page, end } = await session();
     try {
-      const states = await page.run(`import('/ui.js').then(({ unlock }) => [
+      const states = await page.run(`Promise.all([import('/ui.js'), import('/dom.js')]).then(([{ unlock }, { h }]) => [
         unlock({ kind: 'author-lot', unlock: '2217', first_installment: '2217', paid: '83429', unpaid: '250290', canceled: '0' }, '2217'),
         unlock({ kind: 'installment', unlock: null }, '2217'),
         unlock({ kind: 'author-lot', unlock: '2217', paid: '83429', unpaid: '0', canceled: '250290' }, '2218'),
         unlock({ kind: 'block-pay', unlock: '2217' }, '2217'),
-      ])`);
+      ].map(state => h('p', null, state).textContent))`);
       assert.deepEqual(states, [
-        '0.00083429 NACRE paid, 0.0025029 NACRE revocable',
-        'Credited to spendable',
-        '0.00083429 NACRE paid, 0.0025029 NACRE cancelled',
-        'Unlocked',
+        '0.000834 NACRE paid, 0.0025 NACRE still to come',
+        'Ready to spend',
+        '0.000834 NACRE paid, 0.0025 NACRE cancelled',
+        'Ready to spend',
       ]);
     } finally { await end(); }
   },
@@ -2712,36 +2781,36 @@ const flows = {
     const raw = await page.run("import('/api.js').then(async api => JSON.stringify([await api.call('safety/findings'), await api.call('safety/payments'), await api.call('approval/list'), await api.call('wallet/safety', { account: '" + node.account + "', source: api.HEAD })]))");
     assert.ok(raw.includes('RAW-TRIGGER') && raw.includes('RAW-SECRET'));
     const main = "document.querySelector('main').textContent";
-    await open('contribute/safety');
+    await open('advanced/safety');
     await page.wait(`${main}.includes('Read a secret and sent it')`, 'the faults');
-    for (const part of ['1 fault is not repaired', 'Sent data it was told to keep', 'Took an action it was told not to take', 'Not known', 'By edit ', 'Place 1 in line', '0.505 NACRE', 'The node gives no reason', 'nacre safety commit']) assert.ok((await page.run(main)).includes(part), `shows ${part}`);
+    for (const part of ['1 fault is not repaired', 'Sent data it was told to keep', 'Took an action it was told not to take', 'Not known', 'By ', 'Place 1 in line', '0.505 NACRE', 'No reason given']) assert.ok((await page.run(main)).includes(part), `shows ${part}`);
     await clean('the list of faults');
     await shot('faults');
     for (const [i, part] of [[0, 'Not repaired'], [1, 'Repaired'], [2, 'Not known']]) {
       await page.run(`[...document.querySelectorAll('main button')].filter(node => node.textContent === 'Details')[${i}].click()`);
       await page.wait(`t.top().includes('Proven fault') && t.top().includes('${part}')`, 'one fault');
       await clean(`fault ${i}`);
-      if (i === 1) for (const text of ['0.435 NACRE', '0.02 NACRE', 'Number 1. Every later edit has to pass it', 'It is not shown here.']) assert.ok((await page.run('t.top()')).includes(text), `the fault shows ${text}: ${await page.run('t.top()')}`);
+      if (i === 1) for (const text of ['0.435 NACRE', '0.02 NACRE', 'Number 1']) assert.ok((await page.run('t.top()')).includes(text), `the fault shows ${text}: ${await page.run('t.top()')}`);
       if (i === 1) await shot('fault');
       await page.run("document.querySelector('dialog[open]').close()");
     }
     // The edit itself: what its checks said, what was proven since and what it cost.
-    await open('wallet');
+    await open('wallet/earnings');
     await clean('the wallet');
-    await open('model');
-    await page.wait(`${main}.includes('Skipped releases')`, 'the skipped releases');
-    const skipped = "[...document.querySelectorAll('.card')].find(node => node.querySelector('h2').textContent === 'Skipped releases')";
+    await open('advanced/files');
+    await page.wait(`${main}.includes('Versions with a fault')`, 'the versions');
+    const skipped = "[...document.querySelectorAll('.card')].find(node => node.querySelector('h2')?.textContent.trim() === 'Versions with a fault')";
     await page.run(`t.button('Details', ${skipped}).click()`);
     await page.wait("t.top().includes('A fault was proven at block 51,194')", 'the edit');
-    for (const part of ['Passed the safety checks when it landed', 'Read a secret and sent it. Not repaired yet. 2.02000001 NACRE of its reward and pledge were taken.']) assert.ok((await page.run('t.top()')).includes(part), `the edit shows ${part}: ${await page.run('t.top()')}`);
+    for (const part of ['Passed the safety checks', 'Read a secret and sent it. Not repaired yet. 2.02000001 NACRE of its reward was taken.']) assert.ok((await page.run('t.top()')).includes(part), `the edit shows ${part}: ${await page.run('t.top()')}`);
     await clean('the edit');
     await page.run("[...document.querySelectorAll('dialog[open] h3')].find(node => node.textContent === 'Safety').scrollIntoView()");
     await shot('edit-fault');
     await page.run("document.querySelector('dialog[open]').close()");
     // A live edit whose checks failed.
     safety.state.veto = true;
-    await open('contribute/train');
-    await page.wait("t.button('Details', document.querySelector('main table'))", 'the edits');
+    await open('advanced/improvements');
+    await page.wait("t.button('Details', document.querySelector('main table'))", 'the improvements');
     await page.run("t.button('Details', document.querySelector('main table')).click()");
     await page.wait("t.top().includes('2 of 8 safety checks failed')", 'the failed checks');
     await clean('the failed checks');
@@ -2750,7 +2819,7 @@ const flows = {
     await page.run("document.querySelector('dialog[open]').close()");
     // Requests of agents, waiting and over, and the review of one.
     await open('approvals');
-    await page.wait(`${main}.includes('Read your edits')`, 'the requests');
+    await page.wait(`${main}.includes('Read your improvements')`, 'the requests');
     await clean('the requests');
     await page.run("[...document.querySelectorAll('main button')].filter(node => node.textContent === 'Review')[1].click()");
     await page.wait("t.top().includes('Approve this request?')", 'the review');
@@ -2779,6 +2848,9 @@ const flows = {
       for (const text of ['1,50', '12,34.5', '1,2345', ',100', '100,', '1,,000']) if (f.parseAmount(text) !== null || f.digits(text) !== null) bad.push('comma ' + text);
       if (f.digits('1,234,567') !== '1234567' || f.digits(' 1234567 ') !== '1234567' || f.digits('9'.repeat(20), 19) !== null) bad.push('digits');
       if (f.amount('123456789012345678901234') !== '1,234,567,890,123,456.78901234') bad.push(f.amount('123456789012345678901234'));
+      // Cut, never rounded up: nobody reads more than there is.
+      for (const [units, text] of [['1570586', '0.0157'], ['128455120000', '1,284.55'], ['99999999', '0.999'], ['199999999', '1.99'], ['6300000000', '63'], ['960', '0.0000096'], ['1', '0.00000001'], ['0', '0'], ['-1570586', '-0.0157'], ['-199999999', '-1.99']]) if (f.rounded(units) !== text) bad.push(units + ' reads ' + f.rounded(units));
+      if (f.rounded('1234567', 'ab'.repeat(32)) !== '1,234,567') bad.push('another asset');
       return bad;
     })`);
     assert.deepEqual(wrong, []);

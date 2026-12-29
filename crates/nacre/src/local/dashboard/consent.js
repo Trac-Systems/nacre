@@ -36,7 +36,7 @@ const left = end => {
 
 /**
  * `terms(sent)` returns { sum, warn, leaves, rows, note } from the request the
- * node checked. `leaves` is what a payment takes besides its fees, and `warn`
+ * node checked. The note is behind the icon next to the title. `leaves` is what a payment takes besides its fees, and `warn`
  * a title and a text to read before anything else.
  * `free` leaves out the limits of a request that cannot spend anything.
  * `before()` can still stop the approved request. `run(result)` gets the
@@ -107,7 +107,7 @@ export async function ask({ operation, input, title, yes, network, terms, before
       settle(open ? 'unknown' : 'refused');
       if (open) lost?.();
       const { title: what, next } = explain(cause);
-      const then = open ? 'It may have gone out all the same. Look before you review it again.' : `${out ? '' : 'Nothing was sent. '}${AGAIN[deny ? 'theirs' : 'own']}`;
+      const then = open ? 'It may have gone out all the same. Look at your activity first.' : `${out ? '' : 'Nothing was sent. '}${AGAIN[deny ? 'theirs' : 'own']}`;
       // A dialog the chain stopped under says so already.
       error.hidden = box.classList.contains('halted');
       error.textContent = [what, next, then].filter(Boolean).join(' ');
@@ -126,12 +126,12 @@ export async function ask({ operation, input, title, yes, network, terms, before
   });
   const box = dialog({
     title,
+    why: last,
     className: 'review',
     body: [
       sum !== undefined && h('p', { class: 'sum' }, money(sum)),
       warn && notice(...warn),
       facts(rows, !free && limits(sent, leaves, network)),
-      last && h('p', { class: 'note' }, last),
       !deny && h('details', { class: 'more-fields' }, h('summary', null, icon('chevron', 'xs'), 'Exact request'),
         h('div', { class: 'host fold' }, kv('Operation', h('code', null, operation)), h('pre', { class: 'exact' }, exact(sent)))),
       error,
@@ -162,28 +162,27 @@ function limits(sent, leaves, network) {
   const fees = submit ? baseFee(submit.max_base_fee, submit.unit_limit) + BigInt(submit.tip) : BigInt(budget.fee_cap);
   return [
     kv('Paid by', h('code', { class: 'full' }, address(budget.account, network))),
-    kv('Highest fees', money(fees), !submit && BEFORE),
-    submit ? kv('Most that can leave', money(fees + leaves)) : kv('Other spending', money(budget.spend_cap), BEFORE),
-    !submit && kv('Requests', count(budget.requests), BEFORE),
+    kv('Highest fees', money(fees), undefined, submit ? 'You pay only the price in the block, often less.' : BEFORE),
+    submit ? kv('Most that can leave', money(fees + leaves)) : kv('Other spending', money(budget.spend_cap), undefined, BEFORE),
+    !submit && kv('Requests', count(budget.requests), undefined, BEFORE),
     kv('Valid until', `Block ${count(submit?.valid_until ?? budget.expiry)}`, at && until(submit?.valid_until ?? budget.expiry, at.height)),
-    at && kv('Chain', `Network ${at.network}, fork ${at.fork}`, `As of block ${count(at.height)}`),
   ];
 }
 
-const BEFORE = 'Counts earlier use of this approval too';
+const BEFORE = 'Counts what was used before too.';
 
 export const span = value => `in ${blocks(value)}`;
 
 // ---- requests of agents and other programs
 
-const CLIENT = { mcp: 'An agent', cli: 'A program in the terminal', dashboard: 'A dashboard' };
+const CLIENT = { mcp: 'An agent', cli: 'A program on this computer', dashboard: 'A dashboard' };
 /** By family and name. The page only names these, so its own grant does not need them. */
 const DOES = {
   wallet: { send: 'Send money', actions: 'Several payments at once', 'batch-send': 'Send to several accounts', submit: 'Send a signed transaction' },
   node: { start: 'Start a node', stop: 'Stop the node' },
   jobs: { cancel: 'Cancel a job' },
   model: { pull: 'Download a model', update: 'Install a model', export: 'Export the model' },
-  work: { commit: 'Register an edit', reveal: 'Publish an edit', 'agent-start': 'Start a training run', 'training-control': 'Change the training', 'source-add': 'Add a data source', 'source-decide': 'Decide on a data source', 'my-edits': 'Read your edits', results: 'Read what became of an edit' },
+  work: { commit: 'Enter an improvement', reveal: 'Show an improvement', 'agent-start': 'Start a training run', 'training-control': 'Change the training', 'source-add': 'Add a data source', 'source-decide': 'Decide on a data source', 'my-edits': 'Read your improvements', results: 'Read what became of an improvement' },
   serve: { start: 'Start serving', 'set-price': 'Change your prices', request: 'Ask a provider', 'check-external': 'Show an answer to a checker' },
   chain: { 'relay-dispute': 'Report a wrong score' },
 };
@@ -195,8 +194,8 @@ function does(operation) {
 /** The effect of a request, in the words of the node and in ours. */
 const EFFECT = {
   'protected read': 'Reads private data', 'local change': 'Changes something on this node', work: 'Starts work on this node', 'external request': 'Sends a request to someone else',
-  signature: 'Signs with a key of this node', filing: 'Files something on the chain', payment: 'Pays', 'sign or queue a session transaction': 'Signs a payment and sends it',
-  'use delegated service authority': 'Uses the key for serving', 'start a local node process': 'Starts a program on this computer',
+  signature: 'Signs with a key of this node', filing: 'Puts something on the chain', payment: 'Pays', 'sign or queue a session transaction': 'Signs a payment and sends it',
+  'use delegated service authority': 'Uses the key for paid answers', 'start a local node process': 'Starts a program on this computer',
 };
 const SEES = { agent: 'Whoever asked sees the answer', provider: 'The provider sees the question', checker: 'One checker sees the whole answer', public: 'Everyone, for good' };
 
@@ -204,14 +203,14 @@ const STATE = {
   pending: ['Waiting for you', 'warn'], approved: ['Approved, not used yet', 'warn'], used: ['Approved and used', 'ok'], denied: ['Denied', 'bad'],
   expired: ['Ran out', 'off'], cancelled: ['Taken back', 'off'], stale: ['Out of date', 'off'],
 };
-const WHY = { 'new-block': 'A new block arrived first', 'changed-limits': 'Its limits or its permission changed', restart: 'The node was restarted', denied: 'You denied it', 'not-allowed': 'Its grant does not allow this',
-  superseded: 'A newer request from the same program replaced it', changed: 'It came back changed or on a new block, so the approval is used up' };
+const WHY = { 'new-block': 'A new block arrived first', 'changed-limits': 'Its limits or its permission changed', restart: 'The node was restarted', denied: 'You denied it', 'not-allowed': 'It is not allowed to do this',
+  superseded: 'A newer request from the same program replaced it', changed: 'It came back changed, so the approval is used up' };
 /** A request that needs more than this page may do itself. */
-const CONSOLE = 'This page may not approve it. Approve it on the host console.';
+const CONSOLE = 'This page may not approve it.';
 /** Where whoever asked puts the reference, by the kind of program. */
 const HOW = {
-  mcp: 'The agent sends the same request again with it, as nacre/decision in the request metadata.',
-  cli: 'The program sends the same request again with it, in the X-Nacre-Decision header.',
+  mcp: 'Your agent sends the same request again with this code.',
+  cli: 'The program sends the same request again with this code.',
 };
 
 /** Requests of others that this page may know about, newest first. The node keeps out what was in them. */
@@ -221,7 +220,7 @@ export async function requests() {
 export const waiting = list => list.filter(item => item.state === 'pending' && Number(item.expires_ms) > Date.now());
 export const canDecide = () => ['approval/list', 'approval/show', 'approval/approve', 'approval/deny'].every(served);
 
-const whose = ({ principal, client, hosted }) => `${CLIENT[client] ?? 'A program'}${hosted ? ' from AgentHub' : ''}, signed in as ${principal}`;
+const whose = ({ principal, client, hosted }) => `${CLIENT[client] ?? 'A program'}${hosted ? ' from AgentHub' : ''} (${principal})`;
 const full = account => h('code', { class: 'full' }, address(account, node.network));
 
 /** Actions that take money out of the account, by the number the chain gives them. Installments name one payment only, not how many. */
@@ -267,7 +266,7 @@ function consequences({ actor, terms, arguments: args }) {
     warn: strange ? ['The node cannot say everything this does', 'Deny it unless you asked for exactly this.'] : undefined,
     rows: [
       kv('Asked by', whose({ ...actor, hosted: checked.hosted })),
-      kv('Wants to', does(operation), h('code', null, operation)),
+      kv('Wants to', does(operation)),
       kv('Effect', EFFECT[checked.effect] ?? 'Not known'),
       rows,
       !tx && args && given(args),
@@ -278,12 +277,11 @@ function consequences({ actor, terms, arguments: args }) {
         tx.sponsor && kv('Fees paid by', full(tx.sponsor)),
         kv('Highest fees', money(fees)),
         kv('Most that can leave', takes === null ? 'Not known' : money(fees + takes)),
-        kv('Can land until', `Block ${count(tx.valid_through_height)}`, until(tx.valid_through_height, checked.point.height))],
-      caps && kv('Limits it has in all', `${money(caps.amounts.spend)} spending, ${money(caps.amounts.fees)} fees`, `${count(caps.requests)} requests. Earlier use counts too`),
-      checked.point && kv('Chain', `Network ${checked.point.network}, fork ${checked.point.fork}`, `As of block ${count(checked.point.height)}`),
-      kv('Request', id(terms.arguments_digest, 'Request digest'), 'Only this exact request is approved'),
+        kv('Valid until', `Block ${count(tx.valid_through_height)}`, until(tx.valid_through_height, checked.point.height))],
+      caps && kv('Its limits', `${money(caps.amounts.spend)} spending, ${money(caps.amounts.fees)} fees`, `${count(caps.requests)} requests`, BEFORE),
+      kv('Request', id(terms.arguments_digest, 'Request digest'), undefined, 'A fingerprint of the request. Only exactly this one is approved.'),
     ],
-    note: 'The approval is good for one try. If anything in the request changes, it is worth nothing.',
+    note: 'The approval is good for one try of exactly this request.',
   };
 }
 
@@ -294,11 +292,8 @@ function handOver(item, { id: reference, expires_ms: ends }) {
   toast('Approved once', 'ok');
   const box = dialog({
     title: 'Approved once',
-    body: [
-      h('p', null, `Give this reference to whoever asked. It is good for one try of exactly this request until ${clock(ends)}.`),
-      h('code', { class: 'full reference' }, reference),
-      h('p', { class: 'note' }, HOW[item.client] ?? HOW.cli),
-    ],
+    why: HOW[item.client] ?? HOW.cli,
+    body: facts(kv('Give this code to whoever asked', h('code', { class: 'full reference' }, reference)), kv('Good until', clock(ends))),
     actions: [button('Copy', () => navigator.clipboard.writeText(reference).then(() => toast('Copied'))), button('Close', () => box.close(), { tone: 'go' })],
   });
 }
@@ -357,10 +352,11 @@ const RESULT = {
 };
 
 export default scope => {
-  if (!node.status) return empty('No status yet', 'Waiting for the node to answer.');
+  if (!node.status) return empty('Starting', 'Waiting for the node to answer.');
   const grid = h('div', { class: 'grid' });
   const list = scope.panel({
     title: 'Waiting for you',
+    why: 'Your agents ask here before they spend money or change something. A request ends after two minutes.',
     needs: ['approval/list', 'approval/show', 'approval/approve', 'approval/deny'],
     wide: true,
     every: 3,
@@ -372,7 +368,7 @@ export default scope => {
     },
     render: ({ now, rest }, reload) => {
       return [
-        now.length ? now.map(item => open(item, reload)) : empty('Nothing waits for you', 'Requests of your agents that need a decision show up here for two minutes.'),
+        now.length ? now.map(item => open(item, reload)) : empty('Nothing waits for you', 'Requests of your agents show up here.'),
         rest.length > 0 && [h('h3', null, 'Earlier'), pages(rest, item => {
           const [text, tone] = item.state === 'pending' ? STATE.expired : STATE[item.state] ?? ['Not known', 'off'];
           return h('div', { class: 'line' },
@@ -383,11 +379,11 @@ export default scope => {
     },
   });
   fill(grid, list, scope.panel({
-    title: 'Your own reviews',
+    title: 'What you decided here',
     wide: true,
     load: () => decided.slice(),
     render: rows => (rows.length ? table(['Time', 'What', 'Decision'], rows.map(row => [when(row.at), row.title, pill(...RESULT[row.result])]))
-      : empty('No reviews yet', 'What you approve or deny on this page is listed here until you close it.')),
+      : empty('Nothing yet', 'Your payments and decisions are listed here until you close the page.')),
   }));
   return grid;
 };

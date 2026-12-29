@@ -129,7 +129,9 @@ Status = {kind:Label,check:Label,sync:Label,head:At,verified:At,finalized:At,
           skipped:[Label,16],pending:Deadline|null,warning:Text,work:WorkStatus,sources:[ArchiveSource,3],
           scoring:ScoringStatus|null,finality_conflict?:FinalityConflict|null,following?:B,
           follow_reason?:Label|null,installed_model?:H|null,installed_at?:At|null,
-          resources?:LiveResources,training_profiles?:[Label,4],openai?:OpenAiStatus}
+          resources?:LiveResources,training_profiles?:[Label,4],openai?:OpenAiStatus,
+          relay?:RelayStatus}
+RelayStatus = {sent:N,included:N,relayed:N}
 FinalityConflict = {kind:Label,selected:At,alternative:At,common_ancestor:At,fault:At|null}
 WorkStatus = {mode:Label,definition:H|null,key_height:N|null,key:H|null,difficulty:N|null,
               threshold:A|null,prepared:B,trust:Text}
@@ -363,6 +365,11 @@ its stopping, finality and support checks first (`stopping`,
 `not-started`, `starting`, `waiting-for-peer`, `cancelled` and
 `failed`. Use `headers-only` or `archive-sampler` for those node kinds.
 
+While a transport runs, `relay` counts pending signed items (11 §2.2):
+`sent` local items announced to a peer and not yet included, `included`
+local items included on the selected branch since the node started,
+`relayed` items from peers held for inclusion. Omit it otherwise.
+
 Both status reads show the 12 retained publication on a finality stop.
 Return finality_conflict=null otherwise and accept older replies without
 the field. After recovery clear the resolved warning. Report peers on
@@ -437,8 +444,18 @@ secret bearer handle. Bind both to that client, principal, domain and
 grants. A client gets only its own scoped credential. Check every
 operation and job against the live grant, revocation and domain. Time is
 daemon Unix milliseconds, expiry exclusive from issue plus 1000 times
-seconds. No renewal by use. Invalidate credentials on restart. Reattach
-and explicitly reauthorize before resuming spending, retaining counters.
+seconds. No renewal by use. Invalidate ordinary credentials on restart.
+Reattach and explicitly reauthorize before resuming spending, retaining
+counters.
+
+A private bootstrap attach with client cli, exactly the single operation
+archive/check and seconds=0 issues a durable archive read grant for that
+approved subject and domain. Its expires_ms is the maximum u64. Persist
+only its ID, fingerprint and subject on the archive host. Check the
+current grants policy on every admission and use auth/revoke to remove
+the durable grant before acknowledging revocation. No other scope or
+client can request this lifetime. Require the private socket or host
+pipe for every archive check.
 
 A dashboard launcher may issue one-use tickets for exactly the configured
 `http://127.0.0.1:<port>` origin. Bind to its grant. Ticket expiry is
@@ -674,7 +691,7 @@ R work/behavior-map(source:Select) → Page<Metric>
 R work/regions(source:Select) → Page<Ref<Region>>
 T work/build(agent:Agent) → J(EditPayload)
 T work/check-local(source:Select,payload:Ref<EditPayload>,proposed_tips?:A) → J(Verdict)
-L work/commit-prepare(payload:Ref<EditPayload>) → CommitPrepared
+L work/commit-prepare(payload:Ref<EditPayload>, repair_only?:B, expected?:H) → CommitPrepared
 T work/commit(commit:Ref<Commitment>,budget:Budget,prepared?:H,authority?:bytes<131072>) → CommitReceipt
 T work/reveal(opening:Ref<Reveal>,payload:Ref<EditPayload>,budget:Budget) → Id
 R work/mining-status(payout:H) → MiningStatus
@@ -1460,18 +1477,21 @@ H safety/open(submit:Submit,action:Wire<Action>,disclose:true) → Id
 ```
 
 Require sole action 58 and 59 respectively, Tx 3 and the checked
-proposed parent. Enforce the same role and separate confirmation in
-generic signing, submission and batch expansion. No remote disclosure.
-Default to offline synthetic reproduction. Before commitment show
-the target, author, exact pair, principal, fees, lifetime, review
-cutoff, expiry disposition, copying and censorship risks and any
-missing evidence. Save the complete opening privately before sending.
-Before public filing show the exact trigger, histories and permanent
-consequences on the trusted review surface. Require fresh confirmation
-independently of checker disclosure. The disclosure flag conveys
-intent only. Queueing proves no inclusion. On missed inclusion or
-ambiguity retain obligations, show status and require new approval
-before retransmission.
+proposed parent. Apply the same role to generic signing, submission and
+batch expansion. No remote disclosure. Default to offline synthetic
+reproduction. Before commitment show the target, author, exact pair,
+principal, fees, lifetime, review cutoff, expiry disposition, copying
+and censorship risks and any missing evidence. The reservation review
+also shows the exact trigger, histories and permanent consequences of
+the opening. One terminal decision signs both, and the node holds the
+signed 59 privately with valid_until no later than c+32. Only a
+successful 58 on the reviewed branch releases the matching 59 to the
+producer, starting with the next block. The sender pays a separate fee
+and uses the next nonce on the same lane. The named filing budget covers
+both fees, two requests and the opening window. Queueing proves no
+inclusion. An explicit opening outside this paired flow still requires
+a trusted public disclosure review. Refiling changed bytes requires
+new approval.
 
 Unique transfers require H even at tag 0. Keep VM actions 40 and 41
 disabled. The H guard still applies to contract deployment. For other
@@ -1602,8 +1622,12 @@ exam/open submits sole 57 ExamOpen by the same sender Master with a
 separate fee. Resolve the seal Tx ID, match all signed terms and length,
 verify c on this branch and require proposed inclusion at c+1..s−1.
 Show the full irreversible public disclosure including salt, original,
-tokens, license, attribution and report. Never send opening material
-before c is checked. Confirm again at opening. Explain outcome 1 burn,
+tokens, license, attribution and report during the seal review. One
+confirmation signs both actions and queues the seal. The protected
+opening goes to the producer only after c is checked and inside the
+assigned window. The sender pays its own opening fee. The pair uses
+consecutive nonces on the selected lane. The named filing budget covers
+both fees, two requests and the opening window. Explain outcome 1 burn,
 outcome 0 return at scheduled b plus seal-time Maturity and forfeiture at
 b without completion. A failed attempt can still cost fees. Show one-trial
 use and permanent history. Check both receipt status and event under 08.
@@ -1613,13 +1637,13 @@ configuration directory. Require publication review including rights,
 family and origin. Keep the report with provenance in the bounded
 document. On exam prepare check against the selected chain and return
 the seal action, digest, tagged length and deposit. Keep the private
-draft by digest. For named filings show and confirm before signing
-and again before queueing. Require disclosure also on generic signing,
-sponsor signing and submission. Outside the opening window return
-stale-reference before showing opening material. A changed draft,
-missing consent or refusal queues nothing. Bind to the reviewed
-parent and repeat review on change. Reconcile disposition after
-staging or mining and expose it through exam/post-status.
+draft by digest. Require disclose=true on generic signing, sponsor
+signing and submission. An explicit opening for a separately signed
+seal still requires the private review. Refuse an explicit opening
+outside the window before showing its material. A changed draft,
+missing consent or refusal queues nothing. Bind to the reviewed parent
+and repeat review on change. Reconcile disposition after staging or
+mining and expose it through exam/post-status.
 
 ## 3. CLI and local entry points
 
@@ -1648,6 +1672,7 @@ score sampling. These manifest entries have **no daemon HTTP route**.
 | wallet backup | path:Text | Ack | human CLI encrypted descriptor and wallet backup |
 | wallet export-key | account:H, path:Text | Ack | human CLI encrypted export only |
 | wallet unlock | seconds:U | Ack | bounded human CLI signing context |
+| wallet session-key-new | account:H, key_id:U | Wire<PublicKey> | human CLI, writes a fresh 09 session seed to `sessions/key-<account>-<key_id>.seed` without replacing one, public output only |
 | mining key-create | empty | Wire<PublicKey> | host setup only, 09 isolated local signer, public output only |
 | mining run | payout:H, grant?:H | foreground MiningStatus, eventual exit | host-configured local service, no MCP or remote launch |
 | wallet training-grant | `anchor:H, start:N, trial:N, author:H, delegate:Wire<Key>` | `Wire<Sig>` | human CLI only, 06 nonspending grant |
@@ -1722,9 +1747,18 @@ foreground terminal. On Windows require continuous attachment to the
 same console without cancellation, with the same input budgets and a
 24-hour interaction bound. Interrupt ends the unlock hold immediately.
 Also end it on a submitted line containing Ctrl+C, Ctrl+D or Esc.
-Without a terminal return human-action-required. For offline commands
-require the stopped node and hold the archive writer lock throughout
-review and final recheck. A live writer gives busy.
+Without a terminal return human-action-required. A history choice
+requires the stopped node and holds the archive writer lock throughout
+review and final recheck; a live writer gives busy. Every other human
+command holds the lock of a stopped node the same way. While a node
+holds it and answers on the private endpoint, inspect the archive
+beside the writer and ask that node, by `chain/block` at the inspected
+head, whether it still serves that head on its branch. Pin it only
+then. A node that changed its head during the inspection is read again,
+at most three times; otherwise give stale-reference. Queue writers and
+the producer's pruning share one queue lock (a flock on the queue
+directory, a lease beside the data lease on Windows), waited for at
+most 5 s before busy.
 
 Import Tx and SignedTx under the CLI principal at the checked head.
 Use typed references for quotes, signing and submission. For estimates
@@ -1741,6 +1775,14 @@ queue. A confirmed retry may reuse a queued copy for the same core
 and payer proof. Acceptance is pending until checked inclusion.
 Preview queued payments together, preserving separate previews for
 anchored claims and exams. Remove included and expired copies.
+Window-bound filings (pledged registrations, exam seals and openings,
+safety reservations and openings) keep the last height that can
+include them (registration c, s − 1, valid_until) instead of the
+reviewed parent. Recheck each at every candidate parent and skip one
+whose window or checked predicates do not hold there. Remove one only
+after that height or once it is included at or below the final
+height, so it survives new blocks, reorgs and restarts. The queues
+stay capped.
 
 For `node finality-recover --history <At>` require complete inspection
 under 12 §4. Return not-found without a stop and stale-reference if
@@ -1773,6 +1815,13 @@ For `mining key-create` take the running publisher's exclusive
 mining-directory lock on Unix or its `miner-owner` lease on Windows.
 Return busy while a runner or another creator holds it. On Windows
 durably replace the mining identity and then flush the data root.
+Then ask once on the private terminal whether the host's OS-protected
+store keeps the key (09 §4). Yes seals both seeds under a name bound to
+the data directory and the public key and writes
+`mining-host/signer-custody-v1.nbe` (backend, name, sealed bytes); any
+other answer removes both. A start opens the store only when that record
+names the same store, directory and key, and never prompts. Without it
+only the foreground start asks for the password.
 Flush the mining host directory on grant publication.
 
 Use the protected host configuration in 12 §2 for mining run and
@@ -1788,7 +1837,11 @@ wallet may fund or close. Require the exact checked Submit.at and
 one private terminal confirmation. Refuse any existing grant on
 the payout, a wallet key or a previously enrolled fingerprint in
 `mining-host/enrolled-v1.json`. Keep signed bytes in
-`mining-host/grant-tx-<id>.nbe`. Close revokes while locked, refuses
+`mining-host/grant-tx-<id>.nbe` and queue them for the producer; the
+queue keeps exact 42 and 43 Txs. Release the host, then report the Tx
+ID only once the running node's chain includes it (`chain/tx`). Give
+expired once its head reaches the Tx's `valid_until` and
+filing-unconfirmed without a running node. Close revokes while locked, refuses
 repeat close until the last return and then returns principal and
 deposit. No automatic Master or per-block human interaction.
 
@@ -1801,8 +1854,9 @@ sign only the exact 09 score-attest locally. Use no key at zero.
 Search the complete header under 06. Rebuild and recheck on any
 non-nonce change or reorg. On exhausted or unusable authority warn,
 stop backed signing, and continue eligible keyless mining to the same
-destination. Drop the signer until a fresh private unlock, including
-on an expired allowance or failed proof verification.
+destination. Drop the signer until a fresh unlock at the next start,
+from the store or the private terminal, including on an expired
+allowance or failed proof verification.
 Keep monitoring reversible grants even when signing stops. A new
 grant requires explicit configuration. Never select one by payout alone.
 
@@ -1883,6 +1937,13 @@ Apply the strictest role to the request and all sole-action limits.
    at each job phase. Preserve separately approved non-chat mining and
    its risk limits without new approval per nonce or block. No chat
    request can enter that path.
+5. A host-written `agent-standing.json` may stand in for steps 3 and 4
+   for one principal and client over `work/build`,
+   `work/commit-prepare`, `work/commit`, `work/reveal`, `jobs/import`,
+   `bounty/open`, `bounty/reveal` and `bounty/settle`, until an optional
+   expiry the person sets (16 "Admission and launch"). Every other check
+   and limit still applies. Read it at start, refusing a malformed file,
+   and again per request; an unreadable file grants nothing.
 
 - Restrict handles to named actions and job ownership. Human CLI alone controls entropy,
   master proofs, sponsor signatures, auth and recovery, account grants, session limits,
@@ -1964,8 +2025,17 @@ Use lowercase hex IDs in filenames and 32-byte arrays for JSON
 hashes. The version 1 `policy.json` holds optional payout and grants.
 Each binds principal, network, fork and ledger account to distinct
 work and filing IDs, requests, expiry, fees, device_millis and
-optional build_payload, opening_millis and bounty. Revising original
-ceilings requires newly approved IDs. Use node/principal's work
+optional build_payload, opening_millis, bounty and period. Revising
+original ceilings requires newly approved IDs. With period (blocks,
+chosen by the person) requests, fees and device_millis are an
+allowance per period instead of a lifetime total: at the first head
+of each period record the grant's usage in `periods.json`, one entry
+per periodic grant ID, and allow that usage plus one allowance on the
+same IDs. Provision a periodic grant without a lifetime total.
+Register every approval file's grants at start and again at each
+published head, so a new grant applies without a restart; a grant
+whose terms conflict with its registered ones keeps those and does
+not block the others. Use node/principal's work
 account for work budgets and the reviewed ledger account for filing.
 The optional bounty grant gives id, key_id, requests, expiry, fees
 and spend. Wallet relay and bounty operations use only the applicable
@@ -1987,6 +2057,11 @@ Absence requires human action. Insufficient time after usage and holds
 gives limit-exceeded. Draw fresh salt, bind the hiding hash, enforce
 the record bound and try at most 2^22 stamps. Exhaustion gives
 limit-exceeded. A retry draws fresh salt. Sign and spend nothing.
+An explicit expected predicted parent is signed into the core before
+stamping and saved with its opening. repair_only requires one; a
+prediction other than the checked model at the head cannot land at
+position zero and gives stale-reference. A repair names no bounty and
+opens with zero signals, so it files without a person.
 
 Durably replace the one prepared record per principal under 12 §2
 before replying. Show CommitPrepared including exact core, initial

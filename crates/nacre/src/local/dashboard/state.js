@@ -1,10 +1,10 @@
 // What the page knows about the node, shared by every screen.
 
-import { ApiError, call, read, served } from '/api.js';
+import { ApiError, call, everything, read, served } from '/api.js';
 import { h, icon } from '/dom.js';
 import { count, words } from '/format.js';
 import { header } from '/nbe.js';
-import { button, command, confirm, explain, start } from '/ui.js';
+import { button, confirm, explain, start } from '/ui.js';
 
 /** What a chart of the last 20 minutes keeps: one value every few seconds, however often the page asks. */
 export function sample(list, item) {
@@ -24,7 +24,14 @@ export const node = {
   jobs: [],
   events: [],
   use: [],
+  /** The account that mining and training on these screens are about. */
   payout: sessionStorage.getItem('nacre-payout'),
+  /** The accounts of this node with their names, and those it only watches. */
+  own: new Map(),
+  watched: new Map(),
+  /** While no sync job runs: the newest block, and when this page last saw one arrive. */
+  newest: null,
+  grew: 0,
   listeners: new Set(),
   stopped() {},
   /** Read the status of the node again, now. It fails when the node does not answer. */
@@ -49,27 +56,59 @@ export const node = {
     if (account) sessionStorage.setItem('nacre-payout', account);
     else sessionStorage.removeItem('nacre-payout');
   },
+  /** Whether an account is this person's: one of this node, or the one its miner pays. That one can keep its key elsewhere. */
+  mine(account) {
+    return this.own.has(account) || account === this.payout;
+  },
   get network() {
     return this.status?.head.network ?? 1;
   },
 };
 
+/** What the accounts of this node are called. */
+export async function learnAccounts() {
+  if (!served('wallet/accounts')) return;
+  const all = await everything('wallet/accounts').catch(() => null);
+  if (!all) return;
+  const [own, watched] = [false, true].map(kind => new Map(all.filter(item => item.watch_only === kind).map(item => [item.account, item.label])));
+  Object.assign(node, { own, watched });
+}
+
+/**
+ * Which account this node mines for: the one a person chose here, the one the
+ * node was told, the one a running miner pays, or else the first account.
+ */
+export async function learnPayout() {
+  if (node.payout) return;
+  const setup = served('work/mining-setup') ? await call('work/mining-setup').catch(() => null) : null;
+  if (setup?.payout) { node.setPayout(setup.payout); return; }
+  const own = [...node.own.keys()];
+  if (own.length > 1 && served('work/mining-status')) {
+    for (const account of own.slice(0, 8)) {
+      const found = await call('work/mining-status', { payout: account }).catch(() => null);
+      if (found && miner(found).state !== 'off') { node.setPayout(account); return; }
+    }
+  }
+  // Not kept, so an account made or chosen later can take its place.
+  node.payout = own[0] ?? null;
+}
+
 export function compare(before, after) {
   if (!before) return;
   const [old, now] = [before.head, after.head];
   const grown = BigInt(now.height) - BigInt(old.height);
+  if (grown > 0n) node.grew = Date.now();
   if (grown > 0n) node.note(grown === 1n ? `Block ${count(now.height)} arrived` : `${count(grown)} blocks arrived, now at ${count(now.height)}`);
-  else if (old.block_id !== now.block_id) node.note(`The chain switched to another branch at block ${count(now.height)}`, 'warn');
+  else if (old.block_id !== now.block_id) node.note(`The newest blocks changed at block ${count(now.height)}`, 'warn');
   const better = BigInt(after.improvements) - BigInt(before.improvements);
-  if (better > 0n) node.note(better === 1n ? `Improvement ${count(after.improvements)} accepted` : `${count(better)} improvements accepted`, 'ok');
-  if (after.finalized.height !== before.finalized.height) node.note(`Final through block ${count(after.finalized.height)}`);
+  if (better > 0n) node.note(better === 1n ? 'The model got better' : `The model got better ${count(better)} times`, 'ok');
   const known = new Set(warnings(before.warning).map(({ title }) => title));
   const said = warnings(after.warning);
   said.filter(({ title }) => !known.has(title)).forEach(({ title }) => node.note(title, 'warn'));
   if (!said.length && known.size) node.note('The warning cleared', 'ok');
   const rules = upgrade(after);
   if (rules && upgrade(before)?.state !== rules.state) node.note(UPGRADE[rules.state](rules), rules.state === 'coming' ? 'ok' : 'warn');
-  if (chosenSplit(after) && chosenSplit(before) !== chosenSplit(after)) node.note('This node went on with its own branch', 'warn');
+  if (chosenSplit(after) && chosenSplit(before) !== chosenSplit(after)) node.note('This node went on by itself', 'warn');
 }
 
 // Headers by block ID never change. Which block a height has holds only on one branch.
@@ -147,45 +186,22 @@ export const selection = (latest = release.latest) => call('model/selection', { 
 
 export const canReadHeaders = () => served('chain/block') && served('jobs/read');
 
-const SKIPS = { 'all-item-score-audit': 'Full score audit. A sample is checked instead' };
-
-/** The device of the last scoring run. The node reports no workers before the first one. */
-function scorer({ backend, workers, fallback }) {
-  const idle = workers === '0';
-  const device = backend === 'cpu' ? 'This CPU' : backend.toUpperCase();
-  return [
-    idle || backend !== 'cpu' ? device : `${device}, ${count(workers)} ${workers === '1' ? 'thread' : 'threads'}`,
-    fallback ? `The graphics card was not used: ${fallback}` : idle && 'Nothing scored since the node started',
-  ];
-}
-
-/** What this node took from someone else, for every screen that shows it. */
-export function trust(status) {
-  const { work, scoring } = status;
-  return [
-    ['Started from', status.checkpoint ? 'A checkpoint you chose' : 'The first block', status.checkpoint ? `ID ${status.checkpoint.id}` : 'Every block was replayed here'],
-    ['Skipped checks', status.skipped.length ? status.skipped.map(name => SKIPS[name] ?? name).join('. ') : 'None'],
-    ['Block work', { cache: 'Checked, light memory (256 MB)', full: 'Checked, full dataset (2 GB)', skipped: 'Not checked' }[work.mode] ?? work.mode, work.trust === 'local replay' ? 'On this computer' : work.trust],
-    ...(scoring ? [['Scores checked on', ...scorer(scoring)]] : []),
-  ];
-}
-
-export const CONFLICT = 'Two final histories disagree';
+export const CONFLICT = 'Two versions of the past disagree';
 /** What the node writes, word by word, with a title and the next step. The sample file holds its own sentences. */
 const WARNINGS = [
-  ['Finality conflict. Advancement is stopped pending explicit recovery.', CONFLICT, 'Do not start new work. Keep this data directory.'],
-  ['RandomX VM preparation is in progress.', 'Preparing the work check', 'This takes a few minutes. Block checks go on by themselves.'],
-  ['RandomX VM preparation failed.', 'The work check could not start', 'Free some memory and restart the node.'],
-  ['RandomX VM readiness is unavailable for the next key.', 'The work check is not ready for the next key', 'Restart the node if this stays for more than one block.'],
-  ['Local score-check coverage is unavailable.', 'The record of score checks could not be read', 'Restart the node to read it again.'],
-  ['Protected work storage needs to be reopened.', 'Saved training work is locked', 'Restart the node to open it again.'],
-  ['Protected work needs review after a branch change.', 'The chain switched while your work was open', 'Review your edits under Contribute before you go on.'],
-  ['Protected work remains pending. Review it before resuming.', 'Training work is still open', 'Keep the node running until it lands.'],
-  ['No usable direct peer. Showing the last checked tip until a peer reconnects.', 'No peer is connected', 'This is the last block that was checked. It goes on when a peer connects.'],
-  ['Waiting for data that no connected peer has supplied. The suffix stays unchecked.', 'Waiting for data', 'No connected peer has it. Add another peer under Network if this stays.'],
-  ['A peer branch failed its checks and was excluded.', 'A peer sent a wrong history', 'It was left out. There is nothing to do.'],
-  ['A peer sent a copy that failed its digest. It was requested again.', 'A peer sent a damaged copy', 'It was asked for again. There is nothing to do.'],
-  ['A peer branch forks at an interior checked block. Following it needs a checked parent export.', 'Another branch needs an older state', 'This node cannot check it from here. It stays on its own branch.'],
+  ['Finality conflict. Advancement is stopped pending explicit recovery.', CONFLICT, 'Do not start anything new.'],
+  ['RandomX VM preparation is in progress.', 'Getting ready to check blocks', 'This takes a few minutes.'],
+  ['RandomX VM preparation failed.', 'Block checks could not start', 'Free some memory and restart Nacre.'],
+  ['RandomX VM readiness is unavailable for the next key.', 'Block checks are not ready', 'Restart Nacre if this stays.'],
+  ['Local score-check coverage is unavailable.', 'The record of checks could not be read', 'Restart Nacre.'],
+  ['Protected work storage needs to be reopened.', 'Saved training work is locked', 'Restart Nacre to open it again.'],
+  ['Protected work needs review after a branch change.', 'The chain changed while your training work was open', 'Look at your improvements before you go on.'],
+  ['Protected work remains pending. Review it before resuming.', 'Training work is still open', 'Keep Nacre running until it is decided.'],
+  ['No usable direct peer. Showing the last checked tip until a peer reconnects.', 'Not connected', 'It goes on by itself once another computer connects.'],
+  ['Waiting for data that no connected peer has supplied. The suffix stays unchecked.', 'Waiting for data', 'Nobody connected has it yet.'],
+  ['A peer branch failed its checks and was excluded.', 'Another computer sent wrong blocks', 'They were left out.'],
+  ['A peer sent a copy that failed its digest. It was requested again.', 'Another computer sent damaged data', 'It was asked for again.'],
+  ['A peer branch forks at an interior checked block. Following it needs a checked parent export.', 'There is another version of the chain', 'This node stays on its own.'],
 ];
 
 /** Set while the node stands between two final histories. It then answers little besides its status. */
@@ -210,9 +226,9 @@ export function upgrade({ warning }) {
 
 const UPGRADE = {
   coming: ({ at }) => `New network rules apply from block ${count(at)}`,
-  lacking: ({ at }) => `This version does not know the network rules from block ${count(at)}`,
-  stopped: ({ at }) => `The node stopped before block ${count(at)}, because it does not know its rules`,
-  refused: ({ at }) => `This node leaves the others at block ${count(at)}`,
+  lacking: ({ at }) => `Nacre needs an update before block ${count(at)}`,
+  stopped: () => 'The node stopped. Nacre needs an update',
+  refused: ({ at }) => `This node goes its own way from block ${count(at)}`,
 };
 
 /** Why nothing can be written to the chain right now, or null. Reading goes on. */
@@ -225,39 +241,67 @@ export function follows({ following, follow_reason: reason }) {
   return { text, tone, next, start };
 }
 
+/** Whose the newest block is matters only while no sync job runs. */
+export async function learnNewest() {
+  if (!follows(node.status).start || !canReadHeaders()) node.newest = null;
+  else [node.newest = null] = await headers([node.status.verified]).catch(() => []);
+}
+
+/** Blocks count as coming in for this long after the last one. */
+const LATELY = 3600000;
+
+/** What a node without a sync job does all the same: it makes blocks, or it gets some. Null when none came lately. */
+export function unsynced() {
+  const { status, newest, grew } = node;
+  if (!follows(status).start || BigInt(status.lag) > 0n || Date.now() - Math.max(grew, Number(newest?.time ?? 0)) > LATELY) return null;
+  return newest && node.mine(newest.producer) ? 'Making blocks' : 'Getting blocks';
+}
+
+/** Whether this node is where the network is, in one word for the top bar and for Home. */
+export function synced(status) {
+  if (BigInt(status.lag) > 0n) return ['Catching up', 'warn'];
+  const doing = unsynced();
+  if (doing) return [doing, 'warn'];
+  const { text, tone } = follows(status);
+  // A light node takes its blocks from another one and never follows by itself.
+  if (tone === 'ok' || LIGHT.includes(status.follow_reason)) return ['In sync', 'ok'];
+  return [tone === 'warn' ? text : 'Not in sync', 'warn'];
+}
+const LIGHT = ['headers-only', 'archive-sampler'];
+
 const FOLLOW = {
-  'not-started': ['Off', 'off', 'New blocks arrive once you start it.', true],
-  cancelled: ['Off', 'off', 'It was stopped here.', true],
-  failed: ['Failed', 'bad', 'Its job under Jobs says why. Start it again.', true],
+  'not-started': ['Off', 'off', '', true],
+  cancelled: ['Off', 'off', '', true],
+  failed: ['Failed', 'bad', 'Start it again.', true],
   starting: ['Starting', 'warn', ''],
-  'waiting-for-peer': ['No peer yet', 'warn', 'It goes on by itself as soon as a peer connects.'],
+  'waiting-for-peer': ['Connecting', 'warn', 'It goes on by itself once another computer connects.'],
   stopping: ['Stopping', 'off', ''],
-  'finality-conflict': ['Stopped', 'bad', 'Two final histories disagree. Home shows both.'],
-  'headers-only': ['Headers only', 'off', 'This kind of node checks headers and trusts another node for the rest.'],
-  'archive-sampler': ['Asks archives', 'off', 'This kind of node samples blocks from its archive sources.'],
+  'finality-conflict': ['Stopped', 'bad', 'Home shows why.'],
+  'headers-only': ['Light', 'off', ''],
+  'archive-sampler': ['Asks archives', 'off', ''],
 };
 
 /** Following is one job for the whole node, whatever screen starts it. */
-export const startFollowing = reload => button('Start following', async () => { await start('node/sync', {}, 'Following the network'); reload(); }, { tone: 'go', glyph: 'play', chain: true });
+export const startFollowing = (reload, small) => button('Start syncing', async () => { await start('node/sync', {}, 'Keeping in sync'); reload(); }, { tone: 'go', glyph: 'play', chain: true, small });
 
 /** What the miner reports about its stake and its block, with the next step. */
 const MINER = {
-  'missing-grant': ['The stake in the mining file is not on the chain', 'Mining goes on without it. Correct the file, or remove the stake from it.'],
-  'wrong-grant': ['The mining file names another stake', 'Put the stake below into the file, then start mining again.'],
-  'stale-epoch': ['The stake is from before a change of this account', 'Close it and set up a new one.'],
-  revoked: ['The stake was closed', 'Remove it from the mining file, or set up a new one.'],
-  unavailable: ['Mining without the stake', 'Its key is not unlocked. Start mining again and enter the password of the stake key.'],
-  'short-grant': ['Not enough free stake for the next block', 'Wait until locked stake returns, or set up a new one.'],
+  'missing-grant': ['The mining stake is not on the chain', 'Mining goes on without it.'],
+  'wrong-grant': ['Mining uses another stake', ''],
+  'stale-epoch': ['The mining stake is out of date', ''],
+  revoked: ['The mining stake was closed', ''],
+  unavailable: ['Mining without the stake', 'Its key is locked.'],
+  'short-grant': ['Not enough free stake for the next block', 'Wait until locked stake returns.'],
   'stale-template': ['The miner works on an old block', 'Stop mining, then start it again.'],
 };
 
 /** Why a running miner holds its work, with the next step and the screen that shows more. */
 const WAITS = {
-  'no-transport': ['The network link is not running', 'If it stays down for two minutes, the node stops. Then start mining again.', ['#/network/logs', 'Open the log']],
-  'no-peer': ['No connected peer yet', 'Mining goes on by itself as soon as a peer connects.', ['#/network/peers', 'See peers']],
-  'not-following': ['The node is not following the network', 'Mining goes on by itself once it does.', ['#/network/chain', 'Open network']],
-  'catching-up': ['The node is fetching newer blocks', 'Mining goes on by itself once they are checked.', ['#/network/chain', 'Open network']],
-  'resource-limit': ['The node is at its memory or processor limit', 'Mining goes on by itself once the use drops. The log shows the limits, and limits.json in the .nacre folder sets them.', ['#/network/logs', 'Open the log']],
+  'no-transport': ['The connection is not running', 'If it stays down, restart Nacre.', ['#/advanced/log', 'Open the log']],
+  'no-peer': ['Not connected yet', 'Mining goes on by itself.', ['#/settings/connection', 'See connection']],
+  'not-following': ['The node is not in sync', 'Mining goes on by itself once it is.', ['#/settings/connection', 'See connection']],
+  'catching-up': ['The node is catching up', 'Mining goes on by itself.', ['#/blocks', 'See blocks']],
+  'resource-limit': ['This computer is busy', 'Mining goes on by itself once memory or processor use drops.', ['#/settings', 'See usage']],
 };
 
 /** A label the miner reported, in plain words. */
@@ -283,12 +327,12 @@ export const chosenSplit = ({ warning }) => /Selected split ([0-9a-f]{64})\./.ex
 
 /** The work of this person that is not settled, as the node lists it after its warning. */
 const YOURS = /Yours: (\d+) pending\.((?: (?:edit|exam) [0-9a-f]{8} [^;.]+[;.])*)(?: \+(\d+) more\.)? Do not resend\. An unsent record can be closed by its owner\. Others settle only at a finalized checked outcome, and stop stays busy until then\./;
-const PROGRESS = { 'prepared, not sent': 'not sent yet', 'sent, unconfirmed': 'sent, not on the chain yet', included: 'on the chain', 'cancelled, still occupied': 'cancelled, its place is still taken', 'needs review after a branch change': 'review it, the chain switched' };
+const PROGRESS = { 'prepared, not sent': 'not sent yet', 'sent, unconfirmed': 'sent, not in a block yet', included: 'in a block', 'cancelled, still occupied': 'cancelled', 'needs review after a branch change': 'look at it again' };
 
 function yours([, total, items, more]) {
   const rows = [...items.matchAll(/(edit|exam) ([0-9a-f]{8}) ([^;.]+), (?:unassigned|(?:last|draw_height) (\d+))[;.]/g)].map(([, kind, name, progress, block]) =>
-    `${kind === 'edit' ? 'Edit' : 'Exam post'} ${name}: ${PROGRESS[progress] ?? progress}${block ? `, ${kind === 'edit' ? 'lands by' : 'drawn at'} block ${count(block)}` : ''}.`);
-  return { title: `${count(total)} of your filings ${total === '1' ? 'is' : 'are'} not settled`, next: [...rows, more && `And ${count(more)} more.`, 'Do not send them again. The node can be stopped once they are settled.'].filter(Boolean).join(' ') };
+    `${kind === 'edit' ? 'Improvement' : 'Question'} ${name}: ${PROGRESS[progress] ?? progress}${block ? `, block ${count(block)}` : ''}.`);
+  return { title: `${count(total)} of your requests ${total === '1' ? 'is' : 'are'} not settled yet`, next: [...rows, more && `And ${count(more)} more.`, 'Keep Nacre running until then.'].filter(Boolean).join(' ') };
 }
 
 /**
@@ -309,7 +353,8 @@ export function warnings(status) {
     found.push(yours(mine));
     rest = rest.replace(mine[0], '');
   }
-  rest = rest.replace(/\s+/g, ' ').trim();
+  // A sentence that names a command has nothing to say to a person here.
+  rest = rest.split(/(?<=\.)\s+/).filter(sentence => !/\bnacre [a-z]/.test(sentence)).join(' ').replace(/\s+/g, ' ').trim();
   return rest ? [...found, { title: rest, next: '' }] : found;
 }
 
@@ -318,12 +363,8 @@ export function stopNode() {
   const held = h('div', { class: 'notice', role: 'alert', hidden: true });
   confirm({
     title: 'Stop the node?',
-    body: [
-      h('p', null, 'Following the chain, mining, training and serving all stop. This page closes with it.'),
-      h('p', null, 'To start it again, run:'),
-      command('nacre node start'),
-      held,
-    ],
+    why: 'To use it again, start Nacre on this computer.',
+    body: [h('p', { class: 'say' }, 'Mining and training stop too, and this page closes.'), held],
     yes: 'Stop node',
     run: async () => {
       try {

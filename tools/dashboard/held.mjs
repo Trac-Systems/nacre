@@ -59,26 +59,29 @@ export async function hold(binary, name) {
     stop,
     /** Keep the chain where it is, or let it go on. */
     pause: on => (on ? writeFileSync(`${link}.hold`, '') : rmSync(`${link}.hold`, { force: true })),
-    /** Run a command the page printed with the main key of the fixture. */
-    terminal: async line => {
-      const { name, input } = parse(line);
-      return run({ name, input });
+    /**
+     * Sign one action with the main key of the fixture. A person does this
+     * outside of the page, which never holds that key and never asks for it.
+     */
+    owner: async (page, account, operation, values) => {
+      const input = await page.run(`Promise.all(['/api.js', '/money.js', '/nbe.js', '/format.js'].map(path => import(path))).then(async ([api, m, n, f]) => {
+        const values = ${JSON.stringify(values)};
+        for (const name of ['amount', 'delay']) if (name in values) values[name] = BigInt(values[name]);
+        const [at, { owner }] = await Promise.all([api.call('chain/head'), m.sessionKeys('${account}')]);
+        const [units, until, rate] = [500000n, BigInt(at.height) + 36n, owner.rate * 2n || 1n];
+        return {
+          submit: { at, sender: '${account}', lane: 0, nonce: String(owner.lanes[0]), max_base_fee: String(rate), tip: '0', unit_limit: String(units), valid_until: String(until), sponsor: null, payer_proof: null, memo: '',
+            budget: { account: '${account}', key_id: 0, fee_cap: String(f.baseFee(rate, units)), spend_cap: '100000000000', expiry: String(until + 1n), requests: 1 } },
+          action: n.encodeAction('${operation}', values),
+        };
+      })`);
+      return run({ name: operation.replace('/', ' '), input });
     },
     /** Add blocks at once, for dates that are far away. */
     mine: blocks => run({ name: 'mine', input: { blocks } }),
     /** Any other command the held node knows, such as `agent` or `payment`. */
     command: (name, input) => run({ name, input }),
   };
-}
-
-/** `nacre GROUP METHOD --name value ...` with values in single quotes, as the shell reads it. */
-export function parse(line) {
-  const words = [...line.matchAll(/'((?:[^']|'\\'')*)'|(\S+)/g)].map(([, quoted, plain]) => plain ?? quoted.replaceAll("'\\''", "'"));
-  const [program, group, method, ...rest] = words;
-  if (program !== 'nacre') throw new Error(`Not a command: ${line}`);
-  const input = {};
-  for (let i = 0; i < rest.length; i += 2) input[rest[i].slice(2)] = rest[i + 1].startsWith('{') ? JSON.parse(rest[i + 1]) : rest[i + 1];
-  return { name: `${group} ${method}`, input, words: words.slice(1) };
 }
 
 /** What a person does on a page: open a screen, click a button, fill a field. */
@@ -89,14 +92,21 @@ export const hands = page => {
       await new Promise(done => setTimeout(done, 200));
       await page.settle();
     },
-    click: text => page.run(`(() => { const node = [...document.querySelectorAll('dialog[open] button, main button')].filter(node => node.getClientRects().length && node.textContent.trim() === ${JSON.stringify(text)}).at(-1) ?? null; if (!node) throw new Error('No button ${text}'); node.click(); })()`),
+    /** Press a button, once it is there. */
+    click: async text => {
+      const found = `[...document.querySelectorAll('dialog[open] button, main button')].filter(node => node.getClientRects().length && node.textContent.trim() === ${JSON.stringify(text)}).at(-1)`;
+      await page.wait(`Boolean(${found})`, `the button ${text}`, 30).catch(async error => { throw new Error(`${error.message}\nThe screen says: ${(await self.text()).slice(0, 1500)}`); });
+      await page.run(`${found}.click()`);
+    },
     set: (label, value) => page.run(`(() => { const all = [...document.querySelectorAll('main label'), ...document.querySelectorAll('dialog[open] label')].filter(node => node.getClientRects().length && node.textContent === ${JSON.stringify(label)}); const field = all.find(node => node.closest('dialog')) ?? all[0]; const input = document.getElementById(field.htmlFor); if (input.type === 'checkbox') input.checked = ${JSON.stringify(value)}; else input.value = ${JSON.stringify(value)}; input.dispatchEvent(new Event('change', { bubbles: true })); })()`),
     text: () => page.run("[...document.querySelectorAll('dialog[open]')].at(-1)?.textContent ?? document.querySelector('main').textContent"),
+    /** What the icons next to the labels explain, in the open dialog or on the screen. */
+    why: () => page.run("[...([...document.querySelectorAll('dialog[open]')].at(-1) ?? document.querySelector('main')).querySelectorAll('.info')].map(node => node.getAttribute('aria-label')).join(' ')"),
     /** Wait for a text in the open dialog, or on the screen when none is open. */
     see: (text, what = text, seconds = 60) => page.wait(`([...document.querySelectorAll('dialog[open]')].at(-1) ?? document.querySelector('main')).textContent.includes(${JSON.stringify(text)})`, what, seconds),
     close: () => page.run("document.querySelectorAll('dialog[open]').forEach(node => node.close())"),
-    /** The command the open dialog prints last. */
-    line: () => page.run("[...document.querySelectorAll('dialog[open] .command code')].at(-1).textContent"),
+    /** What the network asks for each byte it stores, in its smallest unit. */
+    storage: async () => BigInt(await page.run("import('/api.js').then(async api => (await api.call('wallet/storage-price')).per_byte)")),
     /** Choose a file in the last file field of the open dialog, or of the screen. */
     file: async path => {
       const { root } = await page.on('DOM.getDocument');

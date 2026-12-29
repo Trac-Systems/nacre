@@ -37,17 +37,17 @@ try {
   const send = decision => command('agent', { path: '/v1/wallet/send', body: payment, decision });
   assert.equal((await send(null)).error.code, 'human-action-required');
   await open('approvals');
-  await page.wait(`${main}.includes('Send money') && ${main}.includes('signed in as assistant')`, 'the waiting payment', 30);
+  await page.wait(`${main}.includes('Send money') && ${main}.includes('(assistant)')`, 'the waiting payment', 30);
   await shot('waiting');
   await click('Review');
   await see('Approve this request?', 'the review of the node');
   const review = await page.run("[...document.querySelectorAll('dialog[open]')].at(-1).textContent");
-  for (const part of ['An agent, signed in as assistant', 'Send money', 'wallet/send', 'Signs a payment and sends it', '0.0025 NACRE', 'Only this exact request is approved']) {
+  for (const part of ['An agent (assistant)', 'Send money', 'Signs a payment and sends it', '0.0025 NACRE']) {
     assert.ok(review.includes(part), `the review shows ${part}: ${review}`);
   }
   await shot('review');
   await click('Approve once');
-  await see('Give this reference to whoever asked', 'the reference');
+  await see('Give this code to whoever asked', 'the code');
   const reference = await page.run("document.querySelector('dialog[open] code.reference').textContent");
   assert.match(reference, /^[0-9a-f]{64}$/);
   await shot('reference');

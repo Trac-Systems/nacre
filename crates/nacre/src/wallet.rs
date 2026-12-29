@@ -2647,6 +2647,31 @@ impl TransactionPrimary<'_> {
         self,
         message: &nacre_crypto::SigningMessage,
     ) -> Result<nacre_crypto::Witness> {
+        self.sign_message(message)
+    }
+
+    pub(super) fn sign_with_opening(
+        self,
+        message: &nacre_crypto::SigningMessage,
+        opening: Option<&nacre_crypto::SigningMessage>,
+    ) -> Result<(nacre_crypto::Witness, Option<nacre_crypto::Witness>)> {
+        if let Some(opening) = opening
+            && (message.purpose() != nacre_crypto::SigningPurpose::Tx
+                || opening.purpose() != nacre_crypto::SigningPurpose::Tx)
+        {
+            return Err(Error::UnsupportedDescriptor);
+        }
+        let parent = self.sign_message(message)?;
+        let opening = opening
+            .map(|message| self.sign_message(message))
+            .transpose()?;
+        Ok((parent, opening))
+    }
+
+    fn sign_message(
+        &self,
+        message: &nacre_crypto::SigningMessage,
+    ) -> Result<nacre_crypto::Witness> {
         if message.net() != self.net {
             return Err(Error::WrongNet);
         }

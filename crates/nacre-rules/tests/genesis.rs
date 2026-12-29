@@ -144,7 +144,7 @@ fn prepared_genesis_catalog_and_parameter_pins() {
     );
     assert_eq!(
         documents.formats().hash(),
-        hash("35090e4b8e0be6e718613cdfc1f96433c3efe4557f8359660a894ec4e88f8aa6"),
+        hash("11621547e70cdc70989430a368930dd62c54936ba993f2538fd31eaf2be46200"),
     );
     assert!(
         GenesisBundle::build(

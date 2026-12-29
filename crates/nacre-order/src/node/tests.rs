@@ -1060,39 +1060,7 @@ fn net() -> Net {
     Net::new(u32::from_le_bytes(*b"NT1\0"), 0).unwrap()
 }
 
-thread_local! {
-    static FIXTURE_FUNDS: std::cell::Cell<u128> = const { std::cell::Cell::new(0) };
-}
-
-fn fixture_funds(amount: u128) -> impl Drop {
-    struct Reset(u128);
-    impl Drop for Reset {
-        fn drop(&mut self) {
-            FIXTURE_FUNDS.set(self.0);
-        }
-    }
-    Reset(FIXTURE_FUNDS.replace(amount))
-}
-
-/// Seed the height-one fixture checkpoint on both staging and cold replay.
-/// Descendants are then checked and recovered from their real journal records.
-pub(super) fn apply_fixture_funds(parent: &mut SettledLedger) -> Result<()> {
-    let amount = FIXTURE_FUNDS.get();
-    if parent.height() == 1 && amount != 0 {
-        let mut state = parent.state().clone();
-        let mut ledger = parent.ledger().clone();
-        let mut account = Account::with_balance(amount);
-        account.auth = Some(AuthRule::Single(Box::new(key().public_key().unwrap())));
-        ledger.insert(
-            LedgerKey::Account(SENDER),
-            LedgerLeaf::Account(Box::new(account)),
-        )?;
-        state.ledger = ledger.root();
-        state.supply += amount;
-        *parent = SettledLedger::from_state(1, parent.improvements(), state, ledger)?;
-    }
-    Ok(())
-}
+use super::fixture_funds::fixture_funds;
 
 thread_local! {
     static GENESIS_ALLOCATION: std::cell::Cell<Option<(Hash, u128)>> =
@@ -1277,6 +1245,8 @@ mod founding_page_limits;
 mod founding_pair;
 #[path = "tests/founding_roster.rs"]
 mod founding_roster;
+#[path = "tests/founding_session_pledge.rs"]
+mod founding_session_pledge;
 #[path = "tests/founding_text_policy.rs"]
 mod founding_text_policy;
 #[path = "tests/founding_upgrade.rs"]

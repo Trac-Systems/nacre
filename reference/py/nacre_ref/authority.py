@@ -2,18 +2,35 @@
 from dataclasses import dataclass, replace
 
 from .consensus import Session
-from .crypto import WITNESS_WIDTHS, _read_master_authority, read_key, read_rule, validate_rule, verify_rule
+from .crypto import (SAFETY_POLICY, WITNESS_WIDTHS, _read_master_authority, read_key, read_proof,
+                     read_rule, validate_rule, verify_rule, verify_session)
+from .ledger_leaf import TRAINING_PLEDGE
 from .nbe import Reader, Z, blob, require, u8, varint
 
 
-def verify_pledge(commit, installed, sizes, initial=None):
-    """Verify the author's separate Master authorization and exact initial rule."""
-    capacity = dict(sizes)
-    maximum = capacity.pop("authority_bytes")
-    rule, proof = _read_master_authority(blob(commit.risk_auth, maximum), commit.author, installed,
-                                         maximum, **capacity)
+def verify_pledge(commit, state, height, sizes, initial=None):
+    """Verify the author's separate authorization and return its session key, if any."""
+    require(commit.policy == SAFETY_POLICY, "pledge signing policy")
+    maximum = sizes["authority_bytes"]
+    require(len(commit.risk_auth) <= maximum, "pledge authority capacity")
+    reader = Reader(commit.risk_auth)
+    reader.version()
+    if reader.tag((0, 1)) == 1:
+        key = commit.author, reader.uint(4)
+        require(initial is None, "pledge initial rule")
+        reader.tag((0,))
+        proof = read_proof(reader)
+        reader.finish()
+        session = eligible_session(state.accounts, state.sessions, *key, height)
+        require(session.permissions & TRAINING_PLEDGE, "session pledge permission")
+        verify_session(session, proof, commit.net, "safety-pledge", commit.core, policy=commit.policy)
+        return key
+    author = state.accounts.get(commit.author)
+    rule, proof = _read_master_authority(blob(commit.risk_auth, maximum), commit.author,
+                                         author.auth if author is not None else None, **sizes)
     require(initial is None or rule == initial, "pledge initial rule")
     verify_rule(rule, proof, commit.net, "safety-pledge", commit.core, policy=commit.policy)
+    return None
 
 
 @dataclass(frozen=True)
@@ -47,17 +64,20 @@ class ChangeAuthority:
             require(not calls, "08 §9 disabled")
             require(all(n for _, n in limits), "positive asset limits")
             grant.validate()
+            require(book.safety_terms is not None or not grant.permissions & TRAINING_PLEDGE,
+                    "session grant constraints")
             proof = 1 + WITNESS_WIDTHS[grant.public[0]]
             if grant.co_key is not None:
                 proof += WITNESS_WIDTHS[grant.co_key[0]]
             # Unsponsored transfer, Session ID, SignedTx version and payer option.
             require(186 + 4 + 3 + proof <= book.parameter(8, "SignedTxBytes"),
                     "session transaction capacity")
-            if grant.permissions & ((1 << 48) | (1 << 49)):
+            commitment_permissions = TRAINING_PLEDGE | (1 << 48)
+            if grant.permissions & (commitment_permissions | (1 << 49)):
                 content = 8 + proof
                 counted = content + len(varint(content))
                 require(content <= book.parameter(6, "AuthorityBytes"), "session authority capacity")
-                if grant.permissions & (1 << 48):
+                if grant.permissions & commitment_permissions:
                     require(244 + 40 + 1 + counted <= book.parameter(6, "CommitBytes"),
                             "session commitment capacity")
                 if grant.permissions & (1 << 49):

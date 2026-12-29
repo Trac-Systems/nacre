@@ -2014,12 +2014,16 @@ authority deposits and positive storage increments. A quote refuses actions that
 need execution context outside its dispatcher.
 
 `wallet sign`, `wallet sponsor-sign`, `wallet submit` and each named human action
-command run only at a private terminal with the foreground node stopped. They hold
-the archive writer lock through the review and recheck the import and archive
-before acting. A human action row (account authority, session keys, recovery,
+command run only at a private terminal. A stopped node's archive writer lock is
+held through the review. While the node runs they inspect its archive beside the
+writer and pin the inspected head only while the running node still serves it on
+its branch (13 §3); mining, following, serving and the training producer go on.
+They recheck the import and archive before acting and queue the signed bytes for
+the running node's producer under the queue lock it shares with them. Only a
+history choice (finality recovery, upgrade rejection) needs the stopped node. A human action row (account authority, session keys, recovery,
 closure, stakes, names, assets, escrow release and refund, tab redemption,
 provider actions and mining grants) accepts `--submit` and `--action`. It
-assembles the Tx for the checked parent of the stopped archive, shows its effects
+assembles the Tx for the checked parent of the pinned archive, shows its effects
 and fee terms and signs and queues only after explicit approval. JSON success
 returns the Tx ID. Provider disputes also take `--disclose` and a separate
 confirmation of public disclosure. Signing resolves the key from the checked
@@ -2231,11 +2235,14 @@ whole transaction succeeds.
 The protected mining configuration is authoritative. The command payout must match
 it and an explicit command grant must equal the configured grant. A different
 grant needs explicit host configuration. With a grant configured the host checks
-its domain, payout, ID, epoch and key against the checked parent and may unlock
-the encrypted mining-only identity once at startup through the private terminal.
-An unavailable identity or terminal leaves the host mining eligible keyless work
-to the same payout, so the service restarts without a wallet and only a backed
-restart needs local signer unlock. Every refresh rechecks the open signer's pinned
+its domain, payout, ID, epoch and key against the checked parent and unlocks the
+mining-only identity once at startup. Where the host opted in at key creation, the
+host's OS-protected store (09 §4) opens it with no input, bound to the data
+directory and the key, so a supervised or page-started restart signs again.
+Otherwise only the foreground start asks for its password on the private
+terminal. An identity that neither opens leaves the host mining eligible keyless
+work to the same payout and reports the missing signer, so the service restarts
+without a wallet. Every refresh rechecks the open signer's pinned
 grant against the checked head before it binds work there: domain, grant ID, key,
 limit, epoch and revocation. A missing, replaced, revoked or stale-epoch grant
 drops the signer before any work is issued. Keyless work continues to the same

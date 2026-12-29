@@ -521,22 +521,22 @@
     [
      "forks/forks.json",
      "/blocks/honest/id",
-     "d1e83ac4a083260e582f43b8a48cb4aaacd60284da827c4aa608644f7e0da2b2"
+     "de38abbe77b8772a6ed3f7073a1f225162689c1872cfcb506919e9874d34c771"
     ],
     [
      "forks/forks.json",
      "/blocks/honest/item_root",
-     "5461d3ad72cae88d351db07af5072521ae712aa2d052f3cc52cae6bea3a15212"
+     "a54a6d53f88905e942333ea763d0f7364c5a23361ca7fc0fe758e39ba5f519a2"
     ],
     [
      "forks/forks.json",
      "/blocks/thinking/id",
-     "4308737a10d2cecfcb1bb04d944fc4da13c4ede16fe0722cdd318b3e6b0363d7"
+     "976057acb3b16b5780141a7e53c007b3e39cd2d9019a061cbbfafd21b200edee"
     ],
     [
      "forks/forks.json",
      "/blocks/first-value/id",
-     "53edbdbc7619a48cd89d41f4d131675d8e98608f81812f40fefed77506137964"
+     "e72bd06f39a60e87bdbcca8d61f651bf773fe4c44bee1bd79327db6663c4fc59"
     ],
     [
      "forks/forks.json",
@@ -556,7 +556,7 @@
     [
      "forks/forks.json",
      "/cut_raise/selected",
-     "6093c1c475a17b6f75accbf0c6fbde653a4108a5b4bbfb70812a6ced17a0ce32"
+     "01a0bf1bf6d077bff2e6bb26bfbfec0c68b88db1a4f33b52f42084fc62d7bb0a"
     ],
     [
      "forks/forks.json",
@@ -628,13 +628,13 @@
   },
   {
    "path": "forks/forks.json",
-   "bytes": 122489,
-   "sha256": "5d7880d637a830f2bb7094ce098193cb26d151ba40402ba732c4637773a6c3dc"
+   "bytes": 122521,
+   "sha256": "e4fa6a2c7b0527f38ce407a26df2e5ed0af17c890c774bb5c6faf0ce02564e49"
   },
   {
    "path": "forks/honest-body.zre",
-   "bytes": 90673,
-   "sha256": "f24345104d9c4a2a49ab03f0ba77476a9bed34af8964f7da0ff1ebe9eaea07aa"
+   "bytes": 90682,
+   "sha256": "938dcc4795ac668ee985e0391b8910b766d2d6f871fa966aad8ed8e5ec56ea4a"
   },
   {
    "path": "landings/README.md",
@@ -825,11 +825,11 @@
  "immutable": [
   {
    "path": "spec/traces/SHA256SUMS",
-   "sha256": "5d5fd0dfc63c57b5f22bc810d9a5f6831dcd2d694006cd62fca15b8b80d1101d"
+   "sha256": "db97e00035847c36c8af8cdb0161f1b09083ddbc068159c504d55656c4e552dc"
   },
   {
    "path": "spec/traces/SOURCE_REVISION",
-   "sha256": "91ea353d4ba1fd386e941b7df33ddbaabd7eeae73ed5f55cd26cf9090d3d2aaf"
+   "sha256": "0671ef197c8c4c42e51681472621a373696bf4e2311bf6f948e52deeefd56c1a"
   }
  ],
  "rules": [

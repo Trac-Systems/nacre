@@ -2,10 +2,10 @@
 // account locked itself. Whoever else is in it needs the transaction that locked it.
 
 import { collect, served } from '/api.js';
+import { coin } from '/charts.js';
 import { h } from '/dom.js';
 import { address, count, money, until, words } from '/format.js';
 import { lockHash } from '/hash.js';
-import { decideEscrow } from '/human.js';
 import { move, pay, readSecret } from '/money.js';
 import { node } from '/state.js';
 import { account, button, dialog, empty, facts, id, kv, paged, pill } from '/ui.js';
@@ -35,10 +35,10 @@ export const lockList = (scope, owner, open) => paged({
     const act = locked(row);
     const [text, tone] = row.settled ? ['Settled', 'off'] : stage(act, BigInt(row.at.height) + 1n);
     const [name, height] = act.unlock !== undefined ? ['Opens at', act.unlock] : act.refund !== undefined ? ['Refund from', act.refund] : ['Deadline', act.deadline];
-    return [TITLES[act.operation], money(act.amount, act.asset), account(act.to, node.network), [pill(text, tone), !row.settled && h('small', null, `${name} block ${count(height)}, ${until(height, row.at.height)}`)],
+    return [TITLES[act.operation], coin(act.amount, act.asset), account(act.to, node.network), [pill(text, tone), !row.settled && h('small', null, `${name} block ${count(height)}, ${until(height, row.at.height)}`)],
       button('Details', () => open(act, row), { small: true, tone: 'ghost' })];
   },
-  none: empty('Nothing locked yet', 'Money you lock for someone shows up here until it is settled, and after.'),
+  none: empty('Nothing locked', 'Money you lock for someone shows up here.'),
 });
 
 /** One lock of the list in full. */
@@ -66,7 +66,7 @@ const unlocking = act => ({
     const loose = values.plain === 'plain' && values.secret !== values.secret.trim();
     if (await lockHash(values.preimage, act.own) !== act.digest) throw new Error(`This is not the secret of this lock. Nothing was sent.${loose ? ' It has a space at one of its ends, and that counts.' : ''}`);
   },
-  note: 'Everyone can read the secret once this is sent. The money goes to the recipient of the lock.',
+  note: 'Everyone can read the secret once this is sent. The money goes to the recipient.',
 });
 
 /**
@@ -85,34 +85,28 @@ export function holding(act, { sender, mine, next, worked, settled, close, done 
     await pay({ move: plan, from, network: node.network, given: { id: made }, done,
       facts: [kv('Amount', money(act.amount, act.asset)), kv('Goes to', h('code', { class: 'full' }, address(who, node.network)))] });
   }, { tone: 'go', chain: true });
-  const decide = (release, who) => button(release ? 'Release it' : 'Send it back', async () => { close(); await decideEscrow({ account: who, escrow: made, act, sender, release }); });
-  const early = next < act.deadline;
   const [claims, refunds] = ['wallet/claim', 'wallet/refund'].map(served);
   // Each action with the accounts that may send it. One without a key here must not hide another that has one.
   const actions = [
     [claims && act.unlock <= next, () => true, who => settle(move('wallet/claim'), who)],
     [claims && act.refund > next, () => true, who => settle(unlocking(act), who)],
     [refunds && act.refund <= next, () => true, who => settle(move('wallet/refund'), who, sender)],
-    [escrow && early, who => who === sender || who === act.arbiter, who => decide(true, who)],
-    [escrow, who => !early || who === act.to || who === act.arbiter, who => decide(false, who)],
   ].filter(([possible]) => possible);
   const choices = people.map(who => [who, actions.filter(([, may]) => may(who)).map(([, , make]) => make(who))]).filter(([, buttons]) => buttons.length);
   const role = who => [who === sender && 'locked it', who === act.to && 'recipient', who === act.arbiter && 'arbiter'].filter(Boolean).join(', ');
   return [
     h('div', { class: 'row' }, h('h3', null, TITLES[act.operation]), worked && pill(text, tone)),
-    worked === false && h('p', { class: 'note' }, 'It failed, so nothing is locked.'),
+    worked === false && h('div', null, pill('Failed, nothing is locked', 'bad')),
     facts(
       worked !== false && kv(act.made[0], id(made, `${act.made[0]} ID`)),
       kv('Amount', money(act.amount, act.asset)),
       kv('To', account(act.to, node.network)),
-      escrow && kv('Arbiter', account(act.arbiter, node.network)),
-      act.digest && kv('Hash of the secret', id(act.digest, 'Hash'), act.own ? 'BLAKE3, only on this network' : 'SHA-256'),
+      escrow && kv('Decides', account(act.arbiter, node.network), undefined, 'Can release the money or send it back if both sides disagree. This is signed with the main key, outside of this page.'),
+      act.digest && kv('Hash of the secret', id(act.digest, 'Hash'), act.own ? 'BLAKE3' : 'SHA-256', 'A fingerprint of the secret. Whoever shows the matching secret releases the money.'),
       act.unlock !== undefined && kv('Unlocks at', `Block ${count(act.unlock)}`, until(act.unlock, next)),
       act.refund !== undefined && kv('Can be refunded from', `Block ${count(act.refund)}`, until(act.refund, next)),
       escrow && kv('Deadline', `Block ${count(act.deadline)}`, until(act.deadline, next))),
-    worked && settled && h('p', { class: 'note' }, 'The money went out in an earlier block. Its transaction is in the history of whoever got it.'),
     worked && !settled && people.length > 0 && [
-      settled === undefined && h('p', { class: 'note' }, 'Another account made this, so the page cannot tell whether it is settled already. The node refuses a second time.'),
       choices.length === 1 ? h('div', { class: 'row' }, choices[0][1])
         : choices.map(([who, buttons]) => h('div', { class: 'line tab' }, h('div', null, h('b', null, mine.get(who)), ' ', account(who, node.network), h('small', null, words(role(who)))), buttons)),
     ],

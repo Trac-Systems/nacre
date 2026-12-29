@@ -6,7 +6,8 @@ use nacre_crypto::{Net, SigningPurpose};
 use crate::{Account, Ledger};
 
 use super::{
-    AccountSigningContext, AuthRule, AuthorityAction, AuthorityPolicy, Proof, Signer,
+    AccountSigningContext, AuthRule, AuthorityAction, AuthorityPolicy, FOUNDING_SESSION_ACTIONS,
+    Proof, SCORE_CLAIM, Signer,
     actions::{Actions, NativeAction},
     filing_wire::safety::SafetyAction,
     transition::{eligible_session, install_initial},
@@ -325,7 +326,13 @@ impl TransactionRequest<'_> {
                 max: policy.signed_tx_bytes,
             });
         }
-        if actions.native.is_some() && !matches!(sender.signer, Signer::Master) {
+        // Under the founding profile a session holding the score-claim
+        // permission may file sole action 55 for its own account. Its bit,
+        // lane and allowance are checked with every other session below.
+        let session_claim = policy.safety
+            && tags == [SCORE_CLAIM]
+            && matches!(sender.signer, Signer::Session { .. });
+        if actions.native.is_some() && !matches!(sender.signer, Signer::Master) && !session_claim {
             return Err(Error::InvalidValue("filing and exam posts require Master"));
         }
         if matches!(tags, [58 | 59]) && signed_len > SAFETY_SIGNED_TX_BYTES {
@@ -383,7 +390,13 @@ impl TransactionRequest<'_> {
                 let session =
                     eligible_session(ledger, sender.participant.account, *key_id, height)?;
                 if session.grant.lane != sender.participant.lane
-                    || tags.iter().any(|&tag| !session.grant.permits(tag))
+                    || tags.iter().any(|&tag| {
+                        !session.grant.permits(tag)
+                            || (!policy.safety
+                                && 1u64
+                                    .checked_shl(u32::from(tag))
+                                    .is_some_and(|bit| FOUNDING_SESSION_ACTIONS & bit != 0))
+                    })
                 {
                     return Err(Error::InvalidValue("session lane or action permission"));
                 }

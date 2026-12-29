@@ -403,6 +403,7 @@ impl HeightJournal<'_> {
                     let mut next = state.clone();
                     let mut step =
                         Step::new(&mut next, sender, self.block.net, self.terms.deposit_rate)?;
+                    step.session = tx.session_id().is_some();
                     let applied = step
                         .apply(tag, fields, self.height, tx.id(), i as u16)
                         .and_then(|burn| {

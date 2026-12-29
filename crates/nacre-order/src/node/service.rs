@@ -1,7 +1,7 @@
 //! Historical filing eligibility for preserving layout changes and upgrades.
 use super::{capacity::maxima::Source, *};
 use nacre_crypto::{KemPublicKey, SigningPurpose};
-use nacre_ledger::{AccountSigningContext, AuthorityContent, LedgerKey, LedgerLeaf, Stake};
+use nacre_ledger::{AccountSigningContext, AuthorityContent, LedgerKey, LedgerLeaf, Signer, Stake};
 use nacre_model::Profile;
 use nacre_rules::capacity::POSITION_COST;
 
@@ -42,7 +42,9 @@ impl<'a> KemAnnouncement<'a> {
         })
     }
 
-    fn verify<D>(&self, tip: &Snapshot<D>) -> Result<KemPublicKey> {
+    /// Verify the announcement at the tip. Return its key and whether a
+    /// session renewal signed it rather than Master.
+    fn verify<D>(&self, tip: &Snapshot<D>) -> Result<(KemPublicKey, bool)> {
         let ledger = tip.ledger.ledger();
         require(
             self.net.network_id() == tip.release.network.id()
@@ -54,18 +56,25 @@ impl<'a> KemAnnouncement<'a> {
         )?;
         let key =
             KemPublicKey::from_bytes(&self.key).map_err(|_| Failure::Invalid("KEM public key"))?;
-        let caps = tip.rules.terms.authority_policy().caps;
-        let authority = AuthorityContent::from_nbe(self.authority, caps)?;
+        let policy = tip.rules.terms.authority_policy();
+        let authority = AuthorityContent::from_nbe(self.authority, policy.caps)?;
         let purpose = SigningPurpose::KemAnnounce;
-        AccountSigningContext::from_core(
+        let context = AccountSigningContext::from_core(
             self.net,
             purpose,
             purpose.signer_role(),
             self.account,
             self.core,
-        )?
-        .verify_master_authority(ledger, &authority, caps)?;
-        Ok(key)
+        )?;
+        // A founding-profile session holding the renewal permission may
+        // renew; the caller requires the same key under Master first.
+        let renewal = matches!(authority.signer, Signer::Session { .. });
+        if renewal {
+            context.verify_session_renewal(ledger, &authority, tip.ledger.height(), policy)?;
+        } else {
+            context.verify_master_authority(ledger, &authority, policy.caps)?;
+        }
+        Ok((key, renewal))
     }
 }
 
@@ -76,13 +85,26 @@ impl KemAnnouncements {
             tip.ledger.height() <= item.valid_until,
             "expired KEM announcement",
         )?;
-        item.verify(tip)?;
+        let (_, renewal) = item.verify(tip)?;
         let scope = (
             item.net.network_id(),
             item.net.fork_id(),
             item.account,
             item.epoch,
         );
+        // A renewal only extends a binding already made under Master in
+        // this epoch: identical key bytes, never a new key.
+        if renewal
+            && !self.0.get(&scope).is_some_and(|held| {
+                held.iter().any(|raw| {
+                    KemAnnouncement::read(raw).is_ok_and(|prior| {
+                        prior.key == item.key && matches!(prior.verify(tip), Ok((_, false)))
+                    })
+                })
+            })
+        {
+            return Err(Failure::Invalid("KEM renewal without a Master binding"));
+        }
         self.0.entry(scope).or_default().insert(raw.to_vec());
         Ok(())
     }
@@ -102,16 +124,30 @@ impl KemAnnouncements {
         };
         let mut selected = None;
         let mut until = 0;
+        let mut renewals = Vec::new();
         for raw in announcements {
             let item = KemAnnouncement::read(raw)?;
-            let Ok(key) = item.verify(tip) else {
+            let Ok((key, renewal)) = item.verify(tip) else {
                 continue;
             };
+            if renewal {
+                renewals.push((key, item.valid_until));
+                continue;
+            }
             if selected.as_ref().is_some_and(|prior| prior != &key) {
                 return Ok(None);
             }
             selected = Some(key);
             until = until.max(item.valid_until);
+        }
+        // A session renewal extends only the key verified under Master in
+        // this epoch. Without one, or for another key, it adds nothing.
+        if let Some(key) = &selected {
+            for (renewed, valid_until) in renewals {
+                if &renewed == key {
+                    until = until.max(valid_until);
+                }
+            }
         }
         Ok(selected.filter(|_| tip.ledger.height() <= until))
     }

@@ -178,9 +178,9 @@ class ConsensusVectors(TestCase):
         assert formats.take(2) == NONE * 2
         formats.finish()
         assert net.trace["source_revision"] == sha256(b"".join(u64(len(raw)) + raw for raw in sources)).hexdigest()
-        assert net.trace["source_revision"] == "561ede8f900a34b45d45d2a80701a8853ed9f18ebd65608f203cb9a8f60a4527"
-        assert net.id.hex() == "f8807b0bdb9498ba60cbb21cddb7e8288a04bd9054b3b0f99fd62f434b8c4938"
-        assert net.rules.hex() == "1e10e015364ffcd6ab68a712933336dcfa8295dbefd833a99d2158244bf76ec6"
+        assert net.trace["source_revision"] == "c93b9a0e552289a09fa30cc30a0db1e81a6caf338ffae67a8b9853717980cc47"
+        assert net.id.hex() == "49362988ddc224e8c1e25261d49d7534e4f35f8bee1f24385656e5edca232c8d"
+        assert net.rules.hex() == "c918924d5d6cfcdb72cc4c7dbb62e6f89d71246e9de59c194777d7ff7c48b7e6"
         genesis = Reader(objects["Genesis", net.id.hex()])
         genesis.version()
         genesis.take(16 + 64)

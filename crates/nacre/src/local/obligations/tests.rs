@@ -41,7 +41,46 @@ fn record() -> Record {
         edit_outcome: None,
         exam_expires: None,
         safety: None,
+        scheduled_opening: None,
     }
+}
+
+#[test]
+fn scheduled_exam_opening_survives_restart_and_is_available_only_in_window() {
+    let tree = TempTree::new();
+    let data = Root::approve_data(tree.0.to_str().unwrap()).unwrap();
+    let mut store = Obligations::open(&data).unwrap();
+    let mut saved = record();
+    saved.exam_expires = Some(8);
+    store.write(saved, MATERIAL).unwrap();
+    let signed = b"exact signed opening";
+    let opening = ScheduledOpening {
+        at: record().history.enrollment.at,
+        parent: ID,
+        id: [19; 32],
+        first: 12,
+        last: 13,
+        length: signed.len(),
+    };
+    store
+        .retain_opening("operator", ID, opening, signed, 0)
+        .unwrap();
+    drop(store);
+
+    let store = Obligations::open(&data).unwrap();
+    assert_eq!(store.scheduled_openings(11).count(), 0);
+    for height in 12..=13 {
+        let [(id, rule)] = store
+            .scheduled_openings(height)
+            .collect::<Vec<_>>()
+            .try_into()
+            .unwrap_or_else(|_| panic!("missing opening"));
+        assert_eq!(id, ID);
+        assert_eq!(rule.at.height, 7);
+        assert!(rule == opening);
+        assert_eq!(store.signed_opening(id).unwrap().expose(), signed);
+    }
+    assert_eq!(store.scheduled_openings(14).count(), 0);
 }
 
 #[test]

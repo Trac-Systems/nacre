@@ -2129,15 +2129,21 @@ one under the directory's publication lease.
 
 `exam post` holds the terminal and the archive writer lock, as other
 human payments do. Show the exact deposit and the maximum principal at
-risk. Keep signed seals and the opening material in the protected
-obligations store across restarts. Reconcile posted exams at startup,
-on staged blocks and at reopen. `wallet sign`, `wallet sponsor-sign`
-and `wallet submit` of an exam action require disclose=true and run
-the same review. A named exam filing asks once to sign and again to
-submit. The foreground queue binds the reviewed bytes to the checked
-parent. Refiling for a new parent requires a new review. With an
-assigned post an explicit foreground interruption and restart keep
-the duty, and guarded node/stop still reports busy.
+risk. Keep signed seals and their exact signed openings in the protected obligations store across
+restarts. Reconcile posted exams at startup, on staged blocks and at reopen.
+The seal review includes the complete public opening, its separate fee and
+its inclusion window. One confirmation signs the pair and queues the seal
+in a named filing. The producer receives the retained 57 only when the
+reviewed 56 has succeeded on the selected branch, c is checked and the
+next height is in c+1..s−1. The foreground queue keeps the reviewed seal
+with the last height that can include it, its valid_until. Each candidate
+parent rechecks it; a copy included above the final height stays queued
+until final, so new blocks, reorgs and restarts need no new review.
+`wallet sign`, `wallet sponsor-sign` and `wallet submit` of an exam
+action require disclose=true and run the same review. Master signing of a
+seal retains the same advance-approved opening. With an assigned post an
+explicit foreground interruption and restart keep the duty, and guarded
+node/stop still reports busy for an assigned post whose outcome is pending.
 
 `exam open-seal` assembles the opening from the protected draft and
 the owned seal's checked escrow. `exam open` also accepts the exact

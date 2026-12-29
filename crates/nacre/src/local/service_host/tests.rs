@@ -33,6 +33,50 @@ fn provider() -> serde_json::Value {
     json!({"account":hex(9),"price_in":"3","price_out":"9"})
 }
 
+#[test]
+fn service_start_state_survives_reopen_until_stopped() {
+    let tree = TempTree::new();
+    let host = open(&tree, &json!({"version":1,"provider":provider()})).unwrap();
+    let release = Release::new(
+        4,
+        0,
+        [8; 32],
+        Point {
+            height: 12,
+            model: [7; 32],
+        },
+    )
+    .unwrap();
+    let started = Started {
+        principal: "operator".into(),
+        grant: [3; 32],
+        account: [9; 32],
+        network: 4,
+        fork: 0,
+        epoch: 5,
+        prices: [3, 9],
+        release: URL_SAFE_NO_PAD.encode(release.encode()),
+    };
+    host.save_started(Some(&started)).unwrap();
+    drop(host);
+    let data = Root::approve_data(tree.0.to_str().unwrap()).unwrap();
+    let reopened = ServiceHost::open(&data, None).unwrap();
+    assert!(!reopened.profile_open());
+    assert_eq!(reopened.pinned(), None);
+    let saved = reopened.load_started().unwrap().unwrap();
+    assert_eq!(saved, started);
+    assert_eq!(saved.release().unwrap(), release);
+    reopened.save_started(None).unwrap();
+    drop(reopened);
+    assert!(
+        ServiceHost::open(&data, None)
+            .unwrap()
+            .load_started()
+            .unwrap()
+            .is_none()
+    );
+}
+
 /// Operator grants need a configured provider and grant IDs that no
 /// other operator or tab grant uses.
 #[test]
@@ -61,14 +105,11 @@ fn service_offline_operator_grants_are_exact() {
     );
     // Stopped: the consented prices, not serving.
     assert_eq!(
-        host.advertised().unwrap(),
-        (
-            Some(Provider {
-                account: [9; 32],
-                prices: [3, 9]
-            }),
-            false
-        )
+        host.provider().unwrap(),
+        Some(Provider {
+            account: [9; 32],
+            prices: [3, 9]
+        })
     );
     assert_eq!(host.pinned(), None);
     // Only a fixture opens the 09 §5 profile.

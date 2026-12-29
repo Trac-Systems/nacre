@@ -8,11 +8,8 @@
   "remote_contributor": "contributor",
   "remote_outbox": "contributor-loop/steer/outbox",
   "remote_inbox": "contributor-loop/steer/inbox",
-  "capacity_file": "/Users/owner/.nacre-contributor/capacity.json",
-  "max_tokens": 4096,
-  "poll_seconds": 30,
-  "key_files": {
-    "contributor": "/path/to/openmayhem-contributor.key",
-    "teacher": "/path/to/openmayhem-teacher.key"
-  }
+  "nacre": "/Users/owner/bin/nacre",
+  "data": "/Users/owner/Library/Application Support/nacre/data",
+  "timeout_seconds": 600,
+  "poll_seconds": 30
 }

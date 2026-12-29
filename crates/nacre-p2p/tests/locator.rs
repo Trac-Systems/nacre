@@ -269,7 +269,7 @@ fn proof_inventory_requires_minimum_framing() {
 #[test]
 fn registry_caps_and_reserved_kinds_even_when_nested() {
     for kind in 0..=255 {
-        let allowed = !matches!(kind,1..=4|10..=12|60..=63|66|74..=255);
+        let allowed = !matches!(kind,1..=4|10..=12|60..=63|66|75..=255);
         assert_eq!(enabled(kind), allowed);
         assert_eq!(hello(&[kind]).check().is_ok(), allowed);
         let Some(max) = object_limit(kind) else {

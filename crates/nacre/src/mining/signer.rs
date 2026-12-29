@@ -1,10 +1,12 @@
 //! Dedicated custody for one Hybrid mining identity.
 
-use nacre_crypto::{HybridSecretKey, LocalSealingKey, PublicKey, keystore};
+use nacre_crypto::{HybridSecretKey, LocalSealingKey, PublicKey, Secret, keystore};
 
 pub(crate) const IDENTITY: &str = "signer-v1.nbe";
 const VERSION: u16 = 1;
 const SEED_BYTES: usize = 32;
+/// Both seeds of the key, as an OS-protected store holds them.
+pub(crate) const SEALED_BYTES: usize = 2 * SEED_BYTES;
 const HYBRID_KEY_BYTES: usize = 1985;
 
 /// Only encrypted seed records leave the identity. It has no wallet or
@@ -47,23 +49,35 @@ impl LockedIdentity {
         Ok(())
     }
 
-    pub(crate) fn check_password(&self, password: &str) -> nacre_crypto::Result<()> {
-        self.open(password).map(drop)
+    fn open(&self, password: &str) -> nacre_crypto::Result<HybridSecretKey> {
+        self.open_seeds(self.seeds(password)?.expose())
     }
 
-    fn open(&self, password: &str) -> nacre_crypto::Result<HybridSecretKey> {
-        use nacre_crypto::Error;
+    /// Both seeds of the key, for sealing in an OS-protected store of this
+    /// host. They open only the key of this identity.
+    pub(crate) fn seeds(&self, password: &str) -> nacre_crypto::Result<Secret<Vec<u8>>> {
         let ml = keystore::decrypt(password, &self.seeds[0])?;
         let ed = keystore::decrypt(password, &self.seeds[1])?;
+        // Reserved up front, so no reallocation leaves a copy behind.
+        let mut seeds = Vec::with_capacity(SEALED_BYTES);
+        seeds.extend_from_slice(ml.expose());
+        seeds.extend_from_slice(ed.expose());
+        let seeds = Secret::from_owned(seeds);
+        self.open_seeds(seeds.expose())?;
+        Ok(seeds)
+    }
+
+    /// The key from seeds a store returned. Seeds of any other key are
+    /// refused.
+    pub(crate) fn open_seeds(&self, seeds: &[u8]) -> nacre_crypto::Result<HybridSecretKey> {
+        use nacre_crypto::Error;
+        if seeds.len() != SEALED_BYTES {
+            return Err(Error::InvalidKeystore);
+        }
+        let (ml, ed) = seeds.split_at(SEED_BYTES);
         let secret = HybridSecretKey::from_seeds(
-            ml.expose()
-                .as_slice()
-                .try_into()
-                .map_err(|_| Error::InvalidKeystore)?,
-            ed.expose()
-                .as_slice()
-                .try_into()
-                .map_err(|_| Error::InvalidKeystore)?,
+            ml.try_into().map_err(|_| Error::InvalidKeystore)?,
+            ed.try_into().map_err(|_| Error::InvalidKeystore)?,
         )?;
         if secret.public_key()?.to_nbe() != self.key {
             return Err(Error::Authentication);
@@ -334,9 +348,17 @@ pub(crate) mod backing {
         }
 
         pub(super) fn enable(&mut self, password: &str, ledger: &Ledger) -> Result<(), Refusal> {
+            self.enable_with(ledger, |identity| identity.open(password))
+        }
+
+        fn enable_with(
+            &mut self,
+            ledger: &Ledger,
+            open: impl FnOnce(&LockedIdentity) -> nacre_crypto::Result<HybridSecretKey>,
+        ) -> Result<(), Refusal> {
             self.lock();
             self.pin.check_amount(ledger, ledger, 1)?;
-            self.secret = Some(self.identity.open(password).map_err(|_| Refusal::Locked)?);
+            self.secret = Some(open(&self.identity).map_err(|_| Refusal::Locked)?);
             Ok(())
         }
 
@@ -474,6 +496,19 @@ pub(crate) mod backing {
             signer.enable(password, parent)?;
             Ok(Self(signer))
         }
+
+        /// Unlock with the seeds the host's OS-protected store returned,
+        /// without a password. The grant checks are the same.
+        pub(crate) fn unlock_sealed(
+            identity: LockedIdentity,
+            pin: GrantPin,
+            seeds: &[u8],
+            parent: &Ledger,
+        ) -> Result<Self, Refusal> {
+            let mut signer = Signer::locked(identity, pin)?;
+            signer.enable_with(parent, |identity| identity.open_seeds(seeds))?;
+            Ok(Self(signer))
+        }
     }
 
     impl MiningSigner for HostSigner {
@@ -541,7 +576,7 @@ mod tests {
     use super::backing::{
         self, Allowance, GrantPin, HostSigner, Refusal, Replay, authorize_candidate, score_message,
     };
-    use super::{LockedIdentity, PublicKey};
+    use super::{LockedIdentity, PublicKey, SEALED_BYTES};
 
     const UNFUNDED_HEIGHT: u64 = 10;
     const PASSWORD: &str = "disposable signer fixture";
@@ -1562,6 +1597,46 @@ mod tests {
             block_id: ZERO,
         };
         let fork = net().fork_id();
+        // Seeds from the host's OS-protected store open the same pinned
+        // signer without the password; a revoked grant refuses them too.
+        let stored = LockedIdentity::read_locked(record.as_slice())
+            .unwrap()
+            .seeds(PASSWORD)
+            .unwrap();
+        let mut sealed = HostSigner::unlock_sealed(
+            LockedIdentity::read_locked(record.as_slice()).unwrap(),
+            pin.clone(),
+            stored.expose(),
+            locked.ledger(),
+        )
+        .unwrap();
+        assert!(sealed.enable().is_ok());
+        assert_eq!(
+            sealed.public_key(),
+            Some(
+                &LockedIdentity::read_locked(record.as_slice())
+                    .unwrap()
+                    .public_key()[..]
+            )
+        );
+        assert!(
+            HostSigner::unlock_sealed(
+                LockedIdentity::read_locked(record.as_slice()).unwrap(),
+                pin.clone(),
+                stored.expose(),
+                revoked.ledger(),
+            )
+            .is_err()
+        );
+        assert!(
+            HostSigner::unlock_sealed(
+                LockedIdentity::read_locked(record.as_slice()).unwrap(),
+                pin.clone(),
+                &[7; SEALED_BYTES],
+                locked.ledger(),
+            )
+            .is_err()
+        );
         let mut open = HostSigner::unlock(
             LockedIdentity::read_locked(record.as_slice()).unwrap(),
             pin.clone(),

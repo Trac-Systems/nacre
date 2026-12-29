@@ -459,7 +459,7 @@ mod tests {
         );
         assert_eq!(
             blake3::Hash::from_bytes(genesis.hash()).to_hex().as_str(),
-            "f21bf9334c03743168cab0beb886699de6cfca64e715392104d71f3f4cd794cd"
+            "21aa76b1db2e53c80cab83c196b4a0d3a5e0609259d31944a2b6806cc2d2d025"
         );
         for sampler in [false, true] {
             let light = Light::open(&data, sampler).unwrap();

@@ -26,6 +26,8 @@ export async function launch() {
   // Inside our own loopback sandbox the browser cannot set up a second one.
   const inner = process.env.NACRE_TEST_OUTBOUND_SANDBOX === '1' ? ['--no-sandbox'] : [];
   const child = spawn(binary(), [...inner, '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--hide-scrollbars', '--disable-gpu', 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
+  // A script that fails must not leave its browser behind.
+  process.once('exit', () => child.kill('SIGKILL'));
   const address = await new Promise((resolve, reject) => {
     let text = '';
     child.stderr.on('data', chunk => {
@@ -55,7 +57,7 @@ export async function launch() {
   });
 
   return {
-    async page({ width = 1360, height = 900, scale = 1.5, mobile = false } = {}) {
+    async page({ width = 1360, height = 900, scale = 1.5, mobile = false, theme = 'dark' } = {}) {
       const { browserContextId } = await send('Target.createBrowserContext');
       const { targetId } = await send('Target.createTarget', { url: 'about:blank', browserContextId });
       const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
@@ -70,6 +72,7 @@ export async function launch() {
       await on('Log.enable');
       await on('Page.enable');
       await on('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: scale, mobile });
+      await on('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: theme }] });
       const run = async expression => {
         const { result, exceptionDetails } = await on('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
         if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);

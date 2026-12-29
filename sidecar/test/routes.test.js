@@ -352,7 +352,7 @@ for (const [type, [decode]] of Object.entries(traceCodecs)) {
   rejects(() => decode(b4a.concat([bytes, b4a.alloc(1)])), type + ' trailing byte');
 }
 const header = decodeBlockHeader(traceBytes.get('BlockHeader'));
-check(header.height === 1n && header.work === 8n && header.nonce === 1n && header.scoreAuth === null,
+check(header.height === 1n && header.work === 8n && header.nonce === 4n && header.scoreAuth === null,
   'initial header work fields');
 const headerBytes = traceBytes.get('BlockHeader');
 rejects(() => decodeBlockHeader(changed(headerBytes, 574, 2)), 'v6 header authority option tag');
@@ -716,7 +716,7 @@ for (const packet of packets) {
 }
 
 for (let kind = 0; kind < 256; kind++) {
-  const allowed = kind <= 73 && ![1, 2, 3, 4, 10, 11, 12, 60, 61, 62, 63, 66].includes(kind);
+  const allowed = kind <= 74 && ![1, 2, 3, 4, 10, 11, 12, 60, 61, 62, 63, 66].includes(kind);
   check(enabled(kind) === allowed, 'kind ' + kind);
   check(accepts(() => encodeControl({ ...hello, kinds: [kind] }, route)) === allowed, 'hello kind ' + kind);
   check(accepts(() => encodeControl({ type: 'Inv', inv: { ...inv, kind, length: validLength(kind) } }, route)) === allowed, 'inv kind ' + kind);

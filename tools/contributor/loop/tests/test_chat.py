@@ -1,0 +1,173 @@
+"""Model requests through the local node, against a stand-in `nacre` binary only."""
+
+import json
+import os
+import re
+import shutil
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+
+from contributor_loop import chat  # noqa: E402
+
+MODEL_A = "example-model-a"
+MODEL_B = "example-org/example-model-b"
+# The node's run identifier: letters, digits and - _ . : up to 256 bytes.
+NODE_IDENTIFIER = re.compile(r"[A-Za-z0-9_.:-]{1,256}")
+
+
+def selection(steering="auto", planners=(MODEL_A, MODEL_B), teachers=(MODEL_A,), configured=True):
+    return {"configured": configured,
+            "models": [{"id": MODEL_A, "roles": ["contributor", "teacher"], "max_in_flight": 1},
+                       {"id": MODEL_B, "roles": ["contributor"], "max_in_flight": 2}],
+            "steering": steering, "planners": list(planners), "teachers": list(teachers)}
+
+
+class Agent:
+    """A stand-in node binary and its state file."""
+
+    def __init__(self, test, **state):
+        self.root = tempfile.mkdtemp(prefix="agent-test-")
+        test.addCleanup(shutil.rmtree, self.root, True)
+        self.state_file = os.path.join(self.root, "agent-state.json")
+        self.write(dict({"selection": selection(), "replies": {}}, **state))
+        self.binary = os.path.join(self.root, "nacre")
+        with open(self.binary, "w") as handle:
+            handle.write('#!/bin/sh\nMOCK_AGENT_STATE="%s" exec "%s" -I "%s" "$@"\n'
+                         % (self.state_file, sys.executable, os.path.join(HERE, "mock_agent.py")))
+        os.chmod(self.binary, 0o700)
+        self.data = os.path.join(self.root, "data")
+        self.state_dir = os.path.join(self.root, "state")
+        os.makedirs(self.state_dir)
+
+    def write(self, state):
+        with open(self.state_file, "w") as handle:
+            json.dump(state, handle)
+
+    def read(self):
+        with open(self.state_file) as handle:
+            return json.load(handle)
+
+    def update(self, **fields):
+        self.write(dict(self.read(), **fields))
+
+    def calls(self):
+        return self.read().get("calls", [])
+
+    def client(self, **kwargs):
+        return chat.Client(self.binary, self.data, self.state_dir, **kwargs)
+
+
+class SelectionTest(unittest.TestCase):
+    def test_the_list_and_the_steering_choice_come_from_the_node(self):
+        agent = Agent(self)
+        chosen = agent.client().selection()
+        self.assertTrue(chosen.configured)
+        self.assertEqual(chosen.steering, "auto")
+        self.assertEqual(chosen.planners, (MODEL_A, MODEL_B))
+        self.assertEqual(chosen.teachers, (MODEL_A,))
+        self.assertEqual(chosen.order("contributor"), (MODEL_A, MODEL_B))
+        self.assertEqual(chosen.order("interactive"), ())
+        self.assertEqual(agent.calls(), [{"op": "models", "data": agent.data, "job": None}])
+        self.assertIn("contributor %s, %s" % (MODEL_A, MODEL_B), chosen.summary())
+
+    def test_without_models_json_nothing_is_offered(self):
+        agent = Agent(self, selection=selection(planners=(), teachers=(), configured=False))
+        chosen = agent.client().selection()
+        self.assertFalse(chosen.configured)
+        self.assertEqual((chosen.planners, chosen.teachers), ((), ()))
+        self.assertIn("the built-in model client is off", chosen.summary())
+
+    def test_a_refused_list_is_an_access_error_with_the_node_text(self):
+        agent = Agent(self, selection={"error": "invalid-argument"})
+        with self.assertRaises(chat.AccessError) as caught:
+            agent.client().selection()
+        self.assertIn("invalid-argument: The node refused", str(caught.exception))
+
+    def test_malformed_values_from_the_node_are_not_taken(self):
+        chosen = chat.Selection({"configured": True, "steering": "x y", "planners": ["auto", "a b", MODEL_A, 7],
+                                 "teachers": None})
+        self.assertEqual((chosen.steering, chosen.planners, chosen.teachers), ("auto", (MODEL_A,), ()))
+        with self.assertRaises(chat.AccessError):
+            chat.Selection([])
+
+    def test_a_missing_binary_or_a_reply_without_json_is_an_access_error(self):
+        agent = Agent(self)
+        with self.assertRaises(chat.AccessError):
+            chat.Client(os.path.join(agent.root, "missing"), agent.data, agent.state_dir).selection()
+        with open(agent.binary, "w") as handle:
+            handle.write("#!/bin/sh\necho not json\nexit 3\n")
+        with self.assertRaises(chat.AccessError) as caught:
+            agent.client().selection()
+        self.assertIn("exited 3 without a JSON reply", str(caught.exception))
+
+
+class CompleteTest(unittest.TestCase):
+    def test_a_request_is_one_job_of_the_node_run(self):
+        agent = Agent(self, replies={MODEL_B: [{"content": "first", "id": "chatcmpl-1"},
+                                               {"content": "second", "id": "chatcmpl-2"}]})
+        client = agent.client(timeout=90)
+        run = chat.run_id("steer", "c000001-0123456789ab", MODEL_B)
+        messages = [{"role": "user", "content": "plan"}]
+        reply = client.complete("contributor", MODEL_B, run, 0, messages, max_tokens=64)
+        self.assertEqual(reply, {"content": "first", "model": MODEL_B, "request_id": "chatcmpl-1"})
+        reply = client.complete("contributor", MODEL_B, run, 1, messages)
+        self.assertEqual(reply["request_id"], "chatcmpl-2")
+        first, second = agent.calls()
+        self.assertEqual((first["op"], first["data"]), ("contributor", agent.data))
+        self.assertEqual(first["job"], {
+            "run": run, "step": 0, "mode": "batch", "timeout_seconds": 90, "public_provenance": True,
+            "chat": {"model": MODEL_B, "stream": False, "messages": messages, "max_tokens": 64}})
+        self.assertNotIn("max_tokens", second["job"]["chat"])
+        self.assertEqual(second["job"]["step"], 1)
+
+    def test_run_ids_fit_the_node_and_bind_one_model(self):
+        for model in (MODEL_A, MODEL_B, "m" * 128):
+            ident = chat.run_id("teacher", "teacher-" + "s" * 90, model)
+            self.assertTrue(NODE_IDENTIFIER.fullmatch(ident), ident)
+        self.assertNotEqual(chat.run_id("steer", "c1", MODEL_A), chat.run_id("steer", "c1", MODEL_B))
+        self.assertEqual(chat.run_id("steer", "c1", MODEL_A), chat.run_id("steer", "c1", MODEL_A))
+
+    def test_a_node_refusal_is_an_access_error(self):
+        agent = Agent(self, replies={MODEL_A: [{"error": "limit-exceeded"}]})
+        with self.assertRaises(chat.AccessError) as caught:
+            agent.client().complete("teacher", MODEL_A, "teacher-x-1", 0, [{"role": "user", "content": "t"}])
+        self.assertIn("limit-exceeded", str(caught.exception))
+
+    def test_a_reply_the_loop_cannot_record_is_refused(self):
+        agent = Agent(self, replies={MODEL_A: [{"content": "text", "id": "r" * 129},
+                                               {"content": "text", "id": "bad id"},
+                                               {"content": "text", "id": "r1", "model": MODEL_B},
+                                               {"content": "", "id": "r2"}]})
+        client = agent.client()
+        messages = [{"role": "user", "content": "t"}]
+        for step, error in enumerate((chat.Invalid, chat.Invalid, chat.AccessError, chat.AccessError)):
+            with self.assertRaises(error):
+                client.complete("teacher", MODEL_A, "teacher-y-%d" % step, 0, messages)
+
+    def test_the_stop_file_and_bad_arguments_send_nothing(self):
+        agent = Agent(self, replies={MODEL_A: [{"content": "text", "id": "r1"}]})
+        client = agent.client()
+        messages = [{"role": "user", "content": "t"}]
+        for role, kwargs in (("interactive", {}), ("contributor", {"max_tokens": 0}),
+                             ("contributor", {"max_tokens": True})):
+            with self.assertRaises(chat.AccessError):
+                client.complete(role, MODEL_A, "run-1", 0, messages, **kwargs)
+        open(os.path.join(agent.state_dir, "STOP"), "w").close()
+        with self.assertRaises(chat.Stopped):
+            client.complete("contributor", MODEL_A, "run-1", 0, messages)
+        self.assertEqual(agent.calls(), [])
+
+    def test_the_loop_holds_no_model_client_of_its_own(self):
+        # No HTTP client, no key and no models.json reader: the node does all of it.
+        with open(chat.__file__) as handle:
+            source = handle.read()
+        for word in ("urllib", "http.client", "ssl", "socket", "Authorization", "key_file", "open(self.models"):
+            self.assertNotIn(word, source)
+
+
+if __name__ == "__main__":
+    unittest.main()

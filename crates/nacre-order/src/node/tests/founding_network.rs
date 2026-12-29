@@ -536,6 +536,27 @@ impl PledgedEdit {
         value: f32,
         repair_only: bool,
     ) -> Self {
+        let master = |purpose, core: &[u8]| {
+            counted_authority(
+                node,
+                &author.key,
+                nacre_ledger::Signer::Master,
+                purpose,
+                core,
+            )
+        };
+        Self::by_with(node, author.id, at, value, repair_only, &master)
+    }
+
+    /// The same edit by `author`, its authorities signed by `sign`.
+    pub(super) fn by_with<D: Clone>(
+        node: &FoundingNode<D>,
+        author: Hash,
+        at: &[u32],
+        value: f32,
+        repair_only: bool,
+        sign: &dyn Fn(SigningPurpose, &[u8]) -> Vec<u8>,
+    ) -> Self {
         use crate::node::coordinator::publication_tests::replace_cell;
         use nacre_edit::{EditPayload, Kind, Origin, Recipe};
 
@@ -574,7 +595,7 @@ impl PledgedEdit {
             ]
             .concat(),
         );
-        Self::signed_by(node, author, &edit, salt, repair_only)
+        Self::signed_with(node, author, &edit, salt, repair_only, sign)
     }
 
     /// `edit` of the head model registered as Commitment 8 by the funded
@@ -598,8 +619,28 @@ impl PledgedEdit {
         salt: Hash,
         repair_only: bool,
     ) -> Self {
-        use nacre_crypto::SigningMessage;
-        use nacre_ledger::{AuthorityContent, Signer};
+        let master = |purpose, core: &[u8]| {
+            counted_authority(
+                node,
+                &author.key,
+                nacre_ledger::Signer::Master,
+                purpose,
+                core,
+            )
+        };
+        Self::signed_with(node, author.id, edit, salt, repair_only, &master)
+    }
+
+    /// `edit` registered, paid and pledged by `author`. `sign` returns the
+    /// counted authority bytes of one purpose over the Commitment 8 core.
+    pub(super) fn signed_with<D: Clone>(
+        node: &FoundingNode<D>,
+        author: Hash,
+        edit: &nacre_edit::EditPayload,
+        salt: Hash,
+        repair_only: bool,
+        sign: &dyn Fn(SigningPurpose, &[u8]) -> Vec<u8>,
+    ) -> Self {
         use nacre_rules::PledgedCore;
 
         let pin = node.read(Select::Head).unwrap();
@@ -631,9 +672,9 @@ impl PledgedEdit {
             context: start.context,
             rules: pin.order.active().rules,
             pool: pin.order.active().pool,
-            author: author.id,
-            payer: author.id,
-            hidden: crate::wire::founding::commit_hide(tuple, &author.id, &salt, &payload),
+            author,
+            payer: author,
+            hidden: crate::wire::founding::commit_hide(tuple, &author, &salt, &payload),
             bounty: None,
             expected: Some(manifest.model_hash()),
             declaration: &declaration,
@@ -649,21 +690,10 @@ impl PledgedEdit {
             }
             core.stamp += 1;
         };
-        let caps = parent.rules.terms.authority_policy().caps;
-        let master = |purpose: SigningPurpose| {
-            let message = SigningMessage::from_core_version(net(), purpose, 8, &wire).unwrap();
-            AuthorityContent {
-                signer: Signer::Master,
-                initial: None,
-                proof: Proof::new(vec![author.key.sign(&message).unwrap()]).unwrap(),
-            }
-            .to_nbe(caps)
-            .unwrap()
-        };
         let mut signed = wire.clone();
-        signed.extend(master(SigningPurpose::CommitSign));
+        signed.extend(sign(SigningPurpose::CommitSign, &wire));
         signed.push(0);
-        signed.extend(master(SigningPurpose::SafetyPledge));
+        signed.extend(sign(SigningPurpose::SafetyPledge, &wire));
         Self {
             id: h(HashContext::Commit, &signed),
             signed,
@@ -674,6 +704,26 @@ impl PledgedEdit {
             start: start.context.start,
         }
     }
+}
+
+/// The counted authority of `key` under `signer` for `purpose` over a
+/// version 8 core, under the head's caps.
+pub(super) fn counted_authority<D: Clone>(
+    node: &FoundingNode<D>,
+    key: &HybridSecretKey,
+    signer: nacre_ledger::Signer,
+    purpose: SigningPurpose,
+    core: &[u8],
+) -> Vec<u8> {
+    let caps = node.tip().rules.terms.authority_policy().caps;
+    let message = nacre_crypto::SigningMessage::from_core_version(net(), purpose, 8, core).unwrap();
+    nacre_ledger::AuthorityContent {
+        signer,
+        initial: None,
+        proof: Proof::new(vec![key.sign(&message).unwrap()]).unwrap(),
+    }
+    .to_nbe(caps)
+    .unwrap()
 }
 
 /// Produce one keyless ordinary child with registrations and transactions.
@@ -760,14 +810,33 @@ pub(super) fn pledged_reveal_by<D: Clone>(
     draw: Hash,
     signals: u32,
 ) -> Vec<u8> {
-    use nacre_crypto::SigningMessage;
-    use nacre_ledger::{AuthorityContent, Signer};
+    let master = |purpose, core: &[u8]| {
+        counted_authority(
+            node,
+            &author.key,
+            nacre_ledger::Signer::Master,
+            purpose,
+            core,
+        )
+    };
+    pledged_reveal_with(node, author.id, edit, draw, signals, &master)
+}
+
+/// The Reveal 8 opening of `edit` by `author`, signed by `sign`.
+pub(super) fn pledged_reveal_with<D: Clone>(
+    node: &FoundingNode<D>,
+    author: Hash,
+    edit: &PledgedEdit,
+    draw: Hash,
+    signals: u32,
+    sign: &dyn Fn(SigningPurpose, &[u8]) -> Vec<u8>,
+) -> Vec<u8> {
     let pin = node.read(Select::Head).unwrap();
     let (_, start) = pin.order.landing().unwrap().unwrap();
     let core = nacre_rules::trials::RevealCore {
         context: start.context,
         commit: edit.id,
-        author: author.id,
+        author,
         draw,
         salt: edit.salt,
         payload: edit.payload,
@@ -775,18 +844,8 @@ pub(super) fn pledged_reveal_by<D: Clone>(
         signals,
     };
     let mut reveal = nacre_rules::pledged_reveal_wire(core);
-    let message =
-        SigningMessage::from_core_version(net(), SigningPurpose::RevealSign, 8, &reveal).unwrap();
-    let caps = pin.entry.state.rules.terms.authority_policy().caps;
-    reveal.extend(
-        AuthorityContent {
-            signer: Signer::Master,
-            initial: None,
-            proof: Proof::new(vec![author.key.sign(&message).unwrap()]).unwrap(),
-        }
-        .to_nbe(caps)
-        .unwrap(),
-    );
+    let authority = sign(SigningPurpose::RevealSign, &reveal);
+    reveal.extend(authority);
     reveal
 }
 

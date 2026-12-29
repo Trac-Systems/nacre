@@ -53,13 +53,5 @@
   "memory_cap_gb": 48,
   "gpu": "Apple GPU, 40 cores"
  },
- "spend_today": {
-  "contributor_usd": 1.37,
-  "teacher_usd": 0.42,
-  "caps_usd": [
-   4,
-   1
-  ]
- },
  "machine": "studio"
 }

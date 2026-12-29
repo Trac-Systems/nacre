@@ -147,8 +147,9 @@ pub(super) fn follower(light: &Light) -> Value {
             sources: sampler.sources(),
             scoring: None,
             follow_reason: Some("archive-sampler"),
-            dashboard: Dashboard::read(&light.data),
+            dashboard: Dashboard::read(&light.data, None),
             openai_port: None,
+            relay: None,
         }
         .value();
     }
@@ -187,8 +188,9 @@ pub(super) fn follower(light: &Light) -> Value {
         sources: None,
         scoring: None,
         follow_reason: Some("headers-only"),
-        dashboard: Dashboard::read(&light.data),
+        dashboard: Dashboard::read(&light.data, None),
         openai_port: None,
+        relay: None,
     }
     .value()
 }
@@ -426,8 +428,9 @@ fn project(
         sources: None,
         scoring: Some(node.0.scoring_status()),
         follow_reason: super::follow::Follow::idle_reason(node),
-        dashboard: Dashboard::read(&node.2),
+        dashboard: Dashboard::read(&node.2, node.13.models()),
         openai_port: node.15.openai_port,
+        relay: node.16.relay_counts(),
     }
     .value())
 }
@@ -439,12 +442,25 @@ struct Dashboard {
     profiles: Vec<String>,
 }
 
+/// Node status lists at most this many contributor models, the first ones
+/// of `models.json`. Every model ID fits a label.
+const PROFILES: usize = 4;
+
 impl Dashboard {
-    fn read(data: &super::roots::Root) -> Self {
+    fn read(data: &super::roots::Root, models: Option<&super::agent::Models>) -> Self {
+        let profiles = models.map_or_else(Vec::new, |models| {
+            models
+                .models()
+                .iter()
+                .filter(|model| model.contributes())
+                .take(PROFILES)
+                .map(|model| model.id().to_owned())
+                .collect()
+        });
         Self {
             installed: super::source::install::installed(data),
             resources: resources::Live::sample(data),
-            profiles: super::agent::approved_profiles(data).unwrap_or_default(),
+            profiles,
         }
     }
 }
@@ -472,6 +488,8 @@ struct Status<'a> {
     follow_reason: Option<&'static str>,
     dashboard: Dashboard,
     openai_port: Option<u16>,
+    /// Pending signed items while a transport runs (11 §2.2).
+    relay: Option<super::relay::Counts>,
 }
 
 impl Status<'_> {
@@ -492,7 +510,7 @@ impl Status<'_> {
                 self.warning.push_str(text);
             }
         }
-        object([
+        let mut value = object([
             ("kind", text(self.kind)),
             ("openai", super::openai::status(self.openai_port)),
             ("following", Value::Bool(self.follow_reason.is_none())),
@@ -577,7 +595,21 @@ impl Status<'_> {
                 "sources",
                 Value::Array(self.sources.map_or_else(Vec::new, Vec::from)),
             ),
-        ])
+        ]);
+        // Present only while a transport runs: local items sent to peers and
+        // not yet included, local items included since start, and items
+        // held from peers.
+        if let (Some(relay), Value::Object(fields)) = (self.relay, &mut value) {
+            fields.insert(
+                "relay".to_owned(),
+                object([
+                    ("sent", number(relay.sent)),
+                    ("included", number(relay.included)),
+                    ("relayed", number(relay.relayed)),
+                ]),
+            );
+        }
+        value
     }
 }
 
@@ -714,6 +746,7 @@ mod tests {
                 follow_reason: Some("not-started"),
                 dashboard: Dashboard::default(),
                 openai_port: None,
+                relay: None,
                 sources: Some([
                     source("archive-a", response.clone(), Value::Null),
                     source("archive-b", Value::Null, text("unavailable")),
@@ -815,6 +848,7 @@ mod tests {
                 follow_reason: Some("not-started"),
                 dashboard: Dashboard::default(),
                 openai_port: None,
+                relay: None,
             }
             .value()
         };

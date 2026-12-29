@@ -284,7 +284,12 @@ impl Step<'_> {
                 .ok_or(Error::InvalidValue("tab funding overflow"))?;
             return self.write(key, Leaf::Tab(entry), true);
         }
-        self.recipients.push(body.client);
+        // A redemption pays only the provider, the sender. The client's
+        // remainder is the return of its own deposit fixed by the rule, so
+        // only a close checks the client against recipient scope.
+        if tag == 39 {
+            self.recipients.push(body.client);
+        }
         let deadline = body.expiry + TAB_GRACE;
         let total = if tag == 38 {
             require(

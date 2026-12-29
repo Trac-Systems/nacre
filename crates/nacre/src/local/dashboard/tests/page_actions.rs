@@ -452,24 +452,22 @@ async fn the_control_thread_starts_and_stops_the_miner() {
 
 /// The pickers read the whole account list, so the saved owned payout and a
 /// new account past the first page stay selectable. A miner this page
-/// started is stopped only on its own card, which also clears its restart:
-/// the Miner card offers the node stop only for a terminal miner.
+/// started is stopped by its own switch, which also clears its restart: the
+/// card offers the node stop only for a miner that is one program with it.
 #[test]
 fn the_page_lists_every_account_and_stops_its_miner_on_its_card() {
-    let contribute = include_str!("../views/contribute.js");
+    let mining = include_str!("../views/mining.js");
     let wallet = include_str!("../views/wallet.js");
-    for view in [contribute, wallet] {
+    for view in [mining, wallet, include_str!("../state.js")] {
         assert!(!view.contains("collect('wallet/accounts'"));
         assert!(view.contains("everything('wallet/accounts')"));
     }
-    let lines: Vec<_> = contribute
+    let lines: Vec<_> = mining
         .lines()
-        .filter(|line| line.contains("stopNode") || line.contains("both stop together"))
+        .filter(|line| line.contains("stopNode"))
         .filter(|line| !line.trim_start().starts_with("import "))
         .collect();
-    assert_eq!(lines.len(), 2, "{lines:#?}");
-    for line in lines {
-        assert!(line.contains("!status.paged"), "{line}");
-    }
-    assert!(contribute.contains("then(setup => setup.available, () => false)"));
+    assert_eq!(lines.len(), 1, "{lines:#?}");
+    assert!(lines[0].contains("!status.paged"), "{}", lines[0]);
+    assert!(mining.contains("paged: setup?.available === true"));
 }

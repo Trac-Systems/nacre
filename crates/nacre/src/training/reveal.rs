@@ -343,10 +343,15 @@ impl<'a, D: Clone> Checked<'a, D> {
         }
         let limit = live.reveal_bytes.min(authority.reveal_bytes);
         reveal_size(inputs.signed.len(), limit)?;
-        // The trial's frozen rules select the opening grammar (06:171–175).
+        // The trial's frozen rules select the opening grammar (06:171–175),
+        // Reveal 8 under the founding profile.
         let version = authority.training_version;
         let mut reader = Reader::new(&inputs.signed);
-        let core = RevealCore::decode_for(&mut reader, version)?;
+        let core = if authority.safety {
+            RevealCore::decode_pledged(&mut reader)?
+        } else {
+            RevealCore::decode_for(&mut reader, version)?
+        };
         let core_wire = &inputs.signed[..RevealCore::BYTES];
         let length = payload_length(core.length, payload.len())?;
         let checked_signals = self.head.training_signal_mask(self.context.start)?;
@@ -382,20 +387,20 @@ impl<'a, D: Clone> Checked<'a, D> {
         }
         let derived =
             EditPayload::decode(&payload, &edit)?.declaration(self.context.start - 1, &edit)?;
-        core.check_for(
-            RevealBinding {
-                context: self.context,
-                commit: self.registration.id,
-                author: self.registration.author,
-                hidden: self.registration.hidden,
-                declaration_matches: derived == declaration,
-                actual_payload,
-                actual_length: length,
-            },
-            draw,
-            draw.draw,
-            version,
-        )?;
+        let binding = RevealBinding {
+            context: self.context,
+            commit: self.registration.id,
+            author: self.registration.author,
+            hidden: self.registration.hidden,
+            declaration_matches: derived == declaration,
+            actual_payload,
+            actual_length: length,
+        };
+        if authority.safety {
+            core.check_pledged(binding, draw, draw.draw)?;
+        } else {
+            core.check_for(binding, draw, draw.draw, version)?;
+        }
         verify_opening_authority(
             self.head.ledger().ledger(),
             self.dates.landing,
@@ -590,12 +595,21 @@ pub(crate) fn decode_registration<'a>(
 ) -> Result<(CommitmentCore<'a>, Declaration, &'a [u8]), Error> {
     let mut reader = Reader::new(bytes);
     let mut declaration = None;
-    // An unknown leading u16 fails the version check of the prepared form.
-    let version = super::claimed_version(bytes).unwrap_or_default();
-    let core = CommitmentCore::decode_prefix_for(&mut reader, version, |reader| {
+    let mut decode = |reader: &mut Reader<'a>| {
         declaration = Some(Declaration::decode_registration_from(reader, limits)?.decode(limits)?);
         Ok::<(), Error>(())
-    })?;
+    };
+    // A version 8 core keeps its pledge terms in the signed bytes. An
+    // unknown leading u16 fails the version check of the prepared form.
+    let core = if super::pledged(bytes) {
+        super::pledged_view(&nacre_rules::PledgedCore::decode_prefix(
+            &mut reader,
+            &mut decode,
+        )?)
+    } else {
+        let version = super::claimed_version(bytes).unwrap_or_default();
+        CommitmentCore::decode_prefix_for(&mut reader, version, &mut decode)?
+    };
     let wire = &bytes[..bytes.len() - reader.remaining()];
     Ok((
         core,

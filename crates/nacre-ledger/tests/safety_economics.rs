@@ -194,7 +194,8 @@ fn close(
         1544
     } else {
         assert!(journal.score_rows(1544).is_err());
-        1552
+        // Spec 16 uses 1008 rows per comparison under founding Pool policy 3.
+        nacre_codec::exam::TEXT_ROWS as u64
     };
     let header = ScoreTemplate {
         version: journal.block_version(),

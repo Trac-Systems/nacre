@@ -32,6 +32,15 @@ impl_nbe_struct!(MiningGrantEntry {
     revoked: bool,
 });
 
+/// A founding close finished by the last lock return of a revoked grant.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct AutomaticClose {
+    pub owner: Hash,
+    pub grant: Hash,
+    pub returned: u128,
+    pub deposit: u128,
+}
+
 pub(super) fn invalid_grant(_: GrantError) -> Error {
     Error::InvalidValue("mining grant")
 }
@@ -237,7 +246,14 @@ impl Ledger {
         })
     }
 
-    pub(super) fn return_mining_lock(&mut self, due: LedgerKey) -> Result<(), Error> {
+    /// Return one matured lock. Under the founding money terms (16 Money)
+    /// the return that clears the last lock of a revoked grant also closes
+    /// it: the leaf is deleted and free plus the storage deposit go to the
+    /// recorded owner, exactly as a 43 close with no lock would.
+    pub(super) fn return_mining_lock(
+        &mut self,
+        due: LedgerKey,
+    ) -> Result<Option<AutomaticClose>, Error> {
         let event = self.mining_event(due)?;
         let mut grant = self
             .mining_grant(event.owner)?
@@ -247,9 +263,20 @@ impl Ledger {
             .return_lock(event.due, event)
             .map_err(invalid_grant)?;
         (grant.free, grant.locked) = (returned.free, returned.locked);
+        let close = (self.safety.is_some() && grant.revoked && grant.locked == 0).then_some(
+            AutomaticClose {
+                owner: event.owner,
+                grant: grant.id,
+                returned: grant.free,
+                deposit: grant.deposit,
+            },
+        );
         self.write_mining_grant(event.owner, grant)?;
         self.remove_mining_key(due);
-        Ok(())
+        if let Some(close) = close {
+            self.close_mining_grant(close.owner, close.grant)?;
+        }
+        Ok(close)
     }
 
     fn remove_mining_key(&mut self, key: LedgerKey) {

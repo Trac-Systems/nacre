@@ -319,6 +319,10 @@ pub(super) fn tool_result(body: &[u8]) -> Result<CallToolResult, ErrorData> {
                 }
                 text
             }
+            // The node's automation session signed the prepared core.
+            (None, Some(prepared), Some(height)) if data["authority"].is_string() => format!(
+                "Prepared commitment {prepared}, signed by the node's automation session. File it with work/commit before block {height} passes."
+            ),
             // The prepared core goes to the isolated signer.
             (None, Some(prepared), Some(height)) => format!(
                 "Prepared commitment {prepared}. Sign its core with the author's isolated signer, then file it with work/commit before block {height} passes."

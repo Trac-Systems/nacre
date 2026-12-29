@@ -77,7 +77,7 @@ impl PasskeyCredential {
                     | SignerRole::CommitmentPayerPrimary
                     | SignerRole::RevealAuthor
                     | SignerRole::KemAccountPrimary
-                    | SignerRole::PledgeAuthorMaster
+                    | SignerRole::PledgeAuthor
             )
         {
             return Err(Error::InvalidPurpose);

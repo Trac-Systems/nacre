@@ -225,7 +225,7 @@ read handle a sampler needs and the rebuild after archive data loss.
 
 The node serves its own dashboard on its loopback address. Run `nacre dashboard` while the node runs and open the
 link it prints. The link works once, for 2 minutes, and a session lasts up to 8 hours. With AgentHub, open Nacre's
-page there. The dashboard shows the chain, your wallet, the model, mining and contributions, the network and the
+page there. The dashboard has a block explorer, your wallet, mining, training and settings, and it lists the
 requests waiting for your approval.
 
 ## Safety

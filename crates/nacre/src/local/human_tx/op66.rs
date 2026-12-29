@@ -436,7 +436,7 @@ pub(super) fn status(call: Start<'_>) -> Result<Value> {
         .0
         .read_on(intent.branch, Select::At(intent.at))
         .map_err(|error| intent.execution_error(&error))?;
-    let (provider, enabled) = node.19.advertised()?;
+    let (provider, enabled) = crate::local::service_host::advertised(node, &pin)?;
     service_value(pin.ledger().ledger(), provider, enabled)
 }
 

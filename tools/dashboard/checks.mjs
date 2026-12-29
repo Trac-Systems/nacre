@@ -24,18 +24,18 @@ try {
   const shot = name => page.shot(join(out, `checks-${name}.png`), false);
   await page.go(ready.url);
   await page.wait("document.querySelector('.shell')", 'the dashboard', 30);
-  const { open, click, set, text, see, close } = hands(page);
+  const { open, click, set, text, see, close, file: give } = hands(page);
 
   // Nobody is named as a publisher yet. Building alone needs only the grant.
-  await open('model/publish');
+  await open('advanced/publish');
   await set('Block', String(ready.height));
   await set('Publish', true);
   await click('Build release');
-  await see('This node may not publish models for you.');
+  await see('This node may not publish models.');
   await shot('publish-refused');
   await set('Publish', false);
   await click('Build release');
-  await see('It is not published.');
+  await see('PublishedNo');
   await close();
   writeFileSync(ready.publishers, ready.policy, { mode: 0o600 });
   const published = async () => {
@@ -57,12 +57,10 @@ try {
   assert.ok(patch > 82, 'the patch is on disk');
   console.log(`A release and a patch of ${patch} bytes were published.`);
 
-  await open('network/chain');
-  const { root } = await page.on('DOM.getDocument');
+  await open('advanced/checks');
   const choose = async (type, file) => {
-    await page.run(`(() => { const card = [...document.querySelectorAll('.card')].find(node => node.querySelector('h2').textContent === 'Check a proof'); card.querySelector('select').value = '${type}'; })()`);
-    const { nodeId } = await page.on('DOM.querySelector', { nodeId: root.nodeId, selector: 'main input[type=file]' });
-    await page.on('DOM.setFileInputFiles', { nodeId, files: [file] });
+    await page.run(`(() => { const card = [...document.querySelectorAll('.card')].find(node => node.querySelector('h2').textContent.trim() === 'Check a proof'); card.querySelector('select').value = '${type}'; })()`);
+    await give(file);
     await click('Check proof');
   };
   // A file from somewhere else is not read behind the person's back.
@@ -70,10 +68,10 @@ try {
   writeFileSync(elsewhere, readFileSync(join(ready.data, 'state.nbe')));
   await choose('BalanceProof', elsewhere);
   await see('The file is not in the import folder.');
-  for (const [type, file, detail] of [['BalanceProof', 'state.nbe', 'Verified state absence.'], ['Ancestry', 'ancestry.nbe', 'Verified ancestry']]) {
+  for (const [type, file, name] of [['BalanceProof', 'state.nbe', 'Balance'], ['Ancestry', 'ancestry.nbe', 'Blocks']]) {
     await choose(type, join(ready.data, file));
     await see('The proof is good');
-    assert.ok((await text()).includes(detail), await text());
+    assert.ok((await text()).includes(`File${file}`), `${name}: ${await text()}`);
     await shot(type.toLowerCase());
     await close();
   }
@@ -88,8 +86,8 @@ try {
   console.log(`Sending without a network: ${await page.run("document.querySelector('.toast.bad').textContent")}`);
   await shot('report-offline');
   await close();
-  await open('contribute/check');
-  await page.run("[...document.querySelectorAll('.card')].find(node => node.querySelector('h2').textContent === 'Report a wrong score').querySelector('input').id = 'report-block'");
+  await open('advanced/checks');
+  await page.run("[...document.querySelectorAll('.card')].find(node => node.querySelector('h2').textContent.trim() === 'Report a wrong score').querySelector('input').id = 'report-block'");
   await page.run(`document.getElementById('report-block').value = '${ready.height}'`);
   await set('Comparison', '1');
   await click('Score it again');
@@ -99,17 +97,16 @@ try {
 
   // The connection log of this node, and what it says about itself.
   await close();
-  await open('network/logs');
+  await open('advanced/log');
   // This fixture has no transport, and the node says so.
   await see('Transport unavailable (sidecar bundle missing).');
   await page.shot(join(out, 'checks-log.png'));
-  await open('home');
-  await see('Memory of the node');
-  assert.match(await page.run("[...document.querySelectorAll('.stat')].find(node => node.textContent.includes('Memory of the node')).querySelector('b').textContent"), /^[\d.]+ [MG]B$/);
   await open('settings');
-  await see('May use');
+  await see('Graphics memory');
+  const memory = await page.run("[...document.querySelectorAll('.stat')].find(node => node.textContent.endsWith('Memory')).querySelector('b').textContent");
+  assert.match(memory, /^[\d.]+ [MG]B$/);
   await page.shot(join(out, 'checks-settings.png'));
-  console.log(`The log says why there is no connection. ${await page.run("[...document.querySelectorAll('.kv')].find(node => node.textContent.startsWith('May use')).textContent")}.`);
+  console.log(`The log says why there is no connection. The node uses ${memory}.`);
 
   // Refusals above are part of the run. Nothing else may fail.
   const wrong = page.problems.filter(line => !/status of (403|404)/.test(line));

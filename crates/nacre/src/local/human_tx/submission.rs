@@ -3,7 +3,7 @@ use nacre_codec::{Decode, Encode, Hash, VarU64};
 use nacre_crypto::{Net, SigningPurpose};
 use nacre_ledger::{
     AccountSigningContext, AuthRule, AuthorityPolicy, Ledger, Proof, Signer, TxParticipant,
-    TxSender,
+    TxSender, UnsignedTx,
 };
 use nacre_order::node::At;
 
@@ -106,6 +106,61 @@ impl Submission {
             payer_proof,
             memo: wire(submit, "memo")?,
             action: Vec::new(),
+        })
+    }
+
+    /// One action from `account` on `lane` with no sponsor, no tip and an
+    /// empty memo.
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::local) fn sole(
+        at: At,
+        account: Hash,
+        lane: u16,
+        nonce: u64,
+        max_base_fee: u128,
+        unit_limit: u64,
+        valid_until: u64,
+        action: Vec<u8>,
+    ) -> Self {
+        Self {
+            at,
+            account,
+            max_base_fee,
+            tip: 0,
+            unit_limit,
+            action,
+            lane,
+            nonce,
+            valid_until,
+            sponsor: None,
+            payer_proof: None,
+            memo: Vec::new(),
+        }
+    }
+
+    pub(super) fn opening(
+        parent: &UnsignedTx<'_>,
+        at: At,
+        action: Vec<u8>,
+        valid_until: u64,
+    ) -> Result<Self, Code> {
+        let participant = &parent.sender().participant;
+        Ok(Self {
+            at,
+            account: participant.account,
+            action,
+            max_base_fee: parent.max_base_fee(),
+            tip: parent.tip(),
+            unit_limit: parent.unit_limit(),
+            lane: participant.lane,
+            nonce: participant
+                .nonce
+                .checked_add(1)
+                .ok_or(Code::LimitExceeded)?,
+            valid_until,
+            sponsor: None,
+            payer_proof: None,
+            memo: Vec::new(),
         })
     }
 

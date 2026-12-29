@@ -238,6 +238,52 @@ pub(crate) fn claimed_version(raw: &[u8]) -> Option<nacre_rules::trials::Trainin
     }
 }
 
+/// Whether a signed commitment or opening is a version 8 record. Only a
+/// founding-profile trial takes it, and its trial's rules still select the
+/// version 7 layout around the version 8 tag.
+pub(crate) fn pledged(raw: &[u8]) -> bool {
+    raw.starts_with(&nacre_rules::PLEDGED_VERSION.to_le_bytes())
+}
+
+/// The canonical core through stamp of a decoded signed commitment: the
+/// version 6 or 7 core, or the version 8 core with its pledge terms, taken
+/// from `bytes` and checked against `core`.
+pub(crate) fn core_wire(
+    bytes: &[u8],
+    core: &nacre_rules::admission::CommitmentCore<'_>,
+) -> Option<Vec<u8>> {
+    if !pledged(bytes) {
+        return Some(core.wire_for(claimed_version(bytes).unwrap_or_default()));
+    }
+    let mut reader = nacre_codec::Reader::new(bytes);
+    let decoded =
+        nacre_rules::PledgedCore::decode_prefix::<nacre_codec::Error>(&mut reader, |reader| {
+            reader.take(core.declaration.len()).map(drop)
+        })
+        .ok()?;
+    (pledged_view(&decoded) == *core).then(|| bytes[..bytes.len() - reader.remaining()].to_vec())
+}
+
+/// The commitment fields of a version 8 core that the version 6 and 7
+/// grammar shares. Its pledge terms stay in the signed bytes.
+pub(crate) fn pledged_view<'a>(
+    core: &nacre_rules::PledgedCore<'a>,
+) -> nacre_rules::admission::CommitmentCore<'a> {
+    nacre_rules::admission::CommitmentCore {
+        context: core.context,
+        rules: core.rules,
+        pool: core.pool,
+        author: core.author,
+        payer: core.payer,
+        hidden: core.hidden,
+        bounty: core.bounty,
+        expected: core.expected,
+        declaration: core.declaration,
+        fee: core.fee,
+        stamp: core.stamp,
+    }
+}
+
 fn review_cost(delegate: &Key) -> Allowance {
     // Review hashes a single Hybrid initial rule, including its rule tag.
     let key_bytes = (1 + size_of::<PublicKey>() + delegate_key_len(delegate)) as u64;

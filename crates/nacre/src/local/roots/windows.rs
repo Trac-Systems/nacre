@@ -338,6 +338,11 @@ impl Root {
         self.storage_root(SESSIONS_DIR, false)
     }
 
+    /// The sessions directory, created private if absent, for a new key seed.
+    pub(in crate::local) fn create_wallet_sessions(&self) -> io::Result<Self> {
+        self.storage_root(SESSIONS_DIR, true)
+    }
+
     /// The reviewed transaction queue of the foreground producer.
     pub(in crate::local) fn wallet_pending(&self, create: bool) -> io::Result<Self> {
         self.storage_root(WALLET_PENDING, create)

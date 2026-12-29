@@ -13,6 +13,9 @@ fixture-file-allocation = []
 [lints]
 workspace = true
 
+[dependencies]
+zeroize = "=1.9.2"
+
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 libc = "=0.2.191"
 
@@ -29,6 +32,9 @@ windows-sys = { version = "=0.61.2", features = [
     "Wdk_Storage_FileSystem",
     "Wdk_Foundation",
     "Win32_Security_Authorization",
+    # Protected storage of the mining signer.
+    "Win32_Foundation",
+    "Win32_Security_Cryptography",
     # Console and ConPTY adapters.
     "Win32_System_Console",
     # Overlapped file and pipe I/O.

@@ -199,6 +199,12 @@ pub fn decode_context_for(
     decode_context_version(reader, version.wire_version())
 }
 
+/// The trial context of a Commitment 8 or Reveal 8 record of the
+/// founding profile.
+pub fn decode_pledged_context(reader: &mut Reader<'_>) -> Result<TrainingContext, Error> {
+    decode_context_version(reader, crate::PLEDGED_VERSION)
+}
+
 fn decode_context_version(reader: &mut Reader<'_>, version: u16) -> Result<TrainingContext, Error> {
     crate::require_version(reader, version)?;
     let net = (u32::decode(reader)?, u32::decode(reader)?);
@@ -336,6 +342,17 @@ pub fn hiding_preimage_for(
     version: TrainingVersion,
 ) -> Vec<u8> {
     hiding_preimage_version(context, author, salt, payload, version.wire_version())
+}
+
+/// The commit-hide preimage of a Commitment 8 record: the version 7
+/// layout under the version 8 tag.
+pub fn pledged_hiding_preimage(
+    context: TrainingContext,
+    author: Hash,
+    salt: Hash,
+    payload: Hash,
+) -> Vec<u8> {
+    hiding_preimage_version(context, author, salt, payload, crate::PLEDGED_VERSION)
 }
 
 fn hiding_preimage_version(

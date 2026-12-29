@@ -27,7 +27,7 @@ TOKENIZER_DIR = os.environ.get("NACRE_TEXT_TOKENIZER_DIR")
 NETWORK = int.from_bytes(b"NT1\0", "little")
 TIME_MS = 1800000000000
 # G of `nacre-founding generate` on the same inputs (crates/nacre-founding/tests).
-RUST_GENESIS = "4f9327dcbef34ca2f575f108ef500bd43403b1de143dbce30fb9c4fe67532d8c"
+RUST_GENESIS = "d4e04327ccc650b27f32c3a6fe05b3ddfabd9cfff8b07a458a04987874ff4054"
 CATALOG = ("Blob", "Source", "Document", "Problem", "Shard", "Suites", "Pool")
 
 

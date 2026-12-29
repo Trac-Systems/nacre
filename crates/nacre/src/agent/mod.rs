@@ -1,7 +1,13 @@
-//! Trusted, local development entry points. Consensus does not consume these
-//! approvals, scheduler state or publication inventories.
+//! Trusted, local development entry points. Consensus does not consume this
+//! model list, scheduler state or publication inventories.
+//!
+//! The built-in model client sends work only to the models the person lists
+//! in `models.json`. Without that file it is off, and the person's own agent
+//! drives the node through MCP or the CLI.
 
 mod client;
+mod models;
+pub(in crate::local) use models::{MAX_ID_BYTES, MAX_MODELS, Models, steering, steering_choice};
 mod policy;
 mod provenance;
 #[cfg(all(test, unix))]
@@ -33,8 +39,9 @@ use serde::{Deserialize, Deserializer, de::DeserializeOwned};
 use windows::{FileIdentity, fixture_tree};
 
 use self::{
-    client::Credential,
-    policy::{APPROVED_FILE, Approved, CAPACITY_FILE, Capacity, Job, Lane, Role},
+    client::{Credential, Route},
+    models::Model,
+    policy::{Job, Role},
     provenance::{
         Candidate, Destination, HistoryCheckpoint, HistoryRoot, Inventory, LegacyInventory,
         read_paged,
@@ -99,8 +106,10 @@ impl From<Error> for Failure {
         }
         #[cfg(unix)]
         Failure::Agent(match error {
-            Error::Policy => "Development agent policy rejected this job.",
-            Error::Credential => "The selected role credential is unavailable.",
+            Error::Policy => {
+                "The job names no model with the needed role in models.json, or breaks a job rule."
+            }
+            Error::Credential => "The key file named in models.json is unavailable or not private.",
             Error::Capacity => "Development capacity is unavailable.",
             Error::Transport => "The development request did not produce a verified result.",
             Error::Provenance => "The development origin or review evidence could not be verified.",
@@ -133,6 +142,7 @@ pub(crate) fn run(args: &[OsString]) -> std::result::Result<String, Failure> {
     let (data, config) = (roots[0].as_ref().ok_or(Failure::DataRootDenied)?, &config);
     let scheduler = Scheduler(config);
     let input = read_bounded(io::stdin().lock())?;
+    let models = || Models::read(config);
     #[cfg(unix)]
     let approved: Vec<_> = [
         RootKind::Data,
@@ -146,9 +156,21 @@ pub(crate) fn run(args: &[OsString]) -> std::result::Result<String, Failure> {
     #[cfg(windows)]
     let approved: Vec<_> = roots.iter().flatten().collect();
     let output = match operation.to_str() {
-        Some("contributor") => dispatch(data, scheduler, &approved, Role::Contributor, &input),
-        Some("teacher") => dispatch(data, scheduler, &approved, Role::Teacher, &input),
-        Some("recipe") => commit_recipe(data, scheduler, &input),
+        Some(role @ ("contributor" | "teacher")) => {
+            let role = if role == "teacher" {
+                Role::Teacher
+            } else {
+                Role::Contributor
+            };
+            let models = models()?.ok_or_else(models::off)?;
+            dispatch(data, scheduler, &approved, &models, role, &input)
+        }
+        Some("models") => {
+            let models = models()?;
+            let steering = super::contributor::steering_in_force(data, models.as_ref())?;
+            Ok(selection(models.as_ref(), &steering))
+        }
+        Some("recipe") => commit_recipe(data, scheduler, models()?.as_ref(), &input),
         Some("check-post" | "check-pool") => {
             let destination = if operation == "check-post" {
                 Destination::Post
@@ -159,9 +181,15 @@ pub(crate) fn run(args: &[OsString]) -> std::result::Result<String, Failure> {
             let root = crate::status::open_tokenizer_dir(data)?;
             let tokenizer = nacre_text::Tokenizer::load_files(|file| root.open_read(file))
                 .map_err(|_| Error::Provenance)?;
-            check_publication(data, scheduler, &candidates, destination, |text| {
-                tokenizer.encode(text).map_err(|_| Error::Provenance)
-            })
+            let models = models()?;
+            check_publication(
+                data,
+                scheduler,
+                models.as_ref(),
+                &candidates,
+                destination,
+                |text| tokenizer.encode(text).map_err(|_| Error::Provenance),
+            )
         }
         Some("pack-history") => provenance::pack_history(scheduler.0, decode(&input)?),
         Some("fingerprint") => {
@@ -186,20 +214,66 @@ pub(crate) fn run(args: &[OsString]) -> std::result::Result<String, Failure> {
     Ok(output)
 }
 
+/// The checked model list and the steering choice in force, for a program
+/// that sends its model requests through `nacre agent`: the IDs with their
+/// roles and limits, never the endpoint, the key file or a header. `planners`
+/// are the models that plan unattended attempts under the choice, in order,
+/// and `teachers` the ones with the teacher role.
+fn selection(models: Option<&Models>, steering: &str) -> String {
+    let listed = models.map_or(&[][..], Models::models);
+    let planners: Vec<&str> = match (steering, models) {
+        ("off", _) | (_, None) => Vec::new(),
+        ("auto", Some(models)) => models.planners().map(Model::id).collect(),
+        (id, Some(_)) => vec![id],
+    };
+    let mut output = serde_json::json!({
+        "configured": models.is_some(),
+        "models": listed
+            .iter()
+            .map(|model| {
+                serde_json::json!({
+                    "id": model.id(),
+                    "roles": models::ModelRole::ALL
+                        .into_iter()
+                        .filter(|role| model.has(*role))
+                        .map(models::ModelRole::name)
+                        .collect::<Vec<_>>(),
+                    "max_in_flight": model.max_in_flight(),
+                })
+            })
+            .collect::<Vec<_>>(),
+        "steering": steering,
+        "planners": planners,
+        "teachers": listed
+            .iter()
+            .filter(|model| model.has(models::ModelRole::Teacher))
+            .map(Model::id)
+            .collect::<Vec<_>>(),
+    })
+    .to_string();
+    output.push('\n');
+    output
+}
+
 fn dispatch(
     data: &Root,
     scheduler: Scheduler<'_>,
     approved_roots: &[&Root],
+    models: &Models,
     role: Role,
     input: &[u8],
 ) -> Result<String> {
     let job: Job = decode(input)?;
-    let approved = approved(data)?;
-    let lane = job.identify(role, &approved)?;
+    let model = job.identify(role, models)?;
     let _fixture_dirs = require_fixture_trees(data)?;
     require_running(data, &scheduler)?;
     let payload = client::payload(&job)?;
-    let credential = Credential::load(approved_roots, scheduler.0, role)?;
+    // The key is read for each request and only into memory.
+    let credential = models
+        .key_file()
+        .map(|path| Credential::load(path, approved_roots))
+        .transpose()?;
+    let route = Route::new(models, model, credential.as_ref());
     let client = client::Client::resolve()?;
     let mut binding = Hasher::new(HashContext::RecipeInput);
     binding.update(&[
@@ -208,27 +282,23 @@ fn dispatch(
     ]);
     binding.update(&job.timeout_seconds.to_le_bytes());
     binding.update(&payload);
-    let (idempotency, deadline) = reserve_dispatch(
+    let idempotency = reserve_dispatch(
         data,
         &scheduler,
         &job,
         role,
-        lane,
+        model,
         binding.finalize(),
-        || seconds(SystemTime::now()),
+        || {
+            same_list(scheduler.0, models)?;
+            seconds(SystemTime::now())
+        },
     )?;
-    let past = |limit| seconds(SystemTime::now()).map_or(true, |now| now >= limit);
     let interrupted = Cell::new(false);
-    let delivery = client.send(&job, &payload, &credential, &idempotency, |starting| {
+    let delivery = client.send(&job, &payload, &route, &idempotency, |_| {
         let stop = stopped(data);
         interrupted.set(interrupted.get() || stop);
-        stop || deadline.is_some_and(|end| {
-            past(if starting {
-                end - job.timeout_seconds
-            } else {
-                end
-            })
-        })
+        stop
     });
     scheduler.settle(|state| {
         if interrupted.get() || stopped(data) {
@@ -253,10 +323,12 @@ fn reserve_dispatch(
     scheduler: &Scheduler<'_>,
     job: &Job,
     role: Role,
-    lane: Lane,
+    model: &Model,
     payload: Hash,
+    // Runs under the scheduler lock: the time, or the refusal of a job whose
+    // checks no longer hold.
     clock: impl FnOnce() -> Result<u64>,
-) -> Result<(String, Option<u64>)> {
+) -> Result<String> {
     require_running(data, scheduler)?;
     scheduler
         .update(|state| {
@@ -264,16 +336,20 @@ fn reserve_dispatch(
                 state.observe_stop();
                 return Ok(None);
             }
-            let capacity: Capacity = read_local_json(
-                data.open_read(CAPACITY_FILE).map_err(|_| Error::Capacity)?,
-                Error::Capacity,
-            )?;
             let now = clock()?;
-            let deadline = job.may_start(role, lane, now)?;
-            let key = state.reserve(job, role, lane, &capacity, now, payload)?;
-            Ok(Some((key, deadline)))
+            state.reserve(job, role, model, now, payload).map(Some)
         })?
         .ok_or(Error::Capacity)
+}
+
+/// Under the scheduler lock, the list in `config` is still `models`, so a
+/// lower `max_in_flight` or a removed model holds for a job checked a moment
+/// earlier too.
+fn same_list(config: &Root, models: &Models) -> Result<()> {
+    match Models::read(config) {
+        Ok(Some(current)) if current == *models => Ok(()),
+        _ => Err(Error::Policy),
+    }
 }
 
 fn require_running(data: &Root, scheduler: &Scheduler<'_>) -> Result<()> {
@@ -291,29 +367,6 @@ fn stopped(data: &Root) -> bool {
     !matches!(data.open_read(STOP), Err(error) if error.kind() == io::ErrorKind::NotFound)
 }
 
-pub(in crate::local) fn approved_profiles(data: &Root) -> Option<Vec<String>> {
-    const APPROVAL_BYTES: u64 = 4096;
-    let mut raw = Vec::new();
-    data.open_read(APPROVED_FILE)
-        .ok()?
-        .take(APPROVAL_BYTES + 1)
-        .read_to_end(&mut raw)
-        .ok()?;
-    if raw.len() as u64 > APPROVAL_BYTES {
-        return None;
-    }
-    let approved = decode::<Approved>(&raw).ok()?.validate().ok()?;
-    Some(approved.models().into_iter().map(str::to_owned).collect())
-}
-
-fn approved(data: &Root) -> Result<Approved> {
-    let approvals: Approved = read_local_json(
-        data.open_read(APPROVED_FILE).map_err(|_| Error::Policy)?,
-        Error::Policy,
-    )?;
-    approvals.validate()
-}
-
 fn provenance_io(error: io::Error) -> Error {
     #[cfg(windows)]
     if matches!(
@@ -326,26 +379,28 @@ fn provenance_io(error: io::Error) -> Error {
     Error::Provenance
 }
 
+/// Open both role fixture folders. A missing folder, and a missing
+/// `agent-fixtures` parent, is created empty; an entry that is not a
+/// directory still fails.
 fn require_fixture_trees(data: &Root) -> Result<[Root; 2]> {
     let open = |role: Role| {
-        data.open_dir(role.fixtures())
+        data.create_dir(role.fixtures())
             .map_err(|_| Error::Provenance)
     };
     Ok([open(Role::Contributor)?, open(Role::Teacher)?])
 }
 
+/// Check candidates for a post or a pool. Teacher material needs its model
+/// in `models` with the teacher role, both now and when the result is
+/// published; material from people needs no model list.
 fn check_publication(
     data: &Root,
     scheduler: Scheduler<'_>,
+    models: Option<&Models>,
     candidates: &[Candidate],
     destination: Destination,
     encode: impl Fn(&str) -> Result<Vec<u32>>,
 ) -> Result<String> {
-    let approvals = data.open_read(APPROVED_FILE).map_err(|_| Error::Policy)?;
-    let approval_id = FileIdentity::read(&approvals)?;
-    let allowed: Approved = read_local_json(approvals.try_clone()?, Error::Policy)?;
-    let allowed = allowed.validate()?;
-
     let open = |name| private::open(scheduler.0, name).map_err(provenance_io);
     let mut inventory_file = open(INVENTORY)?;
     let checkpoint_file = open(HISTORY_CHECKPOINT)?;
@@ -386,12 +441,12 @@ fn check_publication(
         // Match their original identities against the current directory entries.
         if FileIdentity::read(&open(INVENTORY)?)? != inventory_id
             || FileIdentity::read(&open(HISTORY_CHECKPOINT)?)? != checkpoint_id
-            || FileIdentity::read(&data.open_read(APPROVED_FILE)?)? != approval_id
             || fixture_tree(data, None)? != fixtures
+            || !matches!(Models::read(scheduler.0), Ok(current) if current.as_ref() == models)
         {
             return Err(Error::Provenance);
         }
-        let reports = publication.reports(&fixture_ids, &allowed, state)?;
+        let reports = publication.reports(&fixture_ids, models, state)?;
         let mut output = serde_json::to_string(&reports).map_err(|_| Error::Storage)?;
         output.push('\n');
         Ok(output)
@@ -427,6 +482,7 @@ fn fixture_tree(
     data: &Root,
     hashes: Option<&mut BTreeSet<Hash>>,
 ) -> Result<BTreeMap<PathBuf, FileIdentity>> {
+    require_fixture_trees(data)?;
     let root = data.open_dir(FIXTURES).map_err(|_| Error::Provenance)?;
     let mut entries = BTreeMap::new();
     collect_fixtures(&root, Path::new(""), 0, hashes, &mut entries)?;
@@ -504,22 +560,6 @@ fn local_file_len(file: &std::fs::File) -> Result<u64> {
 fn local_file_len(file: &File) -> Result<u64> {
     let info = storage::file_stamp(file)?.require_single_link()?;
     Ok(info.length)
-}
-
-fn read_local_json<T: DeserializeOwned>(file: std::fs::File, invalid: Error) -> Result<T> {
-    let len = local_file_len(&file)?;
-    let mut input = file.take(len.saturating_add(1));
-    let value = serde_json::from_reader(BufReader::new(&mut input)).map_err(|error| {
-        if error.is_io() {
-            Error::Storage
-        } else {
-            invalid
-        }
-    })?;
-    if input.limit() != 1 {
-        return Err(Error::Storage);
-    }
-    Ok(value)
 }
 
 fn fixture_ids(mut file: &File) -> Result<[Hash; 2]> {
@@ -605,7 +645,12 @@ fn present_requests<'de, D: Deserializer<'de>>(
     Vec::deserialize(input).map(Some)
 }
 
-fn commit_recipe(data: &Root, scheduler: Scheduler<'_>, input: &[u8]) -> Result<String> {
+fn commit_recipe(
+    data: &Root,
+    scheduler: Scheduler<'_>,
+    models: Option<&Models>,
+    input: &[u8],
+) -> Result<String> {
     let input: RecipeInput = decode(input)?;
     if !identifier(&input.run) {
         return Err(Error::Provenance);
@@ -656,7 +701,13 @@ fn commit_recipe(data: &Root, scheduler: Scheduler<'_>, input: &[u8]) -> Result<
                     RecipeEvidence::Script(builder)
                 }
                 OriginInput::Model { model, requests } => {
-                    approved(data)?.lane(model)?;
+                    // The contributor model must still be in the person's list.
+                    if !models
+                        .and_then(|models| models.model(model))
+                        .is_some_and(Model::contributes)
+                    {
+                        return Err(Error::Policy);
+                    }
                     state.check_recipe_scratch(&input.run, requests.is_none())?;
                     if let Some(requests) = requests {
                         let mut expected = requests.iter();
@@ -900,9 +951,11 @@ pub(in crate::local) fn checked_exam_post(
     let tokenizer = nacre_text::Tokenizer::load_files(|file| dir.open_read(file))
         .map_err(|_| Error::Provenance)?;
     let candidates = [candidate];
+    let models = Models::read(config)?;
     let reports = check_publication(
         data,
         Scheduler(config),
+        models.as_ref(),
         &candidates,
         Destination::Post,
         |text| tokenizer.encode(text).map_err(|_| Error::Provenance),

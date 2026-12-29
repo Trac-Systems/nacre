@@ -4,7 +4,8 @@
   fetch.py --registry DATA/contributor/sources.json --manifest starter.json --out DIR
            [--only ID ...] [--max-bytes N]
 
-Only entries a human approved in the registry are fetched. A starter entry
+Only entries the person approved in the registry, one by one or through
+their standing source policy, are fetched. A starter entry
 is fetched from its manifest pin (a file with its sha1 or sha256, or a git
 commit). An entry the steering agent proposed (a Hugging Face dataset at a
 commit) is fetched file by file from the dataset's tree at that revision;
@@ -45,7 +46,7 @@ def load(path):
 def approved(registry):
     entries = registry.get("sources", []) if isinstance(registry, dict) else []
     return {e["id"]: e for e in entries if isinstance(e, dict) and e.get("status") == "approved"
-            and e.get("decided_by") == "human" and SAFE_ID.match(str(e.get("id", "")))}
+            and e.get("decided_by") in ("human", "policy") and SAFE_ID.match(str(e.get("id", "")))}
 
 
 def opener():

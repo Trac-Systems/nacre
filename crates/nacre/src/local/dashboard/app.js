@@ -3,28 +3,30 @@ import { hideTip } from '/charts.js';
 import approvals, { canDecide, requests, waiting } from '/consent.js';
 import { h, fill, icon, logo } from '/dom.js';
 import { count, words } from '/format.js';
-import { compare, node, standstill, upgrade, warnings } from '/state.js';
-import { explainTerms } from '/terms.js';
-import { Scope, active, command, halt, jobRow, onJobs, pill, toast } from '/ui.js';
-import contribute from '/views/contribute.js';
+import { compare, learnAccounts, learnNewest, learnPayout, node, standstill, synced, upgrade, warnings } from '/state.js';
+import { showTheme } from '/theme.js';
+import { Scope, active, halt, jobRow, onJobs, pill, toast } from '/ui.js';
+import advanced from '/views/advanced.js';
+import blocks from '/views/blocks.js';
 import home from '/views/home.js';
-import model from '/views/model.js';
-import network from '/views/network.js';
-import serve from '/views/serve.js';
+import mining from '/views/mining.js';
 import settings from '/views/settings.js';
+import training from '/views/training.js';
 import wallet from '/views/wallet.js';
 
+/** The six places a person goes to: the title, the picture and what draws it. */
 const SCREENS = {
-  home: ['Home', home],
-  wallet: ['Wallet', wallet],
-  model: ['Model', model],
-  contribute: ['Contribute', contribute],
-  serve: ['Serve', serve],
-  network: ['Network', network],
-  approvals: ['Approvals', approvals],
-  settings: ['Settings', settings],
+  home: ['Home', 'home', home],
+  blocks: ['Blocks', 'blocks', blocks],
+  wallet: ['Wallet', 'wallet', wallet],
+  mining: ['Mining', 'mine', mining],
+  training: ['Training', 'train', training],
+  settings: ['Settings', 'settings', settings],
 };
+/** Screens that are opened from another one: the title, where they belong and what draws them. */
+const INNER = { advanced: ['Advanced', 'settings', advanced], approvals: ['Approvals', null, approvals] };
 
+showTheme();
 const root = document.getElementById('app');
 if (window.top !== window.self) document.documentElement.classList.add('framed');
 
@@ -50,6 +52,7 @@ async function refresh() {
     Object.assign(node, { status, offline: false, error: null });
     node.measure(status);
     halt(standstill());
+    await learnNewest();
     // Every control that writes to the chain goes off or on with it.
     if (before !== standstill() && scope) dispatchEvent(new HashChangeEvent('hashchange'));
   } catch (error) {
@@ -72,7 +75,7 @@ async function refreshJobs() {
     const before = new Map(node.jobs.map(job => [job.job_id, job.state]));
     for (const job of jobs) {
       const old = before.get(job.job_id);
-      if (old && old !== job.state && !active(job)) node.note(`Job ${words(job.state).toLowerCase()}`, job.state === 'failed' ? 'bad' : 'ok');
+      if (old && old !== job.state && !active(job)) node.note(`Task ${words(job.state).toLowerCase()}`, job.state === 'failed' ? 'bad' : 'ok');
     }
     node.jobs = jobs;
     node.tell();
@@ -96,10 +99,10 @@ async function refreshRequests() {
   }
 }
 
-/** The number of waiting requests, on a link to them. */
-function asking(link) {
+/** The way to the requests of agents, with how many wait. */
+function requestsLink() {
   const number = h('em', { hidden: true });
-  link.append(number);
+  const link = h('a', { class: 'btn ghost small', href: '#/approvals', 'aria-label': 'Approvals' }, icon('approvals', 's'), h('span', null, 'Approvals'), number);
   node.listeners.add(() => {
     number.hidden = pending.length === 0;
     number.textContent = pending.length;
@@ -110,27 +113,27 @@ function asking(link) {
 
 let ended = false;
 
-function message(title, text, line) {
+function message(title, text) {
   ended = true;
   document.querySelectorAll('dialog').forEach(box => box.remove());
-  fill(root, h('main', { class: 'gate' }, logo(), h('h1', null, title), h('p', null, text), command(line)));
+  fill(root, h('main', { class: 'gate' }, logo(), h('h1', null, title), h('p', null, text)));
 }
 
 node.look = async () => {
   const failure = await refresh();
   if (failure) throw failure;
 };
-node.stopped = () => message('The node is stopped', 'Start it again on this computer, then open a new link.', 'nacre node start');
-const signedOut = () => ended || message('Open the dashboard from your computer', 'Run this command, then open the link it prints. A link works once.', 'nacre dashboard');
+node.stopped = () => message('Nacre is stopped', 'Start it again on this computer, then open the dashboard.');
+const signedOut = () => ended || message('You are signed out', 'Open the dashboard again from Nacre on this computer.');
 
 function chain() {
-  const box = h('a', { class: 'chain', href: '#/network/chain' });
+  const box = h('a', { class: 'chain', href: '#/blocks' });
   node.listeners.add(() => {
     const { status, offline } = node;
     const waits = status && (warnings(status.warning).length > 0 || upgrade(status)?.state === 'lacking');
     fill(box, offline ? pill('Not answering', 'bad') : !status ? pill('Loading') : [
-      standstill() ? pill(standstill() === 'conflict' ? 'Stopped' : 'Read-only', 'bad')
-        : waits ? pill('Needs attention', 'warn') : BigInt(status.lag) > 0n ? pill(`${count(status.lag)} to check`, 'warn') : pill('Up to date', 'ok'),
+      standstill() ? pill('Stopped', 'bad')
+        : waits ? pill('Needs attention', 'warn') : pill(...synced(status)),
       h('span', null, `Block ${count(status.head.height)}`),
     ]);
   });
@@ -139,10 +142,10 @@ function chain() {
 
 function jobsButton() {
   const number = h('em', { hidden: true });
-  const box = h('button', { class: 'btn ghost small', type: 'button', 'aria-label': 'Jobs' }, icon('jobs', 's'), h('span', null, 'Jobs'), number);
+  const box = h('button', { class: 'btn ghost small', type: 'button', 'aria-label': 'Tasks' }, icon('jobs', 's'), h('span', null, 'Tasks'), number);
   const list = h('div', { class: 'job-list' });
-  const sheet = h('dialog', { class: 'sheet', 'aria-label': 'Jobs' },
-    h('header', null, h('h2', null, 'Jobs'), h('button', { class: 'ib', type: 'button', 'aria-label': 'Close', onclick: () => sheet.close() }, icon('close', 's'))), list);
+  const sheet = h('dialog', { class: 'sheet', 'aria-label': 'Tasks' },
+    h('header', null, h('h2', null, 'Tasks'), h('button', { class: 'ib', type: 'button', 'aria-label': 'Close', onclick: () => sheet.close() }, icon('close', 's'))), list);
   sheet.addEventListener('click', event => event.target === sheet && sheet.close());
   box.addEventListener('click', () => {
     refreshJobs();
@@ -158,46 +161,42 @@ function jobsButton() {
     if (next === shown) return;
     shown = next;
     fill(list, node.jobs.length ? node.jobs.map(job => jobRow(job, refreshJobs))
-      : h('div', { class: 'state' }, h('b', null, 'No jobs'), h('p', null, 'Checks, exports and training runs show up here while they work.')));
+      : h('div', { class: 'state' }, h('b', null, 'No tasks'), h('p', null, 'Downloads, checks and training runs show up here.')));
   });
   return box;
 }
 
 function shell() {
-  const links = Object.entries(SCREENS).map(([name, [text]]) => h('a', { href: `#/${name}`, 'data-screen': name }, icon(name), h('span', null, text)));
-  asking(links.find(link => link.dataset.screen === 'approvals'));
-  // A phone has no room for another screen in its bar.
-  const small = asking(h('a', { class: 'btn ghost small only-phone', href: '#/approvals' }, icon('approvals', 's')));
+  const links = Object.entries(SCREENS).map(([name, [text, glyph]]) => h('a', { href: `#/${name}`, 'data-screen': name }, icon(glyph), h('span', null, text)));
   const title = h('h1', { tabindex: '-1' });
   const main = h('main', { id: 'main' });
   fill(root,
     h('a', { class: 'skip', href: '#main', onclick: event => { event.preventDefault(); title.focus(); } }, 'Skip to content'),
     h('div', { class: 'shell' },
       h('aside', null, h('div', { class: 'brand' }, logo(), 'Nacre'), h('nav', { 'aria-label': 'Screens' }, links), h('small', null, `Nacre ${version()}`)),
-      h('div', { class: 'body' }, h('div', { class: 'top' }, title, h('div', { class: 'tools' }, chain(), small, served('jobs/list') && jobsButton())), h('div', { class: 'scroller' }, main))));
+      h('div', { class: 'body' }, h('div', { class: 'top' }, title, h('div', { class: 'tools' }, chain(), canDecide() && requestsLink(), served('jobs/list') && jobsButton())), h('div', { class: 'scroller' }, main))));
 
   const open = async () => {
     const [, name, section] = location.hash.split('/');
-    const [text, draw] = SCREENS[name] ?? SCREENS.home;
+    const [text, place, draw] = SCREENS[name] ? [SCREENS[name][0], name, SCREENS[name][2]] : INNER[name] ?? [SCREENS.home[0], 'home', home];
     scope?.end();
     hideTip();
     scope = new Scope();
     title.textContent = text;
     document.title = `${text} - Nacre`;
     for (const link of links) {
-      if (link.dataset.screen === (SCREENS[name] ? name : 'home')) link.setAttribute('aria-current', 'page');
+      if (link.dataset.screen === place) link.setAttribute('aria-current', 'page');
       else link.removeAttribute('aria-current');
     }
-    main.parentElement.scrollTop = 0;
     main.setAttribute('aria-busy', 'true');
     const mine = scope;
-    const parts = await draw(scope, section);
+    const parts = await draw(scope, section && decodeURIComponent(section));
     if (mine.ended) return;
-    fill(main, parts, scope.rest());
+    main.parentElement.scrollTop = 0;
+    fill(main, parts);
     main.removeAttribute('aria-busy');
   };
   addEventListener('hashchange', open);
-  explainTerms(main);
   open();
 }
 
@@ -206,6 +205,8 @@ try {
   if (await start()) {
     await refresh();
     if (current()) {
+      await learnAccounts();
+      await learnPayout();
       shell();
       node.tell();
       refreshJobs();
@@ -218,6 +219,6 @@ try {
     }
   } else signedOut();
 } catch (error) {
-  if (error.code === 'unauthenticated') message('This link was already used', 'Links work once and expire after 2 minutes. Get a new one:', 'nacre dashboard');
-  else message('The node is not answering', 'Check that it is running, then open a new link.', 'nacre dashboard');
+  if (error.code === 'unauthenticated') message('This link was already used', 'A link works once. Open the dashboard again from Nacre on this computer.');
+  else message('Nacre is not answering', 'Check that it is running on this computer, then open the dashboard again.');
 }

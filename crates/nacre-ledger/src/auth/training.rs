@@ -5,8 +5,8 @@ use nacre_crypto::{Net, SigningPurpose};
 use crate::Ledger;
 
 use super::{
-    AccountSigningContext, AuthorityContent, AuthorityPolicy, Signer, TrainingDelegationScope,
-    transition::eligible_session,
+    AccountSigningContext, AuthorityContent, AuthorityPolicy, Signer, TRAINING_PLEDGE,
+    TrainingDelegationScope, transition::eligible_session,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -52,8 +52,9 @@ pub struct VerifiedCommitment {
     pledge: Option<PledgeAuthority>,
 }
 
-/// The author pledge of a Commitment 8 record and its separate Master
-/// authority over the same commitment core.
+/// The author pledge of a Commitment 8 record and its separate authority
+/// over the same commitment core: the author's Master rule or an author
+/// session holding the training pledge permission.
 #[derive(Clone, Debug)]
 struct PledgeAuthority {
     deposit: u128,
@@ -195,15 +196,38 @@ impl VerifiedCommitment {
                 .verify_master_authority(ledger, sponsor, self.policy.caps)?;
         }
         if let Some(pledge) = &self.pledge {
-            // Mandatory even for a Master author. Session, sponsor, delegate
-            // and mining keys cannot fill this slot.
+            // Mandatory even for a Master author. Only the author's Master
+            // rule or an eligible author session holding the training pledge
+            // permission fills this slot. Sponsor, delegate, recovery and
+            // mining keys cannot.
             if let (Some(rule), Some(initial)) = (&self.authority.initial, &pledge.risk.initial)
                 && rule != initial
             {
                 return Err(Error::InvalidValue("pledge initial rule"));
             }
-            self.signing_context(SigningPurpose::SafetyPledge, self.author, &self.core)?
-                .verify_master_authority(ledger, &pledge.risk, self.policy.caps)?;
+            let context =
+                self.signing_context(SigningPurpose::SafetyPledge, self.author, &self.core)?;
+            match pledge.risk.signer {
+                Signer::Session { key_id } => {
+                    let session = eligible_session(ledger, self.author, key_id, height)?;
+                    if !session.grant.permits(TRAINING_PLEDGE) {
+                        return Err(Error::InvalidValue("session pledge permission"));
+                    }
+                    if check_allowance
+                        && self.session_pledge_debit(key_id, pledge.deposit)?
+                            > session.remaining(height, [0; 32])?
+                    {
+                        return Err(Error::InvalidValue("session pledge allowance"));
+                    }
+                    context.verify_session_authority(
+                        ledger,
+                        &pledge.risk,
+                        &session.grant.keys(self.author, key_id),
+                        self.policy.caps,
+                    )?;
+                }
+                _ => context.verify_master_authority(ledger, &pledge.risk, self.policy.caps)?,
+            }
         }
         verify_author(
             ledger,
@@ -230,9 +254,26 @@ impl VerifiedCommitment {
         Ok(())
     }
 
+    /// The gross NACRE debit a session pledge by `key_id` adds to that
+    /// session's ring: the pledge principal, plus the fee when the same
+    /// session also signs the self-paid commitment.
+    fn session_pledge_debit(&self, key_id: u32, deposit: u128) -> Result<u128, Error> {
+        let fee =
+            if self.payer == self.author && self.authority.signer == (Signer::Session { key_id }) {
+                self.fee
+            } else {
+                0
+            };
+        deposit
+            .checked_add(fee)
+            .ok_or(Error::InvalidValue("session pledge allowance overflow"))
+    }
+
     /// Post the session allowance for a previously verified commitment in
     /// admission order on the budget copy. Funds and the signed fee formula
-    /// are checked by the monetary admission journal, which owns dedup.
+    /// are checked by the monetary admission journal, which owns dedup. A
+    /// session pledge posts its principal as a gross debit on its own ring,
+    /// a Master pledge never enters a ring.
     fn post_allowance(&self, ledger: &mut Ledger, height: u64) -> Result<(), Error> {
         if self.payer == self.author
             && let Signer::Session { key_id } = self.authority.signer
@@ -242,6 +283,16 @@ impl VerifiedCommitment {
                 return Err(Error::InvalidValue("session commitment permission"));
             }
             session.debit(height, [0; 32], self.fee, 0)?;
+            ledger.write_session(self.author, key_id, session, true)?;
+        }
+        if let Some(pledge) = &self.pledge
+            && let Signer::Session { key_id } = pledge.risk.signer
+        {
+            let mut session = eligible_session(ledger, self.author, key_id, height)?;
+            if !session.grant.permits(TRAINING_PLEDGE) {
+                return Err(Error::InvalidValue("session pledge permission"));
+            }
+            session.debit(height, [0; 32], pledge.deposit, 0)?;
             ledger.write_session(self.author, key_id, session, true)?;
         }
         Ok(())

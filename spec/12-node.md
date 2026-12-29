@@ -751,7 +751,9 @@ model (`wrong-branch`). Compare snapshot State and rules at that block
 An import ahead of checked history waits without issuing a reference.
 Acceptance starts or returns the principal's single follow job at the
 checked head. Other principals get `busy`. Resume after restart until
-cancelled. This path fetches no snapshot parts, skips no history and
+cancelled. After a round without progress against the same usable
+peers pause 500 ms, doubling up to 8 s; progress, another peer or a
+reconnected one retries at once. This path fetches no snapshot parts, skips no history and
 does not move the head. Report genesis sync, null checkpoint, replayed
 work and the checks skipped by score mode.
 

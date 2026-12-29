@@ -13,6 +13,7 @@ pub(crate) use startup_step;
 #[path = "agent/mod.rs"]
 pub(crate) mod agent;
 mod agent_reads;
+mod agent_standing;
 
 #[allow(
     dead_code,
@@ -83,7 +84,9 @@ mod service_dispute;
 mod service_fixture;
 mod service_host;
 mod session;
+mod session_key;
 mod tab_keys;
+mod tab_redeem;
 #[path = "local/human_tx/op69.rs"]
 mod tabs;
 mod trials;
@@ -146,6 +149,7 @@ mod prompts;
 pub(crate) mod readiness;
 mod recovered;
 mod registry;
+mod relay;
 mod resources;
 mod retention;
 pub(crate) mod roots;

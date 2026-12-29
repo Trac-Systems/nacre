@@ -137,8 +137,8 @@ fn admits(ad: Inv, valid: bool) {
 #[test]
 fn inventory_feed_found_data_and_download_agree() {
     for kind in 0..=u8::MAX {
-        let supported = matches!(kind, 0 | 5..=9 | 13..=59 | 64..=65 | 67..=73);
-        let mandatory = matches!(kind, 7 | 13 | 53..=59 | 64 | 65 | 67 | 69..=72);
+        let supported = matches!(kind, 0 | 5..=9 | 13..=59 | 64..=65 | 67..=74);
+        let mandatory = matches!(kind, 7 | 13 | 53..=59 | 64 | 65 | 67 | 69..=72 | 74);
         assert_eq!(enabled(kind), supported);
         let hello = Control::Hello(Hello {
             protocol: nacre_p2p::DataProtocol::Origin,

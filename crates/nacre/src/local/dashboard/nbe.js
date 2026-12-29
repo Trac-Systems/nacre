@@ -113,7 +113,7 @@ export const ACTIONS = {
   'wallet/tab-top-up': [37, ...object, ['amount', 'amount']],
   'wallet/tab-close': [39, ...object],
 };
-const TAGS = new Map(Object.entries(ACTIONS).map(([operation, [tag]]) => [tag, operation]));
+export const TAGS = new Map(Object.entries(ACTIONS).map(([operation, [tag]]) => [tag, operation]));
 
 /** An amount as it stands in an action. */
 export const wide = value => integer(value, 16);
@@ -226,7 +226,7 @@ export const header = record(from => {
   };
   return {
     height: String(at(42, 'u64')), time: String(at(82, 'u64')), work: String(at(90, 'u64')), producer: at(98, 'hash'), model: at(258, 'hash'),
-    transactions: at(322, 'u32'), gain: String(at(462, 'u64')), improvements: String(at(478, 'u64')),
+    transactions: at(322, 'u32'), gain: String(at(462, 'u64')), improvements: String(at(478, 'u64')), size: String(at(518, 'u64')),
   };
 });
 

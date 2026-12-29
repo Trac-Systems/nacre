@@ -30,6 +30,7 @@ use crate::{
     status::Objects,
 };
 
+use self::custody::{Source, Unlock};
 use super::{
     admit::Admission,
     branch::read_code,
@@ -258,7 +259,6 @@ pub(super) struct Statistics(Mutex<Counters>, Orders);
 #[derive(Default)]
 struct Counters {
     rate: Option<(std::time::Instant, u64)>,
-    won: u64,
     stale: u64,
 }
 
@@ -269,13 +269,13 @@ impl Statistics {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    pub(super) fn values(&self) -> (Option<u64>, u64, u64) {
+    pub(super) fn values(&self) -> (Option<u64>, u64) {
         let stats = self.update();
         let rate = stats
             .rate
             .filter(|(at, _)| at.elapsed().as_secs() < 5)
             .map(|(_, rate)| rate);
-        (rate, stats.won, stats.stale)
+        (rate, stats.stale)
     }
 }
 
@@ -425,9 +425,10 @@ impl Controller {
                         Order::End => break,
                     };
                     // Nobody answers a terminal prompt here: a stake key
-                    // that needs its password stays locked.
-                    let started = start_with(&admission, config, workers, Unlock::Never)
-                        .map_err(|error| error.details().1);
+                    // opens only from the host's OS-protected store.
+                    let started =
+                        start_with(&admission, config, workers, &data, Unlock::Unattended)
+                            .map_err(|error| error.details().1);
                     let (mut miner, halt) = match started {
                         Ok(started) => started,
                         Err(code) => {
@@ -594,10 +595,6 @@ impl Host for Hosted {
             if let Mined::Staged(at) = mined {
                 // The node's own child of a current parent is current.
                 node.17.advance(parent, at);
-                {
-                    let mut stats = self.statistics.update();
-                    stats.won = stats.won.saturating_add(1);
-                }
                 if !registered.is_empty() {
                     super::training_host::observe_registered(node, registered, at)?;
                 }
@@ -941,41 +938,24 @@ impl Halt {
     }
 }
 
-/// Whether a start may ask the terminal for the stake key's password.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Unlock {
-    /// `mining run` in the foreground terminal.
-    Terminal,
-    /// The page's control thread. A pinned grant mines without its signer.
-    Never,
-}
-
-/// The signer of a pinned grant, opened only where a terminal may ask.
-fn signer<S>(
-    grant: Option<Hash>,
-    unlock: Unlock,
-    open: impl FnOnce(Hash) -> Option<S>,
-) -> Option<S> {
-    match unlock {
-        Unlock::Terminal => grant.and_then(open),
-        Unlock::Never => None,
-    }
-}
-
 /// Open the one host publication and, for an explicitly pinned grant,
-/// try to unlock the dedicated local identity once in the terminal.
+/// unlock the dedicated local identity once: from the OS-protected store
+/// where the host opted in, else by its password in the terminal. `data`
+/// is the [`data_identity`] of the served data directory.
 pub(super) fn start(
     admission: &Arc<Admission<Node>>,
     config: MiningConfig,
     workers: NonZeroUsize,
+    data: &Hash,
 ) -> Result<(Miner, Halt), Failure> {
-    start_with(admission, config, workers, Unlock::Terminal)
+    start_with(admission, config, workers, data, Unlock::Terminal)
 }
 
 fn start_with(
     admission: &Arc<Admission<Node>>,
     config: MiningConfig,
     workers: NonZeroUsize,
+    data: &Hash,
     unlock: Unlock,
 ) -> Result<(Miner, Halt), Failure> {
     let MiningConfig {
@@ -1013,9 +993,9 @@ fn start_with(
             .configure(payout, grant)
             .map_err(|error| Failure::required_io(error, Code::Unavailable))?;
     }
-    let signer = signer(grant, unlock, |id| {
+    let signer = grant.and_then(|id| {
         admission
-            .update(|_, node| unlock_signer(node, payout, id))
+            .update(|_, node| unlock_signer(node, payout, id, data, unlock))
             .ok()
             .flatten()
     });
@@ -1052,7 +1032,13 @@ fn start_with(
     Ok((miner, Halt(halt)))
 }
 
-fn unlock_signer(node: &Node, payout: Hash, grant: Hash) -> Option<HostSigner> {
+fn unlock_signer(
+    node: &Node,
+    payout: Hash,
+    grant: Hash,
+    data: &Hash,
+    unlock: Unlock,
+) -> Option<HostSigner> {
     use crate::wallet::{PrivateTerminal, Prompt};
 
     let pin = node.0.read(Select::Head).ok()?;
@@ -1062,6 +1048,16 @@ fn unlock_signer(node: &Node, payout: Hash, grant: Hash) -> Option<HostSigner> {
     let dir = node.2.mining_host(false).ok()?;
     let identity = LockedIdentity::read_locked(private::open(&dir, IDENTITY).ok()?).ok()?;
     let grant_pin = GrantPin::configure(identity.public_key(), net, payout, grant, ledger).ok()?;
+    let stored = nacre_host::custody::system()
+        .map_err(|_| custody::Refusal::Unavailable)
+        .and_then(|store| custody::open(&dir, store, data, identity.public_key()));
+    match custody::source(unlock, stored) {
+        Source::Sealed(seeds) => {
+            return HostSigner::unlock_sealed(identity, grant_pin, seeds.expose(), ledger).ok();
+        }
+        Source::Locked => return None,
+        Source::Ask => {}
+    }
     let mut terminal = super::cli::human_terminal().ok()?;
     let memory = nacre_host::available_memory().ok()?;
     terminal.reserve_input_memory(usize::try_from(memory).unwrap_or(usize::MAX));
@@ -1071,6 +1067,27 @@ fn unlock_signer(node: &Node, payout: Hash, grant: Hash) -> Option<HostSigner> {
         .ok()?;
     let password = terminal.secret(Prompt::KeystorePassword).ok()?;
     HostSigner::unlock(identity, grant_pin, password, ledger).ok()
+}
+
+/// Record the opt-in of `mining key-create` for the mining host `dir`.
+pub(super) fn seal_custody(
+    dir: &Root,
+    store: &dyn nacre_host::custody::Store,
+    data: &Hash,
+    key: &[u8],
+    seeds: &[u8],
+) -> io::Result<()> {
+    custody::seal(dir, store, data, key, seeds)
+}
+
+/// Remove an earlier opt-in of the mining host `dir`.
+pub(super) fn forget_custody(
+    dir: &Root,
+    store: &dyn nacre_host::custody::Store,
+    data: &Hash,
+    key: &[u8],
+) -> io::Result<()> {
+    custody::forget(dir, store, data, key)
 }
 
 /// The process allowance for one search: the available cores within the
@@ -1089,6 +1106,8 @@ pub(super) fn host_time() -> u64 {
         .and_then(|time| u64::try_from(time.as_millis()).ok())
         .unwrap_or(0)
 }
+
+mod custody;
 
 #[cfg(test)]
 mod tests;

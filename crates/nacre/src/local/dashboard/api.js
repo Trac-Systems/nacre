@@ -24,8 +24,6 @@ export const built = operation => manifest.operations[operation]?.served === tru
 export const served = operation => built(operation) && (grant === null || grant.operations.includes(operation));
 /** Whether the node itself said that this session may use it. */
 export const granted = operation => built(operation) && grant !== null && grant.operations.includes(operation);
-/** Reserved for a person, with its own terminal command. */
-export const terminal = operation => manifest.operations[operation]?.terminal === true;
 
 function forget() {
   session = null;

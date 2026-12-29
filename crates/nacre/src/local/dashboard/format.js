@@ -31,6 +31,18 @@ export const symbol = asset => (asset === NACRE ? 'NACRE' : `units of ${short(as
 export const money = (units, asset = NACRE) => `${amount(units, asset)} ${symbol(asset)}`;
 
 /**
+ * An amount cut to what a person reads at a glance: two decimals, or the first
+ * three digits of anything below one coin. It never says more than there is.
+ */
+export function rounded(units, asset = NACRE) {
+  const value = big(units);
+  if (asset !== NACRE) return amount(value, asset);
+  const small = value > -COIN && value < COIN;
+  const step = 10n ** BigInt(small ? Math.max(0, String(value).replace('-', '').length - 3) : 6);
+  return amount((value / step) * step, asset);
+}
+
+/**
  * A whole number as digits, with commas only between groups of three as
  * `count` writes them. `1,50` is a decimal comma, not 150, so it is null.
  */
@@ -90,6 +102,14 @@ export function compact(value) {
 
 export const clock = ms => new Date(Number(ms)).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 export const date = ms => new Date(Number(ms)).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+
+/** How long ago, in the largest unit that fits. */
+export function ago(ms) {
+  const seconds = Math.max(0, Math.floor((Date.now() - Number(ms)) / 1000));
+  if (seconds < 60) return 'just now';
+  const [value, unit] = seconds < 3600 ? [seconds / 60, 'min'] : seconds < 172800 ? [seconds / 3600, 'h'] : [seconds / 86400, 'days'];
+  return `${count(Math.floor(value))} ${unit} ago`;
+}
 
 /** A point in time to the second, for lists that can go over midnight. */
 export const stamp = ms => new Date(Number(ms)).toLocaleString([], { dateStyle: 'medium', timeStyle: 'medium' });

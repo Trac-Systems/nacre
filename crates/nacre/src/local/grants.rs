@@ -509,6 +509,35 @@ impl Grants {
         self.insert(subject, scope, expires_ms, bootstrap, None)
     }
 
+    pub(super) fn restore_archive(
+        &mut self,
+        id: GrantId,
+        fingerprint: blake3::Hash,
+        subject: Subject,
+        scope: Scope,
+        expires_ms: u64,
+    ) -> Result<(), Code> {
+        if self.by_id.contains_key(&id) || self.by_secret.contains_key(&fingerprint) {
+            return Err(Code::Unverified);
+        }
+        self.by_id.insert(
+            id.clone(),
+            Grant {
+                checked: HashMap::new(),
+                subject,
+                scope,
+                expires_ms,
+                fingerprint,
+                csrf: None,
+                hub: None,
+                parent: None,
+                children: HashSet::new(),
+            },
+        );
+        self.by_secret.insert(fingerprint, id);
+        Ok(())
+    }
+
     pub(super) fn derive(
         &mut self,
         parent: GrantId,

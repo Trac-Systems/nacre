@@ -1115,7 +1115,7 @@ mod contributor {
     };
 
     use nacre_codec::{Decode, Encode, Hash, HashContext, h};
-    use nacre_crypto::{HybridSecretKey, Net, SigningPurpose};
+    use nacre_crypto::{HybridSecretKey, Net, SigningMessage, SigningPurpose};
     use nacre_edit::EditPayload;
     use nacre_exam::{CatalogSource, ObjectKey};
     use nacre_ledger::{
@@ -1242,12 +1242,60 @@ mod contributor {
         wire: &[u8],
         initial: Option<AuthRule>,
     ) -> Result<AuthorityContent> {
-        let signing = SigningContext::from_core(net, purpose, purpose.signer_role(), wire)?;
+        sign_as(key, Signer::Master, net, purpose, wire, initial)
+    }
+
+    /// Sign under `signer`. A version 8 core of the founding profile signs
+    /// under its own record version.
+    fn sign_as(
+        key: &HybridSecretKey,
+        signer: Signer,
+        net: Net,
+        purpose: SigningPurpose,
+        wire: &[u8],
+        initial: Option<AuthRule>,
+    ) -> Result<AuthorityContent> {
+        let message = if wire.starts_with(&nacre_rules::PLEDGED_VERSION.to_le_bytes()) {
+            SigningMessage::from_core_version(net, purpose, nacre_rules::PLEDGED_VERSION, wire)?
+        } else {
+            SigningContext::from_core(net, purpose, purpose.signer_role(), wire)?
+                .message()
+                .clone()
+        };
         Ok(AuthorityContent {
-            signer: Signer::Master,
+            signer,
             initial,
-            proof: Proof::new(vec![key.sign(signing.message())?])?,
+            proof: Proof::new(vec![key.sign(&message)?])?,
         })
+    }
+
+    /// The automation session key when `NACRE_CONTRIBUTOR_SESSION` names
+    /// `<key_id>:<seed file>`: the 32-byte ML-DSA-65 seed followed by the
+    /// 32-byte Ed25519 seed, as in the node's `sessions/` files. The person
+    /// granted it once with the main key, with session permissions 47
+    /// (pledge), 48 (commitment) and 49 (opening).
+    fn automation() -> Result<Option<(Signer, HybridSecretKey)>> {
+        let Some(named) = std::env::var_os("NACRE_CONTRIBUTOR_SESSION") else {
+            return Ok(None);
+        };
+        let named = named
+            .into_string()
+            .map_err(|_| "NACRE_CONTRIBUTOR_SESSION")?;
+        let (key_id, path) = named
+            .split_once(':')
+            .ok_or("NACRE_CONTRIBUTOR_SESSION is <key_id>:<seed file>")?;
+        let seed = fs::read(path)?;
+        let [ml_dsa, ed25519] = [&seed.get(..32), &seed.get(32..)]
+            .map(|part| part.and_then(|part| <&[u8; 32]>::try_from(part).ok()));
+        let (Some(ml_dsa), Some(ed25519)) = (ml_dsa, ed25519) else {
+            return Err("the session seed file holds 64 bytes".into());
+        };
+        Ok(Some((
+            Signer::Session {
+                key_id: key_id.parse()?,
+            },
+            HybridSecretKey::from_seeds(ml_dsa, ed25519)?,
+        )))
     }
 
     fn salt(payload: Hash) -> Hash {
@@ -1423,15 +1471,22 @@ mod contributor {
             at["fork"].as_u64().ok_or("fork")?.try_into()?,
         )?;
         let initial = prepared["initial"].as_bool().ok_or("initial")?;
-        let authority = sign(
-            &key,
-            net,
-            SigningPurpose::CommitSign,
-            &core,
-            initial.then(|| rule.clone()),
-        )?;
-        let mut tail = authority.to_nbe(AuthorityPolicy::default().caps)?;
+        // A version 8 core also needs the author pledge over the same core.
+        let pledged = core.starts_with(&nacre_rules::PLEDGED_VERSION.to_le_bytes());
+        let automation = automation()?;
+        if automation.is_some() && initial {
+            return Err("a session needs the account's installed rule".into());
+        }
+        let author_sign = |purpose| match &automation {
+            Some((signer, session)) => sign_as(session, signer.clone(), net, purpose, &core, None),
+            None => sign(&key, net, purpose, &core, initial.then(|| rule.clone())),
+        };
+        let caps = AuthorityPolicy::default().caps;
+        let mut tail = author_sign(SigningPurpose::CommitSign)?.to_nbe(caps)?;
         false.encode(&mut tail); // No sponsor.
+        if pledged {
+            tail.extend(author_sign(SigningPurpose::SafetyPledge)?.to_nbe(caps)?);
+        }
         let signed = [core.as_slice(), &tail].concat();
         let commit = h(HashContext::Commit, &signed);
         let deadline = &prepared["deadline"];
@@ -1443,6 +1498,7 @@ mod contributor {
             "length": number(&prepared["payload_bytes"])?,
             "rebase": prepared["rebase"].as_bool().ok_or("rebase")?,
             "anchor": deadline["anchor"], "trial": number(&deadline["trial"])?,
+            "pledged": pledged,
         });
         private(&state, saved.to_string().as_bytes())?;
         let calls = json!({
@@ -1534,15 +1590,30 @@ mod contributor {
             length,
             signals: 0,
         };
-        let mut signed = opening.wire();
+        // A pledged commitment opens as Reveal 8.
+        let mut signed = if state["pledged"].as_bool().unwrap_or_default() {
+            nacre_rules::pledged_reveal_wire(opening)
+        } else {
+            opening.wire()
+        };
         let initial = state["initial"].as_bool().ok_or("initial")?;
-        let authority = sign(
-            &key,
-            net,
-            SigningPurpose::RevealSign,
-            &signed,
-            initial.then(|| rule.clone()),
-        )?;
+        let authority = match automation()? {
+            Some((signer, session)) => sign_as(
+                &session,
+                signer,
+                net,
+                SigningPurpose::RevealSign,
+                &signed,
+                None,
+            )?,
+            None => sign(
+                &key,
+                net,
+                SigningPurpose::RevealSign,
+                &signed,
+                initial.then(|| rule.clone()),
+            )?,
+        };
         signed.extend(authority.to_nbe(wire.authority.caps)?);
         let opening_id = h(HashContext::Reveal, &signed);
 

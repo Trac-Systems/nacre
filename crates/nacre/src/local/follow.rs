@@ -58,6 +58,8 @@ const PAGE: u16 = 128;
 const ANCHORS: usize = 4096;
 /// One exchange with a peer: a Locate, Find or one part.
 const EXCHANGE: Duration = Duration::from_secs(10);
+/// The longest pause between rounds that made no progress.
+const MAX_IDLE: Duration = Duration::from_secs(8);
 /// Round interval once caught up, or while no peer is usable.
 const IDLE: Duration = Duration::from_millis(500);
 /// Bound the steps of one round so a stop is observed promptly.
@@ -732,11 +734,48 @@ impl From<Advance> for Checked {
     }
 }
 
+/// The pause before the next round. Rounds that make no progress against
+/// the same peers back off from [`IDLE`] to [`MAX_IDLE`]; progress or a
+/// changed peer set retries at once.
+#[derive(Debug)]
+struct Backoff {
+    /// Rounds in a row without progress against `peers`.
+    failures: u32,
+    peers: Vec<(Hash, u64)>,
+}
+
+impl Backoff {
+    fn new() -> Self {
+        Self {
+            failures: 0,
+            peers: Vec::new(),
+        }
+    }
+
+    /// The pause after a round against `peers`, none after progress.
+    fn after(&mut self, peers: Vec<(Hash, u64)>, progressed: bool) -> Option<Duration> {
+        if peers != self.peers {
+            self.peers = peers;
+            self.failures = 0;
+        }
+        if progressed {
+            self.failures = 0;
+            return None;
+        }
+        let pause = IDLE
+            .checked_mul(1 << self.failures.min(16))
+            .map_or(MAX_IDLE, |pause| pause.min(MAX_IDLE));
+        self.failures = self.failures.saturating_add(1);
+        Some(pause)
+    }
+}
+
 fn run(
     admission: &Admission<Node>,
     signal: &Signal,
     mut session: Option<Result<Session, sync::Error>>,
 ) {
+    let mut backoff = Backoff::new();
     while !signal.stopped() {
         let Ok(Some((id, network, identity))) = admission.update(|_, node| {
             node.6.check_open().ok()?;
@@ -833,8 +872,13 @@ fn run(
         if stopped.unwrap_or(true) {
             return;
         }
-        if !outcome.progressed {
-            signal.wait(IDLE);
+        let mut pins: Vec<_> = peers
+            .iter()
+            .map(|peer| (peer.key(), peer.generation()))
+            .collect();
+        pins.sort_unstable();
+        if let Some(pause) = backoff.after(pins, outcome.progressed) {
+            signal.wait(pause);
         }
     }
 }
@@ -1277,5 +1321,32 @@ fn failure_code(error: &sync::Error) -> Code {
         sync::Error::Archive(failure) => super::branch::read_code(failure),
         sync::Error::Incomplete | sync::Error::Protocol(_) => Code::Unverified,
         _ => Code::Unavailable,
+    }
+}
+
+#[cfg(test)]
+mod backoff_tests {
+    use super::*;
+
+    /// Validated peers that keep failing are retried less and less often,
+    /// up to the bound; progress or another peer set retries at once.
+    #[test]
+    fn unproductive_rounds_back_off_until_progress() {
+        let one = vec![([1; 32], 1)];
+        let mut backoff = Backoff::new();
+        assert_eq!(backoff.after(one.clone(), false), Some(IDLE));
+        let pauses: Vec<_> = (0..6).map(|_| backoff.after(one.clone(), false)).collect();
+        assert_eq!(
+            pauses,
+            [1, 2, 4, 8, 8, 8].map(|seconds| Some(Duration::from_secs(seconds)))
+        );
+        assert_eq!(backoff.after(one.clone(), true), None);
+        assert_eq!(backoff.after(one.clone(), false), Some(IDLE));
+        assert_eq!(
+            backoff.after(one.clone(), false),
+            Some(Duration::from_secs(1))
+        );
+        // A reconnected peer has a new generation: retried at once.
+        assert_eq!(backoff.after(vec![([1; 32], 2)], false), Some(IDLE));
     }
 }

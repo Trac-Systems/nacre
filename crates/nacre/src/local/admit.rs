@@ -10,6 +10,7 @@ use super::journal::{AttemptId, EffectId, GrantId};
 
 use super::{
     agent_reads::AgentReads,
+    agent_standing,
     auth::{Auth, Client, GrantId as HandleId, Invoker, approvals, decision},
     branch,
     codec::{OperationCodec, Value},
@@ -422,6 +423,8 @@ pub(crate) struct Admission<P: Policy> {
     hosting: Hosting,
     /// The read allowlist for scoped agent requests, fixed at start.
     reads: AgentReads,
+    /// The person's standing consent for named agent principals and rows.
+    standing: agent_standing::Source,
 }
 
 struct Request<'a, H> {
@@ -564,6 +567,7 @@ impl<P: Policy> Admission<P> {
             }),
             hosting,
             reads: AgentReads::default(),
+            standing: agent_standing::Source::default(),
         }
     }
 
@@ -575,6 +579,24 @@ impl<P: Policy> Admission<P> {
 
     pub(super) fn with_reads(mut self, reads: AgentReads) -> Self {
         self.reads = reads;
+        self
+    }
+
+    fn standing_covers<H>(&self, identity: &Identity<'_, H>, row: &Operation) -> bool {
+        let (Identity::Scoped { invoking, .. } | Identity::Job { invoking, .. }) = identity else {
+            return false;
+        };
+        super::auth::unix_ms().is_ok_and(|now| {
+            self.standing
+                .current()
+                .covers(invoking.principal, invoking.client, row, now)
+        })
+    }
+
+    /// Where the standing agent consent is read for each request that would
+    /// otherwise wait for a one-use decision.
+    pub(super) fn with_standing(mut self, standing: agent_standing::Source) -> Self {
+        self.standing = standing;
         self
     }
 
@@ -1218,8 +1240,10 @@ impl<P: Policy> Admission<P> {
         // Admission and launch). So does money moved by any other scoped
         // bearer except the local CLI's own, which runs the person's command
         // on this machine. The dashboard confirms money in its browser
-        // session, a step a bearer never takes. Nothing is reserved, signed
-        // or started before this answers.
+        // session, a step a bearer never takes. The person's standing
+        // consent for this principal, client and row stands in for the
+        // decision; every later check still applies. Nothing is reserved,
+        // signed or started before this answers.
         if request.scoped_client.is_some_and(|client| {
             client == Client::Mcp
                 || hosting == Hosting::Hosted
@@ -1227,6 +1251,7 @@ impl<P: Policy> Admission<P> {
         }) && !(self.reads.allows(row) && matches!(request.attempt, Attempt::Read))
             && request.approval.is_none()
             && matches!(session_mode, SessionMode::Admit)
+            && !self.standing_covers(&request.identity, row)
         {
             return Err(Code::HumanActionRequired);
         }

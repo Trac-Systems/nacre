@@ -157,11 +157,13 @@ fn open_503_reconciles_checked_receipts_and_restart() {
     let pin = node.0.read(Select::Head).unwrap();
     let queue = node.2.wallet_pending(true).unwrap();
     let name = hex(id);
+    // Reviewed at an earlier parent; the last inclusion height has passed.
     let mut stored = vec![0];
     pin.ancestor(pin.at().height - 1)
         .unwrap()
         .block_id
         .encode(&mut stored);
+    pin.at().height.encode(&mut stored);
     stored.extend_from_slice(&signed);
     private::replace(&queue, &name, &stored).unwrap();
     assert!(pending(&node.2, &pin).unwrap().exams.is_empty());
@@ -172,7 +174,9 @@ fn open_503_reconciles_checked_receipts_and_restart() {
         std::io::ErrorKind::NotFound
     );
 
-    stored[1..33].copy_from_slice(&pin.at().block_id);
+    // Reviewed at an earlier parent with its window still open: the copy
+    // stays queued for the new parent instead of waiting for a new review.
+    stored[33..41].copy_from_slice(&(pin.at().height + 1).to_le_bytes());
     private::replace(&queue, &name, &stored).unwrap();
     let queued = pending(&node.2, &pin).unwrap();
     assert_eq!(queued.exams, [signed]);

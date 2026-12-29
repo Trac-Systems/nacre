@@ -426,6 +426,19 @@ impl Ledger {
         Ok(())
     }
 
+    /// Install a checked session entry directly. Fixtures use this without
+    /// the granting transaction and its deposit posting.
+    #[cfg(feature = "fixture-replay")]
+    pub fn fixture_write_session(
+        &mut self,
+        account: Hash,
+        key_id: u32,
+        entry: SessionEntry,
+    ) -> Result<(), Error> {
+        entry.validate()?;
+        self.write_session(account, key_id, entry, false)
+    }
+
     pub(crate) fn delete_session(&mut self, account: Hash, key_id: u32) -> Result<(), Error> {
         let key = LedgerKey::Session { account, key_id };
         let digest = self.checked_key(&key)?;
@@ -915,7 +928,18 @@ impl Ledger {
         for (index, due) in due_events {
             scratch.due.remove(&index);
             if index.1 == 26 {
-                scratch.return_mining_lock(due)?;
+                if let Some(closed) = scratch.return_mining_lock(due)? {
+                    use crate::settlement::{WalletEvent, WalletKind};
+                    for (kind, amount) in [
+                        (WalletKind::GrantReturn, closed.returned),
+                        (WalletKind::DepositReturn, closed.deposit),
+                    ] {
+                        if amount > 0 {
+                            let grant = Some(closed.grant);
+                            record(WalletEvent::native(kind, grant, closed.owner, amount, None));
+                        }
+                    }
+                }
                 continue;
             }
             if matches!(index.1, 27 | 29 | 30) {
@@ -966,6 +990,39 @@ impl Ledger {
         }
         *self = scratch;
         Ok(burned)
+    }
+
+    /// The founding closes that the due returns of `height` finished on
+    /// `after`, the state produced from this parent by height start. Each
+    /// returns the grant's whole remaining principal to its owner.
+    pub(crate) fn due_grant_closes(
+        &self,
+        after: &Ledger,
+        height: u64,
+    ) -> Result<Vec<crate::settlement::MiningEffect>, Error> {
+        let mut closes = Vec::new();
+        for key in self
+            .due
+            .range((height, 26, [0; 32])..=(height, 26, [255; 32]))
+            .map(|(_, key)| *key)
+        {
+            let event = self.mining_event(key)?;
+            if after.mining_grant(event.owner)?.is_some() {
+                continue;
+            }
+            let grant = self
+                .mining_grant(event.owner)?
+                .ok_or(Error::InvalidValue("missing mining return grant"))?;
+            closes.push(crate::settlement::MiningEffect::Closed {
+                payout: event.owner,
+                grant: grant.id,
+                returned: grant
+                    .view(event.owner)
+                    .remaining_loss()
+                    .map_err(mining::invalid_grant)?,
+            });
+        }
+        Ok(closes)
     }
 
     pub(crate) fn wallet_grant_returns(

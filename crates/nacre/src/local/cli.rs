@@ -254,6 +254,9 @@ impl<'a> Invocation<'a> {
             Command::Local(entry) if entry.command == "mining key-create" => {
                 create_mining_key(self.data, json)
             }
+            Command::Local(entry) if entry.command == "wallet session-key-new" => {
+                super::session_key::run(self.data, &self.fields, json)
+            }
             Command::Local(entry) if entry.command == "wallet training-grant" => {
                 let grant = training_request(&Value::Object(self.fields))?;
                 training_grant(self.data, grant, json)
@@ -1063,7 +1066,12 @@ pub(crate) mod private_archive {
                 if launcher.data_path() != serving.path || opened != served {
                     return Err(Code::PermissionDenied.into());
                 }
-                let (started, _halt) = miner::start(&serving.admission, mining, search_workers())?;
+                let (started, _halt) = miner::start(
+                    &serving.admission,
+                    mining,
+                    search_workers(),
+                    &miner::data_identity(launcher.data_path()),
+                )?;
                 miner = Some(started);
                 Ok(())
             },
@@ -1464,6 +1472,8 @@ fn training_grant(
     })
 }
 
+/// A main-key action: signed on the private terminal against the archive,
+/// whether or not the node runs (spec 13 §3).
 pub(super) fn with_wallet_archive<T>(
     launcher: &Launcher,
     read: impl FnOnce(
@@ -1471,9 +1481,104 @@ pub(super) fn with_wallet_archive<T>(
         &dyn Fn() -> Result<(), Failure>,
     ) -> Result<T, Failure>,
 ) -> Result<T, Failure> {
-    with_stopped_archive(launcher, true, read)
+    with_live_archive(launcher, true, read)
 }
 
+/// How many times a review reinspects the archive when the running node
+/// changed its branch during one inspection.
+const PIN_ATTEMPTS: usize = 3;
+
+/// The running node as a human action sees it over its private endpoint.
+pub(super) trait RunningNode {
+    /// Its head, or `None` when no node answers.
+    fn head(&self) -> Result<Option<nacre_order::node::At>, Failure>;
+    /// Whether `at` is on the branch it serves now.
+    fn serves(&self, at: nacre_order::node::At) -> Result<bool, Failure>;
+    /// Whether the chain it serves includes the Tx `id`.
+    fn includes(&self, id: nacre_codec::Hash) -> Result<bool, Failure>;
+}
+
+/// The running node of `launcher`'s data root, over its private endpoint.
+pub(super) fn endpoint(launcher: &Launcher) -> impl RunningNode + '_ {
+    Endpoint(launcher)
+}
+
+/// The private endpoint of the node that holds the data root's writer lock.
+struct Endpoint<'a>(&'a Launcher);
+
+impl RunningNode for Endpoint<'_> {
+    fn head(&self) -> Result<Option<nacre_order::node::At>, Failure> {
+        use super::{branch, manifest::schema::Code};
+
+        let status = super::daemon::runtime()?.block_on(self.0.running_status())?;
+        status
+            .map(|status| branch::at(status.get("head").ok_or(Code::Unverified)?))
+            .transpose()
+            .map_err(Failure::from)
+    }
+
+    fn serves(&self, at: nacre_order::node::At) -> Result<bool, Failure> {
+        use super::{branch, codec::OperationCodec, grants::Client, manifest::schema::Code};
+
+        let codec = OperationCodec::new("chain/block").map_err(Failure::Interface)?;
+        let source = Value::Object([("at".into(), branch::at_value(at))].into());
+        let body = codec
+            .encode_request(&Value::Object([("source".into(), source)].into()))
+            .map_err(|_| Code::Internal)?;
+        let read = super::daemon::runtime()?.block_on(async {
+            self.0
+                .request(&codec, &body, Client::Cli)
+                .await?
+                .into_data()
+        });
+        match read {
+            Ok(_) => Ok(true),
+            Err(failure) if failure.details().1 == Code::WrongBranch => Ok(false),
+            Err(failure) => Err(failure),
+        }
+    }
+
+    fn includes(&self, id: nacre_codec::Hash) -> Result<bool, Failure> {
+        use super::{codec::OperationCodec, grants::Client, manifest::schema::Code};
+
+        let codec = OperationCodec::new("chain/tx").map_err(Failure::Interface)?;
+        let id = blake3::Hash::from_bytes(id).to_hex().to_string();
+        let body = codec
+            .encode_request(&Value::Object([("id".into(), Value::String(id))].into()))
+            .map_err(|_| Code::Internal)?;
+        let read = super::daemon::runtime()?.block_on(async {
+            self.0
+                .request(&codec, &body, Client::Cli)
+                .await?
+                .into_data()
+        });
+        match read {
+            Ok(_) => Ok(true),
+            Err(failure) if failure.details().1 == Code::NotFound => Ok(false),
+            Err(failure) => Err(failure),
+        }
+    }
+}
+
+/// Read the archive for a human action. A stopped node's writer lock is
+/// held through the interaction, as before. While the node runs, mining,
+/// following, serving and the training producer keep going: the archive is
+/// inspected beside the writer, and the review pins the inspected head only
+/// while the running node still serves it on its branch. Results reach the
+/// running node through its queue.
+pub(super) fn with_live_archive<T>(
+    launcher: &Launcher,
+    writable: bool,
+    read: impl FnOnce(
+        &nacre_order::node::Coordinator<crate::status::Objects>,
+        &dyn Fn() -> Result<(), Failure>,
+    ) -> Result<T, Failure>,
+) -> Result<T, Failure> {
+    open_archive(launcher, writable, Some(&Endpoint(launcher)), read)
+}
+
+/// A history choice (a finality conflict, an upgrade rejection) runs only
+/// on the stopped node, whose writer lock it holds throughout.
 pub(super) fn with_stopped_archive<T>(
     launcher: &Launcher,
     writable: bool,
@@ -1482,9 +1587,21 @@ pub(super) fn with_stopped_archive<T>(
         &dyn Fn() -> Result<(), Failure>,
     ) -> Result<T, Failure>,
 ) -> Result<T, Failure> {
+    open_archive(launcher, writable, None, read)
+}
+
+pub(super) fn open_archive<T>(
+    launcher: &Launcher,
+    writable: bool,
+    running: Option<&dyn RunningNode>,
+    read: impl FnOnce(
+        &nacre_order::node::Coordinator<crate::status::Objects>,
+        &dyn Fn() -> Result<(), Failure>,
+    ) -> Result<T, Failure>,
+) -> Result<T, Failure> {
     use std::sync::Arc;
 
-    use nacre_order::node::{Coordinator, InspectionReadBudget};
+    use nacre_order::node::{Coordinator, InspectionReadBudget, Select};
 
     use super::upgrades::{self, Governance};
     use super::{auth::Auth, daemon::startup_failure, launcher::RootKind, manifest::schema::Code};
@@ -1492,9 +1609,18 @@ pub(super) fn with_stopped_archive<T>(
 
     let root = launcher.root(RootKind::Data)?;
     let path = launcher.data_path();
-    // Take the foreground node's writer lock before inspecting a publication,
-    // and keep it through the terminal interaction and result delivery.
-    let _writer = Auth::lock_data_for_start(root, launcher.config())?;
+    // Take the stopped node's writer lock before inspecting a publication,
+    // and keep it through the terminal interaction and result delivery. A
+    // running node holds it instead; then its endpoint names the head.
+    let (_writer, live) = match Auth::lock_data_for_start(root, launcher.config()) {
+        Ok(writer) => (Some(writer), None),
+        Err(failure) => match running {
+            Some(node) if failure.details().1 == Code::Busy && node.head()?.is_some() => {
+                (None, Some(node))
+            }
+            _ => return Err(failure),
+        },
+    };
     root.check_writer_path(path)
         .map_err(|error| Failure::startup_io(error, Failure::DataRootDenied))?;
     let chain = root.open_dir("chain").map_err(Failure::input_io)?;
@@ -1504,7 +1630,8 @@ pub(super) fn with_stopped_archive<T>(
     // documents rebuild, whatever its network ID. Signing on a public
     // network stays refused where a wallet key is unlocked.
     let (bundle, table, objects, _) = local_definition(root)?;
-    if writable {
+    // A running node applied its archived splits when it started.
+    if writable && live.is_none() {
         let archived =
             Coordinator::<crate::status::Objects>::archive_rejections(path, bundle.genesis.hash())
                 .map_err(startup_failure)?;
@@ -1518,8 +1645,6 @@ pub(super) fn with_stopped_archive<T>(
                 _ => Code::Unverified.into(),
             }
         })?;
-    let scratch = InspectionScratch::new(root, launcher.config())?;
-    let mut reads = InspectionReadBudget::from_volume(&scratch.0).map_err(startup_failure)?;
     let same_archive = || {
         use std::io::ErrorKind;
 
@@ -1533,26 +1658,60 @@ pub(super) fn with_stopped_archive<T>(
             })
     };
     same_archive()?;
-    Coordinator::inspect(
-        (path, &scratch.0),
-        &bundle,
-        &table,
-        Arc::new(tokenizer),
-        objects,
-        &mut reads,
-        |node| {
-            if writable {
-                let status = node.upgrade_status().map_err(startup_failure);
-                if let Err(failure) = status
-                    .and_then(|status| upgrades::writable(status.as_ref()).map_err(Failure::from))
-                {
-                    return Ok(Err(failure));
+    let tokenizer = Arc::new(tokenizer);
+    let mut read = Some(read);
+    for _ in 0..PIN_ATTEMPTS {
+        let before = live.map(RunningNode::head).transpose()?;
+        let scratch = InspectionScratch::new(root, launcher.config())?;
+        let mut reads = InspectionReadBudget::from_volume(&scratch.0).map_err(startup_failure)?;
+        let outcome = Coordinator::inspect(
+            (path, &scratch.0),
+            &bundle,
+            &table,
+            Arc::clone(&tokenizer),
+            objects.clone(),
+            &mut reads,
+            |node| {
+                if writable {
+                    let status = node.upgrade_status().map_err(startup_failure);
+                    if let Err(failure) = status.and_then(|status| {
+                        upgrades::writable(status.as_ref()).map_err(Failure::from)
+                    }) {
+                        return Ok(Some(Err(failure)));
+                    }
                 }
-            }
-            Ok(read(node, &same_archive))
-        },
-    )
-    .map_err(startup_failure)?
+                // The review pins the inspected head only while the
+                // running node serves it on its branch. One that changed
+                // its branch during the inspection is read again.
+                if let Some(running) = live {
+                    let pinned = node
+                        .read(Select::Head)
+                        .map_err(startup_failure)
+                        .and_then(|pin| running.serves(pin.at()));
+                    match pinned {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            return match running.head() {
+                                Ok(after) if Some(after) != before => Ok(None),
+                                Ok(_) => Ok(Some(Err(Code::StaleReference.into()))),
+                                Err(failure) => Ok(Some(Err(failure))),
+                            };
+                        }
+                        Err(failure) => return Ok(Some(Err(failure))),
+                    }
+                }
+                let Some(read) = read.take() else {
+                    return Ok(Some(Err(Code::Internal.into())));
+                };
+                Ok(Some(read(node, &same_archive)))
+            },
+        )
+        .map_err(startup_failure)?;
+        if let Some(result) = outcome {
+            return result;
+        }
+    }
+    Err(Code::StaleReference.into())
 }
 
 fn approve_training_grant(
@@ -1763,11 +1922,9 @@ fn create_mining_key(data: Option<&Path>, json: bool) -> Result<ExitCode, Failur
     let password = terminal
         .secret(Prompt::KeystorePassword)
         .map_err(wallet_failure)?;
-    let identity = if let Some(identity) = existing {
-        identity
-            .check_password(password)
-            .map_err(|_| Code::Unverified)?;
-        identity
+    let (identity, seeds) = if let Some(identity) = existing {
+        let seeds = identity.seeds(password).map_err(|_| Code::Unverified)?;
+        (identity, seeds)
     } else {
         if password.is_empty() {
             return Err(Code::HumanActionRequired.into());
@@ -1777,9 +1934,7 @@ fn create_mining_key(data: Option<&Path>, json: bool) -> Result<ExitCode, Failur
         let confirmation = terminal
             .secret(Prompt::KeystorePassword)
             .map_err(wallet_failure)?;
-        identity
-            .check_password(confirmation)
-            .map_err(|_| Code::Unverified)?;
+        let seeds = identity.seeds(confirmation).map_err(|_| Code::Unverified)?;
         let mut locked = Vec::new();
         identity.write_locked(&mut locked).map_err(denied)?;
         root.check_writer_path(launcher.data_path())
@@ -1793,9 +1948,30 @@ fn create_mining_key(data: Option<&Path>, json: bool) -> Result<ExitCode, Failur
         private::replace_durable(&dir, IDENTITY, &locked)
             .and_then(|()| private::sync(root))
             .map_err(denied)?;
-        identity
+        (identity, seeds)
     };
     terminal.clear_secret();
+    // The one opt-in to unattended restarts (spec 09 §4): the seeds go to
+    // this host's OS-protected store, bound to this data directory. Any
+    // other answer keeps the password path and removes an earlier opt-in.
+    if let Ok(store) = nacre_host::custody::system() {
+        let data = super::miner::data_identity(launcher.data_path());
+        let keep = match terminal.approve(
+            "Keep this mining-only key in this machine's protected store, so that restarts \
+             of this data directory sign score attestations without the password?",
+        ) {
+            Ok(()) => true,
+            Err(crate::wallet::Error::Cancelled) => false,
+            Err(error) => return Err(wallet_failure(error)),
+        };
+        let kept = if keep {
+            super::miner::seal_custody(&dir, store, &data, identity.public_key(), seeds.expose())
+        } else {
+            super::miner::forget_custody(&dir, store, &data, identity.public_key())
+        };
+        kept.map_err(|error| Failure::required_io(error, Code::Unavailable))?;
+    }
+    drop(seeds);
     let key = URL_SAFE_NO_PAD.encode(identity.public_key());
     if json {
         Ok(failure::success_json(failure::JsonString(&key)))

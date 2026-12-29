@@ -3,6 +3,7 @@ from dataclasses import dataclass, field, replace
 import threading
 from typing import ClassVar
 from .crypto import V6, verify
+from .ledger_leaf import SAFETY_SESSION_ACTIONS
 from .nbe import H, MAX_U64, MAX_U128, NONE, Reader, V1, V2, Z, blob, checked_net, i64, root, option, require, seq, u8, u16, u32, u64, u128
 from .parameters import PUZZLE, WORK_FIELDS, inventory
 from .scorer import Work
@@ -880,10 +881,9 @@ class Session:
     assets: tuple = ()
 
     def encode(self):
-        allowed = sum(1 << bit for bit in (0, 1, 9, 10, 11, 12, 13, 16, 17, 19, 20, 22, 23, 24, 36, 37, 39, 48, 49))
         require((self.public[:1], len(self.public)) in ((b"\0", 1985), (b"\1", 65), (b"\2", 34)), "session key")
         require((self.public[0] == 2) == (self.co_key is not None))
-        require(0 <= self.lane < 16 and not self.permissions & ~allowed, "session scope")
+        require(0 <= self.lane < 16 and not self.permissions & ~SAFETY_SESSION_ACTIONS, "session scope")
         require(len(self.ring) == 144 and (self.limit or not any(n for _, n in self.ring)), "session ring")
         entries = (((Z, self.limit, self.ring),) if self.limit else ()) + self.assets
         limits = seq((k+u128(n) for k, n, _ in entries), 8)

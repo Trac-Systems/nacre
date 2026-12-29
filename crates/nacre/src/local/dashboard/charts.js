@@ -2,7 +2,7 @@
 // its size. Each one has a table with the same values.
 
 import { h, s, fill, icon } from '/dom.js';
-import { clock, compact, count, until } from '/format.js';
+import { NACRE, amount, clock, compact, count, money, rounded, symbol, until } from '/format.js';
 
 const ONE = 'var(--c2)';
 
@@ -10,14 +10,28 @@ const tip = h('div', { class: 'tip', role: 'tooltip', hidden: true });
 
 const hover = (node, lines) => point(node, () => lines.map(([label, value]) => h('div', null, h('b', null, value), h('span', null, label))), lines.map(([label, value]) => `${label}: ${value}`).join(', '), 'img');
 
-/** A word that says what it means under the pointer, on a tap and with the keyboard. */
-export const hint = (word, name, sentence) => point(h('span', { class: 'term', 'data-term': name }, word), () => h('p', null, sentence), `${word}: ${sentence}`, 'note');
+/** A small icon next to a label. It explains the label under the pointer, on a tap and with the keyboard. */
+export const info = sentence => point(h('span', { class: 'info' }, icon('info', 'xs')), () => h('p', null, sentence), sentence, 'note');
+
+/**
+ * An amount with its unit, for a card or a list. A long one is cut, and the
+ * exact one shows under the pointer, on a tap and with the keyboard. What a
+ * person approves is never cut: a review writes `money`.
+ */
+export function coin(units, asset = NACRE, unit = symbol(asset)) {
+  const text = [rounded(units, asset), ' ', unit];
+  if (text[0] === amount(units, asset)) return text;
+  const exact = money(units, asset);
+  return point(h('span', { class: 'cut' }, text), () => h('p', null, exact), exact, 'note');
+}
 
 /** Show `content()` in the one small box next to the pointer. */
 function point(node, content, label, role) {
   const show = event => {
     fill(tip, content());
-    if (!tip.isConnected) document.body.append(tip);
+    // A dialog covers everything outside of it.
+    const place = node.closest('dialog') ?? document.body;
+    if (tip.parentNode !== place) place.append(tip);
     tip.hidden = false;
     const box = event.target.getBoundingClientRect();
     const x = event.clientX || box.left + box.width / 2;
@@ -32,7 +46,14 @@ function point(node, content, label, role) {
   node.addEventListener('pointerleave', hide);
   node.addEventListener('focus', show);
   node.addEventListener('blur', hide);
-  if (role === 'note') node.addEventListener('click', show);
+  if (role === 'note') {
+    node.addEventListener('click', event => {
+      // The label or the heading around it keeps still.
+      event.preventDefault();
+      event.stopPropagation();
+      show(event);
+    });
+  }
   node.setAttribute('tabindex', '0');
   node.setAttribute('role', role);
   node.setAttribute('aria-label', label);
@@ -64,13 +85,12 @@ export function chart({ label, height, draw, legend = [], table }) {
     h('thead', null, h('tr', null, table.head.map(cell => h('th', { scope: 'col' }, cell)))),
     h('tbody', null, table.rows.map(row => h('tr', null, row.map(cell => h('td', null, cell)))))));
   const swap = table && h('button', {
-    class: 'ib small', type: 'button', title: 'Show as table', 'aria-label': 'Show as table', 'aria-pressed': 'false',
+    class: 'ib small', type: 'button', 'aria-label': 'Show as table', 'aria-pressed': 'false',
     onclick: () => {
       grid.hidden = !grid.hidden;
       plot.hidden = !grid.hidden;
       swap.setAttribute('aria-pressed', String(!grid.hidden));
       const next = grid.hidden ? 'Show as table' : 'Show as chart';
-      swap.title = next;
       swap.setAttribute('aria-label', next);
       fill(swap, icon(grid.hidden ? 'table' : 'chart', 's'));
     },
@@ -266,15 +286,15 @@ export function trace({ label: name, unit, points, show = compact }) {
   });
 }
 
-/** Parts of one whole. `parts`: { name, value: BigInt, color, text }. */
+/** Parts of one whole. `parts`: { name, value: BigInt, color, text }. Without a `text` the value is an amount. */
 export function segments({ label: name, parts }) {
   const total = parts.reduce((sum, part) => sum + part.value, 0n);
   const shown = parts.filter(part => part.value > 0n);
   return h('div', { class: 'whole' },
-    h('div', { class: 'segments', role: 'img', 'aria-label': `${name}: ${parts.map(part => `${part.name} ${part.text}`).join(', ')}` },
+    h('div', { class: 'segments', role: 'img', 'aria-label': `${name}: ${parts.map(part => `${part.name} ${part.text ?? money(part.value)}`).join(', ')}` },
       total === 0n ? h('i', { class: 'none' }) : shown.map(part =>
         h('i', { style: { '--swatch': part.color, 'flex-grow': String(Math.max(Number((part.value * 1000n) / total), 4)) } }))),
-    h('div', { class: 'legend wide' }, parts.map(part => key({ ...part, value: part.text }))));
+    h('div', { class: 'legend wide' }, parts.map(part => key({ ...part, value: part.text ?? coin(part.value) }))));
 }
 
 /** Use against a limit, one row each. `rows`: { name, used, limit, unit }. A full bar is a warning unless it is the `goal`. */
@@ -286,7 +306,7 @@ export function limits({ label: name, rows, show, goal }) {
       h('span', null, row.name),
       h('div', { class: 'track' }, h('i', { class: share >= 90 && !goal ? 'high' : '', style: { width: `${Math.min(100, Math.max(share, share > 0 ? 0.6 : 0))}%` } })),
       h('b', null, text),
-      h('small', null, `${show(row.used, row.unit)} of ${show(row.limit, row.unit)}`));
+      h('small', null, show(row.used, row.unit), ' of ', show(row.limit, row.unit)));
   }));
 }
 
@@ -432,9 +452,9 @@ export function fork({ shared, ours, theirs, pin, fault }) {
 }
 
 const PHASES = [
-  ['Enroll', 'var(--c2)'],
-  ['Exam draw', 'var(--quiet)'],
-  ['Publish', 'var(--c1)'],
+  ['Open', 'var(--c2)'],
+  ['Waiting', 'var(--quiet)'],
+  ['Testing', 'var(--c1)'],
 ];
 
 /** What the next block can still take for this trial, and until when. */
@@ -442,10 +462,10 @@ export function phase(trial, head) {
   const [a, c, f, b] = [trial.start, trial.seal, trial.first, trial.last].map(Number);
   const now = Number(head) + 1;
   if (now < a) return { name: 'Starts', at: a };
-  if (now <= c) return { name: 'Enrolling', next: 'closes', at: c };
-  if (now < f) return { name: 'Exam draw', next: 'opens for publishing', at: f };
-  if (now <= b) return { name: 'Publishing', next: 'lands', at: b };
-  return { name: 'Landed', at: b };
+  if (now <= c) return { name: 'Open', next: 'closes', at: c };
+  if (now < f) return { name: 'Waiting', next: 'starts testing', at: f };
+  if (now <= b) return { name: 'Testing', next: 'ends', at: b };
+  return { name: 'Ended', at: b };
 }
 
 /** Live trials against the newest block. `trials` are Deadline records. */
@@ -455,11 +475,11 @@ export function timeline({ trials, head, row: tall = 22 }) {
   const low = Math.min(next, ...rows.map(row => row.a));
   const high = Math.max(next, ...rows.map(row => row.b)) + 1;
   return chart({
-    label: 'Live trials by block',
+    label: 'Rounds by block',
     height: rows.length * tall + 44,
-    legend: [...PHASES.map(([name, color]) => ({ name, color })), { name: 'Lands', color: 'var(--text)', shape: 'round' }],
+    legend: [...PHASES.map(([name, color]) => ({ name, color })), { name: 'Decided', color: 'var(--text)', shape: 'round' }],
     table: {
-      head: ['Enroll from', 'Enroll until', 'Exam draw', 'Publish from', 'Lands'],
+      head: ['Opens', 'Closes', 'Questions', 'Testing from', 'Decided'],
       rows: rows.map(({ a, c, s: draw, f, b }) => [a, c, draw, f, b].map(count)),
     },
     draw: (width, height) => {
@@ -482,10 +502,10 @@ export function timeline({ trials, head, row: tall = 22 }) {
               s('rect', { x: left, y: y - 5, width: width - left, height: tall, class: 'hit' }),
               part(a, c + 1, PHASES[0][1]), part(c + 1, f, PHASES[1][1]), part(f, b, PHASES[2][1]),
               s('circle', { cx: x(b + 0.5), cy: y + bar / 2, r: 5, class: 'landing' })), [
-              [`Trial from block ${count(a)}`, stage.name],
-              [`Lands at block ${count(b)}`, until(b, head)],
-              ['Enroll', `${count(a)} to ${count(c)}`],
-              ['Publish', `${count(f)} to ${count(b)}`],
+              [`Round from block ${count(a)}`, stage.name],
+              [`Decided at block ${count(b)}`, until(b, head)],
+              ['Open', `${count(a)} to ${count(c)}`],
+              ['Testing', `${count(f)} to ${count(b)}`],
             ]),
           ];
         }),

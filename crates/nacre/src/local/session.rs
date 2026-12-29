@@ -146,6 +146,23 @@ impl Sessions {
         Ok(policy.grants)
     }
 
+    /// Every approved session key of `account` on `net` with its limits,
+    /// in key ID order. Unattended claims count against these grants.
+    pub(super) fn account_grants(
+        &self,
+        net: Net,
+        account: Hash,
+    ) -> Result<Vec<(u32, Limits)>, Code> {
+        let mut grants = self
+            .policy()?
+            .into_iter()
+            .filter(|grant| grant.matches(net) && grant.account == account)
+            .map(|grant| Ok((grant.key_id, grant.limits()?)))
+            .collect::<Result<Vec<_>, Code>>()?;
+        grants.sort_by_key(|(key_id, _)| *key_id);
+        Ok(grants)
+    }
+
     /// The principal's approval for exactly this session key. Missing
     /// approval needs the human path.
     pub(super) fn limits(
@@ -205,3 +222,4 @@ fn storage(error: io::Error) -> Code {
 
 mod status;
 pub(super) use status::{STATUS, start as status};
+pub(super) mod training;

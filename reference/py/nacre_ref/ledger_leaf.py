@@ -14,6 +14,8 @@ BOUNTY_TAG_BYTES = 176
 BOUNTY_GAIN_BYTES = 8
 SESSION_ACTIONS = sum(1 << tag for tag in
                       (0, 1, 9, 10, 11, 12, 13, 16, 17, 19, 20, 22, 23, 24, 36, 37, 39, 48, 49))
+TRAINING_PLEDGE = 1 << 47
+SAFETY_SESSION_ACTIONS = SESSION_ACTIONS | TRAINING_PLEDGE
 
 
 def check_subject(space, subject):
@@ -54,7 +56,7 @@ def _session(r):
     assets = [asset for asset, _ in limits]
     require(assets == sorted(set(assets)) and all(limit > 0 for _, limit in limits), "session limits")
     r.option(lambda: r.items(lambda: r.take(32), 64, 32, ordered_set=True))
-    require(r.uint(8) & ~SESSION_ACTIONS == 0 and r.uint(2) < 16, "session scope")
+    require(r.uint(8) & ~SAFETY_SESSION_ACTIONS == 0 and r.uint(2) < 16, "session scope")
     r.count(0)  # No contract-call selectors in the enabled catalog.
     require(r.count(8, 144 * 24) == len(limits), "session ring count")
     for _, limit in limits:

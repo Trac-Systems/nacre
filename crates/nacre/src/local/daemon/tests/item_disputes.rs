@@ -344,6 +344,7 @@ async fn checkpoint_waits_for_an_admitted_relay() {
         .check(fixture.launcher.config())
         .unwrap(),
         NonZeroUsize::MIN,
+        &[0; 32],
     )
     .unwrap();
     let found = fixture.child(start.block_id, payout);

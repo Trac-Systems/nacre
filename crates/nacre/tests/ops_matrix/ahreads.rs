@@ -268,12 +268,23 @@ fn node_model_resources_profiles_job_and_mining_reads() {
     // Agents read node and mining status unattended, as an agent that
     // keeps a miner in care does.
     fixture.agent_reads(&[STATUS, MINING]);
+    // The person's model list, read once at start. Node status names the
+    // models the contributor agent may use, in the order of the file.
+    let models = json!({
+        "version": 1,
+        "endpoint": "https://models.example/v1/chat/completions",
+        "models": [
+            {"id": "example-model-a", "roles": ["interactive", "contributor"]},
+            {"id": "example-teacher", "roles": ["teacher"]},
+            {"id": "example-model-b", "roles": ["contributor"], "max_in_flight": 2},
+        ],
+    });
+    let models_file = fixture.config().join("models.json");
+    atomic_write(&models_file, &serde_json::to_vec(&models).unwrap()).unwrap();
     let Some((_node, endpoints)) = start(&fixture, at) else {
         return;
     };
     let mut clients = Clients::new(&fixture, endpoints, scope);
-    let profiles = include_bytes!("../../fixtures/openmayhem-approved-v1.json");
-    let expected_profiles = serde_json::from_slice::<Value>(profiles).unwrap()["models"].clone();
     let status_path = "/v1/node/status";
     {
         let mut status = || {
@@ -311,21 +322,11 @@ fn node_model_resources_profiles_job_and_mining_reads() {
         assert_eq!(initial["follow_reason"], "not-started");
         assert!(initial["installed_model"].is_null());
         assert!(initial["installed_at"].is_null());
-        assert_eq!(initial["training_profiles"], json!([]));
-        atomic_write(&data.join("openmayhem-approved-v1.json"), profiles).unwrap();
-        assert_eq!(
-            status()["training_profiles"],
-            json!(
-                expected_profiles
-                    .as_object()
-                    .unwrap()
-                    .values()
-                    .collect::<Vec<_>>()
-            )
-        );
-        // A changed approval cannot appear as approved.
-        atomic_write(&data.join("openmayhem-approved-v1.json"), b"{}").unwrap();
-        assert_eq!(status()["training_profiles"], json!([]));
+        let listed = json!(["example-model-a", "example-model-b"]);
+        assert_eq!(initial["training_profiles"], listed);
+        // A changed list takes effect only at the next start.
+        atomic_write(&models_file, b"{}").unwrap();
+        assert_eq!(status()["training_profiles"], listed);
     }
 
     let source = json!({"source":{"head":true}});
@@ -425,6 +426,19 @@ fn miner_records_won_blocks_on_its_checked_head() {
     if !status["hash_rate"].is_null() {
         unsigned(&status["hash_rate"]);
     }
+    let output = host.stop(miner);
+    assert!(output.status.success(), "{output:?}");
+
+    // Every block of this chain paid this account. The next run reports them
+    // all before it finds its first one.
+    let (mut miner, restarted) = host.start();
+    assert_eq!(restarted["ok"], true, "{restarted}");
+    let restarted = &restarted["data"];
+    assert_eq!(restarted["blocks_won"], restarted["at"]["height"]);
+    assert!(unsigned(&restarted["blocks_won"]) >= unsigned(&status["blocks_won"]));
+    assert_eq!(restarted["stale_work"], "0");
+    // The report can come before the local API answers a stop.
+    host.wait_for(1, &mut miner);
     let output = host.stop(miner);
     assert!(output.status.success(), "{output:?}");
 }

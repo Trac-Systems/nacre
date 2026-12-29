@@ -68,7 +68,7 @@ fn start_miner(
     .check(launcher.config())
     .unwrap();
     assert_eq!(config.isolated, isolated);
-    miner::start(admission, config, NonZeroUsize::MIN).unwrap()
+    miner::start(admission, config, NonZeroUsize::MIN, &[0; 32]).unwrap()
 }
 
 fn head(admission: &Admission<Node>) -> At {
@@ -83,15 +83,20 @@ fn readiness(admission: &Admission<Node>) -> Result<(), Warning> {
         .unwrap()
 }
 
-/// `active` and `warning` of `work/mining-status` for `PAYOUT` at the head,
-/// and whether it shows a template.
-fn mining_status(admission: &Admission<Node>) -> (bool, String, bool) {
-    let status = admission
+/// The answer of `work/mining-status` for `PAYOUT` at the head.
+fn status(admission: &Admission<Node>) -> Value {
+    admission
         .update(|_, node| {
             let head = node.0.read(Select::Head).unwrap().snapshot();
             crate::local::mining_reads::status_at(node, head, head.head, PAYOUT).unwrap()
         })
-        .unwrap();
+        .unwrap()
+}
+
+/// `active` and `warning` of `work/mining-status` for `PAYOUT` at the head,
+/// and whether it shows a template.
+fn mining_status(admission: &Admission<Node>) -> (bool, String, bool) {
+    let status = status(admission);
     let active = status.get("active") == Some(&Value::Bool(true));
     let warning = status
         .get("warning")
@@ -180,6 +185,50 @@ fn worker_round(
 ) -> bool {
     let remote = hello.encode_to_vec();
     follow::test_worker_round(admission, session, &[(PEER, &remote)], wire).unwrap()
+}
+
+/// `blocks_won` is the number of blocks in the chain that paid `PAYOUT`,
+/// whether or not a miner runs. A restart keeps it and a longer branch
+/// without one of the blocks lowers it.
+#[test]
+fn blocks_won_counts_the_chain_and_not_the_mining_run() {
+    let won = |admission: &Admission<Node>| {
+        let status = status(admission);
+        let won = status.get("blocks_won").and_then(Value::as_str).unwrap();
+        won.parse::<u64>().unwrap()
+    };
+    let stage = |admission: &Admission<Node>, mut parent: Hash, payouts: &[Hash]| {
+        admission
+            .update(|_, node| {
+                for &payout in payouts {
+                    parent = node.0.stage_fixture_payment(parent, payout).unwrap();
+                }
+                node.0.follow([]).unwrap();
+                assert_eq!(node.0.read(Select::Head).unwrap().at().block_id, parent);
+                parent
+            })
+            .unwrap()
+    };
+    let other = [0x61; 32];
+
+    let (_tree, launcher) = node_tree();
+    let admission = Arc::new(reopen_daemon(&launcher, OPERATIONS));
+    let genesis = head(&admission).block_id;
+    assert_eq!(won(&admission), 0);
+    let first = stage(&admission, genesis, &[PAYOUT]);
+    stage(&admission, first, &[other, PAYOUT]);
+    assert_eq!(won(&admission), 2);
+    drop(admission);
+
+    let admission = Arc::new(reopen_daemon(&launcher, OPERATIONS));
+    assert_eq!(won(&admission), 2, "no miner has started since");
+    let (miner, halt) = start_miner(&admission, &launcher, true);
+    assert_eq!(won(&admission), 2, "a new mining run starts no new count");
+    halt.request();
+    miner.drain().map(drop).unwrap();
+
+    stage(&admission, first, &[other; 3]);
+    assert_eq!(won(&admission), 1, "the undone block still counts");
 }
 
 /// A miner started with a running transport and no peer issues no

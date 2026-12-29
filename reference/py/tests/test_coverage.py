@@ -499,7 +499,7 @@ class Wire(TestCase):
         completion = book.staged[pid]
         assert len(completion.visits) == 7334
         visits = b"".join(u8(kind) + digest + u64(length) for (kind, digest), length in completion.visits)
-        assert H("upgrade-spec", visits).hex() == "134fc9db1f191e699c9eeab4b4dde834b2f6aedda25cc610247b935f5d40e9b8"
+        assert H("upgrade-spec", visits).hex() == "2f7668a9a0429b59980aa21c15c33ea8796a9268425d62eb76e3d66d39cade4d"
         assert len(completion.catalog.entries[0]) == 300
         removed = p.book.exams.base.entries[0][-1]
         assert list(completion.difference()) == [(removed.family, (0, removed.problem), None)]

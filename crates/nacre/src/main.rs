@@ -185,6 +185,7 @@ const USAGE: &str = "Usage:
   nacre [--json] [--data PATH] wallet backup --path PATH
   nacre [--json] [--data PATH] wallet export-key --account H --path PATH
   nacre [--json] [--data PATH] wallet unlock --seconds N
+  nacre [--json] [--data PATH] wallet session-key-new --account H --key-id N
   nacre [--json] [--data PATH] mining key-create
   nacre [--json] [--data PATH] wallet estimate-fee --tx REF
   nacre [--json] [--data PATH] wallet sponsor-estimate --tx REF

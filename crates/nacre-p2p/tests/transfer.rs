@@ -187,7 +187,7 @@ fn all_four_directions_bind_handles_and_reject_bad_frames() {
             bad[index] = value;
             assert!(rejected(&bad));
         }
-        for kind in [1, 2, 3, 4, 10, 11, 12, 60, 61, 62, 63, 66, 74, 255] {
+        for kind in [1, 2, 3, 4, 10, 11, 12, 60, 61, 62, 63, 66, 75, 255] {
             let mut bad = wire.clone();
             bad[get_offset + 10] = kind;
             assert!(rejected(&bad));

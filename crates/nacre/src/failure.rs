@@ -76,10 +76,16 @@ pub(crate) enum RefusalReason {
     /// scoring).
     ActiveTrialBackend,
     WorkLimitExceeded,
+    /// No installed automation session holds the training permissions a
+    /// node-signed filing needs.
+    NoTrainingSession,
+    /// The node is still generating the draw's delay proof for an opening
+    /// it signs itself.
+    DrawProofPending,
 }
 
 impl RefusalReason {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 12] = [
         Self::DescriptorShortage,
         Self::StorageShort,
         Self::CapacityShort,
@@ -90,6 +96,8 @@ impl RefusalReason {
         Self::WindowPassed,
         Self::ActiveTrialBackend,
         Self::WorkLimitExceeded,
+        Self::NoTrainingSession,
+        Self::DrawProofPending,
     ];
 
     pub(crate) fn code(self) -> Code {
@@ -102,6 +110,8 @@ impl RefusalReason {
             Self::HostAccessDenied | Self::HandleNotApproved => Code::PermissionDenied,
             Self::WindowPassed => Code::Expired,
             Self::ActiveTrialBackend => Code::Unsupported,
+            Self::NoTrainingSession => Code::HumanActionRequired,
+            Self::DrawProofPending => Code::Busy,
         }
     }
 
@@ -159,6 +169,14 @@ impl RefusalReason {
             Self::WorkLimitExceeded => (
                 "The transaction work limit is too low.",
                 "Increase the work limit and review the transaction again.",
+            ),
+            Self::NoTrainingSession => (
+                "No installed session key holds the training permissions this filing needs.",
+                "Grant a session key with training permissions 48 and 49 (and 47 on the founding network) once with the main key, and install its seed in the node's sessions directory.",
+            ),
+            Self::DrawProofPending => (
+                "The node is still generating the draw's delay proof.",
+                "Retry work reveal later.",
             ),
         }
     }
@@ -740,7 +758,7 @@ mod tests {
     #[test]
     fn json_result_limit_includes_escaping_envelope_and_newline() {
         let reply = serde_json::json!({
-            "model": "qwen/qwen3.8-flash-next",
+            "model": "example-model-a",
             "choices": [{"index": 0, "message": {"content": "\\".repeat(4_194_304)}, "finish_reason": "stop"}],
             "id": "r1",
         }).to_string();

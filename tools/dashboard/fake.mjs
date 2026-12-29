@@ -13,7 +13,7 @@ import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 
-import { baseFee } from '../../crates/nacre/src/local/dashboard/format.js';
+import { address, baseFee } from '../../crates/nacre/src/local/dashboard/format.js';
 import { digest, objectId, testHash } from '../../crates/nacre/src/local/dashboard/hash.js';
 import { FIXTURE, safety } from './safety.mjs';
 import { TRAINING, training } from './training.mjs';
@@ -26,6 +26,9 @@ const TERMINAL = ['node/finality-recover', 'chain/dispute', 'exam/open', 'exam/p
   'wallet/asset-create', 'wallet/asset-mint', 'wallet/asset-burn', 'wallet/asset-set-authority', 'wallet/tab-redeem', 'serve/provider-register', 'serve/provider-update', 'serve/dispute'];
 const TYPES = { html: 'text/html; charset=utf-8', css: 'text/css; charset=utf-8', js: 'text/javascript; charset=utf-8', svg: 'image/svg+xml', woff2: 'font/woff2', txt: 'text/plain; charset=utf-8', md: 'text/plain; charset=utf-8' };
 const ASSETS = new Map([...readFileSync(`${root}dashboard.rs`, 'utf8').matchAll(/"(\/[^"]*)" (?:HTML|CSS|JS|"[^"]+") => "([^"]+)"/g)].map(m => [m[1], m[2]]));
+
+/** Changes the page confirms like a payment, though they cost nothing. */
+export const ASKED = ['approval/approve', 'approval/deny', 'wallet/new-account', 'work/mining-start', 'work/mining-stop', ...TRAINING];
 
 /** Why a running miner holds its work, with what the rest of the node says then. The log line is the node's own. */
 export const WAITS = {
@@ -93,6 +96,7 @@ function manifest(served) {
 function world(scene, served, message = { role: 'assistant', content: 'Hello.' }) {
   let head = scene === 'empty' ? 0 : 51234;
   const base = head;
+  const born = Date.now();
   // After a switch the blocks above `split` are other blocks, made by someone else.
   let split = null;
   const replaced = height => split !== null && height > split;
@@ -128,20 +132,23 @@ function world(scene, served, message = { role: 'assistant', content: 'Hello.' }
   const other = hash('other account');
   // Addresses watched here never received anything.
   const watched = [];
-  const fresh = account => watched.some(item => item.account === account);
+  const fresh = account => [...data.made, ...watched].some(item => item.account === account);
   const header = height => {
     const bytes = Buffer.alloc(574);
     bytes.writeUInt16LE(6, 0);
     bytes.writeBigUInt64LE(BigInt(height), 42);
-    let time = 1766610000000 - (base - height) * 600000;
-    time += (Number.parseInt(hash(`time ${height}`).slice(0, 6), 16) % 900000) - 450000;
+    // The newest block of the start is four minutes old, and one that arrives later is new.
+    let time = born - 240000 - (base - height) * 600000;
+    if (height < base) time += (Number.parseInt(hash(`time ${height}`).slice(0, 6), 16) % 500000) - 250000;
+    else if (height > base) time = born;
     bytes.writeBigUInt64LE(BigInt(time), 82);
     bytes.writeBigUInt64LE(904213n, 90);
-    Buffer.from(replaced(height) ? hash('branch producer') : height % 3 ? other : me, 'hex').copy(bytes, 98);
+    Buffer.from(producer(height), 'hex').copy(bytes, 98);
     Buffer.from(hash(`model ${improvements(height)}`), 'hex').copy(bytes, 258);
     bytes.writeUInt32LE(height % 7, 322);
     bytes.writeBigUInt64LE(BigInt(improved(height) ? 400 + (Number.parseInt(hash(height).slice(0, 4), 16) % 2600) : 0), 462);
     bytes.writeBigUInt64LE(BigInt(improvements(height)), 478);
+    bytes.writeBigUInt64LE(BigInt(9 + (height % 7) * 3700 + (improved(height) ? 1_400_000 + (Number.parseInt(hash(`size ${height}`).slice(0, 5), 16) % 900_000) : 0)), 518);
     return bytes;
   };
   const release = height => wire(u16(1), u32(NET.network), u32(NET.fork), hex(at(height).block_id), u64(height), hex(hash(`model ${improvements(height)}`)));
@@ -164,12 +171,19 @@ function world(scene, served, message = { role: 'assistant', content: 'Hello.' }
   });
   const entry = (height, kind, units, account = me, unlock = null) => ({ at: at(height), id: hash(`${kind} ${height}`), kind, account, asset: Z, amount: String(units), unlock: unlock === null ? null : String(unlock) });
   const rewards = [];
-  for (let height = base - 1400; height < base; height += 1) {
-    if (height % 29 === 0) rewards.push(entry(height, 'block-pay', 100000n * (1n + BigInt(height % 4)), me, height + 100));
+  for (let height = scene === 'empty' ? base : base - 1400; height < base; height += 1) {
+    if (height % 29 === 0) rewards.push(entry(height, 'block-pay', 25000000n, me, height + 100));
     if (height % 87 === 0) rewards.push(entry(height, 'producer-cut', 42000000n, me, height + 100), entry(height, 'tips', 1200000n, me, height + 100));
     if (height % 233 === 0) rewards.push(entry(height, 'author', 180000000n, me, height + 100));
   }
   rewards.reverse();
+  /** Who mined a block: this wallet every third one, or someone else after a switch. */
+  const producer = height => (replaced(height) ? hash('branch producer') : height % 3 ? other : me);
+  /** What the miner of each of the newest blocks got. The older ones are in `rewards`. */
+  const mined = account => Array.from({ length: Math.min(head, 60) }, (_, i) => head - i).filter(height => producer(height) === account && height % 29).flatMap(height => [
+    entry(height, 'block-pay', 25000000n, account, height + 100), ...(improved(height) ? [entry(height, 'producer-cut', 42000000n, account, height + 100)] : [])]);
+  /** The node counts the blocks in the chain that paid an account, also while its miner is off. */
+  const won = account => [...mined(account), ...(account === me ? rewards : [])].filter(row => row.kind === 'block-pay').length;
   const metric = (name, value, unit) => ({ at: at(head), name, value: String(value), unit });
   const scaled = (name, coefficient, exponent, unit) => [metric(`${name}.coefficient`, coefficient, unit), metric(`${name}.exponent`, exponent, 'power-of-two')];
   const budget = [
@@ -262,8 +276,8 @@ function world(scene, served, message = { role: 'assistant', content: 'Hello.' }
   const work = Array.from({ length: scene === 'empty' ? 0 : 32 }, (_, i) => {
     const [state, height] = [i ? STATES[i % 10 || 1] : 'unmined', head - 1 - Math.floor(i / 2) * 3];
     const [backed, cut] = [i % 3 === 1, i % 3 ? 42000000n : 0n];
-    const award = 100000n + cut + 1200000n;
-    return { job: String(212 - i), parent: at(height), payout: me, grant: backed ? hash('grant') : null, template: hash(`work ${i}`), mode: cut ? (backed ? 'backed' : 'full') : 'rowless', block_pay: '100000', gross: String(cut * 5n), cut: String(cut), authors: String(cut * 4n), tips: '1200000',
+    const award = 25000000n + cut + 1200000n;
+    return { job: String(212 - i), parent: at(height), payout: me, grant: backed ? hash('grant') : null, template: hash(`work ${i}`), mode: cut ? (backed ? 'backed' : 'full') : 'rowless', block_pay: '25000000', gross: String(cut * 5n), cut: String(cut), authors: String(cut * 4n), tips: '1200000',
       producer_award: String(award), award_unlock: String(height + 101), exposure: backed ? String(COIN) : '0', required: backed ? String(COIN) : '0', bond: backed ? String(COIN) : '0', parent_free: backed ? String(15n * COIN) : null, post_tx_free: backed ? String(15n * COIN) : null, bond_return: backed ? String(height + 101) : null, warning: '',
       mined: ['selected', 'reversed'].includes(state) ? at(height + 1).block_id : null, state, forfeited_producer_award: state === 'reversed' ? String(award) : '0', forfeited_author_pool: state === 'reversed' ? String(cut * 4n) : '0' };
   }).reverse();
@@ -298,6 +312,11 @@ function world(scene, served, message = { role: 'assistant', content: 'Hello.' }
     /** Counted under the approval of this page, like the node does. */
     used: { requests: 3, fees: 5400000n, spend: 1250000000n },
     mask: 4,
+    /** The miner of this node as the page set it. `alone` is one that is one program with the node. */
+    mining: { payout: scene === 'empty' ? null : me, threads: scene === 'empty' ? null : 5, start: scene !== 'empty', running: scene !== 'empty', problem: null, cores: 10, default_threads: 5, available: true },
+    made: [],
+    /** No account has its key here: the miner pays one from elsewhere (`paid`), or a person only watches one (`watched`). */
+    keyless: null,
     ended: false,
     /** The newest block is replaced, and the other branch is one block longer. */
     switchBranch() {
@@ -334,14 +353,14 @@ function world(scene, served, message = { role: 'assistant', content: 'Hello.' }
       'model/versions': () => Array.from({ length: 60 }, (_, i) => release(i).toString('base64url')),
       'jobs/page': input => lists.get(input.job_id) ?? [],
       'node/logs': () => Array.from({ length: 63 }, (_, i) => ({ time_ms: String(1766610000000 + i * 61000), ...[['info', 'Home router mode: off'], ['info', 'Direct peer connected.'], ['warn', 'Direct peer disconnected.'], ['info', 'Direct peer reconnected.'], ['warn', 'Transport restarted. Peers must reconnect.'], ['info', 'Service caps: 4 compute threads, memory ceiling 8192 MiB, graphics headroom 4096 MiB.'], WAITS[data.waits]?.log ?? ['info', 'Mining resumed on a current checked parent.']].map(([level, text]) => ({ level, text }))[i === 0 ? 0 : i === 1 ? 5 : i === 62 ? 6 : 1 + (i % 4)] })),
-      'wallet/accounts': () => (scene === 'empty' ? [] : [{ account: me, label: 'Operator', watch_only: false, address: '' }, { account: other, label: 'Cold storage', watch_only: !data.both, address: '' }, ...watched]),
+      'wallet/accounts': () => (scene === 'empty' ? [] : [{ account: me, label: 'Operator', watch_only: false, address: address(me, NET.network) }, { account: other, label: 'Cold storage', watch_only: !data.both, address: address(other, NET.network) }].filter(item => !data.keyless || (data.keyless === 'watched' && item.account === other))).concat(data.made, watched),
       'wallet/locks': input => own(input.account, lockRows().filter(row => row.creator === input.account)),
       'wallet/recurring-payments': input => own(input.account, scene === 'empty' ? [] : payingRows().filter(row => [row.creator, row.to].includes(input.account))),
       'wallet/holdings': input => own(input.account, scene === 'empty' ? [] : holdings()),
       'serve/tab-keys': () => data.keys.map(seed => ({ key: hybrid(seed).toString('base64url'), digest: digest(hybrid(seed)) })),
       'exam/posts': () => (scene === 'empty' ? [] : ['ab'.repeat(32), hash('failed opening'), hash('returned'), hash('fresh post')].map(post)),
       'work/agent-profiles': () => [{ label: 'inert', elapsed_ms: '5000', drain_ms: '1000', jobs: 1, processes: '1', cpu_slots: '1', rss: '67108864', output: '65536', scratch: '65536', signals: 0 }, { label: 'fixture', elapsed_ms: '600000', drain_ms: '5000', jobs: 2, processes: '4', cpu_slots: '2', rss: '2147483648', output: '1048576', scratch: '268435456', signals: 0 }],
-      'wallet/earnings': () => rewards, 'wallet/history': () => [entry(base - 3, 'transfer-in', 250000000n), entry(base - 12, 'transfer-out', 1250000000n), { ...entry(base - 12, 'fee', 543000n), id: hash('stream tx') }, { ...entry(base - 12, 'stream-open', 1000n * COIN), id: hash('stream tx'), payment_deposit: String(1000n * COIN) }, { ...entry(base - 12, 'deposit', 250000n), id: hash('stream tx') }, entry(base - 30, 'deposit', 2110000n), { ...entry(base - 31, 'tab-open', 800000000n), tab_deposit: '800000000' }, ...rewards.slice(0, 40)],
+      'wallet/earnings': input => [...mined(input.account), ...(input.account === me ? rewards : [])], 'wallet/history': ({ account }) => (fresh(account) ? [] : [entry(base - 3, 'transfer-in', 250000000n), entry(base - 12, 'transfer-out', 1250000000n), { ...entry(base - 12, 'fee', 543000n), id: hash('stream tx') }, { ...entry(base - 12, 'stream-open', 1000n * COIN), id: hash('stream tx'), payment_deposit: String(1000n * COIN) }, { ...entry(base - 12, 'deposit', 250000n), id: hash('stream tx') }, entry(base - 30, 'deposit', 2110000n), { ...entry(base - 31, 'tab-open', 800000000n), tab_deposit: '800000000' }, ...rewards.slice(0, 40)]),
       'wallet/session-keys': input => {
         if (fresh(input.account)) throw { code: 'not-found', message: 'The requested item was not found.', hint: '' };
         // The twin has the lane, the actions and the end of key 0. With a gap in the numbers only the rest tells them apart.
@@ -392,6 +411,9 @@ function world(scene, served, message = { role: 'assistant', content: 'Hello.' }
       'serve/providers': () => (scene === 'empty' ? [] : [1, 2, 3, 4].map(i => keep('Announcement', offer(i)))),
       'upgrade/proposals': () => (scene === 'empty' ? [] : proposals()),
       'chain/search': input => { looked = input.id; const block = Array.from({ length: 40 }, (_, i) => head - i).find(height => at(height).block_id === input.id); return input.id === Z ? [] : [block === undefined ? { ...entry(opened, 'tx', 0n, [hash('salary tx'), hash('secret lock tx'), hash('spaced lock tx'), hash('shared escrow tx')].includes(input.id) ? other : me), id: input.id } : { ...entry(block, 'block', 0n), id: input.id }]; },
+      // What this node sends waits here until its block arrives.
+      'chain/pending': () => (scene === 'empty' ? [] : [...(data.queued ? [['tx', 0, 1250000000n, other, 3612]] : []), ...(data.waiting ?? [['waiting payment', 0, 4275000000n, other, 3612], ['waiting lock', 9, null, null, 3655]])]
+        .map(([name, tag, units, to, bytes]) => ({ at: at(head), id: hash(name), account: me, tags: [tag], bytes: String(bytes), units: '1600000', max_base_fee: '6', tip: '0', valid_until: String(head + 36), to, asset: units === null ? null : Z, amount: units === null ? null : String(units) }))),
       'chain/blocks': input => { const top = pick(input.source); return { length: top + 1, slice: (from, to) => Array.from({ length: Math.max(0, Math.min(to, top + 1) - from) }, (_, i) => at(top - from - i)) }; },
     },
     single: {
@@ -441,14 +463,28 @@ function world(scene, served, message = { role: 'assistant', content: 'Hello.' }
       'wallet/recovery': () => (data.recovery ? wire(u8(0), hybrid(5), u64(head + 1)).toString('base64url') : null), 'wallet/watch-add': input => { const added = { ...input, watch_only: true, address: '' }; watched.push(added); return added; }, 'wallet/payment-request': input => input.payment,
       'wallet/send': () => ({ id: hash('tx') }),
       'work/mining-status': input => ({ at: at(head), payout: input.payout, active: true, configured: hash('grant'), grant: hash('grant'), limit: String(20n * COIN), free: String(15n * COIN), locked: String(5n * COIN), lost: '0', remaining_risk: String(20n * COIN), usable_bond: String(COIN), last_closed: null, template: hash('template'), mode: 'backed', required: String(COIN), bond: String(COIN), return_height: String(head + 101), warning: '',
-        hash_rate: String(1180 + (Number.parseInt(hash(`rate ${polls++}`).slice(0, 2), 16))), blocks_won: '12', stale_work: '3',
+        hash_rate: String(1180 + (Number.parseInt(hash(`rate ${polls++}`).slice(0, 2), 16))), blocks_won: String(won(input.payout)), stale_work: '3',
         authority: { key_fingerprint: hash('mining key'), storage_deposit: '3910000', setup_fee: '981000', bond_lock_blocks: '101', award_maturity: '100' },
         // Without its key the miner goes on without the stake. An empty node does not mine.
         ...(data.between && { mode: 'idle', required: '0', bond: '0', return_height: null, warning: 'stale-template' }),
         // A waiting miner holds all work and reads as not active.
         ...(data.waits && { active: false, hash_rate: null, template: null, mode: 'idle', required: '0', bond: '0', usable_bond: '0', return_height: null, warning: data.waits }),
         ...(trouble && { mode: 'full', required: '0', bond: '0', usable_bond: '0', return_height: null, warning: 'unavailable' }),
-        ...(scene === 'empty' && { active: false, hash_rate: null, blocks_won: '0', stale_work: '0', configured: null, grant: null, authority: null, limit: '0', free: '0', locked: '0', remaining_risk: '0', usable_bond: '0', template: null, mode: 'idle', required: '0', bond: '0', return_height: null, warning: 'unavailable' }) }),
+        ...((scene === 'empty' || !data.mining.running || input.payout !== data.mining.payout) && { active: false, hash_rate: null, stale_work: '0', configured: null, grant: null, authority: null, limit: '0', free: '0', locked: '0', remaining_risk: '0', usable_bond: '0', template: null, mode: 'idle', required: '0', bond: '0', return_height: null, warning: 'unavailable' }) }),
+      'work/mining-setup': () => ({ ...data.mining }),
+      'work/mining-start': ({ payout, threads }) => {
+        if (threads > data.mining.cores) throw { code: 'limit-exceeded', message: 'An operation limit was exceeded.', hint: '' };
+        Object.assign(data.mining, { payout, threads, start: true, running: true });
+        return { accepted: true };
+      },
+      'work/mining-stop': () => { Object.assign(data.mining, { start: false, running: false }); return { accepted: true }; },
+      'wallet/new-account': ({ label = '', password }) => {
+        if (password === 'wrong') throw { code: 'unverified', message: 'The state is not verified.', hint: '' };
+        const account = hash(`made ${data.made.length}`);
+        const first = scene === 'empty' && !data.made.length;
+        data.made.push({ account, label, watch_only: false, address: address(account, NET.network) });
+        return { account: data.made.at(-1), phrase: first ? Array.from({ length: 24 }, (_, i) => `word${i + 1}`).join(' ') : null };
+      },
       'work/mining-templates': input => ({ at: at(head), payout: input.payout, truncated: true, items: work }),
       'exam/view': input => {
         if (Number(input.draw_height) > head) throw { code: 'not-found', message: 'The requested item was not found.', hint: '' };
@@ -464,6 +500,7 @@ function world(scene, served, message = { role: 'assistant', content: 'Hello.' }
       },
       'upgrade/set-signals': input => { if (data.ended) throw { code: 'stale-reference', message: 'The reference is stale.', hint: '' }; data.mask = input.signals; return { accepted: true }; },
       'wallet/storage-price': () => ({ at: at(head), per_byte: String(data.price) }),
+      'node/transport': () => (scene === 'empty' ? { running: false, key: null, protocol: null, domain: null } : { running: true, key: hash('own peer'), protocol: 'nacre/7', domain: { network: NET.network, fork: NET.fork, genesis: at(0).block_id, split: null } }),
       'node/principal': () => ({ principal: 'operator', work_account: hash('work account'), work_approval: data.unapproved ? null : { height: String(head), expiry: String(base + 4000), requests_remaining: 7, device_millis_remaining: '5400000' } }),
       // One token for every four letters, and always the same ones for the same text.
       'bounty/tokenize': input => {
@@ -563,11 +600,12 @@ function world(scene, served, message = { role: 'assistant', content: 'Hello.' }
 }
 
 /** `without` lists operations the grant of the page leaves out. `kind` is the kind of node. */
-export function fake({ served = 'all', scene = 'busy', port = 0, kind = 'full', without = [], message, waits = null } = {}) {
+export function fake({ served = 'all', scene = 'busy', port = 0, kind = 'full', without = [], message, waits = null, keyless = null, idle = undefined } = {}) {
   const page = Buffer.from(JSON.stringify(manifest(served)));
   const operations = JSON.parse(page).operations;
   const data = world(scene, served, message);
-  Object.assign(data, { kind, waits, operations: Object.keys(operations).filter(name => operations[name].served && !without.includes(name)).sort() });
+  if (keyless === 'watched') Object.assign(data.mining, { payout: null, start: false, running: false });
+  Object.assign(data, { kind, waits, keyless, idle, operations: Object.keys(operations).filter(name => operations[name].served && !without.includes(name)).sort() });
   const tickets = new Set();
   const sessions = new Map();
   const consents = new Map();
@@ -629,7 +667,7 @@ export function fake({ served = 'all', scene = 'busy', port = 0, kind = 'full', 
     if (name === 'work/agent-start' && !['inert', 'fixture'].includes(input.agent.profile)) return refuse(403, 'permission-denied', 'The approved scope does not allow this operation.');
     // Two steps, like the node: check it and hand out one consent, then run it.
     // A decision on someone else's request takes them too.
-    if (row.money || ['approval/approve', 'approval/deny', ...TRAINING].includes(name)) {
+    if (row.money || ASKED.includes(name)) {
       const given = headers['x-nacre-consent'];
       const terms = `${name} ${raw}`;
       if (given === undefined) {
@@ -678,7 +716,7 @@ export function fake({ served = 'all', scene = 'busy', port = 0, kind = 'full', 
   return new Promise(resolve => server.listen(port, '127.0.0.1', () => {
     origin = `http://127.0.0.1:${server.address().port}`;
     const link = () => { const ticket = token(); tickets.add(ticket); return `${origin}/#ticket=${ticket}`; };
-    resolve({ origin, link, tick: data.tick, leap: data.leap, height: data.height, switchBranch: data.switchBranch, moveName: () => { data.moved = true; }, endVote: () => { data.ended = true; }, halt: kind => { data.conflict = kind; }, rules: state => { data.rules = state; }, idle: reason => { data.idle = reason; }, miss: how => { data.missed = how; }, pause: () => { [...data.jobs()].forEach(item => { if (item.operation === 'work/agent-start') item.state = 'paused'; }); }, undo: () => { data.undone = true; }, scaleOff: () => { data.off = true; }, crowd: (count, lost = false) => Object.assign(data, { crowd: count, lost }), both: () => { data.both = true; }, say: text => { data.said = text; }, erase: id => { data.erased = id; }, fillJobs: data.fillJobs, between: () => { data.between = true; }, wait: reason => { data.waits = reason; }, twin: () => { data.twin = true; }, price: units => { data.price = units; }, settle: name => { data.settled.add(name); }, finish: id => { data.over.add(id); }, finishAgents: () => { [...data.jobs()].forEach(item => { if (item.operation === 'work/agent-start') item.state = 'complete'; }); }, unapprove: () => { data.unapproved = true; }, openai: () => { data.openai = true; }, agree: (price_in, price_out) => Object.assign(data.agreed, { price_in, price_out }), recover: () => { data.recovery = true; }, fail: (name, code) => { if (code) data.failing.set(name, code); else data.failing.delete(name); }, safety: data.safety, training: data.training, close: () => server.close(), account: hash('operator account') });
+    resolve({ origin, link, tick: data.tick, leap: data.leap, height: data.height, switchBranch: data.switchBranch, moveName: () => { data.moved = true; }, endVote: () => { data.ended = true; }, halt: kind => { data.conflict = kind; }, rules: state => { data.rules = state; }, idle: reason => { data.idle = reason; }, miss: how => { data.missed = how; }, pause: () => { [...data.jobs()].forEach(item => { if (item.operation === 'work/agent-start') item.state = 'paused'; }); }, undo: () => { data.undone = true; }, scaleOff: () => { data.off = true; }, crowd: (count, lost = false) => Object.assign(data, { crowd: count, lost }), both: () => { data.both = true; }, say: text => { data.said = text; }, erase: id => { data.erased = id; }, fillJobs: data.fillJobs, between: () => { data.between = true; }, wait: reason => { data.waits = reason; }, twin: () => { data.twin = true; }, price: units => { data.price = units; }, settle: name => { data.settled.add(name); }, finish: id => { data.over.add(id); }, finishAgents: () => { [...data.jobs()].forEach(item => { if (item.operation === 'work/agent-start') item.state = 'complete'; }); }, unapprove: () => { data.unapproved = true; }, openai: () => { data.openai = true; }, agree: (price_in, price_out) => Object.assign(data.agreed, { price_in, price_out }), recover: () => { data.recovery = true; }, fail: (name, code) => { if (code) data.failing.set(name, code); else data.failing.delete(name); }, safety: data.safety, training: data.training, close: () => server.close(), terminalMiner: () => { Object.assign(data.mining, { available: false, payout: null, threads: null, start: false }); }, mining: data.mining, account: hash('operator account') });
   }));
 }
 

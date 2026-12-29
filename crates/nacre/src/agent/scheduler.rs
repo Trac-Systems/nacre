@@ -10,7 +10,8 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     Error, MAX_IDENTIFIER_BYTES, Result, identifier,
-    policy::{Capacity, Job, Lane, Role},
+    models::Model,
+    policy::{Job, Role},
 };
 use crate::local::roots::Root;
 
@@ -19,8 +20,7 @@ use archive::{Segment, Space};
 #[cfg(test)]
 pub(super) use archive::TEST_SPACE;
 
-const LOCK_FILE: &str = "openmayhem-scheduler-v1.lock";
-const MAX_ACTIVE: usize = 2;
+const LOCK_FILE: &str = "agent-scheduler-v1.lock";
 
 pub(super) struct Scheduler<'a>(pub &'a Root);
 
@@ -37,7 +37,8 @@ pub(super) struct State {
 #[derive(Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Live {
-    health: BTreeMap<Lane, Health>,
+    /// Overload and failure state by model ID.
+    health: BTreeMap<String, Health>,
     active: BTreeMap<String, Reservation>,
     reconciling_stop: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -48,7 +49,7 @@ struct Live {
 
 #[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
 struct Reservation {
-    lane: Lane,
+    model: String,
     attempt: Attempt,
 }
 
@@ -75,7 +76,6 @@ struct Health {
 struct Run {
     role: Role,
     model: String,
-    lane: Lane,
     steps: usize,
     tail: Option<Hash>,
     pending: Option<Attempt>,
@@ -83,11 +83,10 @@ struct Run {
 }
 
 impl Run {
-    fn new(role: Role, model: String, lane: Lane) -> Self {
+    fn new(role: Role, model: String) -> Self {
         Self {
             role,
             model,
-            lane,
             steps: 0,
             tail: None,
             pending: None,
@@ -211,34 +210,33 @@ impl State {
         }
     }
 
+    /// Admit one request to `model`, which the job names. The model's
+    /// `max_in_flight` is the only limit on concurrent requests.
     pub(super) fn reserve(
         &mut self,
         job: &Job,
         role: Role,
-        lane: Lane,
-        capacity: &Capacity,
+        model: &Model,
         now: u64,
         payload: Hash,
     ) -> Result<String> {
-        if self.live.reconciling_stop {
+        if self.live.reconciling_stop || model.id() != job.chat.model {
             return Err(Error::Capacity);
         }
-        job.may_start(role, lane, now)?;
-        let slots = capacity.slots(lane, role, now)?;
-        let active = &self.live.active;
-        if active.len() >= MAX_ACTIVE
-            || active
-                .values()
-                .filter(|attempt| attempt.lane == lane)
-                .count()
-                >= slots
+        if self
+            .live
+            .active
+            .values()
+            .filter(|active| active.model == model.id())
+            .count()
+            >= model.max_in_flight()
         {
             return Err(Error::Capacity);
         }
         if self
             .live
             .health
-            .get(&lane)
+            .get(model.id())
             .is_some_and(|health| health.suspended || now < health.resume_at)
         {
             return Err(Error::Capacity);
@@ -246,7 +244,7 @@ impl State {
         let mut run = match self.entry(&job.run)? {
             Some(Entry::Model(run)) => run,
             Some(Entry::Script(_)) => return Err(Error::Policy),
-            None => Run::new(role, job.chat.model.clone(), lane),
+            None => Run::new(role, job.chat.model.clone()),
         };
         if run.sealed
             || run.role != role
@@ -273,9 +271,13 @@ impl State {
         };
         attempt.status = Status::Active;
         let key = attempt.key.clone();
-        self.live
-            .active
-            .insert(job.run.clone(), Reservation { lane, attempt });
+        self.live.active.insert(
+            job.run.clone(),
+            Reservation {
+                model: job.chat.model.clone(),
+                attempt,
+            },
+        );
         self.set_entry(&job.run, Entry::Model(run), None);
         self.admission = true;
         Ok(key)
@@ -298,7 +300,7 @@ impl State {
         if run.steps != job.step || run.model != job.chat.model {
             return Err(Error::Storage);
         }
-        let health = self.live.health.entry(run.lane).or_default();
+        let health = self.live.health.entry(run.model.clone()).or_default();
         let Some(active) = self.live.active.get(&job.run) else {
             if run
                 .pending
@@ -308,7 +310,7 @@ impl State {
                 return Err(Error::Storage);
             }
             // Cancellation releases the reservation. A late reply for the
-            // confirmed attempt can still update the health of its lane.
+            // confirmed attempt can still update the health of its model.
             match outcome {
                 Outcome::Retry(resume_at) => health.record_overload(rounded, jitter, resume_at),
                 Outcome::AmbiguousOverload {
@@ -342,6 +344,9 @@ impl State {
                 if now >= health.resume_at {
                     health.failures = 0;
                     health.resume_at = 0;
+                }
+                if *health == Health::default() {
+                    self.live.health.remove(&run.model);
                 }
                 None
             }

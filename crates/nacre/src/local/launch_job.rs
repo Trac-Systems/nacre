@@ -103,7 +103,9 @@ pub(super) fn observer_exit(error: &Failure) -> u8 {
         Some(
             RefusalReason::WindowPassed
             | RefusalReason::ActiveTrialBackend
-            | RefusalReason::WorkLimitExceeded,
+            | RefusalReason::WorkLimitExceeded
+            | RefusalReason::NoTrainingSession
+            | RefusalReason::DrawProofPending,
         ) => 1,
         None => match error.details().1 {
             Code::PermissionDenied => OBSERVER_PERMISSION_DENIED,
