@@ -5,6 +5,8 @@ use nacre_crypto::Net;
 use nacre_ledger::{AuthorityPolicy, TransactionQuote, UnsignedTx};
 use nacre_order::node::{ReadPin, Select};
 
+use crate::failure::{Failure, RefusalReason};
+
 use super::{
     branch::at_value,
     codec::Value,
@@ -74,12 +76,17 @@ pub(super) fn quote(
         .map_err(quote_error)
 }
 
+pub(super) fn work_limit_error() -> Code {
+    Failure::Refused(RefusalReason::WorkLimitExceeded).request_code()
+}
+
 pub(super) fn quote_error(error: Error) -> Code {
     match error {
         Error::InvalidValue("unverified signed transaction") => Code::Unverified,
         Error::InvalidValue("transaction domain") => Code::WrongBranch,
         Error::InvalidValue("transaction expired") => Code::Expired,
         Error::InvalidValue("transaction nonce") => Code::StaleReference,
+        Error::InvalidValue("transaction work limit too low") => work_limit_error(),
         Error::InvalidValue("unsupported quote action or signer" | "disabled contract action") => {
             Code::Unsupported
         }

@@ -142,8 +142,10 @@ fn compare_mode<D>(
 ) -> Result<Comparison> {
     let draw = jobs.draw();
     require(draw.plan().is_none(), "prepared pair comparison")?;
+    // The stored rows of the draw's Pool policy: 1544, or 1000 on policy 3.
+    let stored = nacre_codec::exam::stored_rows(draw.policy());
     require(
-        draw.items().len() == DRAW_ROWS && jobs.jobs().len() == DRAW_ROWS,
+        draw.items().len() == stored && jobs.jobs().len() == stored,
         "draw positions",
     )?;
     require(

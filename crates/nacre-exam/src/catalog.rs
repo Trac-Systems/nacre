@@ -655,6 +655,52 @@ impl Catalog<Fixture> {
         )?;
         stage(pins, Decoder::Fixture, source, policy1)
     }
+
+    /// An in-memory index with `extra` more entries than each quota of
+    /// `policy` and empty quota-0 kinds, under synthetic pins. It draws real
+    /// rows of the policy's width without staging any object; for unit tests
+    /// of row-count handling only.
+    pub fn indexed_fixture(policy: u16, extra: u32) -> Self {
+        let quotas = nacre_codec::exam::quotas(policy);
+        let entry = |kind: u8, ordinal: u32| {
+            let mut family = [kind; 32];
+            family[1..5].copy_from_slice(&ordinal.to_be_bytes());
+            let mut problem = family;
+            problem[31] ^= 0xff;
+            Entry { family, problem }
+        };
+        let buckets: Vec<Vec<IndexedEntry>> = (0..25u8)
+            .map(|kind| {
+                let quota = quotas[usize::from(kind)];
+                let count = if quota == 0 { 0 } else { quota + extra };
+                (0..count)
+                    .map(|i| IndexedEntry {
+                        entry: entry(kind, i),
+                        loss: (kind < 7).then(|| LossDocument {
+                            document: entry(kind, i).problem,
+                            ids: 4096,
+                        }),
+                    })
+                    .collect()
+            })
+            .collect();
+        Catalog {
+            pins: CatalogPins {
+                pool: [policy as u8; 32],
+                suites: [9; 32],
+                tokenizer: TOKENIZER_ID,
+            },
+            stored_pool: [policy as u8; 32],
+            pool_bytes: 0,
+            policy1: None,
+            policy,
+            buckets: buckets.into(),
+            novelty: Arc::default(),
+            usage: StageUsage::default(),
+            fixture: true,
+            domain: PhantomData,
+        }
+    }
 }
 
 impl<D> Catalog<D> {
@@ -2041,38 +2087,7 @@ mod tests {
 
     /// An index of `extra` more entries than each quota, quota-0 kinds empty.
     fn indexed(policy: u16, extra: u32) -> Catalog<Fixture> {
-        let quotas = nacre_codec::exam::quotas(policy);
-        let buckets: Vec<Vec<IndexedEntry>> = (0..25u8)
-            .map(|kind| {
-                let quota = quotas[usize::from(kind)];
-                let count = if quota == 0 { 0 } else { quota + extra };
-                (0..count)
-                    .map(|i| IndexedEntry {
-                        entry: entry(kind, i),
-                        loss: (kind < 7).then(|| LossDocument {
-                            document: entry(kind, i).problem,
-                            ids: 4096,
-                        }),
-                    })
-                    .collect()
-            })
-            .collect();
-        Catalog {
-            pins: CatalogPins {
-                pool: [policy as u8; 32],
-                suites: [9; 32],
-                tokenizer: TOKENIZER_ID,
-            },
-            stored_pool: [policy as u8; 32],
-            pool_bytes: 0,
-            policy1: None,
-            policy,
-            buckets: buckets.into(),
-            novelty: Arc::default(),
-            usage: StageUsage::default(),
-            fixture: true,
-            domain: PhantomData,
-        }
+        Catalog::indexed_fixture(policy, extra)
     }
 
     #[test]

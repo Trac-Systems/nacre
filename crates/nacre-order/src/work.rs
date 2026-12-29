@@ -866,17 +866,15 @@ fn search_header(
         // The checked producer has already bound the exact count to the
         // landing's schedule. Raw rowless entry points carry no rows.
         BlockVersion::Active => header.item_count >= ROWS_PER_COMPARISON,
-        // Founding comparisons come in whole 1552-row blocks.
+        // Founding comparisons come in whole blocks of one founding width
+        // (1552 or 1008 rows); the checked producer bound the exact one.
         BlockVersion::Founding => {
-            header.item_count != 0
-                && header
-                    .item_count
-                    .is_multiple_of(crate::wire::founding::ROWS)
+            header.item_count != 0 && crate::wire::founding::whole_comparisons(header.item_count)
         }
     };
     // A standalone repair keeps its one founding comparison and gains nothing.
     let repair_rows = envelope.version() == BlockVersion::Founding
-        && header.item_count == crate::wire::founding::ROWS;
+        && crate::wire::founding::one_comparison(header.item_count);
     let shape = match kind {
         HeaderKind::Rowless => header.tx_count == 0 && header.item_count == 0 && header.gain == 0,
         HeaderKind::Checked(None) => header.item_count == 0 && header.gain == 0,
@@ -1333,6 +1331,42 @@ mod tests {
             search_header(key, &founding(&backed), HeaderKind::Backed(Scored::Repair)),
             Err(Error::InvalidValue("backed work header"))
         );
+    }
+
+    /// Founding work searches one width per Pool policy: 1008 rows under
+    /// policy 3 and 1552 under policy 2, whole comparisons for an
+    /// improvement and exactly one for a standalone repair.
+    #[test]
+    fn founding_search_shapes_take_either_founding_width() {
+        let repair = HeaderKind::Checked(Some(Scored::Repair));
+        let mut header = BlockHeader::decode_exact(HEADERS[0].0).unwrap();
+        let key =
+            WorkDatasetKey::for_child(header.rules, header.height, |_| Some([1; 32])).unwrap();
+        header.nonce = 0;
+        let founding = |header: &BlockHeader| {
+            HeaderEnvelope::new(BlockVersion::Founding, header.clone()).encode_to_vec()
+        };
+        let shape = Err(Error::InvalidValue("checked work header"));
+        for rows in [1008, 1552] {
+            header.gain = 0;
+            header.item_count = rows;
+            assert_eq!(
+                search_header(key, &founding(&header), repair).map(|(_, header)| header),
+                Ok(header.clone())
+            );
+            let mut two = header.clone();
+            two.item_count = 2 * rows;
+            assert_eq!(search_header(key, &founding(&two), repair), shape);
+            two.gain = 1;
+            assert_eq!(
+                search_header(key, &founding(&two), IMPROVEMENT).map(|(_, header)| header),
+                Ok(two.clone())
+            );
+        }
+        // A count of neither width does not frame as founding comparisons.
+        header.item_count = 1544;
+        header.gain = 1;
+        assert!(search_header(key, &founding(&header), IMPROVEMENT).is_err());
     }
 
     fn checked_fixture() -> CheckedTemplate {

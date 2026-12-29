@@ -290,6 +290,25 @@ pub(crate) fn expected_visits(panels: u64, quota: u32, families: u64) -> Result<
     })
 }
 
+/// The expected visits of one kind, or None for a kind its Pool policy
+/// leaves unpaid (quota 0 and an empty bucket, as kind 5 and the suite
+/// kinds under policy 3). A paid kind without families stays an error.
+fn kind_visits(panels: u64, quota: u32, families: u64) -> Result<Option<Ratio>> {
+    if quota == 0 {
+        return Ok(None);
+    }
+    expected_visits(panels, quota, families).map(Some)
+}
+
+#[cfg(test)]
+#[test]
+fn unpaid_kinds_have_no_expected_visits() {
+    assert!(kind_visits(84, 0, 0).unwrap().is_none());
+    let paid = kind_visits(84, 333, 33_300).unwrap().unwrap();
+    assert_eq!((paid.numerator, paid.denominator), (84 * 333, 33_300));
+    assert!(kind_visits(84, 68, 0).is_err());
+}
+
 fn observed(
     observations: Observations<'_>,
     limits: &mut CatalogLimits,
@@ -446,12 +465,12 @@ impl Checked {
             shards = add(shards, coverage.shards)?;
             loss_id_bytes = add(loss_id_bytes, coverage.loss_id_bytes)?;
             coverage.meets_100x_quota = coverage.families >= target;
-            coverage.expected_visits = exposure
-                .as_ref()
-                .map(|found| {
-                    expected_visits(found.observed_draws, coverage.draw_quota, coverage.families)
-                })
-                .transpose()?;
+            coverage.expected_visits = match exposure.as_ref() {
+                Some(found) => {
+                    kind_visits(found.observed_draws, coverage.draw_quota, coverage.families)?
+                }
+                None => None,
+            };
         }
         let example_bytes = example_loss_bytes(self.policy)?;
         let launch = ParameterTable::default();

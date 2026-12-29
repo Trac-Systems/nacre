@@ -34,6 +34,7 @@ use crate::{
 
 mod approvals;
 mod cards;
+mod page_actions;
 mod records;
 mod safety_reads;
 mod training;
@@ -969,6 +970,9 @@ async fn hold_a_node_for_a_browser() {
                 let reply = if command["name"] == "mine" {
                     (0..input["blocks"].as_u64().unwrap()).for_each(|_| paying.mine());
                     json!({ "mined": input["blocks"] })
+                } else if command["name"] == "land-payment" {
+                    let to = blake3::Hash::from_hex(input["to"].as_str().unwrap()).unwrap();
+                    json!({"reserve": paying.land_first_payment(*to.as_bytes()).to_string()})
                 } else if command["name"] == "payment" {
                     let to = blake3::Hash::from_hex(input["to"].as_str().unwrap()).unwrap();
                     let amount = input["amount"].as_str().unwrap().parse().unwrap();

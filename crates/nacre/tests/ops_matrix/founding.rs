@@ -69,6 +69,8 @@ mod reorg;
 mod report;
 #[path = "founding/settle.rs"]
 mod settle;
+#[path = "../fixtures/text_catalog.rs"]
+mod text_catalog;
 
 /// A private network ID for the disposable founding definition.
 const NETWORK: u32 = u32::from_le_bytes(*b"FN1\0");
@@ -424,11 +426,29 @@ impl Definition {
             .wire()
             .to_vec();
         let stored = Pool::decode_exact(&stored).unwrap();
-        let pool = SafetyPool {
-            loss: stored.loss,
-            suites: stored.suites,
-        }
-        .encode_to_vec();
+        // Tiny founds on the fixture catalog's buckets under policy 2, the
+        // production profile on the synthetic test-only policy 3 catalog.
+        let (pool, suites, guards, draw_rows) = match model {
+            Profile::NacreTiny => (
+                SafetyPool {
+                    loss: stored.loss,
+                    suites: stored.suites,
+                }
+                .encode_to_vec(),
+                suites,
+                nt1.guards,
+                nacre_codec::exam::SAFETY_ROWS,
+            ),
+            Profile::Nacre => {
+                let catalog = text_catalog::text_catalog();
+                (
+                    catalog.pool_wire,
+                    catalog.suites_wire,
+                    catalog.suites,
+                    nacre_codec::exam::rows(nacre_codec::exam::TEXT_POLICY),
+                )
+            }
+        };
         let table = match model {
             Profile::NacreTiny => ParameterTable::founding_tiny(SafetyMoney::default()),
             Profile::Nacre => ParameterTable::founding(SafetyMoney::default()),
@@ -445,8 +465,8 @@ impl Definition {
                 "\n\n## Exam catalog report\n\n```json\n{{\"version\":1,\"pool\":\"{}\",\
                  \"suites\":\"{}\",\"draw_rows\":{}}}\n```\n",
                 hex(pool_id),
-                hex(nt1.guards),
-                nacre_codec::exam::SAFETY_ROWS
+                hex(guards),
+                draw_rows
             )
             .into_bytes(),
         );
@@ -1583,6 +1603,12 @@ fn pins(network: &mut Network, notes: &mut Notes) {
         );
     }
     assert_ne!(tiny.genesis().hash(), production.genesis().hash());
+    // The test-only production founding on the synthetic policy 3 catalog.
+    assert_eq!(production.genesis().pool, text_catalog::text_catalog().pool);
+    assert_eq!(
+        hex(production.genesis().hash()),
+        "84cd47cb982a7e378fd9f75e7e85181cf44ffdce3034bebff9b3c3fef0ec1288"
+    );
     notes.pass(
         "tiny and production founding definitions derived: 16 formats at version 10, 191-row \
          table of 13137 bytes from 01 00 bf 01, Version 8 without answers, Pool 4, genesis 274 \
@@ -1680,22 +1706,34 @@ fn export_definition(definition: &Definition, dir: &Path) -> Exported {
     for (name, raw) in &typed {
         fs::write(sources.join(name), raw).unwrap();
     }
-    // The staged `<kind>-<id>` catalog: the fixture records and Pool 4.
-    let kinds = [
-        "Blob", "Source", "Document", "Problem", "Shard", "Suites", "Pool",
-    ];
-    let trace =
-        nacre_replay::fixture_genesis_objects(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
-            .unwrap();
-    for record in trace.records() {
-        if let Some(kind) = kinds.iter().position(|kind| *kind == record.kind())
-            && record.kind() != "Pool"
-        {
-            fs::write(
-                objects.join(format!("{}-{}", 24 + kind, hex(record.id()))),
-                record.wire(),
+    // The staged `<kind>-<id>` catalog: the profile's test catalog records
+    // and Pool 4.
+    match definition.model {
+        Profile::NacreTiny => {
+            let kinds = [
+                "Blob", "Source", "Document", "Problem", "Shard", "Suites", "Pool",
+            ];
+            let trace = nacre_replay::fixture_genesis_objects(
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."),
             )
             .unwrap();
+            for record in trace.records() {
+                if let Some(kind) = kinds.iter().position(|kind| *kind == record.kind())
+                    && record.kind() != "Pool"
+                {
+                    fs::write(
+                        objects.join(format!("{}-{}", 24 + kind, hex(record.id()))),
+                        record.wire(),
+                    )
+                    .unwrap();
+                }
+            }
+        }
+        Profile::Nacre => {
+            for object in text_catalog::text_catalog().objects {
+                let name = format!("{}-{}", object.kind as u8, hex(object.id));
+                fs::write(objects.join(name), object.wire).unwrap();
+            }
         }
     }
     let genesis = definition.genesis();
@@ -2937,6 +2975,19 @@ fn clear_and_pay(network: &mut Network) -> Outcome {
     }
     clear::clear_and_pay(network, &mut notes);
     notes.outcome()
+}
+
+/// Only the founding definition pins of the bootstrap: both profiles
+/// derived in the test and through the offline generator and verifiers.
+#[test]
+#[ignore = "run in the loopback sandbox with --ignored --exact"]
+fn founding_definitions_match_the_offline_generator() {
+    let mut network = Network::new();
+    let mut notes = Notes::default();
+    pins(&mut network, &mut notes);
+    let outcome = notes.outcome();
+    println!("{}", outcome.text());
+    assert_eq!(outcome.label(), "passed", "{}", outcome.text());
 }
 
 /// The full history from zero through the first settlement and repair.

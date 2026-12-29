@@ -65,7 +65,7 @@ impl Paying {
         let seeds = [[62; 32], [2; 32]].concat();
         let name = format!("key-{}-0.seed", hex(owner.account));
         write_session_file(&launcher, &name, &seeds, false);
-        let bindings = Bindings::open(launcher, node, lock, net, &[SEND]);
+        let bindings = Bindings::open(launcher, node, lock, net, &[SEND, "wallet/batch-send"]);
         bindings.node(|node, _| fund(node, owner.account, 3_000_000));
         let grant = SessionGrant {
             key: Box::new(key(62).public_key().unwrap()),
@@ -117,10 +117,11 @@ impl Paying {
     }
 
     pub(super) fn payment(&self, to: Hash, amount: u128) -> Value {
+        // Allow one million work for a new recipient in addition to the transfer work.
         json!({"submit":{
             "at":at_json(self.head()),"sender":hex(self.agent.account),"lane":self.agent.lane,
             "nonce":self.agent.nonce.to_string(),"max_base_fee":"1","tip":"0",
-            "unit_limit":"600000","valid_until":"10000","sponsor":null,"payer_proof":null,
+            "unit_limit":"1600000","valid_until":"10000","sponsor":null,"payer_proof":null,
             "memo":"","budget":budget(self.agent.account, self.agent.key_id, 10_000)},
             "action":URL_SAFE_NO_PAD.encode(transfer(to, NACRE, amount))})
     }
@@ -274,6 +275,54 @@ impl Paying {
             })
             .unwrap()
     }
+
+    pub(super) fn balance(&self, account: Hash) -> Option<u128> {
+        self.rig
+            .admission
+            .update(|_, node| {
+                let pin = node.0.read(Select::Head).unwrap();
+                pin.ledger()
+                    .ledger()
+                    .account(account)
+                    .unwrap()
+                    .map(|row| row.balance)
+            })
+            .unwrap()
+    }
+
+    pub(super) fn land_first_payment(&self, account: Hash) -> u128 {
+        assert_eq!(self.balance(account), None);
+        let reserve = self
+            .rig
+            .admission
+            .update(|_, node| {
+                let pin = node.0.read(Select::Head).unwrap();
+                let queued = crate::local::human_tx::pending(&node.2, &pin)
+                    .unwrap()
+                    .payments;
+                let [payment] = queued.as_slice() else {
+                    panic!("expected one queued payment")
+                };
+                let at = pin.at();
+                let net = Net::new(at.network, at.fork).unwrap();
+                let checked =
+                    crate::local::human_tx::op40::check_signed(node, &pin, net, payment).unwrap();
+                assert_eq!(checked.debit.spend.get(), 200_000);
+                checked.debit.fees.get()
+            })
+            .unwrap();
+        self.mine();
+        assert_eq!(self.balance(account), Some(200_000));
+        self.rig
+            .admission
+            .update(|_, node| {
+                let pin = node.0.read(Select::Head).unwrap();
+                assert_eq!(pin.receipts().len(), 1);
+                assert_eq!(pin.receipts()[0].outcome, Outcome::Success);
+            })
+            .unwrap();
+        reserve
+    }
 }
 
 /// Ask for a review. Returns the consent the node handed out.
@@ -410,7 +459,8 @@ async fn consent_exact() {
     refused(&reply, 400, "invalid-argument");
 }
 
-/// The page has no control that needs the main key or runs a miner.
+/// The page has no control that needs the main key. It starts and stops the
+/// host miner only through its own routes, each with the page's confirmation.
 #[tokio::test]
 async fn consent_exact_has_no_master_or_miner_control() {
     let human: Vec<_> = OPERATIONS
@@ -441,6 +491,21 @@ async fn consent_exact_has_no_master_or_miner_control() {
         }
     }
     assert!(OPERATIONS.iter().all(|row| row.name != "mining/run"));
+    // No remote mining row exists. The page's own routes take its confirmation.
+    assert!(
+        OPERATIONS
+            .iter()
+            .all(|row| !row.name.starts_with("mining/"))
+    );
+    for name in [
+        "work/mining-start",
+        "work/mining-stop",
+        "wallet/new-account",
+    ] {
+        assert!(crate::local::page_actions::confirms(name), "{name}");
+        let row = OPERATIONS.iter().find(|row| row.name == name).unwrap();
+        assert!(!row.role.human_guarded(), "{name}");
+    }
 }
 
 /// What Home, Settings and Jobs show, read through a browser.

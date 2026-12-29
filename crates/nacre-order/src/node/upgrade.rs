@@ -4549,7 +4549,7 @@ impl Environment {
             }
             let base = p.exams.active();
             let draw = migration::draw(base, net, live.row.id, order.tip_id())?;
-            let jobs = (0..nacre_exam::DRAW_ROWS)
+            let jobs = super::items::stored_positions(&draw)
                 .map(|pos| {
                     scoring::Job::load_from(&draw, pos, source, |k, o, s| {
                         base.load_problem(k, o, s)

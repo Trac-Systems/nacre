@@ -139,6 +139,7 @@ mod owners;
     reason = "Some items await the collection operation owners."
 )]
 pub(crate) mod page;
+mod page_actions;
 mod peers;
 mod private;
 mod prompts;

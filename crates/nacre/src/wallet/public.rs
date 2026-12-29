@@ -257,6 +257,11 @@ pub(super) fn refresh_index(directory: &CustodyDir, accounts: &[PublicAccount]) 
     Ok(())
 }
 
+/// Whether the directory holds a wallet keystore.
+pub(crate) fn exists(directory: &CustodyDir) -> Result<bool> {
+    Ok(wallet_digest(directory)?.is_some())
+}
+
 pub(crate) fn owned(directory: &CustodyDir) -> Result<Vec<PublicAccount>> {
     let Some(digest) = wallet_digest(directory)? else {
         return Ok(Vec::new());

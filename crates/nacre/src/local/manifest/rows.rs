@@ -303,4 +303,10 @@ pub(in crate::local) const OPERATIONS: &[Operation] = &[
     ] => Immediate("Ack"); requires_owner = true),
     // `digest` names the exact entry a person looked at.
     op!(L "work/source-decide" [id: "Label", digest: "H", approve: "B"] => Immediate("Ack"); requires_owner = true),
+    // The page's own actions (local/page_actions.rs), last so the recorded
+    // order of every earlier row stays.
+    op!(L "wallet/new-account" [label: ("Label"), password: "Text"] => Immediate("NewAccount"); requires_owner = true),
+    op!(R "work/mining-setup" [] => Immediate("MiningSetup"); requires_owner = true),
+    op!(L "work/mining-start" [payout: "H", threads: "U"] => Immediate("Ack"); requires_owner = true),
+    op!(L "work/mining-stop" [] => Immediate("Ack"); requires_owner = true),
 ];

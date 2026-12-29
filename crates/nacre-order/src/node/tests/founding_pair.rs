@@ -167,7 +167,10 @@ fn probe_inputs() {
 
 /// `raw` applied to `parent` as a disposable prefix outside any trial,
 /// with the child's fields, manifest and release in `parent`'s store.
-fn apply_local(parent: &nacre_store::PinnedVersion, raw: &[u8]) -> nacre_store::PinnedVersion {
+pub(super) fn apply_local(
+    parent: &nacre_store::PinnedVersion,
+    raw: &[u8],
+) -> nacre_store::PinnedVersion {
     use nacre_edit::{AdmissionLocks, EditPayload, Limits, Prefix, TrialContext};
     let limits = Limits::default();
     let payload = EditPayload::decode(raw, &limits).unwrap();

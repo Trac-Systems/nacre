@@ -296,7 +296,7 @@ fn bootstrap(
     )
     .unwrap();
     let mut ledger = settled.ledger().clone();
-    let mut account = Account::with_balance(50_000_000);
+    let mut account = Account::with_balance(100_000_000);
     account.auth = Some(AuthRule::Single(Box::new(key().public_key().unwrap())));
     ledger
         .insert(
@@ -362,7 +362,7 @@ fn transaction(terms: SettlementParameters, height: u64, nonce: u64, action: &[u
     core.extend([0, 0]);
     2u128.encode(&mut core);
     17u128.encode(&mut core);
-    500_000u64.encode(&mut core);
+    1_600_000u64.encode(&mut core);
     height.encode(&mut core);
     core.extend([0, 1]);
     core.extend(action);
@@ -421,7 +421,7 @@ fn ordinary_active(
             parent.rules.terms,
             journal.height(),
             0,
-            &tiny_genesis::mining_grant_action(3_000_000),
+            &tiny_genesis::mining_grant_action(60_000_000),
         );
         execute(&mut journal, parent, &tx, true);
         body.extend(tx);

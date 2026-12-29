@@ -21,6 +21,23 @@ pub(crate) fn min_comparison_rows(version: BlockVersion) -> u64 {
     }
 }
 
+/// The most comparisons a header of `version` with `rows` rows can carry,
+/// for sizing before replay resolves the Pool policy. A founding block
+/// divides by the narrowest founding width that divides `rows` (1008 rows
+/// under policy 3, else 1552 under policy 2), or by 1008 when neither
+/// does; so policy 2 counts below 63 comparisons keep their 1552 divisor.
+/// Every earlier block has 1544 stored rows.
+pub(crate) fn max_comparisons(version: BlockVersion, rows: u64) -> u64 {
+    if version != BlockVersion::Founding {
+        return rows / STORED_ROWS;
+    }
+    let width = [nacre_codec::exam::TEXT_ROWS as u64, SAFETY_ROWS]
+        .into_iter()
+        .find(|&width| rows.is_multiple_of(width))
+        .unwrap_or(nacre_codec::exam::TEXT_ROWS as u64);
+    rows / width
+}
+
 /// Exact u64 row count and indexing for an idle block, a scored migration,
 /// or the accepted prefix of a regular landing.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -288,4 +305,22 @@ fn founding_header_width_follows_the_pool_policy() {
         assert!(header(false, 0, other).is_err());
         assert!(header(false, 1, rows + 1).is_err());
     }
+}
+
+#[cfg(test)]
+#[test]
+fn sizing_comparisons_follow_the_founding_width() {
+    use BlockVersion::{Active, Founding};
+    // Policy 2 counts keep their 1552 divisor; policy 3 counts divide by 1008.
+    for n in [1, 2, 4, 62] {
+        assert_eq!(max_comparisons(Founding, n * 1552), n);
+        assert_eq!(max_comparisons(Founding, n * 1008), n);
+    }
+    // A count both widths divide, or neither, takes the larger bound.
+    assert_eq!(max_comparisons(Founding, 97_776), 97);
+    assert_eq!(max_comparisons(Founding, 1009), 1);
+    assert_eq!(max_comparisons(Founding, 0), 0);
+    // Earlier blocks keep 1544 stored rows.
+    assert_eq!(max_comparisons(Active, 3 * 1544), 3);
+    assert_eq!(max_comparisons(Active, 1008), 0);
 }

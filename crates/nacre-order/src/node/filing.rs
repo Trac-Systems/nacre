@@ -1628,6 +1628,7 @@ impl Claim {
                 .promised_bounty_work(sibling.header.fields().height)?;
             let budget = replay::score_envelope(parent, live, live, promised)?.live;
             let jobs = comparison.jobs;
+            let stored = comparison.draw.items().len();
             return Self::bind_row(
                 target,
                 path,
@@ -1638,12 +1639,8 @@ impl Claim {
                 decode.rules.terms,
                 None,
                 |position| {
-                    let job = if position < DRAW_ROWS {
-                        jobs.into_iter().nth(position)
-                    } else {
-                        safety_jobs.into_iter().nth(position - DRAW_ROWS)
-                    };
-                    job.ok_or(Failure::Invalid("filing migration position"))
+                    founding_job(stored, jobs, safety_jobs, position)
+                        .ok_or(Failure::Invalid("filing migration position"))
                 },
                 env.tokenizer.as_deref(),
                 memory,
@@ -1769,6 +1766,7 @@ impl Claim {
             .pop()
             .ok_or(Failure::Invalid("filing prefix"))?;
         let safety_jobs = Job::safety_jobs(&draw, env.tokenizer.as_deref())?;
+        let stored = draw.items().len();
         Self::bind_row(
             target,
             path,
@@ -1779,12 +1777,8 @@ impl Claim {
             parent.rules.terms,
             None,
             |position| {
-                let job = if position < DRAW_ROWS {
-                    jobs.into_iter().nth(position)
-                } else {
-                    safety_jobs.into_iter().nth(position - DRAW_ROWS)
-                };
-                job.ok_or(Failure::Invalid("filing position"))
+                founding_job(stored, jobs, safety_jobs, position)
+                    .ok_or(Failure::Invalid("filing position"))
             },
             env.tokenizer.as_deref(),
             memory,
@@ -1837,7 +1831,7 @@ impl Claim {
             .improvement
             .as_ref()
             .is_some_and(|u| u.repair);
-        let ordinals = std::array::from_fn::<_, DRAW_ROWS, _>(|i| draw.items()[i].ordinal);
+        let ordinals = draw_ordinals(draw);
         // A founding draw has no Plan: its wide rows use the safety layout
         // and the public proof is ItemDispute 4.
         let safety = draw.is_safety();
@@ -2520,6 +2514,50 @@ impl<D, S> Filing<'_, D, S> {
             },
         ));
         Ok(upheld)
+    }
+}
+
+/// The job at logical `position` of a founding draw with `stored` stored
+/// rows (1544 under Pool policy 2, 1000 under policy 3): the stored jobs
+/// first, then the generated safety jobs.
+fn founding_job<T>(stored: usize, jobs: Vec<T>, safety: Vec<T>, position: usize) -> Option<T> {
+    match position.checked_sub(stored) {
+        None => jobs.into_iter().nth(position),
+        Some(safety_position) => safety.into_iter().nth(safety_position),
+    }
+}
+
+/// The stored ordinals of every row of the draw, at its Pool policy's width.
+fn draw_ordinals<D>(draw: &Draw<D>) -> Vec<u32> {
+    draw.items().iter().map(|item| item.ordinal).collect()
+}
+
+#[cfg(test)]
+#[test]
+fn founding_filing_rows_follow_the_draws_pool_policy() {
+    use nacre_codec::exam::{SAFETY_POLICY, TEXT_POLICY};
+    use policy1::row::RowLayout;
+
+    for (policy, stored, rows) in [(TEXT_POLICY, 1000, 1008), (SAFETY_POLICY, 1544, 1552)] {
+        let draw = nacre_exam::Catalog::indexed_fixture(policy, 3)
+            .draw([7; 32])
+            .unwrap();
+        assert_eq!((draw.items().len(), draw.rows()), (stored, rows));
+        let ordinals = draw_ordinals(&draw);
+        assert_eq!(ordinals.len(), stored);
+        let layout = RowLayout::safety(BlockVersion::Founding, &ordinals).unwrap();
+        assert_eq!(layout.rows(), rows as u64);
+        // Positions below the stored rows name stored jobs, the rest name
+        // the safety jobs in order; past the last row there is no job.
+        let jobs: Vec<usize> = (0..stored).collect();
+        let safety: Vec<usize> = (stored..rows).collect();
+        for position in [0, stored - 1, stored, rows - 1] {
+            assert_eq!(
+                founding_job(stored, jobs.clone(), safety.clone(), position),
+                Some(position)
+            );
+        }
+        assert_eq!(founding_job(stored, jobs, safety, rows), None);
     }
 }
 

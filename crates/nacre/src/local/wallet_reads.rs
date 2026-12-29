@@ -108,6 +108,14 @@ fn directory(root: &Root, create: bool) -> Result<Option<wallet::CustodyDir>> {
     }
 }
 
+/// Whether the data root has a wallet already.
+pub(super) fn has_wallet(root: &Root) -> Result<bool> {
+    let Some(directory) = directory(root, false)? else {
+        return Ok(false);
+    };
+    public::exists(&directory).map_err(wallet_code)
+}
+
 pub(super) fn owns_one(root: &Root, net: Net, ids: &[Hash]) -> Result<bool> {
     let Some(directory) = directory(root, false)? else {
         return Ok(false);
@@ -119,7 +127,7 @@ pub(super) fn owns_one(root: &Root, net: Net, ids: &[Hash]) -> Result<bool> {
         .any(|account| !account.watch_only && account.net == net && ids.contains(&account.id)))
 }
 
-fn roster(root: &Root, principal: &str, net: Net) -> Result<Vec<PublicAccount>> {
+pub(super) fn roster(root: &Root, principal: &str, net: Net) -> Result<Vec<PublicAccount>> {
     let Some(directory) = directory(root, false)? else {
         return Ok(Vec::new());
     };

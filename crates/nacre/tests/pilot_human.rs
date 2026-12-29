@@ -1954,6 +1954,15 @@ fn founding_network_custody_and_signing_cli() {
         Profile::Nacre,
     );
     assert_eq!(founding.genesis.network, Network::Mainnet);
+    // The test-only production founding on the synthetic policy 3 catalog.
+    assert_eq!(
+        founding.genesis.pool,
+        founding_home::text_catalog::text_catalog().pool
+    );
+    assert_eq!(
+        hex(founding.genesis.hash()),
+        "f21bf9334c03743168cab0beb886699de6cfca64e715392104d71f3f4cd794cd"
+    );
     let account = create_cli(&scratch);
     let address = account["data"]["address"].as_str().unwrap();
     assert!(address.starts_with("nacre1"), "{address}");

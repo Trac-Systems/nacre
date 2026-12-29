@@ -12,7 +12,7 @@ from reference.py.nacre_ref.consensus import (
 )
 from reference.py.nacre_ref.crypto import TestKey, parse_address
 from reference.py.nacre_ref.exam import stage_fixture
-from reference.py.nacre_ref.fees import base_fee
+from reference.py.nacre_ref.fees import NEW_ACCOUNT_WORK, base_fee
 from reference.py.nacre_ref.model import Model, TINY, TOKENIZER
 from reference.py.nacre_ref.nbe import EMPTY, H, NONE, Reader, V1, V2, Z, root, seq, u8, u32, u64, u128, verify_list
 from reference.py.nacre_ref.network import Parent
@@ -413,30 +413,33 @@ class TraceReplay(TestCase):
         first, second = (next(k for k in authors if ledger.state_key(17, u64(unlock)+k.account) in p.leaves)
                          for unlock in (118, 136))
         recipient = TestKey(u8(9)*32, u8(10)*32)
-        payment = Tx(NET, Participant(second.account, initial=second.rule), ((recipient.account, 200000),),
-                     400000, 11, 136)
+        amount = 200_000
+        payment = Tx(NET, Participant(second.account, initial=second.rule), ((recipient.account, amount),),
+                     2_400_000, 11, 136)
         signed = payment.signed(second)
-        units = 2000 + len(signed)*16 + 64*(64+len(ledger.Account(0, second.rule).encode())
-                                            +len(ledger.Account(0).encode()))
+        units = NEW_ACCOUNT_WORK + 2_000 + len(signed)*16 + 64*(64+len(ledger.Account(0, second.rule).encode())
+                                                               +len(ledger.Account(0).encode()))
+        fee = base_fee(1, units)
         for h in range(37, 237):
             body = Body(transactions=(signed,) if h == 136 else ()).encode()
             assembled = replay(self.net, p, body, producer=producer)
             checked = replay(self.net, p, body, header=assembled.child.header.encode())
             p = checked.child
-            assert p.supply == h*rewards.BLOCK_PAY + 1157406 - (base_fee(1, units) if h >= 136 else 0)
+            assert p.supply == h*rewards.BLOCK_PAY + 1157406 - fee*(h >= 136)
             assert p.improvements == 2 and p.target == 17180 and checked.minted == rewards.BLOCK_PAY
             assert p.book.spendable(producer.account) == (
-                max(0, h-100)*rewards.BLOCK_PAY + 48225*(h >= 118) + 96450*(h >= 136) + 11*(h == 236))
+                max(0, h-100)*rewards.BLOCK_PAY + 48225*(h >= 118) + 96450*(h >= 136) + payment.tip*(h == 236))
             if h == 117:
                 assert set(p.book.accounts) == {producer.account}
             if h == 118:
                 assert p.book.accounts[first.account] == ledger.Account(337577)
             if h == 136:
-                assert len(signed) == 5550 and units == 250800
+                assert len(signed) == 5_550 and units == 1_250_800
                 bill, = checked.transactions["bills"]
-                assert bill["units"] == units and bill["returned"] == 400000-units and bill["tip"] == 11
-                assert p.book.spendable(second.account) == 675154 + 337577*(first == second) - 200011 - units
-                assert p.book.spendable(recipient.account) == 200000
+                assert bill["status"] == 0 and bill["units"] == units and bill["burn"] == fee
+                assert bill["returned"] == base_fee(1, payment.limit) - fee and bill["tip"] == payment.tip
+                assert p.book.spendable(second.account) == 675154 + 337577*(first == second) - amount - payment.tip - fee
+                assert p.book.spendable(recipient.account) == amount
                 assert p.header.witness_root == root([H("tx-witness", witness_bundle(signed))])
                 settlement = Settlement(p.header)
                 path, receipt = settlement.build(signed, checked.transactions, 0)
@@ -446,7 +449,7 @@ class TraceReplay(TestCase):
                     key = ledger.state_key(*requested)
                     proof = V2+p.id+p.state+ledger.proof(p.leaves, key)
                     assert ledger.verify_balance(proof, p.id, p.header.state, requested) == p.leaves[key]
-                assert p.leaves[ledger.state_key(17, u64(236)+producer.account)] == V1+u128(100011)
+                assert p.leaves[ledger.state_key(17, u64(236)+producer.account)] == V1+u128(rewards.BLOCK_PAY+payment.tip)
         assert p.chainwork == 1888 and len(p.book.due) == 100
 
     def test_separate_exam_wire(self):

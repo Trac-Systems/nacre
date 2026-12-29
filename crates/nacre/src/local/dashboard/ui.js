@@ -206,6 +206,7 @@ const HUB = window.top === window.self ? '' : ' AgentHub has its own approval an
 export function explain(error) {
   if (!(error instanceof ApiError)) return { title: error.message || 'Something went wrong.', next: '' };
   const { operation, code, message, hint, deadline } = error;
+  if (code === 'limit-exceeded' && message === 'The transaction work limit is too low.') return { title: message, next: hint };
   if (halted && code === { conflict: 'unverified', upgrade: 'unsupported' }[halted]) return { title: HALTED[halted][0], next: HALTED[halted][1] };
   const [known, step] = REFUSED[operation]?.[code] ?? [];
   if (known) return { title: known, next: step };

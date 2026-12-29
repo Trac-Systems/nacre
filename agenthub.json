@@ -2,7 +2,7 @@
   "spec": 1,
   "id": "nacre",
   "name": "Nacre",
-  "version": "0.0.2",
+  "version": "0.0.3",
   "description": "Nacre node, wallet, mining, CLI, MCP server and local dashboard in one executable.",
   "icon": "assets/icon.svg",
   "toolPrefix": "nacre",
@@ -14,7 +14,7 @@
   "source": {
     "type": "github",
     "repo": "Trac-Systems/nacre",
-    "tag": "v0.0.2",
+    "tag": "v0.0.3",
     "sha256": "TO_BE_FILLED_BY_REGISTRY_BUILD"
   },
   "runtime": {
@@ -112,7 +112,9 @@
   "permissions": {
     "network": [
       "p2p",
-      "localhost"
+      "localhost",
+      "api.openmayhem.ai",
+      "huggingface.co"
     ],
     "money": true,
     "moneyTools": [

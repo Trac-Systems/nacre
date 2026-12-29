@@ -1,4 +1,4 @@
-import { built, call, collect, everything, read, served, HEAD } from '/api.js';
+import { built, call, collect, everything, propose, read, served, HEAD } from '/api.js';
 import { bounties } from '/bounties.js';
 import { bins, columns, limits, phase, segments, timeline, trace } from '/charts.js';
 import { ask } from '/consent.js';
@@ -14,7 +14,8 @@ import { atRisk, safety } from '/risk.js';
 import { follows, miner, minerSays, node, sample, startFollowing, stopNode } from '/state.js';
 import { attempts, sources, training } from '/training.js';
 import { openTx } from '/tx.js';
-import { account, active, button, command, dialog, empty, facts, finding, finished, form, id, jobRow, kindName, kv, lead, nameJob, outcome, paged, pages, pill, sections, start, stats, table, toast } from '/ui.js';
+import { account, active, button, command, confirm, dialog, empty, explain, facts, finding, finished, form, id, jobRow, kindName, kv, lead, nameJob, outcome, paged, pages, pill, sections, start, stats, table, toast } from '/ui.js';
+import { makeAccount } from '/views/wallet.js';
 
 // ---- trials
 
@@ -92,10 +93,117 @@ export const rate = value => (value === null || value === undefined ? 'Measuring
 
 const RUN = (payout, grant) => `nacre mining run --payout ${payout}${grant ? ` --grant ${grant}` : ''}`;
 
+// The page starts and stops the miner of a running node. The node keeps the
+// choice in its protected mining file, so its next start mines the same way.
+const START_MINING = 'work/mining-start';
+const STOP_MINING = 'work/mining-stop';
+
+const UNMINED = {
+  'not-found': ['This node does not list that account.', 'Pick one of its accounts, or make one.'],
+  'limit-exceeded': ['This computer has fewer cores for the node.', 'Choose fewer threads.'],
+  busy: ['This node makes training blocks already.', 'A second producer would compete with it. Mine with nacre mining run instead.'],
+  unavailable: ['This node cannot start a miner now.', 'It may be a light node or run a miner from the terminal.'],
+  'permission-denied': ['The mining file of this computer mines without peers.', 'Only a private network may. Remove "isolated" from mining.json in the terminal, then start here again.'],
+};
+
+function unmined(error) {
+  const [title, next] = UNMINED[error.code] ?? [];
+  return title ? { title, next } : explain(error);
+}
+
+/** Two steps, as for a payment: the node checks the request, the person confirms it here. */
+async function order(operation, input, ask) {
+  let step;
+  try {
+    step = await propose(operation, input);
+  } catch (error) {
+    const { title, next } = unmined(error);
+    throw new Error(`${title} ${next}`.trim());
+  }
+  confirm({
+    ...ask,
+    run: async () => {
+      try {
+        await step.approve();
+      } catch (error) {
+        const { title, next } = unmined(error);
+        toast(`${title} ${next}`.trim(), 'bad');
+        return;
+      }
+      ask.done();
+    },
+  });
+}
+
+function control(scope) {
+  const network = node.network;
+  return scope.panel({
+    title: 'Mining on this computer',
+    needs: ['work/mining-setup', START_MINING, STOP_MINING, 'wallet/accounts'],
+    wide: true,
+    every: 5,
+    // Stop needs no chain state. Only the start form lists the accounts, all of them.
+    load: async () => {
+      const setup = await call('work/mining-setup');
+      const accounts = setup.available && !setup.running && !setup.start ? await everything('wallet/accounts') : [];
+      return { setup, accounts };
+    },
+    render: ({ setup, accounts }, reload) => {
+      const on = setup.running || setup.start;
+      const [title, label, tone] = setup.running ? ['The miner runs', 'Running', 'ok'] : setup.start ? ['The miner starts', 'Starting', 'warn'] : ['The miner is off', 'Off', 'off'];
+      const head = h('div', { class: 'line' },
+        h('div', null, h('b', { class: 'big' }, title), setup.payout && on && h('small', null, 'Pays ', account(setup.payout, network), setup.threads && ` with ${count(setup.threads)} of ${count(setup.cores)} threads`)),
+        pill(label, tone));
+      // A miner from the terminal shows in the card below. This one would only say it is off.
+      if (!setup.available) return h('p', { class: 'note' }, 'This node starts no miner from this page. It runs one from the terminal, or it makes training blocks itself.');
+      const failed = setup.problem && !setup.running && h('div', { class: 'notice' }, h('div', null, h('b', null, 'The miner stopped.'),
+        h('p', null, UNMINED[setup.problem]?.join(' ') ?? `The node answered ${words(setup.problem)}. Start it again, or look at the node log.`)));
+      if (on) {
+        const stop = () => order(STOP_MINING, {}, {
+          title: 'Stop mining?', body: h('p', null, 'The node keeps running. It does not mine again after a restart until you start mining here.'),
+          yes: 'Stop mining', tone: 'warn', done: () => { toast('Mining stops'); reload(); },
+        });
+        return [head, failed, h('div', { class: 'row' }, button('Stop mining', () => stop().catch(error => toast(error.message, 'bad')), { glyph: 'stop' })),
+          h('p', { class: 'note' }, 'The node mines again after a restart until you stop it here.')];
+      }
+      const own = accounts.filter(item => !item.watch_only).concat(accounts.filter(item => item.watch_only));
+      const make = button('Make an account', () => makeAccount(reload), { small: true, glyph: 'plus', tone: own.length ? 'ghost' : 'go' });
+      if (!own.length) return [head, failed, empty('No account to pay', 'Mining rewards go to an account of this node. Make one first.', make)];
+      const cores = Number(setup.cores);
+      const chosen = own.find(item => item.account === (setup.payout ?? node.payout)) ?? own[0];
+      return [
+        head,
+        failed,
+        form({
+          fields: [
+            { name: 'payout', label: 'Payout account', value: chosen.account, options: own.map(item => [item.account, `${item.label || 'Account'} ${item.address.slice(0, 14)}…${item.watch_only ? ' (watched)' : ''}`]), hint: 'Mining rewards go here.' },
+            { name: 'threads', label: 'Threads', kind: 'number', value: String(setup.threads ?? setup.default_threads), unit: `of ${count(cores)}`, hint: `Half the cores leave room for the rest of this computer. At most ${count(cores)}.` },
+          ],
+          yes: 'Start mining',
+          submit: async ({ payout, threads }) => {
+            const share = Number(threads);
+            if (!Number.isInteger(share) || share < 1 || share > cores) throw new Error(`Threads: choose 1 to ${count(cores)}.`);
+            await order(START_MINING, { payout, threads: share }, {
+              title: 'Start mining?',
+              body: [facts(kv('Pays', account(payout, network)), kv('Threads', `${count(share)} of ${count(cores)}`)),
+                h('p', { class: 'note' }, 'The node mines now and again after each restart, until you stop it here.')],
+              yes: 'Start mining', tone: 'go',
+              done: () => { toast('Mining starts'); node.setPayout(payout); dispatchEvent(new HashChangeEvent('hashchange')); },
+            });
+          },
+        }),
+        h('div', { class: 'row' }, make),
+      ];
+    },
+  });
+}
+
 function mine(scope) {
-  if (!node.payout) return scope.panel({ title: 'Set up mining', render: () => choosePayout() });
+  const own = served(START_MINING) && control(scope);
+  if (!node.payout) return [own, scope.panel({ title: 'Set up mining', render: () => choosePayout() })];
   const payout = node.payout;
   return [
+    own,
     scope.panel({
       title: 'Miner',
       needs: ['work/mining-status'],
@@ -105,7 +213,9 @@ function mine(scope) {
       tools: button('Change address', () => { node.setPayout(null); dispatchEvent(new HashChangeEvent('hashchange')); }, { small: true, tone: 'ghost' }),
       load: async () => {
         const status = settled(await call('work/mining-status', { payout }));
-        return { ...status, speeds: speed(payout, status), start: follows(node.status).start && served('node/sync') };
+        // A miner this page starts is stopped on its card above, which also keeps it off after a restart.
+        const paged = served(START_MINING) && await call('work/mining-setup').then(setup => setup.available, () => false);
+        return { ...status, paged, speeds: speed(payout, status), start: follows(node.status).start && served('node/sync') };
       },
       render: (status, reload) => {
         const { state, problem, next, more } = miner(status);
@@ -125,12 +235,12 @@ function mine(scope) {
             lead(money(status.bond), 'Stake in this block', big(status.required) > 0n && `${amount(status.required)} needed`),
             lead(status.return_height === null ? 'None' : `Block ${count(status.return_height)}`, 'Stake returns', status.return_height !== null && until(status.return_height, status.at.height))),
           big(status.limit) > 0n ? staked(status) : h('p', { class: 'note' }, 'No stake. Every improvement in a mined block is checked in full.'),
-          (state === 'off' || status.grant !== status.configured) && setup(status, payout),
+          ((state === 'off' && !served(START_MINING)) || status.grant !== status.configured) && setup(status, payout),
           h('div', { class: 'row' },
-            state !== 'off' && served('node/stop') && button('Stop mining', stopNode, { glyph: 'stop' }),
+            state !== 'off' && !status.paged && served('node/stop') && button('Stop mining', stopNode, { glyph: 'stop' }),
             // Only the main key can fund or close a stake, so both end in the terminal.
             status.grant ? button('Close this stake', () => closeGrant(payout, status.grant)) : button('Set up a stake', () => fundGrant(payout))),
-          state !== 'off' && h('p', { class: 'note' }, 'The node and the miner are one program, so both stop together.'),
+          state !== 'off' && !status.paged && h('p', { class: 'note' }, 'The node and the miner are one program, so both stop together.'),
         ];
       },
     }),

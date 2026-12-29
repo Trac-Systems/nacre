@@ -260,15 +260,14 @@ impl<'a> Request<'a> {
         if self.decision.is_some() && CONTROLS.iter().any(|entry| entry.path == self.path) {
             return Err(Code::InvalidArgument.into());
         }
-        // Waiting requests answer only the dashboard's own session. As for a
-        // declared row without an owner, a bearer caller (MCP and the CLI
-        // too) is checked against its live grant, and only a granted one
-        // learns that the route is not found here.
-        if let Some(operation) = self
-            .path
-            .strip_prefix("/v1/")
-            .filter(|operation| approvals::is_route(operation))
-        {
+        // Waiting requests and the page's own actions answer only the
+        // dashboard's own session. As for a declared row without an owner, a
+        // bearer caller (MCP and the CLI too) is checked against its live
+        // grant, and only a granted one learns that the route is not found
+        // here.
+        if let Some(operation) = self.path.strip_prefix("/v1/").filter(|operation| {
+            approvals::is_route(operation) || super::page_actions::is_route(operation)
+        }) {
             admission.update(|auth, _| {
                 let (principal, client) = auth.bearer_invoker(bearer)?;
                 let invoking = Invoker {
@@ -490,12 +489,13 @@ impl<'a> Request<'a> {
         let codec = OperationCodec::new(operation).map_err(|_| Code::NotFound)?;
         let row = codec.operation();
         // A person approves each request that can cost something, each
-        // decision on someone else's request, and what a contributor loop
-        // does and trains on. The guard of human-only
-        // operations answers before this.
+        // decision on someone else's request, what a contributor loop does
+        // and trains on, and each change the page makes to the node's keys
+        // or miner. The guard of human-only operations answers before this.
         let confirmed = row.money_sensitive
             || approvals::confirms(operation)
-            || contributor::confirms(operation);
+            || contributor::confirms(operation)
+            || super::page_actions::confirms(operation);
         if confirmed && !row.role.human_guarded() {
             let Some(consent) = consent else {
                 if !registry::has_owner(operation) {

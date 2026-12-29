@@ -320,7 +320,7 @@ const flows = {
     await page.run("document.querySelector('dialog[open] details').open = true; t.set('Amount', '12.5'); t.set('Tip', '0.001'); t.set('Note', 'Rent'); t.click('Review')");
     await page.wait("t.top().includes('Highest fees')", 'the review');
     const text = await page.run('t.top()');
-    for (const part of ['12.5 NACRE', to, '0.037 NACRE', '12.537 NACRE', 'Rent', 'Network 4, fork 0']) assert.ok(text.includes(part), `review shows ${part}: ${text}`);
+    for (const part of ['12.5 NACRE', to, '0.0010001 NACRE', '12.5010001 NACRE', 'Rent', 'Network 4, fork 0']) assert.ok(text.includes(part), `review shows ${part}: ${text}`);
     assert.equal(await asked('wallet/send'), null, 'nothing is sent before the last button');
     await shot('send-review');
     // Closing the review costs nothing. The form keeps what was typed.
@@ -336,9 +336,9 @@ const flows = {
     // Tag 0, recipient, asset zero, then the amount as 16 little-endian bytes.
     assert.equal(Buffer.from(action, 'base64url').toString('hex'), `00${'ab'.repeat(32)}${'00'.repeat(32)}807c814a${'00'.repeat(12)}`);
     // The key, its lane, the next number and the price come from the node.
-    assert.deepEqual([submit.nonce, submit.lane, submit.max_base_fee, submit.tip, submit.unit_limit, submit.budget.key_id, submit.budget.requests], ['14', 2, '6', '100000', '600000', 0, 4]);
+    assert.deepEqual([submit.nonce, submit.lane, submit.max_base_fee, submit.tip, submit.unit_limit, submit.budget.key_id, submit.budget.requests], ['14', 2, '6', '100000', '1600000', 0, 4]);
     // The budget ends right after this payment: 3 requests, 0.054 NACRE of fees and 12.5 NACRE were used before.
-    assert.deepEqual([submit.budget.fee_cap, submit.budget.spend_cap], [String(5400000 + 600000 * 6 + 100000), '2500000000']);
+    assert.deepEqual([submit.budget.fee_cap, submit.budget.spend_cap], [String(5400000 + 10 + 100000), '2500000000']);
     assert.equal(submit.valid_until, String(Number(submit.at.height) + 36));
     assert.equal(submit.budget.expiry, String(Number(submit.at.height) + 37));
     // Limits count over all payments, so a second one has to work as well.
@@ -350,7 +350,7 @@ const flows = {
     node.tick();
     await page.run("t.click('Review')");
     await page.wait("t.top().includes('Highest fees')", 'the review of the second payment');
-    assert.ok((await page.run('t.top()')).includes('0.286 NACRE'), 'the most that can leave covers this payment only');
+    assert.ok((await page.run('t.top()')).includes('0.2500001 NACRE'), 'the most that can leave covers this payment only');
     await page.run("t.click('Send 0.25 NACRE')");
     await page.wait("!document.querySelector('dialog[open]')", 'the second confirmation');
     const { submit: second } = await asked('wallet/send');
@@ -401,7 +401,7 @@ const flows = {
     await page.run(`t.set('To', '${'ab'.repeat(32)}'); t.set('Amount', '3'); t.set('Unlock at block', '60000'); t.click('Review')`);
     await page.wait("t.top().includes('Unlocks at')", 'the review');
     // The record is 98 + 121 bytes at 1000 a byte.
-    for (const part of ['0.00219 NACRE', '3.03819 NACRE', 'Nobody can take it back']) assert.ok((await page.run('t.top()')).includes(part), `review shows ${part}: ${await page.run('t.top()')}`);
+    for (const part of ['0.00219 NACRE', '3.00219004 NACRE', 'Nobody can take it back']) assert.ok((await page.run('t.top()')).includes(part), `review shows ${part}: ${await page.run('t.top()')}`);
     await shot('lock-review');
     await page.run("t.click('Lock 3 NACRE')");
     await page.wait("t.top().includes('Everyone else in it needs this transaction ID')", 'the ID to pass on');
@@ -871,7 +871,7 @@ const flows = {
     await page.wait("t.top().includes('Highest fees')", 'the review');
     const text = await page.run('t.top()');
     // The record is 98 + 88 + 2 + 1985 bytes at 1000 a byte. BLAKE3 of the key names it.
-    for (const part of ['5 NACRE', provider, '0.02173 NACRE', '5.11173 NACRE', 'Can be closed from']) assert.ok(text.includes(part), `review shows ${part}: ${text}`);
+    for (const part of ['5 NACRE', provider, '0.02173 NACRE', '5.02173009 NACRE', 'Can be closed from']) assert.ok(text.includes(part), `review shows ${part}: ${text}`);
     await shot('tab-review');
     assert.equal(await asked('wallet/tab-open'), null, 'nothing is sent before the last button');
     await page.run("t.click('Open tab with 5 NACRE')");
@@ -1795,7 +1795,7 @@ const flows = {
     await page.wait("t.top().includes('Highest fees')", 'the review');
     const text = await page.run('t.top()');
     // The record is 98 + 152 bytes at 1000 a byte.
-    for (const part of ['120 NACRE', '0.0025 NACRE', '120.0385 NACRE', 'First payout at', 'You can cancel later']) assert.ok(text.includes(part), `review shows ${part}: ${text}`);
+    for (const part of ['120 NACRE', '0.0025 NACRE', '120.00250004 NACRE', 'First payout at', 'You can cancel later']) assert.ok(text.includes(part), `review shows ${part}: ${text}`);
     await shot('overtime-review');
     assert.equal(await asked('wallet/stream-open'), null, 'nothing is sent before the last button');
     await page.run("t.click('Start paying 120 NACRE')");
@@ -2357,7 +2357,7 @@ const flows = {
     await page.wait("t.top().includes('Approve this request?')", 'the review');
     const text = await page.run('t.top()');
     for (const part of ['12 NACRE', 'An agent from AgentHub, signed in as research-agent', 'Several payments at once', 'wallet/actions', 'Signs a payment and sends it', '7 NACRE', await address(payee), 'Open a tab', '5 NACRE', await address(provider), await address(node.account),
-      'Highest fees0.037 NACRE', 'Most that can leave12.037 NACRE', '200 NACRE spending, 0.5 NACRE fees', '40 requests', 'Network 4, fork 0', 'Can land untilBlock 51,270', 'Only this exact request is approved']) assert.ok(text.includes(part), `the review shows ${part}: ${text}`);
+      'Highest fees0.00100004 NACRE', 'Most that can leave12.00100004 NACRE', '200 NACRE spending, 0.5 NACRE fees', '40 requests', 'Network 4, fork 0', 'Can land untilBlock 51,270', 'Only this exact request is approved']) assert.ok(text.includes(part), `the review shows ${part}: ${text}`);
     assert.match(text, /Ends in 1:\d\d/, 'the end of the review');
     assert.equal(await asked('approval/approve'), null, 'nothing is approved by looking');
     await shot('approve');

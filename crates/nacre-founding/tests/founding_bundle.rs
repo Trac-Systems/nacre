@@ -32,6 +32,9 @@ use nacre_rules::{
 };
 use sha2::{Digest, Sha256};
 
+#[path = "../../nacre/tests/fixtures/text_catalog.rs"]
+mod text_catalog;
+
 const NETWORK: u32 = u32::from_le_bytes(*b"NT1\0");
 const TIME_MS: u64 = 1_800_000_000_000;
 const SPEC: &str = "founding.nbe";
@@ -118,38 +121,64 @@ fn inputs() -> Inputs {
 /// The same disposable inputs for one profile and network. The six money
 /// values are the bound founding values.
 fn inputs_for(profile: Profile, network: u32) -> Inputs {
+    inputs_with(profile, network, profile)
+}
+
+/// The inputs of `profile` on the test catalog of `catalog`'s profile.
+fn inputs_with(profile: Profile, network: u32, catalog: Profile) -> Inputs {
     let root = Temp::new("inputs");
     let sources = root.0.join("sources");
     let objects = root.0.join("objects");
     fs::create_dir(&sources).unwrap();
     fs::create_dir(&objects).unwrap();
-    let trace = nacre_replay::fixture_genesis_objects(repo()).unwrap();
-    let mut stored_pool = None;
-    let mut suites = None;
-    for record in trace.records() {
-        if !CATALOG_KINDS.contains(&record.kind()) {
-            continue;
+    // The test-only catalog of the profile: the trace catalog with its
+    // stored Pool in the Pool 4 policy 2 form for tiny, the synthetic
+    // policy 3 catalog for production.
+    let (pool_id, suites, draw_rows) = match catalog {
+        Profile::NacreTiny => {
+            let trace = nacre_replay::fixture_genesis_objects(repo()).unwrap();
+            let mut stored_pool = None;
+            let mut suites = None;
+            for record in trace.records() {
+                if !CATALOG_KINDS.contains(&record.kind()) {
+                    continue;
+                }
+                let name = format!(
+                    "{}-{}",
+                    kind_number(record.kind()),
+                    hex::encode(&record.id())
+                );
+                fs::write(objects.join(name), record.wire()).unwrap();
+                match record.kind() {
+                    "Pool" => stored_pool = Some(record.wire().to_vec()),
+                    "Suites" => suites = Some(record.id()),
+                    _ => {}
+                }
+            }
+            let pool = pool4(&stored_pool.unwrap());
+            let pool_id = h(HashContext::ExamPool, &pool);
+            fs::write(objects.join(format!("30-{}", hex::encode(&pool_id))), &pool).unwrap();
+            (pool_id, suites.unwrap(), nacre_codec::exam::SAFETY_ROWS)
         }
-        let name = format!(
-            "{}-{}",
-            kind_number(record.kind()),
-            hex::encode(&record.id())
-        );
-        fs::write(objects.join(name), record.wire()).unwrap();
-        match record.kind() {
-            "Pool" => stored_pool = Some(record.wire().to_vec()),
-            "Suites" => suites = Some(record.id()),
-            _ => {}
+        Profile::Nacre => {
+            let catalog = text_catalog::text_catalog();
+            for object in &catalog.objects {
+                let name = format!("{}-{}", object.kind as u8, hex::encode(&object.id));
+                fs::write(objects.join(name), &object.wire).unwrap();
+            }
+            let name = format!("30-{}", hex::encode(&catalog.pool));
+            fs::write(objects.join(name), &catalog.pool_wire).unwrap();
+            (
+                catalog.pool,
+                catalog.suites,
+                nacre_codec::exam::rows(nacre_codec::exam::TEXT_POLICY),
+            )
         }
-    }
-    let pool = pool4(&stored_pool.unwrap());
-    let pool_id = h(HashContext::ExamPool, &pool);
-    let suites = suites.unwrap();
-    fs::write(objects.join(format!("30-{}", hex::encode(&pool_id))), &pool).unwrap();
+    };
 
     let spec_dir = repo().join("spec");
     let mut spec = fs::read(spec_dir.join("16-safety.md")).unwrap();
-    spec.extend(report(pool_id, suites, nacre_codec::exam::SAFETY_ROWS).into_bytes());
+    spec.extend(report(pool_id, suites, draw_rows).into_bytes());
     let definitions: Vec<Vec<u8>> = DEFINITION_PATHS
         .iter()
         .map(|path| fs::read(spec_dir.join(path)).unwrap())
@@ -866,15 +895,56 @@ fn refusal<T: std::fmt::Debug>(result: Result<T, Error>) -> String {
 }
 
 #[test]
-fn founding_production_profile_refuses_the_full_policy_2_catalog() {
-    // The production founding uses Pool policy 3, the text founding base; the
-    // test catalog is the full policy 2 catalog of the tiny profile. A
-    // production round trip needs a policy 3 catalog, which the test traces
-    // do not hold (their buckets sit one family above the policy 2 quotas).
+fn founding_production_profile_on_network_one_matches_in_both_verifiers() {
+    // The production founding uses Pool policy 3, the text founding base,
+    // here on the synthetic test-only policy 3 catalog.
     let inputs = inputs_for(Profile::Nacre, 1);
     let dir = Temp::new("production");
     let definition = dir.0.join("definition");
-    let error = generate::generate(&generate_args(&inputs, &definition)).unwrap_err();
+    let derived = generate::generate(&generate_args(&inputs, &definition)).unwrap();
+    let bundle = dir.0.join("founding");
+    let inventory = dir.0.join("founding.inventory.json");
+    let verified = export::export(&Export {
+        definition,
+        objects: inputs.objects.clone(),
+        tokenizer: tokenizer_dir(),
+        bundle: bundle.clone(),
+        inventory: inventory.clone(),
+    })
+    .unwrap();
+    assert_eq!(verified.derived.genesis_id(), derived.genesis_id());
+    let report = verify::verify(
+        &bundle,
+        &inventory,
+        &Expectations {
+            genesis: Some(derived.genesis_id()),
+            revision: Some(inputs.settings.revision),
+        },
+    )
+    .unwrap()
+    .report();
+    assert_eq!(line(&report, "network "), "1");
+    assert_eq!(line(&report, "profile "), "nacre");
+    assert_eq!(
+        line(&report, "id Manifest "),
+        "046941bc39e76d61c1ea2879d6c0afa04a71a82d04b19db05e50c30b384aede0"
+    );
+    assert_eq!(line(&report, "state minimum "), "549913472");
+    assert_eq!(inputs.pool, text_catalog::text_catalog().pool);
+    assert_eq!(
+        hex::encode(&inputs.pool),
+        "19abfc2800259fc68377a061db40ec6bf3fd450db5dfd68587f1620b9a7485ec"
+    );
+    assert_eq!(
+        line(&report, "G "),
+        "c7bbabf55521b9f2e5fb1cda98f982e5487096abca85217d64177ef061c91dbc"
+    );
+    let python_report = text(&python(&bundle, &inventory, &[]));
+    assert_eq!(python_report, report);
+
+    // The full policy 2 catalog of the tiny profile is refused here.
+    let stored = inputs_with(Profile::Nacre, 1, Profile::NacreTiny);
+    let error = generate::generate(&generate_args(&stored, &dir.0.join("policy-2"))).unwrap_err();
     assert!(
         error.to_string().contains("founds on Pool policy 3, not 2"),
         "{error}"

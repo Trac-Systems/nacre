@@ -273,6 +273,17 @@ pub(crate) fn plan_fields(frozen: &FrozenTrial) -> Vec<Metric> {
 /// (`None`) has the header alone: scale 0, the 1,544 stored rows, no
 /// families and no Plan update (-1, as past u64).
 pub(crate) fn plan_rows(terms: Option<(&Registry, &Plan, &Schedule)>, start: u64) -> Vec<Metric> {
+    plan_rows_at(terms, start, STORED_ROWS)
+}
+
+/// [`plan_rows`] where a start without a Plan has `unplanned` rows per
+/// comparison: the founding Pool policy's width (1008 or 1552) for a
+/// founding start, the 1,544 stored rows under policy 0.
+pub(crate) fn plan_rows_at(
+    terms: Option<(&Registry, &Plan, &Schedule)>,
+    start: u64,
+    unplanned: u64,
+) -> Vec<Metric> {
     let anchor = start.saturating_sub(1);
     let header = match terms {
         Some((registry, plan, schedule)) => [
@@ -284,7 +295,7 @@ pub(crate) fn plan_rows(terms: Option<(&Registry, &Plan, &Schedule)>, start: u64
             registry.enabled_count() as i128,
             next_update(anchor).map_or(-1, i128::from),
         ],
-        None => [anchor.into(), start.into(), 0, STORED_ROWS.into(), 0, 0, -1],
+        None => [anchor.into(), start.into(), 0, unplanned.into(), 0, 0, -1],
     };
     let mut rows: Vec<_> = PLAN_FIELDS
         .iter()
@@ -482,3 +493,17 @@ pub(crate) fn outcome_fields(
 #[cfg(test)]
 #[path = "../tests/suite/interface_inventory.rs"]
 mod tests;
+
+#[cfg(test)]
+#[test]
+fn unplanned_founding_rows_follow_the_pool_policy() {
+    let value = |rows: &[Metric]| {
+        rows.iter()
+            .find(|metric| metric.name == "plan/rows")
+            .map(|metric| metric.value)
+    };
+    assert_eq!(value(&plan_rows(None, 3)), Some(1544));
+    assert_eq!(value(&plan_rows_at(None, 3, 1008)), Some(1008));
+    assert_eq!(value(&plan_rows_at(None, 3, 1552)), Some(1552));
+    assert_eq!(plan_rows_at(None, 3, 1008).len(), PLAN_FIELDS.len());
+}

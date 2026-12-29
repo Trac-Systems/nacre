@@ -46,6 +46,24 @@ pub(crate) fn stored_strata(quotas: &[u32; 25]) -> [u64; 4] {
     [sum(0..6), sum(6..7), sum(7..17), sum(17..25)]
 }
 
+/// Sampled positions per stored stratum of a founding comparison under
+/// Pool `policy`: 30, 2, 16 and 1 under policy 2, 30, 3, 0 and 0 under
+/// policy 3. An empty stratum draws nothing.
+pub(crate) fn safety_sample_takes(policy: u16) -> Result<[u64; 4]> {
+    require(
+        nacre_codec::exam::is_safety_policy(policy),
+        "founding sample policy",
+    )?;
+    let sizes = stored_strata(nacre_codec::exam::quotas(policy));
+    let mut takes = [0; 4];
+    for (take, size) in takes.iter_mut().zip(sizes) {
+        if size != 0 {
+            *take = SampleRate::POLICY_1.quota(size)?;
+        }
+    }
+    Ok(takes)
+}
+
 pub(crate) fn mandatory_indices(shape: ComparisonShape) -> impl Iterator<Item = u64> {
     (0..if shape.is_safety() {
         shape.comparisons()
@@ -89,6 +107,9 @@ pub(crate) struct Strata {
     safety: bool,
     /// The first safety row b of a founding comparison.
     stored: u64,
+    /// The sample count of each of the four stored strata in order, zero
+    /// for an empty one (policy 3 has no suite strata).
+    stored_takes: [u64; 4],
 }
 
 impl Strata {
@@ -154,6 +175,12 @@ impl Strata {
         bands: impl Iterator<Item = (u64, u64)>,
     ) -> Result<Self> {
         check_rate(rate)?;
+        let mut stored_takes = [0; 4];
+        for (take, &size) in stored_takes.iter_mut().zip(&stored_strata) {
+            if size > 0 {
+                *take = rate.quota(size)?;
+            }
+        }
         let stored = stored_strata.into_iter().map(|size| (None, size));
         let mut strata = Vec::new();
         let (mut rows, mut per_pair) = (0u64, 0u64);
@@ -181,6 +208,7 @@ impl Strata {
             per_pair,
             safety: false,
             stored: 0,
+            stored_takes,
         })
     }
 
@@ -199,9 +227,11 @@ impl Strata {
         self.per_pair
     }
 
-    /// The four stored-stratum counts (30, 2, 16, 1 at defaults).
+    /// The four stored-stratum counts (30, 2, 16, 1 at defaults; 30, 3, 0,
+    /// 0 under policy 3). Empty strata count zero and the optional safety
+    /// jobs are not among them.
     pub(crate) fn quotas(&self) -> [u64; 4] {
-        std::array::from_fn(|i| self.strata[i].take)
+        self.stored_takes
     }
 
     fn largest_take(&self) -> u64 {
@@ -684,6 +714,36 @@ mod safety_tests {
     use super::*;
 
     #[test]
+    fn sampled_endpoint_price_follows_the_pool_policy() {
+        assert_eq!(safety_sample_takes(2).unwrap(), [30, 2, 16, 1]);
+        assert_eq!(safety_sample_takes(3).unwrap(), [30, 3, 0, 0]);
+        assert!(safety_sample_takes(0).is_err());
+        let manifest = Manifest::genesis(nacre_model::Profile::NacreTiny).unwrap();
+        let load = 500;
+        let price = |policy| {
+            super::super::price::SafetyPrice::sampled(&manifest, load, policy)
+                .unwrap()
+                .sample_side()
+        };
+        // Policy 2 keeps the default sampled reservation.
+        let default = super::super::price::SafetyPrice::new(&manifest, load).unwrap();
+        assert_eq!(price(2), default.sample_side());
+        // Policy 3 prices 30 short and 3 long loss windows, no graded or
+        // generation positions, plus the same causal job.
+        let config = manifest.config();
+        let cost = nacre_scorer::cost::WorkCost::new(config).unwrap();
+        let packed = nacre_scorer::cost::packed_bytes(config).unwrap();
+        let causal = cost.safety_causal().unwrap();
+        let text = cost.check_endpoint([30, 3, 0, 0], packed, load).unwrap() + causal;
+        assert_eq!(price(3), text);
+        assert_eq!(
+            price(2),
+            cost.check_endpoint([30, 2, 16, 1], packed, load).unwrap() + causal
+        );
+        assert!(price(3) < price(2));
+    }
+
+    #[test]
     fn bait_even_on_unsampled_pair() {
         let shape = ComparisonShape::safety(false, 3).unwrap();
         let rows = Rows::new(shape).unwrap();
@@ -758,10 +818,14 @@ fn founding_strata_follow_the_policy_quotas() {
         ]
     );
     assert_eq!(full.rows, 1552);
+    assert_eq!(full.quotas(), [30, 2, 16, 1]);
     // Policy 3: 30 and 3 loss rows, no suite stratum, 1 optional safety job.
     let text = Strata::safety(3).unwrap();
     assert_eq!(shape(&text), [(0, 932, 30), (932, 68, 3), (1000, 6, 1)]);
     assert_eq!(text.rows, 1008);
+    // The stored counts keep the empty suite strata as zeros and leave the
+    // optional safety job out.
+    assert_eq!(text.quotas(), [30, 3, 0, 0]);
     let optional = text.strata[2];
     assert_eq!(text.position(optional, 2), 1004);
     assert!(text.contains(optional, 1000) && text.contains(optional, 1007));

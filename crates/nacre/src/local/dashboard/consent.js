@@ -259,7 +259,7 @@ function consequences({ actor, terms, arguments: args }) {
   const { operation, checked } = terms;
   const tx = checked.effect_details;
   const { rows = [], takes = 0n } = tx ? effects(tx) : {};
-  const fees = tx ? BigInt(tx.fee_rate_cap) * BigInt(tx.unit_cap) + BigInt(tx.tip) : 0n;
+  const fees = tx ? baseFee(tx.fee_rate_cap, tx.unit_cap) + BigInt(tx.tip) : 0n;
   const caps = checked.charge?.effective_caps;
   const strange = takes === null || !EFFECT[checked.effect];
   return {

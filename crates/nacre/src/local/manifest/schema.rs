@@ -8,6 +8,16 @@ macro_rules! bounded_shape {
         pub(super) const $shape: &str = concat!($prefix, stringify!($value), $suffix);
     };
 }
+macro_rules! submit_shape {
+    ($units:literal) => {
+        concat!(
+            "{at:At,sender:H,lane:U,nonce:N,max_base_fee:A,tip:A,",
+            $units,
+            ",valid_until:N,sponsor:Wire<Sponsor>|null,payer_proof:Wire<Proof>|null,",
+            "memo:bytes<256>,budget:Budget}"
+        )
+    };
+}
 bounded_shape!(
     PAGE_MAX = 100,
     PAGE_SHAPE = "{items:[T," + "],next_cursor:Text|null}"
@@ -373,11 +383,8 @@ pub(in crate::local) const SCHEMAS: &[(&str, &str)] = &[
         "Budget",
         "{account:H,key_id:U,fee_cap:A,spend_cap:A,expiry:N,requests:U}",
     ),
-    (
-        "Submit",
-        "{at:At,sender:H,lane:U,nonce:N,max_base_fee:A,tip:A,unit_limit:N,valid_until:N,\
-        sponsor:Wire<Sponsor>|null,payer_proof:Wire<Proof>|null,memo:bytes<256>,budget:Budget}",
-    ),
+    ("Submit", submit_shape!("unit_limit:N")),
+    ("TransferSubmit", submit_shape!("unit_limit?:N")),
     (
         "ExamPrepared",
         "{action:Wire<Action>,digest:H,length:N,deposit:A}",
@@ -522,6 +529,16 @@ pub(in crate::local) const SCHEMAS: &[(&str, &str)] = &[
         "{id:Label,digest:H,name:Label|null,url:Text|null,revision:Label|null,license:Label|null,\
         license_evidence_url:Text|null,size:N|null,origin:Label|null,note:Text|null,status:Label,\
         decided_at:N|null}",
+    ),
+    // A new account made on the dashboard page. `phrase` is the recovery
+    // phrase of a new wallet, shown there once.
+    ("NewAccount", "{account:Account,phrase:Text<1024>|null}"),
+    // The host mining choice the page reads before it starts or stops the
+    // miner. `running` is a miner the page started on this node.
+    (
+        "MiningSetup",
+        "{payout:H|null,threads:U|null,start:B,running:B,problem:Label|null,cores:U,\
+        default_threads:U,available:B}",
     ),
     ("Price", "{price_in:A,price_out:A}"),
     (

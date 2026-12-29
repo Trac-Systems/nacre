@@ -7,15 +7,15 @@ repository.workspace = true
 rust-version.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
-nacre-host = { version = "0.0.2", path = "../nacre-host" }
-nacre-scorer = { version = "0.0.2", path = "../nacre-scorer" }
+nacre-host = { version = "0.0.3", path = "../nacre-host" }
+nacre-scorer = { version = "0.0.3", path = "../nacre-scorer" }
 objc2 = { version = "=0.6.5", default-features = false, features = ["std"] }
 objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSString"] }
 objc2-metal = { version = "=0.3.2", default-features = false, features = ["std", "MTLAllocation", "MTLBuffer", "MTLCommandBuffer", "MTLCommandEncoder", "MTLCommandQueue", "MTLComputeCommandEncoder", "MTLComputePipeline", "MTLDevice", "MTLLibrary", "MTLResource", "MTLTypes"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
-nacre-model = { version = "0.0.2", path = "../nacre-model" }
-nacre-store = { version = "0.0.2", path = "../nacre-store" }
+nacre-model = { version = "0.0.3", path = "../nacre-model" }
+nacre-store = { version = "0.0.3", path = "../nacre-store" }
 
 [lints]
 workspace = true

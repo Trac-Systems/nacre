@@ -1076,12 +1076,20 @@ impl<D> ReadPin<'_, D> {
             (policy1::exam_plan::PLAN_FIELDS.len() + rows) as u128
                 * (size_of::<policy1::exam_plan::Metric>() + 64) as u128,
         )?;
-        Ok(policy1::exam_plan::plan_rows(
+        // A founding start has no Plan; its rows follow the founding Pool
+        // policy, as `exam_plan` reports them.
+        let unplanned = if terms.version == BlockVersion::Founding {
+            terms.anchor.order.safety_rows()
+        } else {
+            crate::shape::STORED_ROWS
+        };
+        Ok(policy1::exam_plan::plan_rows_at(
             terms
                 .plan
                 .as_ref()
                 .map(|(registry, plan, schedule)| (*registry, plan.as_ref(), schedule.as_ref())),
             start,
+            unplanned,
         ))
     }
 

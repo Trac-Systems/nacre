@@ -47,12 +47,12 @@ impl Submission {
     }
 
     pub fn with_action(input: &Value, action: Vec<u8>) -> Result<Self, Code> {
-        let mut submission = Self::fields(input)?;
+        let mut submission = Self::fields(input, None)?;
         submission.action = action;
         Ok(submission)
     }
 
-    pub(super) fn fields(input: &Value) -> Result<Self, Code> {
+    pub(super) fn fields(input: &Value, default_work: Option<u64>) -> Result<Self, Code> {
         let submit = input.get("submit").ok_or(Code::InvalidArgument)?;
         let number = |name| {
             submit
@@ -75,6 +75,13 @@ impl Submission {
         if sponsor.is_some() != payer_proof.is_some() {
             return Err(Code::InvalidArgument);
         }
+        let unit_limit = match submit.get("unit_limit") {
+            Some(_) => number("unit_limit")?
+                .parse()
+                .map_err(|_| Code::InvalidArgument)?,
+            None if sponsor.is_none() => default_work.ok_or(Code::InvalidArgument)?,
+            None => return Err(Code::InvalidArgument),
+        };
         let lane = submit
             .get("lane")
             .and_then(Value::as_u32)
@@ -91,9 +98,7 @@ impl Submission {
                 .parse()
                 .map_err(|_| Code::InvalidArgument)?,
             tip: number("tip")?.parse().map_err(|_| Code::InvalidArgument)?,
-            unit_limit: number("unit_limit")?
-                .parse()
-                .map_err(|_| Code::InvalidArgument)?,
+            unit_limit,
             valid_until: number("valid_until")?
                 .parse()
                 .map_err(|_| Code::InvalidArgument)?,

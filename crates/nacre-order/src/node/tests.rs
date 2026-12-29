@@ -1277,6 +1277,8 @@ mod founding_page_limits;
 mod founding_pair;
 #[path = "tests/founding_roster.rs"]
 mod founding_roster;
+#[path = "tests/founding_text_policy.rs"]
+mod founding_text_policy;
 #[path = "tests/founding_upgrade.rs"]
 mod founding_upgrade;
 #[path = "tests/input_allocations.rs"]

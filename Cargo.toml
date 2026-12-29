@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/nacre", "crates/nacre-audit", "crates/nacre-bench", "crates/nacre-codec", "crates/nacre-crypto", "crates/nacre-edit", "crates/nacre-exam", "crates/nacre-export", "crates/nacre-founding", "crates/nacre-host", "crates/nacre-ledger", "crates/nacre-model", "crates/nacre-order", "crates/nacre-p2p", "crates/nacre-randomx", "crates/nacre-randomx-cdylib", "crates/nacre-replay", "crates/nacre-rewards", "crates/nacre-rules", "crates/nacre-scorer", "crates/nacre-scorer-cuda", "crates/nacre-scorer-metal", "crates/nacre-state", "crates/nacre-store", "crates/nacre-text", "crates/nacre-work"]
 
 [workspace.package]
-version = "0.0.2"
+version = "0.0.3"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/Trac-Systems/nacre"

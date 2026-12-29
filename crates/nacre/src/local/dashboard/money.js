@@ -5,7 +5,7 @@
 import { ApiError, built, call, collect, everything, read, served, HEAD } from '/api.js';
 import { ask } from '/consent.js';
 import { fill, h } from '/dom.js';
-import { NACRE, address, amount, blocks, count, money, short, until } from '/format.js';
+import { NACRE, address, amount, baseFee, blocks, count, money, short, until } from '/format.js';
 import { digest, lockHash } from '/hash.js';
 import { ACTIONS, HYBRID, actionTag, base64, decodeAction, encodeAction, pastedKey, proven, sessionKey, unbase64 } from '/nbe.js';
 import { addKey } from '/owner.js';
@@ -102,7 +102,7 @@ async function tabKey(text, network) {
 const ownKey = key => made.has(base64(key));
 
 const MOVES = [
-  { operation: 'wallet/send', title: 'Send', yes: 'Send', fields: [to, total] },
+  { operation: 'wallet/send', title: 'Send', yes: 'Send', fields: [to, total], units: '1600000' },
   {
     operation: 'wallet/time-lock', title: 'Lock until a block', yes: 'Lock', inline: true, fields: [to, total, height('unlock', 'Unlock at block')],
     terms: v => [['Unlocks at', v.unlock]], note: 'Nobody can take it back, not even you. From that block on it can go to the recipient.',
@@ -399,7 +399,7 @@ async function review({ move, from, network, values, named, key, rate, facts, se
   const { at, stored } = size ? await storage(size) : { at: await call('chain/head'), stored: 0n };
   // What it can cost now, and at most until it lands.
   const [units, tip] = [BigInt(values.units), values.tip];
-  const [fees, most] = [rate, BigInt(values.rate)].map(price => units * price + tip);
+  const [fees, most] = [rate, values.rate].map(price => baseFee(price, units) + tip);
   const leaves = (values.amount === undefined ? 0n : paid(values)) + stored;
   const lacks = shortfall(key, fees, leaves);
   if (lacks) throw new Error(lacks);

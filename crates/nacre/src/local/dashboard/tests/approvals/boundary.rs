@@ -3,6 +3,7 @@ use crate::local::{
     admit::{Attempt, Effect},
     auth::approvals::{self, Asked},
     codec::OperationCodec,
+    human_tx::op40::tests::batch,
     journal::{AttemptId, EffectId},
     mcp,
 };
@@ -16,6 +17,99 @@ const PAYING_PAGE: &[&str] = &[
     "approval/show",
     "wallet/send",
 ];
+
+async fn cli_first_payment(command: &str, action: Option<Vec<u8>>) {
+    let paying = Paying::new(&["operator"], PAYING_PAGE, [1, 1]);
+    let rig = &paying.rig;
+    let operation = format!("wallet/{command}");
+    let at = paying.head();
+    let policy = json!({"version":1,"grants":[{
+        "principal":"operator","client":"cli","network":at.network,"fork":at.fork,
+        "operations":[operation],
+    }]});
+    rig.admission
+        .replace_grant_policy(policy.to_string().as_bytes())
+        .unwrap();
+
+    let recipient = Party::new(key(61)).account;
+    assert_eq!(paying.balance(recipient), None);
+    let mut input = paying.payment(recipient, 200_000);
+    if let Some(action) = action {
+        input["action"] = json!(URL_SAFE_NO_PAD.encode(action));
+    }
+    input["submit"]
+        .as_object_mut()
+        .unwrap()
+        .remove("unit_limit");
+    serve_node(rig, async |launcher, _| {
+        if command == "send" {
+            let mut low = input.clone();
+            low["submit"]["unit_limit"] = json!("600000");
+            let codec = OperationCodec::new(&operation).unwrap();
+            let response = launcher
+                .request(&codec, low.to_string().as_bytes(), Client::Cli)
+                .await
+                .unwrap();
+            let raw = response.into_safe_bytes().unwrap();
+            let reply: Value = serde_json::from_slice(&raw).unwrap();
+            assert_eq!(reply["error"]["code"], "limit-exceeded");
+            assert_eq!(
+                reply["error"]["message"],
+                "The transaction work limit is too low."
+            );
+            assert_eq!(paying.queued(), 0);
+        }
+        let submit = input["submit"].to_string();
+        let action = input["action"].as_str().unwrap().to_owned();
+        let command = command.to_owned();
+        let exit = tokio::task::spawn_blocking(move || {
+            let runtime = crate::local::cli::daemon_runtime().unwrap();
+            crate::local::cli::invoke_test(
+                &["wallet", &command, "--submit", &submit, "--action", &action],
+                |_, codec, body| runtime.block_on(launcher.request(codec, body, Client::Cli)),
+            )
+            .unwrap()
+        })
+        .await
+        .unwrap();
+        assert_eq!(exit, std::process::ExitCode::SUCCESS);
+    })
+    .await
+    .expect("loopback fixture");
+    assert_eq!(paying.land_first_payment(recipient), 2);
+}
+
+#[tokio::test]
+async fn cli_send_defaults_fund_a_new_account() {
+    cli_first_payment("send", None).await;
+}
+
+#[tokio::test]
+async fn batch_send_defaults_fund_a_new_account() {
+    let recipient = Party::new(key(61)).account;
+    cli_first_payment("batch-send", Some(batch([0; 32], &[(recipient, 200_000)]))).await;
+}
+
+#[tokio::test]
+async fn mcp_send_defaults_fund_a_new_account() {
+    let paying = Paying::new(&["operator"], PAYING_PAGE, [1, 1]);
+    let rig = &paying.rig;
+    rig.approve_agent(PAYING_PAGE, "assistant", &["wallet/send"]);
+    let recipient = Party::new(key(61)).account;
+    assert_eq!(paying.balance(recipient), None);
+    let mut input = paying.payment(recipient, 200_000);
+    input["submit"]
+        .as_object_mut()
+        .unwrap()
+        .remove("unit_limit");
+    serve_node(rig, async |launcher, _| {
+        let reply = mcp::call_approved(launcher, "nacre_wallet_send", input).await;
+        assert_eq!(reply["structuredContent"]["ok"], true);
+    })
+    .await
+    .expect("loopback fixture");
+    assert_eq!(paying.land_first_payment(recipient), 2);
+}
 
 #[tokio::test]
 async fn stdio_payment_waits_for_an_independent_dashboard_approval() {

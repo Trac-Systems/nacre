@@ -8,11 +8,24 @@ use nacre_crypto::SigningPurpose;
 use nacre_exam::{ObjectKind, Pool, SafetyPool};
 use nacre_rules::{DEFINITION_PATHS, FoundingBundle, FoundingProfile, SafetyMoney};
 
-/// The fixture catalog with its stored Pool replaced by the founding Pool 4.
+/// The fixture catalog with its stored Pool replaced by the founding Pool 4,
+/// or a whole test catalog held in memory.
 #[derive(Clone)]
 pub(super) struct FoundingSource {
     pool: Hash,
     wire: Arc<Vec<u8>>,
+    objects: Option<Arc<BTreeMap<ObjectKey, Vec<u8>>>>,
+}
+
+impl FoundingSource {
+    /// A founding Pool and every other catalog object by key.
+    pub(super) fn held(pool: Hash, wire: Vec<u8>, objects: BTreeMap<ObjectKey, Vec<u8>>) -> Self {
+        Self {
+            pool,
+            wire: Arc::new(wire),
+            objects: Some(Arc::new(objects)),
+        }
+    }
 }
 
 impl CatalogSource for FoundingSource {
@@ -21,7 +34,10 @@ impl CatalogSource for FoundingSource {
             assert!(self.wire.len() <= max);
             return Ok(Some(self.wire.to_vec()));
         }
-        tiny_genesis::CatalogFixture.fetch(key, max)
+        match &self.objects {
+            Some(objects) => Ok(objects.get(&key).filter(|raw| raw.len() <= max).cloned()),
+            None => tiny_genesis::CatalogFixture.fetch(key, max),
+        }
     }
 }
 
@@ -64,6 +80,7 @@ pub(super) fn founding_bundle(table: &ParameterTable) -> (FoundingBundle, Foundi
     let source = FoundingSource {
         pool: bundle.genesis.pool,
         wire: Arc::new(wire),
+        objects: None,
     };
     (bundle, source)
 }
@@ -74,7 +91,8 @@ pub(super) fn founding_table() -> ParameterTable {
     ParameterTable::founding_tiny(SafetyMoney::default()).unwrap()
 }
 
-pub(super) type FoundingNode = Coordinator<FoundingSource, Fixture>;
+/// A founding node; the public domain stages a catalog under the pinned tokenizer.
+pub(super) type FoundingNode<D = Fixture> = Coordinator<FoundingSource, D>;
 
 pub(super) fn open(dir: &Temp, table: &ParameterTable) -> FoundingNode {
     let (bundle, source) = founding_bundle(table);
@@ -98,8 +116,8 @@ pub(super) fn mine(mut input: BlockInput, key: &Hash) -> BlockInput {
 
 /// Produce one keyless ordinary child of the head through the production
 /// path, then mine it under the branch work key.
-pub(super) fn produce(
-    node: &FoundingNode,
+pub(super) fn produce<D: Clone>(
+    node: &FoundingNode<D>,
     producer: Hash,
     transactions: &[Vec<u8>],
 ) -> (BlockInput, TransactionOutcome) {
@@ -123,8 +141,8 @@ pub(super) fn produce(
 
 /// A SignedTx 3 of the funded fixture sender with the given sole actions,
 /// signed under the founding authority policy.
-pub(super) fn signed_tx3(
-    node: &FoundingNode,
+pub(super) fn signed_tx3<D: Clone>(
+    node: &FoundingNode<D>,
     nonce: u64,
     valid_until: u64,
     unit_limit: u64,
@@ -162,9 +180,9 @@ impl Holder {
         }
     }
 
-    pub(super) fn sign(
+    pub(super) fn sign<D: Clone>(
         &self,
-        node: &FoundingNode,
+        node: &FoundingNode<D>,
         nonce: u64,
         valid_until: u64,
         unit_limit: u64,
@@ -224,9 +242,9 @@ pub(super) fn transfer(to: Hash, amount: u128) -> Vec<u8> {
 
 /// Produce on `a`, stage the same input on `b` and require one head and
 /// one settled state on both.
-pub(super) fn advance_both(
-    a: &mut FoundingNode,
-    b: &mut FoundingNode,
+pub(super) fn advance_both<D: Clone>(
+    a: &mut FoundingNode<D>,
+    b: &mut FoundingNode<D>,
     transactions: &[Vec<u8>],
 ) -> (BlockInput, TransactionOutcome) {
     let (input, outcome) = produce(a, [0x73; 32], transactions);
@@ -306,7 +324,7 @@ fn founding_blocks_replay_on_a_second_node() {
     for height in 1..=3u64 {
         let transfers = if height == 2 {
             let transfer = transfer([11; 32], 1_000_000);
-            vec![signed_tx3(&a, 0, 80, 500_000, &[&transfer])]
+            vec![signed_tx3(&a, 0, 80, 1_600_000, &[&transfer])]
         } else {
             Vec::new()
         };
@@ -494,20 +512,25 @@ pub(super) struct PledgedEdit {
 }
 
 impl PledgedEdit {
-    pub(super) fn new(node: &FoundingNode) -> Self {
+    pub(super) fn new<D: Clone>(node: &FoundingNode<D>) -> Self {
         Self::with(node, &[], 1.0, false)
     }
 
     /// An edit writing `value` to the cell `at` of each of the three
     /// tensors, signed as a standalone repair when `repair_only`.
-    pub(super) fn with(node: &FoundingNode, at: &[u32], value: f32, repair_only: bool) -> Self {
+    pub(super) fn with<D: Clone>(
+        node: &FoundingNode<D>,
+        at: &[u32],
+        value: f32,
+        repair_only: bool,
+    ) -> Self {
         Self::by(node, &Holder::fixture(), at, value, repair_only)
     }
 
     /// The same edit authored, paid and pledged by `author`, whose rule is
     /// already on the ledger.
-    pub(super) fn by(
-        node: &FoundingNode,
+    pub(super) fn by<D: Clone>(
+        node: &FoundingNode<D>,
         author: &Holder,
         at: &[u32],
         value: f32,
@@ -557,8 +580,8 @@ impl PledgedEdit {
     /// `edit` of the head model registered as Commitment 8 by the funded
     /// fixture sender for the head's opening, signed as a standalone repair
     /// when `repair_only`.
-    pub(super) fn signed(
-        node: &FoundingNode,
+    pub(super) fn signed<D: Clone>(
+        node: &FoundingNode<D>,
         edit: &nacre_edit::EditPayload,
         salt: Hash,
         repair_only: bool,
@@ -568,8 +591,8 @@ impl PledgedEdit {
 
     /// `edit` registered, paid and pledged by `author`, whose rule is already
     /// on the ledger.
-    pub(super) fn signed_by(
-        node: &FoundingNode,
+    pub(super) fn signed_by<D: Clone>(
+        node: &FoundingNode<D>,
         author: &Holder,
         edit: &nacre_edit::EditPayload,
         salt: Hash,
@@ -654,8 +677,8 @@ impl PledgedEdit {
 }
 
 /// Produce one keyless ordinary child with registrations and transactions.
-pub(super) fn produce_registering(
-    node: &FoundingNode,
+pub(super) fn produce_registering<D: Clone>(
+    node: &FoundingNode<D>,
     registrations: &[&[u8]],
     transactions: &[Vec<u8>],
 ) -> (BlockInput, Vec<Hash>) {
@@ -712,12 +735,16 @@ fn pledged_registration_holds_the_deposit_on_both_nodes() {
 }
 
 /// The signed Reveal 8 opening of `edit` on `draw`.
-pub(super) fn pledged_reveal(node: &FoundingNode, edit: &PledgedEdit, draw: Hash) -> Vec<u8> {
+pub(super) fn pledged_reveal<D: Clone>(
+    node: &FoundingNode<D>,
+    edit: &PledgedEdit,
+    draw: Hash,
+) -> Vec<u8> {
     pledged_reveal_with_signals(node, edit, draw, 0)
 }
 
-pub(super) fn pledged_reveal_with_signals(
-    node: &FoundingNode,
+pub(super) fn pledged_reveal_with_signals<D: Clone>(
+    node: &FoundingNode<D>,
     edit: &PledgedEdit,
     draw: Hash,
     signals: u32,
@@ -726,8 +753,8 @@ pub(super) fn pledged_reveal_with_signals(
 }
 
 /// The signed Reveal 8 opening of `edit` by its author `author`.
-pub(super) fn pledged_reveal_by(
-    node: &FoundingNode,
+pub(super) fn pledged_reveal_by<D: Clone>(
+    node: &FoundingNode<D>,
     author: &Holder,
     edit: &PledgedEdit,
     draw: Hash,
@@ -971,8 +998,8 @@ impl FoundingNet {
     }
 
     /// The producer's mined landing on the head of `node`, if it accepts.
-    pub(super) fn prepare_on(
-        node: &FoundingNode,
+    pub(super) fn prepare_on<D: Clone>(
+        node: &FoundingNode<D>,
         inputs: &LandingInputs,
     ) -> Result<Option<BlockInput>> {
         let head = node.read(Select::Head).unwrap();
@@ -1071,7 +1098,10 @@ impl FoundingNet {
 
 /// The landing inputs of `edit` on the head of `node`, which is the
 /// parent of its landing.
-pub(super) fn landing_inputs(node: &FoundingNode, edit: &PledgedEdit) -> LandingInputs {
+pub(super) fn landing_inputs<D: Clone>(
+    node: &FoundingNode<D>,
+    edit: &PledgedEdit,
+) -> LandingInputs {
     let tip = node.tip().release.block_id;
     let trial = node.cursors[&tip].trial_at(edit.start).unwrap();
     let parent = node.read(Select::Head).unwrap();
@@ -1154,7 +1184,7 @@ fn founding_network_lands_files_and_settles_on_both_nodes() {
                 &chain.a,
                 nonce as u64,
                 80,
-                500_000,
+                1_600_000,
                 &[&transfer(id, 20_000_000)],
             )
         })
@@ -1279,7 +1309,15 @@ fn founding_network_lands_files_and_settles_on_both_nodes() {
         .map(|r| r.fee_burned)
         .sum();
     assert_eq!(ledger.spendable(finder.id).unwrap(), finder_before - fees);
-    assert!(chain.a.tip().ledger.state().supply < supply_before);
+    let block_fees: u128 = filed
+        .receipts
+        .iter()
+        .map(|receipt| receipt.fee_burned)
+        .sum();
+    assert_eq!(
+        chain.a.tip().ledger.state().supply,
+        supply_before + nacre_rewards::BLOCK_PAY - collection.burn - block_fees
+    );
     // The opening's three reserved cold jobs are charged to its block on
     // both nodes: both comparisons and the baseline run.
     let jobs = chain.a.tip().budget.auxiliary_work;

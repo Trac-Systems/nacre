@@ -3,9 +3,10 @@
 //! The genesis is derived as the order crate's founding network tests derive
 //! theirs: the founding sources of this tree (spec 16 as the founding
 //! document, then definitions 00..15), the exact starting founding table of
-//! the model profile with the default bound money, and the checked fixture
-//! catalog with its stored Pool in the Pool 4 policy 2 form. No production
-//! amount, time or catalog is used.
+//! the model profile with the default bound money, and a test-only catalog:
+//! for tiny the checked fixture catalog with its stored Pool in the Pool 4
+//! policy 2 form, for production the synthetic policy 3 catalog of
+//! `tests/fixtures`. No production amount, time or catalog is used.
 
 use std::{fs, path::Path};
 
@@ -16,6 +17,9 @@ use nacre_rules::{
     DEFINITION_FILES, DEFINITION_PATHS, FoundingBundle, FoundingProfile, Genesis, ParameterTable,
     SafetyMoney,
 };
+
+#[path = "../fixtures/text_catalog.rs"]
+pub(crate) mod text_catalog;
 
 pub(crate) const FOUNDING_TIME: u64 = 1_800_000_000_000;
 
@@ -60,16 +64,48 @@ pub(crate) fn write_founding_definition(
     profile: Profile,
     create_dir: impl Fn(&Path),
 ) -> FoundingBundle {
-    let fixture = nacre_replay::fixture_genesis_objects(repo()).unwrap();
-    let stored =
-        Genesis::decode_exact(fixture.get("Genesis", &fixture.tip()).unwrap().wire()).unwrap();
-    let pool = Pool::decode_exact(fixture.get("Pool", &stored.pool).unwrap().wire()).unwrap();
-    let suites = fixture.get("Suites", &stored.guards).unwrap().wire();
-    let pool = SafetyPool {
-        loss: pool.loss,
-        suites: pool.suites,
-    }
-    .encode_to_vec();
+    // The founding catalog of the profile: kind, ID and wire of every
+    // object but the Pool, then the founding Pool and Suites.
+    let (objects, pool, suites) = match profile {
+        Profile::NacreTiny => {
+            let fixture = nacre_replay::fixture_genesis_objects(repo()).unwrap();
+            let stored =
+                Genesis::decode_exact(fixture.get("Genesis", &fixture.tip()).unwrap().wire())
+                    .unwrap();
+            let pool =
+                Pool::decode_exact(fixture.get("Pool", &stored.pool).unwrap().wire()).unwrap();
+            let suites = fixture
+                .get("Suites", &stored.guards)
+                .unwrap()
+                .wire()
+                .to_vec();
+            let pool = SafetyPool {
+                loss: pool.loss,
+                suites: pool.suites,
+            }
+            .encode_to_vec();
+            let objects: Vec<_> = fixture
+                .records()
+                .filter(|record| {
+                    matches!(
+                        record.kind(),
+                        "Blob" | "Source" | "Document" | "Problem" | "Shard" | "Suites"
+                    )
+                })
+                .map(|record| (record.id(), record.wire().to_vec()))
+                .collect();
+            (objects, pool, suites)
+        }
+        Profile::Nacre => {
+            let catalog = text_catalog::text_catalog();
+            let objects = catalog
+                .objects
+                .into_iter()
+                .map(|object| (object.id, object.wire))
+                .collect();
+            (objects, catalog.pool_wire, catalog.suites_wire)
+        }
+    };
     let table = founding_table(profile);
     let (document, definitions) = founding_sources();
     let bundle = nacre_rules::founding(
@@ -81,23 +117,18 @@ pub(crate) fn write_founding_definition(
             time_ms: FOUNDING_TIME,
             model: profile,
             pool: &pool,
-            suites,
+            suites: &suites,
         },
     )
     .unwrap();
     fs::write(dir.join("genesis.nbe"), bundle.genesis.encode_to_vec()).unwrap();
     fs::write(dir.join("parameters.nbe"), table.encode_to_vec()).unwrap();
-    let objects = dir.join("objects");
-    create_dir(&objects);
-    for record in fixture.records().filter(|record| {
-        matches!(
-            record.kind(),
-            "Blob" | "Source" | "Document" | "Problem" | "Shard" | "Suites"
-        )
-    }) {
-        fs::write(objects.join(hex(record.id())), record.wire()).unwrap();
+    let objects_dir = dir.join("objects");
+    create_dir(&objects_dir);
+    for (id, wire) in &objects {
+        fs::write(objects_dir.join(hex(*id)), wire).unwrap();
     }
-    fs::write(objects.join(hex(bundle.genesis.pool)), &pool).unwrap();
+    fs::write(objects_dir.join(hex(bundle.genesis.pool)), &pool).unwrap();
     let documents = dir.join(DOCUMENTS);
     create_dir(&documents);
     fs::write(documents.join(DOCUMENT), &document).unwrap();

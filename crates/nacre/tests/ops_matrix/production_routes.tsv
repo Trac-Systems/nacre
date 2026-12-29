@@ -102,6 +102,7 @@ wallet/hash-lock	human-action-required
 wallet/history	ok
 wallet/holdings	permission-denied
 wallet/locks	permission-denied
+wallet/new-account	not-found
 wallet/payment-request	ok
 wallet/receive	ok
 wallet/recovery	not-found
@@ -140,7 +141,10 @@ work/commit-prepare	human-action-required
 work/data-sources	ok
 work/loss-map	ok
 work/mining-exposure	ok
+work/mining-setup	not-found
+work/mining-start	not-found
 work/mining-status	ok
+work/mining-stop	not-found
 work/mining-templates	ok
 work/my-edits	permission-denied
 work/parent-status	ok

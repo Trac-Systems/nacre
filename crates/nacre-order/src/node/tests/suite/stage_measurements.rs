@@ -403,7 +403,11 @@ mod stage_measurements {
         assert!(contents.len() as u128 <= counts.retained);
         let manifest = Manifest::genesis(nacre_model::Profile::NacreTiny).unwrap();
         let mut demand = capacity::ReplayDemand::default();
-        demand.add(raw.len() as u128, raw.len() as u128, Some(header));
+        demand.add(
+            raw.len() as u128,
+            raw.len() as u128,
+            Some((header, envelope.version())),
+        );
         let mut plan = capacity::Plan::default();
         reservations::measure(|| {
             demand.active_panel(raw.len() as u128, header.item_count, Some(&schedule));

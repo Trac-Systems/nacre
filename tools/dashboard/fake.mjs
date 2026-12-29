@@ -13,6 +13,7 @@ import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 
+import { baseFee } from '../../crates/nacre/src/local/dashboard/format.js';
 import { digest, objectId, testHash } from '../../crates/nacre/src/local/dashboard/hash.js';
 import { FIXTURE, safety } from './safety.mjs';
 import { TRAINING, training } from './training.mjs';
@@ -644,7 +645,7 @@ export function fake({ served = 'all', scene = 'busy', port = 0, kind = 'full', 
         const { submit } = input;
         const { used } = data;
         if (submit.at.block_id !== data.single['chain/head']().block_id) return refuse(409, 'stale-reference', 'The reference is stale.');
-        const fees = used.fees + BigInt(submit.unit_limit) * 3n + BigInt(submit.tip);
+        const fees = used.fees + baseFee(3n, submit.unit_limit) + BigInt(submit.tip);
         // What a new record puts down follows the price of this block, whatever the session key was made at.
         const bytes = { 9: 219, 10: 252, 13: 250, 16: 250, 19: 250, 22: 589, 36: 2173 }[tags[0]];
         if (bytes && BigInt(submit.budget.spend_cap) - used.spend < BigInt(bytes) * BigInt(data.price) + 1n) return refuse(409, 'limit-exceeded', 'An operation limit was exceeded.');

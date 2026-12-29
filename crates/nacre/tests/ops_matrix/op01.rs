@@ -242,7 +242,7 @@ impl Samples {
                 (_, "Select") => select.clone(),
                 (_, "Budget") => budget.clone(),
                 (_, "Price") => json!({"price_in":"0","price_out":"0"}),
-                (_, "Submit") => {
+                (_, "Submit" | "TransferSubmit") => {
                     let valid_until = if name == "chain/dispute" {
                         // The CLI validates the filing deadline before its terminal guard.
                         (text(&self.at, "height").parse::<u64>().unwrap() + 1).to_string()
@@ -1149,7 +1149,10 @@ fn check_mcp_without_decisions(
         let input = samples.request(row);
         let expected = match name {
             "chain/head" | "model/info" | "model/versions" => routes.expected(Surface::Unix, row),
+            // These answer only the dashboard's own browser session.
             "approval/list" | "approval/show" | "approval/approve" | "approval/deny" => "not-found",
+            "wallet/new-account" | "work/mining-setup" | "work/mining-start"
+            | "work/mining-stop" => "not-found",
             _ if CLOSED.contains(&name) => "unsupported",
             _ if row["human_guarded"] == true || row["handler_registered"] == true => {
                 "human-action-required"

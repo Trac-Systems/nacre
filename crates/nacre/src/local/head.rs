@@ -101,6 +101,10 @@ pub(super) enum Intent {
     /// A waiting review read or decided by the dashboard. The auth state
     /// answers it, so it pins no chain state.
     Approval,
+    /// The page's mining setup read and its stop. The host mining file
+    /// answers them, so they pin no chain state and hold while finality
+    /// is stopped.
+    Page,
 }
 
 impl Intent {
@@ -134,7 +138,8 @@ impl Intent {
             | Self::Service(_)
             | Self::ServiceStop
             | Self::Contributor
-            | Self::Approval => Err(Code::Internal),
+            | Self::Approval
+            | Self::Page => Err(Code::Internal),
             Self::Bounty(_)
             | Self::Check(_)
             | Self::Agent(_)
@@ -368,7 +373,12 @@ impl Policy for Node {
         if let Some(intent) = super::contributor::admit(check)? {
             return Ok(Some(intent));
         }
-        self.check_writable()?;
+        if check.operation != super::page_actions::MINING_STOP {
+            self.check_writable()?;
+        }
+        if let Some(intent) = super::page_actions::admit(self, check)? {
+            return Ok(Some(intent));
+        }
         if scoped {
             // Transport controls carry no work or spend reservation. A refused
             // relay mode returns before any transport effect.
@@ -397,6 +407,10 @@ impl Policy for Node {
     fn read(&self, check: &Check<'_, (), Intent>) -> Result<Intent, Code> {
         if super::auth::approvals::is_route(check.operation) {
             return Ok(Intent::Approval);
+        }
+        if check.operation == super::page_actions::MINING_SETUP {
+            super::page_actions::check_reader(check)?;
+            return Ok(Intent::Page);
         }
         if check.operation == super::item_disputes::VERIFY {
             return super::item_disputes::Request::admit(check);
@@ -482,7 +496,7 @@ impl Policy for Node {
                 return agents::check_target(self, job);
             }
             Intent::Job(intent) => return intent.read_live(check, &self.0),
-            Intent::ItemDispute(_) | Intent::Approval => return Ok(()),
+            Intent::ItemDispute(_) | Intent::Approval | Intent::Page => return Ok(()),
             Intent::Diff(intent) => return intent.read_live(self),
             Intent::Export(intent) => return intent.read_live(self),
             Intent::Model(intent) => return intent.read_live(self, check),

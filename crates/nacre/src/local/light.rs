@@ -452,6 +452,15 @@ mod tests {
         );
         let data = Root::approve_data(tree.0.to_str().unwrap()).unwrap();
         let genesis = bundle.genesis;
+        // The test-only production founding on the synthetic policy 3 catalog.
+        assert_eq!(
+            genesis.pool,
+            founding_home::text_catalog::text_catalog().pool
+        );
+        assert_eq!(
+            blake3::Hash::from_bytes(genesis.hash()).to_hex().as_str(),
+            "f21bf9334c03743168cab0beb886699de6cfca64e715392104d71f3f4cd794cd"
+        );
         for sampler in [false, true] {
             let light = Light::open(&data, sampler).unwrap();
             assert_eq!(light.selected.at.block_id, genesis.hash());

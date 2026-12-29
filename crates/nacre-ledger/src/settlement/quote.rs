@@ -330,7 +330,7 @@ impl UnsignedTx<'_> {
             }
         }
         if units > tx.unit_limit {
-            return Err(Error::InvalidValue("transaction fee or work"));
+            return Err(Error::InvalidValue("transaction work limit too low"));
         }
         Ok(TransactionQuote {
             payer,
@@ -378,6 +378,7 @@ mod tests {
         sender: &TxParticipant,
         to: Hash,
         amount: u128,
+        unit_limit: u64,
         policy: AuthorityPolicy,
     ) -> Vec<u8> {
         let mut tx = 1u16.encode_to_vec();
@@ -391,7 +392,7 @@ mod tests {
         .unwrap();
         1_000_000u128.encode(&mut tx);
         0u128.encode(&mut tx);
-        crate::TX_UNITS.encode(&mut tx);
+        unit_limit.encode(&mut tx);
         1u64.encode(&mut tx);
         None::<TxParticipant>.encode(&mut tx);
         tx.extend([1, 0]);
@@ -410,22 +411,26 @@ mod tests {
         let sender = fund(&mut ledger, &key(1), 2_000_000);
         let existing = fund(&mut ledger, &key(3), 5).account;
         let absent = h(HashContext::Account, &key(4).encode_to_vec());
-        let quote = |to, amount| {
-            let tx = transfer(&sender, to, amount, policy);
+        let quote = |to, amount, unit_limit| {
+            let tx = transfer(&sender, to, amount, unit_limit, policy);
             UnsignedTx::read(&tx, policy)
                 .unwrap()
                 .quote(&ledger, net, 1, 1, policy)
         };
         // One unit below the minimum cannot create the recipient.
-        assert!(quote(absent, crate::MIN_ACCOUNT_BALANCE - 1).is_err());
-        let created = quote(absent, crate::MIN_ACCOUNT_BALANCE).unwrap();
-        let credited = quote(existing, crate::MIN_ACCOUNT_BALANCE).unwrap();
+        assert!(quote(absent, crate::MIN_ACCOUNT_BALANCE - 1, 1_600_000).is_err());
+        assert_eq!(
+            quote(absent, 200_000, 600_000),
+            Err(Error::InvalidValue("transaction work limit too low"))
+        );
+        let created = quote(absent, 200_000, 1_600_000).unwrap();
+        let credited = quote(existing, 200_000, 1_600_000).unwrap();
         // Same signed length; the new account bills its record writes and
         // the fixed creation work on top of the existing-account credit.
         assert!(created.units >= credited.units + crate::NEW_ACCOUNT_WORK);
         assert!(created.units < credited.units + crate::NEW_ACCOUNT_WORK + 64 * 512);
-        assert_eq!(quote(existing, 1).unwrap().units, credited.units);
-        assert_eq!(created.reserve, 8);
+        assert_eq!(quote(existing, 1, 1_600_000).unwrap().units, credited.units);
+        assert_eq!(created.reserve, 2);
     }
 
     #[test]

@@ -1852,3 +1852,23 @@ fn zero_gain_standalone_repair_settles_and_restores() {
         TERMS.repair_payment
     );
 }
+
+/// The award edit ceiling divides by the narrowest comparison width: 1544
+/// on plain and policy 2 founding tables, 1008 on the policy 3 founding.
+#[test]
+fn award_edit_ceiling_follows_the_founding_width() {
+    let money = SafetyMoney::default();
+    let production = read(&ParameterTable::founding(money).unwrap().encode_to_vec()).unwrap();
+    let tiny = read(
+        &ParameterTable::founding_tiny(money)
+            .unwrap()
+            .encode_to_vec(),
+    )
+    .unwrap();
+    let plain = read(&ParameterTable::default().encode_to_vec()).unwrap();
+    assert_eq!(production.founding_rows(), Some(1008));
+    assert_eq!(tiny.founding_rows(), Some(1552));
+    assert_eq!(production.edits, u64::MAX / 1008);
+    assert_eq!(tiny.edits, u64::MAX / 1544);
+    assert_eq!(plain.edits, u64::MAX / 1544);
+}

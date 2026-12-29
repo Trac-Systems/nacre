@@ -249,7 +249,7 @@ impl<'a, D: Clone> Checked<'a, D> {
             &parameters,
             allowance,
         )?;
-        let (view, draw) = derive_draw(view, seed, allowance)?;
+        let (view, draw) = derive_draw(view, seed, draw_rows(&parameters), allowance)?;
         let claim = TrialDraw {
             context: self.context,
             input_height: self.input.height,
@@ -490,22 +490,30 @@ fn delay_demand(segments: u64, steps: u64) -> Result<u64, Error> {
         .ok_or(Error::Overflow)
 }
 
+/// The stored rows of a draw under the anchor's rules: the founding Pool
+/// policy's (1000 under policy 3, 1544 under policy 2), else 1544.
+fn draw_rows(parameters: &OrderParameters) -> usize {
+    parameters
+        .founding_policy()
+        .map_or(nacre_exam::DRAW_ROWS, nacre_codec::exam::stored_rows)
+}
+
 fn derive_draw<D>(
     view: &TrialView<D>,
     seed: Hash,
+    rows: usize,
     allowance: &mut Allowance,
 ) -> Result<(Hash, Hash), Error> {
-    use nacre_exam::DRAW_ROWS;
     // Provision ordered items, canonical bytes and the sparse permutation.
-    let scratch = (DRAW_ROWS * size_of::<DrawItem>()
+    let scratch = (rows * size_of::<DrawItem>()
         + DrawReceipt::MAX_ENCODED_LEN
-        + DRAW_ROWS * 2 * size_of::<(u32, u32)>()) as u64;
-    let work = (DRAW_ROWS
+        + rows * 2 * size_of::<(u32, u32)>()) as u64;
+    let work = (rows
         * (2 * nacre_exam::DrawKey::MAX_ENCODED_LEN + nacre_exam::Row::MIN_ENCODED_LEN)
         + DrawReceipt::MAX_ENCODED_LEN) as u64;
     allowance.charge(Allowance { work, scratch })?;
     let draw = view.draw(seed).map_err(|_| Error::View)?;
-    if draw.items().len() != DRAW_ROWS {
+    if draw.items().len() != rows {
         return Err(Error::View);
     }
     Ok((view.view().hash(), draw.hash()))
@@ -1179,6 +1187,20 @@ pub(crate) mod tests {
             at: checked.head.at(),
             mask: bits,
         }
+    }
+
+    /// The trial draw's stored rows follow the anchor's founding Pool
+    /// policy: 1000 under policy 3, 1544 under policy 2 and earlier rules.
+    #[test]
+    fn trial_draw_rows_follow_the_founding_pool_policy() {
+        let money = nacre_rules::SafetyMoney::default();
+        let founding =
+            |table: nacre_rules::ParameterTable| OrderParameters::from_founding(&table).unwrap();
+        let production = founding(nacre_rules::ParameterTable::founding(money).unwrap());
+        let tiny = founding(nacre_rules::ParameterTable::founding_tiny(money).unwrap());
+        assert_eq!(draw_rows(&production), 1000);
+        assert_eq!(draw_rows(&tiny), 1544);
+        assert_eq!(draw_rows(&OrderParameters::private_tiny()), 1544);
     }
 
     fn assignment(

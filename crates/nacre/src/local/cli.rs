@@ -2468,6 +2468,19 @@ pub(crate) fn run(args: &[OsString], json: bool) -> ExitCode {
         .unwrap_or_else(|failure| failure.report(json))
 }
 
+#[cfg(all(test, unix))]
+pub(super) fn invoke_test(
+    args: &[&str],
+    request: impl FnMut(
+        Option<&Path>,
+        &OperationCodec,
+        &[u8],
+    ) -> Result<super::client::Response, Failure>,
+) -> Result<ExitCode, Failure> {
+    let args: Vec<_> = args.iter().map(OsString::from).collect();
+    Invocation::parse(&args)?.execute(true, request)
+}
+
 fn request_daemon(
     session: &mut Option<(tokio::runtime::Runtime, Launcher)>,
     data: Option<&Path>,

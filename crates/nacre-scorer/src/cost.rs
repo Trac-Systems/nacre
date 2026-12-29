@@ -64,10 +64,25 @@ pub struct SafetyPrice {
     pub sample_side: u128,
 }
 
+/// Sampled stored positions per endpoint at default quotas, in short, long,
+/// graded and generation order.
+pub const DEFAULT_SAMPLE: [u64; 4] = [30, 2, 16, 1];
+
 pub fn safety_price(
     config: &Config,
     manifest_bytes: u128,
     check_load: u128,
+) -> Result<SafetyPrice> {
+    safety_price_sampled(config, manifest_bytes, check_load, DEFAULT_SAMPLE)
+}
+
+/// `safety_price` with the sampled endpoint priced at the selected stratum
+/// counts of the comparison's Pool policy (30, 3, 0, 0 under policy 3).
+pub fn safety_price_sampled(
+    config: &Config,
+    manifest_bytes: u128,
+    check_load: u128,
+    sample: [u64; 4],
 ) -> Result<SafetyPrice> {
     let cost = WorkCost::new(config)?;
     let packed = packed_bytes(config)?;
@@ -80,10 +95,7 @@ pub fn safety_price(
         max_panel: cost.with_safety_panel(cost.worst_stored_panel(manifest_bytes)?)?,
         packed_load,
         mandatory_side: add(packed_load, mul(2, causal)?)?,
-        sample_side: add(
-            cost.check_endpoint([30, 2, 16, 1], packed, check_load)?,
-            causal,
-        )?,
+        sample_side: add(cost.check_endpoint(sample, packed, check_load)?, causal)?,
     })
 }
 

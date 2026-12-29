@@ -471,6 +471,22 @@ fn paired_statistics_are_available_after_a_guard_veto() {
 
 #[cfg(test)]
 #[test]
+fn stored_job_positions_follow_the_draws_pool_policy() {
+    use nacre_codec::exam::{SAFETY_POLICY, TEXT_POLICY};
+    // Job loading for a trial or an activation reads exactly the draw's
+    // stored rows: reading 1544 rows of a policy 3 draw ran past its end.
+    for (policy, stored) in [(TEXT_POLICY, 1000), (SAFETY_POLICY, 1544)] {
+        let draw = nacre_exam::Catalog::indexed_fixture(policy, 3)
+            .draw([3; 32])
+            .unwrap();
+        let positions = stored_positions(&draw);
+        assert_eq!(positions, 0..stored);
+        assert!(positions.clone().all(|pos| draw.items().get(pos).is_some()));
+    }
+}
+
+#[cfg(test)]
+#[test]
 fn text_policy_statistics_skip_quota_zero_kinds() {
     use nacre_codec::exam::{TEXT_POLICY, TEXT_QUOTAS, TEXT_ROWS};
     let row = |position: usize, kind: u8, ordinal: u32, baseline: u64| Item {
@@ -570,7 +586,14 @@ impl CheckPricing {
             let prices = models
                 .iter()
                 .map(|manifest| {
-                    policy1::price::SafetyPrice::new(manifest, table.value(6, "CheckLoad"))
+                    let policy = shape
+                        .safety_policy()
+                        .ok_or(Failure::Invalid("safety sample shape"))?;
+                    policy1::price::SafetyPrice::sampled(
+                        manifest,
+                        table.value(6, "CheckLoad"),
+                        policy,
+                    )
                 })
                 .collect::<Result<Vec<_>>>()?;
             let endpoint = prices
@@ -1233,7 +1256,11 @@ impl Panel {
         }
         let (pair, position) = self.locate(index as u64)?;
         let side = |model: &Manifest| {
-            if self.shape.is_safety() && position >= DRAW_ROWS {
+            let stored = self
+                .shape
+                .safety_policy()
+                .map(nacre_codec::exam::stored_rows);
+            if stored.is_some_and(|stored| position >= stored) {
                 Ok(policy1::price::SafetyPrice::new(model, 0)?.single_job()?)
             } else {
                 cost(model, std::slice::from_ref(&self.jobs[position]))
@@ -1867,12 +1894,18 @@ pub(super) fn objective<T>(result: nacre_scorer::Result<T>) -> Result<Option<T>>
     }
 }
 
+/// Every stored row of the draw at its Pool policy's width: 1544 under
+/// policies 0 to 2, 1000 under policy 3. The safety jobs follow separately.
+pub(super) fn stored_positions<D>(draw: &Draw<D>) -> std::ops::Range<usize> {
+    0..draw.items().len()
+}
+
 pub(super) fn load_jobs<D>(
     draw: &Draw<D>,
     view: &TrialView<D>,
     source: &mut impl CatalogSource,
 ) -> Result<Vec<Job>> {
-    (0..DRAW_ROWS)
+    stored_positions(draw)
         .map(|pos| Job::load(draw, view, pos, source))
         .collect()
 }

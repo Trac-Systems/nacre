@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
-from reference.py.nacre_ref import admission, bounties, capacity, market, upgrade
+from reference.py.nacre_ref import admission, bounties, capacity, market, rewards, upgrade
 from reference.py.nacre_ref.consensus import Accepted, Body, Improvement, Transition
 from reference.py.nacre_ref.crypto import TestKey
 from reference.py.nacre_ref.edits import Change, Edit, Op, fixture, footprint
@@ -181,7 +181,7 @@ class Wire(TestCase):
     def test_prefix_and_bounty(self):
         before = funded(height=107)
         signer = TestKey(b"f"*32, b"g"*32)
-        grant = self.tx(before, self.producer, MiningGrantAction(signer.public, 10_000_000))
+        grant = self.tx(before, self.producer, MiningGrantAction(signer.public, 60_000_000))
         before = replay(self.net, before, Body(transactions=(grant.signed(self.producer),)).encode(),
                         producer=self.producer).child
         jobs = (((0,)*129, 1),)
@@ -246,7 +246,7 @@ class Wire(TestCase):
         accepted = result.child
         assert result.fees == 0 and accepted.model.id == model.id
         assert len(accepted.book.bounties[bid].models) == 2 and not p.book.bounties[bid].models
-        assert accepted.book.spendable(self.producer.account) == p.book.spendable(self.producer.account)+100000
+        assert accepted.book.spendable(self.producer.account) == p.book.spendable(self.producer.account)+rewards.BLOCK_PAY
         reveal = bounties.BountyReveal(bid, jobs)
         failed = self.send(accepted, self.b, reveal, (self.b.account, 0), status=1)
         assert failed.work > 0 and failed.child.book.bounties[bid].gains is None
@@ -380,7 +380,6 @@ class Wire(TestCase):
     def test_proposal_closure(self):
         from pathlib import Path
         import sys
-        from reference.py.nacre_ref import rewards
         from reference.py.nacre_ref.consensus import Pending
         from reference.py.nacre_ref.model import PINS
         from reference.py.nacre_ref import transactions

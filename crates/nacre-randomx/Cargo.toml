@@ -8,7 +8,7 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
-nacre-host = { version = "0.0.2", path = "../nacre-host" }
+nacre-host = { version = "0.0.3", path = "../nacre-host" }
 
 [build-dependencies]
 cc = "=1.14.0"

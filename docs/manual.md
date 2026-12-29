@@ -193,6 +193,12 @@ network, fork, checked point, exact operation, arguments, effect and current
 host consent and limits. Model output, Boolean arguments and tool annotations
 supply no approval.
 
+For `wallet/send` and `wallet/batch-send`, an unsponsored CLI or MCP request can
+omit `submit.unit_limit`. The node allows 1,600,000 work per output up to the
+transaction maximum. The dashboard starts a single send at 1,600,000 work.
+If the node says the transaction work limit is too low, raise it before
+reviewing the payment again.
+
 The dashboard's Approvals screen lists the same refused requests for two minutes.
 Review one there and approve it once to get the same kind of reference, shown once
 on the page. Deny ends it, and the exact retry then answers `cancelled`. The page
@@ -298,7 +304,7 @@ by name. This grant covers everything the page can use in this build:
   "verify/model-hash","verify/receipt","verify/state","verify/transaction",
   "wallet/accounts","wallet/balance","wallet/batch-send","wallet/claim",
   "wallet/earnings","wallet/escrow-open","wallet/estimate-fee","wallet/hash-lock",
-  "wallet/history","wallet/holdings","wallet/locks","wallet/payment-request",
+  "wallet/history","wallet/holdings","wallet/locks","wallet/new-account","wallet/payment-request",
   "wallet/recovery","wallet/recurring-payments","wallet/refund","wallet/resolve",
   "wallet/review-ownership","wallet/safety","wallet/schedule-claim","wallet/schedule-open",
   "wallet/send","wallet/session-keys","wallet/session-status","wallet/storage-price",
@@ -306,10 +312,11 @@ by name. This grant covers everything the page can use in this build:
   "wallet/tab-open","wallet/tab-top-up","wallet/time-lock","wallet/watch-add",
   "wallet/watch-remove","work/agent-profiles","work/agent-start","work/agent-status",
   "work/agent-stop","work/behavior-map","work/build","work/check-local","work/data-sources",
-  "work/loss-map","work/mining-exposure","work/mining-status","work/mining-templates",
-  "work/my-edits","work/parent-status","work/predicted-risk","work/release-status",
-  "work/results","work/source-add","work/source-decide","work/training-control",
-  "work/training-history","work/training-status"]}
+  "work/loss-map","work/mining-exposure","work/mining-setup","work/mining-start",
+  "work/mining-status","work/mining-stop","work/mining-templates","work/my-edits",
+  "work/parent-status","work/predicted-risk","work/release-status","work/results",
+  "work/source-add","work/source-decide","work/training-control","work/training-history",
+  "work/training-status"]}
 ```
 
 Leave out what the page should not do. Without the `wallet/send` line it shows balances

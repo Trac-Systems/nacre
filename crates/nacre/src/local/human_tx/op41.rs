@@ -1,9 +1,11 @@
 //! Build transactions for an approved node-held session key.
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use nacre_codec::Encode;
+use nacre_codec::{Decode, Encode, Reader, VarU64};
 use nacre_crypto::{Net, SigningMessage, SigningPurpose};
-use nacre_ledger::{AuthorityPolicy, Proof, SESSION_ACTIONS, Signer, UnsignedTx};
+use nacre_ledger::{
+    AuthorityPolicy, NEW_ACCOUNT_WORK, Proof, SESSION_ACTIONS, Signer, TX_UNITS, UnsignedTx,
+};
 use nacre_order::node::ReadPin;
 
 use super::{
@@ -217,7 +219,28 @@ fn submitted(check: &Check<'_, (), Intent>) -> Result<(Submission, Vec<Vec<u8>>)
     {
         return Err(Code::InvalidArgument);
     }
-    let submission = Submission::fields(check.input)?;
+    let default_work = if check
+        .input
+        .get("submit")
+        .and_then(|s| s.get("unit_limit"))
+        .is_none()
+    {
+        // Allow for a new account and transfer work for every output.
+        let per_output = NEW_ACCOUNT_WORK + 600_000;
+        match check.action_tag {
+            Some(0) => Some(per_output),
+            Some(1) => {
+                let mut reader = Reader::new(&actions[0]);
+                reader.take(1 + 32).map_err(fees::quote_error)?; // tag and asset
+                let VarU64(outputs) = VarU64::decode(&mut reader).map_err(fees::quote_error)?;
+                Some(per_output.saturating_mul(outputs).min(TX_UNITS))
+            }
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let submission = Submission::fields(check.input, default_work)?;
     Ok((submission, actions))
 }
 

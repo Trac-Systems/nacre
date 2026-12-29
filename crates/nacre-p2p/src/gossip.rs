@@ -9,7 +9,7 @@ use nacre_codec::{
     BoundedString, Decode, Encode, Error, Hash, HashContext, Hasher, Reader, VarU64,
     exam::{
         DRAW_BYTES, SAFETY_DISPUTE_BYTES, SAFETY_DISPUTE_INLINE_BYTES, SAFETY_DISPUTE_VERSION,
-        SAFETY_DRAW_BYTES,
+        SAFETY_DRAW_BYTES, TEXT_DRAW_BYTES,
     },
     h,
 };
@@ -194,6 +194,13 @@ pub fn object_limit(kind: u8) -> Option<u64> {
     })
 }
 
+/// Draw 3 of either founding Pool policy: 112783 bytes under policy 2 and
+/// 73071 under policy 3. The owner binds the receipt's policy to the
+/// historical Pool when it checks the copy against the draw.
+fn safety_draw_length(length: u64) -> bool {
+    length == SAFETY_DRAW_BYTES as u64 || length == TEXT_DRAW_BYTES as u64
+}
+
 /// A context-free transport length check. Owners further constrain streamed
 /// lengths and the selected rule table before admitting or staging objects.
 pub fn possible_length(kind: u8, length: u64) -> bool {
@@ -211,7 +218,7 @@ pub fn possible_length(kind: u8, length: u64) -> bool {
         }),
         31 => {
             length == DRAW_BYTES as u64
-                || length == SAFETY_DRAW_BYTES as u64
+                || safety_draw_length(length)
                 || OutcomeDraw::possible_wire_length(length)
         }
         32 => matches!(length, PREPARED_PARAMETER_BYTES | FOUNDING_PARAMETER_BYTES),
@@ -445,7 +452,7 @@ impl Inv {
         let valid = match (policy, self.kind) {
             (WireProfile::Prepared, 31) => self.length == DRAW_BYTES as u64,
             (WireProfile::Active, 31) => OutcomeDraw::possible_wire_length(self.length),
-            (WireProfile::Safety, 31) => self.length == SAFETY_DRAW_BYTES as u64,
+            (WireProfile::Safety, 31) => safety_draw_length(self.length),
             (_, 70) => self.length <= policy.dispute_limit(),
             (WireProfile::Prepared, 72) => self.length >= MIN_PREPARED_COMPARISON_BYTES,
             (WireProfile::Safety, 72) => self.length <= crate::sample::SAFETY_PAGE_BYTES,
@@ -1054,4 +1061,39 @@ fn read_gossip(reader: &mut Reader<'_>, channel: Option<&Channel>) -> Result<(In
         }
     }
     Ok((inv, inline))
+}
+
+/// A Draw 3 inventory of either founding Pool policy passes transport and
+/// the historical Safety profile: 112783 bytes under policy 2 and 73071
+/// under policy 3. Other lengths stay refused.
+#[cfg(test)]
+#[test]
+fn draw_inventory_takes_either_founding_draw_length() {
+    let inv = |length: usize| Inv {
+        net: Net {
+            network: 1,
+            fork: 0,
+        },
+        kind: 31,
+        id: [1; 32],
+        length: length as u64,
+    };
+    for length in [SAFETY_DRAW_BYTES, TEXT_DRAW_BYTES] {
+        assert!(possible_length(31, length as u64));
+        inv(length)
+            .check_historical_length(WireProfile::Safety)
+            .unwrap();
+        assert!(
+            inv(length)
+                .check_historical_length(WireProfile::Prepared)
+                .is_err()
+        );
+    }
+    for length in [TEXT_DRAW_BYTES - 1, TEXT_DRAW_BYTES + 1, DRAW_BYTES] {
+        assert!(
+            inv(length)
+                .check_historical_length(WireProfile::Safety)
+                .is_err()
+        );
+    }
 }

@@ -207,9 +207,10 @@ impl SettlementParameters {
             },
             // Actual slots are derived in 06 from the checked parent and
             // frozen start. This is only an upper bound for award arithmetic,
-            // valid for every R >= 1544. Closing checks R x (m + n) <= u64::MAX
-            // with the trusted R of the landing.
-            edits: u64::MAX / STORED_ROWS,
+            // valid for every R at least the narrowest width: 1544, or 1008
+            // on a policy 3 founding table. Closing checks R x (m + n) <=
+            // u64::MAX with the trusted R of the landing.
+            edits: u64::MAX / founding_rows.map_or(STORED_ROWS, |rows| rows.min(STORED_ROWS)),
             finality: small(6, "Finality")?,
             block_tx: small(6, "BlockTx")?,
             score_budget: value(6, "ScoreUnit")?,

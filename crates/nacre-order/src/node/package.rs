@@ -785,6 +785,48 @@ mod tests {
         assert!(matches!(supplied(7, live), Err(Failure::Pending)));
     }
 
+    /// Supplied copies of a founding landing: one payload per accepted
+    /// edit at either founding width, plus the coverage supplement.
+    #[test]
+    fn supplied_founding_copies_take_one_payload_per_comparison() {
+        let limits = WireLimits {
+            body: 2,
+            payload: 1 << 20,
+            block: 1 << 21,
+        };
+        for rows in [1008, 1552] {
+            for edits in 1..=4u8 {
+                let mut payloads: BTreeMap<_, _> = (0..edits)
+                    .map(|edit| {
+                        let bytes = vec![edit; 4];
+                        (super::super::h(HashContext::EditPayload, &bytes), bytes)
+                    })
+                    .collect();
+                let header = BlockHeader {
+                    item_count: rows * u64::from(edits),
+                    ..super::super::archive::tests::header()
+                };
+                let input = |payloads: &BTreeMap<_, _>| BlockInput {
+                    header: vec![0; 3],
+                    body: vec![8, 0],
+                    payloads: payloads.clone(),
+                };
+                let supplied = |input: BlockInput| {
+                    input.check_supplied_with(&header, limits, limits, || Ok(()))
+                };
+                assert!(supplied(input(&payloads)).is_ok(), "{rows} x {edits}");
+                // With the coverage supplement's model copy.
+                payloads.insert([0x51; 32], vec![7; 6]);
+                assert!(supplied(input(&payloads)).is_ok(), "{rows} x {edits}");
+                // One copy more than the comparisons and the page allow.
+                payloads.insert([0x52; 32], vec![7; 6]);
+                if rows == 1008 {
+                    assert!(matches!(supplied(input(&payloads)), Err(Failure::Pending)));
+                }
+            }
+        }
+    }
+
     #[test]
     fn over_limit_copy_skips_digest_check() {
         let large_copy = vec![0; 1 << 20];

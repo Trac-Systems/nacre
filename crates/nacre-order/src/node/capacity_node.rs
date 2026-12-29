@@ -455,7 +455,10 @@ impl<S: CatalogSource, D: Clone> Coordinator<S, D> {
             let manifest = store.read_manifest(parent.release.point.model)?;
             plan.category(Category::CanonicalModel).additional_memory +=
                 2 * manifest_memory(&manifest) + store.segment_refresh_memory()?;
-            let outputs = header.item_count / crate::wire::ROWS_PER_COMPARISON;
+            let outputs = safety_rows.map_or(
+                header.item_count / crate::wire::ROWS_PER_COMPARISON,
+                |rows| header.item_count / rows,
+            );
             if outputs > 0 {
                 plan.category(Category::CanonicalModel).additional_memory +=
                     u128::from(outputs) * capacity::model_pin_memory(&manifest, store.root());
@@ -676,9 +679,13 @@ impl<S: CatalogSource, D: Clone> Coordinator<S, D> {
         // The founding comparison width of a founding block with rows.
         safety: Option<u64>,
     ) -> Result<()> {
-        demand.add(0, input.body.len() as u128, Some(header));
+        let envelope = HeaderEnvelope::decode_framed(&input.header)?;
+        demand.add(
+            0,
+            input.body.len() as u128,
+            Some((header, envelope.version())),
+        );
         if !matches!(write, InputWrite::No) {
-            let envelope = HeaderEnvelope::decode_framed(&input.header)?;
             let proof = if header.item_count == 0 {
                 0
             } else {
@@ -687,7 +694,10 @@ impl<S: CatalogSource, D: Clone> Coordinator<S, D> {
             let models = if header.item_count == 0 {
                 0
             } else {
-                1 + header.item_count / crate::wire::ROWS_PER_COMPARISON
+                1 + safety.map_or_else(
+                    || crate::shape::max_comparisons(envelope.version(), header.item_count),
+                    |rows| header.item_count / rows,
+                )
             };
             // Blocks carry the checked registration summary (tag 6).
             let record = Archive::input_record_bytes(input, proof, models, true)?;
@@ -1428,6 +1438,10 @@ impl<S: CatalogSource, D: Clone> Coordinator<S, D> {
                     .as_ref()
                     .is_some_and(|panel| panel.active.is_some());
                 header = entry.header()?.clone();
+                let version = entry
+                    .block
+                    .as_ref()
+                    .map_or(crate::BlockVersion::Active, CheckedBlock::version);
                 if let Some(panel) = &entry.panel {
                     for pair in panel.models.windows(2) {
                         scoring_peak = scoring_peak.max(items::dispute_models_memory(pair)?);
@@ -1442,7 +1456,7 @@ impl<S: CatalogSource, D: Clone> Coordinator<S, D> {
                 demand.add(
                     record.load_bytes(),
                     u128::from(record.body_bytes),
-                    Some(&header),
+                    Some((&header, version)),
                 );
                 if let Some(active) = entry.panel.as_ref().and_then(|panel| panel.active.as_ref()) {
                     demand.active_panel(

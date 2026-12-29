@@ -211,6 +211,9 @@ pub(in crate::local) fn check_signed(
         .map_err(|error| read_code(&error))?;
     let receipt = match template.transactions.receipts.as_slice() {
         [receipt] if receipt.outcome == Outcome::Success => receipt,
+        [receipt] if matches!(receipt.outcome, Outcome::Exhausted(_)) => {
+            return Err(fees::work_limit_error());
+        }
         [_] => return Err(Code::InsufficientFunds),
         _ => return Err(Code::Unverified),
     };
@@ -363,6 +366,9 @@ fn relay_error(error: nacre_codec::Error) -> Code {
         nacre_codec::Error::InvalidValue("session fee allowance") => Code::LimitExceeded,
         nacre_codec::Error::InvalidValue("insufficient fee reserve") => Code::InsufficientFunds,
         nacre_codec::Error::InvalidValue("transaction nonce") => Code::StaleReference,
+        nacre_codec::Error::InvalidValue("transaction work limit too low") => {
+            fees::work_limit_error()
+        }
         nacre_codec::Error::InvalidValue("transaction fee, work or expiry") => Code::Expired,
         nacre_codec::Error::InvalidValue(
             "transaction sponsor" | "transaction domain" | "transaction recovery role",

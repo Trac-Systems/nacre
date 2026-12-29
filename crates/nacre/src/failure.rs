@@ -75,10 +75,11 @@ pub(crate) enum RefusalReason {
     /// An active trial is checked on the CPU only (spec 03 Backends and node
     /// scoring).
     ActiveTrialBackend,
+    WorkLimitExceeded,
 }
 
 impl RefusalReason {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::DescriptorShortage,
         Self::StorageShort,
         Self::CapacityShort,
@@ -88,13 +89,15 @@ impl RefusalReason {
         Self::NodeNotRunning,
         Self::WindowPassed,
         Self::ActiveTrialBackend,
+        Self::WorkLimitExceeded,
     ];
 
     pub(crate) fn code(self) -> Code {
         match self {
-            Self::DescriptorShortage | Self::StorageShort | Self::CapacityShort => {
-                Code::LimitExceeded
-            }
+            Self::DescriptorShortage
+            | Self::StorageShort
+            | Self::CapacityShort
+            | Self::WorkLimitExceeded => Code::LimitExceeded,
             Self::MeasurementUnavailable | Self::NodeNotRunning => Code::Unavailable,
             Self::HostAccessDenied | Self::HandleNotApproved => Code::PermissionDenied,
             Self::WindowPassed => Code::Expired,
@@ -152,6 +155,10 @@ impl RefusalReason {
             Self::ActiveTrialBackend => (
                 "An active trial is checked on the CPU only.",
                 "Retry work check-trial with backend cpu or auto.",
+            ),
+            Self::WorkLimitExceeded => (
+                "The transaction work limit is too low.",
+                "Increase the work limit and review the transaction again.",
             ),
         }
     }

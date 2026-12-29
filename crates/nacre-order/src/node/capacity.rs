@@ -1694,13 +1694,18 @@ impl ReplayDemand {
         }
     }
 
-    pub fn add(&mut self, raw: u128, body: u128, header: Option<&super::BlockHeader>) {
+    pub fn add(
+        &mut self,
+        raw: u128,
+        body: u128,
+        header: Option<(&super::BlockHeader, crate::BlockVersion)>,
+    ) {
         self.records += 1;
         self.raw += raw;
         self.body += body;
         self.largest_input = self.largest_input.max(raw);
         self.largest_body = self.largest_body.max(body);
-        if let Some(header) = header {
+        if let Some((header, version)) = header {
             self.producers.insert(header.producer);
             self.transactions += u128::from(header.tx_count);
             self.actions += u128::from(header.tx_count);
@@ -1708,7 +1713,8 @@ impl ReplayDemand {
             self.rows += rows;
             if rows > 0 {
                 self.panels += 1;
-                let endpoints = rows / u128::from(crate::wire::ROWS_PER_COMPARISON) + 1;
+                let endpoints =
+                    u128::from(crate::shape::max_comparisons(version, header.item_count)) + 1;
                 self.endpoints += endpoints;
             }
         } else {
@@ -1839,6 +1845,7 @@ impl ReplayDemand {
                     let rows = header.expect("active header").fields().item_count;
                     demand.active_panel(u128::from(body), rows, None);
                 }
+                let version = header.map(HeaderEnvelope::version);
                 let header = header.map(HeaderEnvelope::fields);
                 if let (Some(id), Some(header), Some(estimate), false) =
                     (id, header, registrations, sibling)
@@ -1860,7 +1867,7 @@ impl ReplayDemand {
                 demand.add(
                     u128::from(file),
                     u128::from(body),
-                    header.filter(|_| !sibling),
+                    header.zip(version).filter(|_| !sibling),
                 );
                 if let (Some(id), Some(header)) = (id, header) {
                     let mut actions = u128::from(header.tx_count);
@@ -1930,10 +1937,12 @@ impl ReplayDemand {
                         demand.planning_peak =
                             demand.planning_peak.max(working.reserved_bytes() + bytes);
                         retained_models.set(retained_models.get() + bytes);
-                        let through = models
-                            .map_or(header.item_count / crate::shape::STORED_ROWS, |ids| {
-                                ids.len().saturating_sub(usize::from(!sibling)) as u64
-                            });
+                        let prefix = version.map_or(0, |version| {
+                            crate::shape::max_comparisons(version, header.item_count)
+                        });
+                        let through = models.map_or(prefix, |ids| {
+                            ids.len().saturating_sub(usize::from(!sibling)) as u64
+                        });
                         let model = ModelInput {
                             id,
                             number,
@@ -1957,8 +1966,8 @@ impl ReplayDemand {
                         }
                     }
                 }
-                let slots = header.map_or(0, |header| {
-                    u128::from(header.item_count / crate::wire::ROWS_PER_COMPARISON)
+                let slots = header.zip(version).map_or(0, |(header, version)| {
+                    u128::from(crate::shape::max_comparisons(version, header.item_count))
                         .min(u128::from(file.saturating_sub(body) / 33))
                 });
                 let load = u128::from(file)

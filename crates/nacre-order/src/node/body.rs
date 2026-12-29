@@ -399,7 +399,7 @@ pub(super) fn capacity_body<'a>(
         Some(Improvement::read(
             &mut r,
             rules,
-            header.item_count / crate::wire::ROWS_PER_COMPARISON,
+            edit_bound(rules, header.item_count),
             TrainingVersion::Prepared,
         )?)
     } else {
@@ -516,6 +516,34 @@ pub(super) fn capacity_actions(
 
 /// The record version of a body without an answer schedule: BlockBody 8
 /// under the founding rules, otherwise BlockBody 6.
+/// At most one accepted edit per comparison of the rules' width: the
+/// founding Pool policy's (1008 or 1552 rows) for a BlockBody 8.
+fn edit_bound(rules: &Rules, item_count: u64) -> u64 {
+    let rows = if unscheduled_version(rules) == BlockVersion::Founding {
+        rules.order.safety_rows()
+    } else {
+        crate::wire::ROWS_PER_COMPARISON
+    };
+    item_count / rows
+}
+
+#[cfg(test)]
+#[test]
+fn capacity_edit_bound_follows_the_founding_pool_policy() {
+    use nacre_rules::{ParameterTable, SafetyMoney};
+    let money = SafetyMoney::default();
+    let production = Rules::new(&ParameterTable::founding(money).unwrap()).unwrap();
+    let tiny = Rules::new(&ParameterTable::founding_tiny(money).unwrap()).unwrap();
+    let prepared = Rules::new(&ParameterTable::private_tiny()).unwrap();
+    // One production edit is one 1008-row comparison.
+    for (rules, rows) in [(&production, 1008), (&tiny, 1552), (&prepared, 1544)] {
+        for edits in [1, 2, 7] {
+            assert_eq!(edit_bound(rules, edits * rows), edits);
+        }
+        assert_eq!(edit_bound(rules, rows - 1), 0);
+    }
+}
+
 pub(super) fn unscheduled_version(rules: &Rules) -> BlockVersion {
     if rules.order.is_founding() {
         BlockVersion::Founding

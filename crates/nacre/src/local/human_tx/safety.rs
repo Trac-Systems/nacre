@@ -25,7 +25,6 @@ pub(super) const OPEN: u8 = SAFETY_OPEN;
 const LANDING_BYTES: usize = 2304;
 const PROOF_BYTES: usize = 2560;
 const REVIEW_BLOCKS: u64 = 2016;
-const ROWS_PER_EDIT: u64 = 1552;
 const MAX_LOSS_ROW_VALUE: u64 = 128 * 525 * (1 << 32);
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -109,17 +108,31 @@ impl Target {
             return Err(Code::InvalidArgument);
         }
         // Full authentication still requires the settled edit, its author
-        // and the checked origin's draw and accepted prefix.
-        self.check_path(row.as_slice(), &path, header.item_count, header.item_root)
+        // and the checked origin's draw and accepted prefix. The origin's
+        // founding Pool policy fixes its rows per edit: 1552 or 1008.
+        self.check_path(
+            row.as_slice(),
+            &path,
+            origin.safety_rows(),
+            header.item_count,
+            header.item_root,
+        )
     }
 
-    fn check_path(self, row: &[u8], path: &ListProof, count: u64, root: Hash) -> Result<(), Code> {
+    fn check_path(
+        self,
+        row: &[u8],
+        path: &ListProof,
+        rows: u64,
+        count: u64,
+        root: Hash,
+    ) -> Result<(), Code> {
         let comparison = self.position.checked_add(1).ok_or(Code::InvalidArgument)?;
         let index = self
             .position
-            .checked_mul(ROWS_PER_EDIT)
+            .checked_mul(rows)
             .ok_or(Code::InvalidArgument)?;
-        if row.len() != 39 || !count.is_multiple_of(ROWS_PER_EDIT) || index >= count {
+        if row.len() != 39 || rows == 0 || !count.is_multiple_of(rows) || index >= count {
             return Err(Code::InvalidArgument);
         }
         let mut reader = Reader::new(row);
@@ -1439,23 +1452,25 @@ mod tests {
             score.encode(&mut item);
             0u8.encode(&mut item);
         }
-        let mut leaves = vec![[0u8; 32]; 3 * ROWS_PER_EDIT as usize];
-        leaves[ROWS_PER_EDIT as usize] = target.result_id(&item);
-        let root = nacre_codec::merkle_root(&leaves);
-        let path = ListProof::build(&leaves, ROWS_PER_EDIT).unwrap();
-        assert!(
-            target
-                .check_path(&item, &path, leaves.len() as u64, root)
-                .is_ok()
-        );
-        let wrong = Target {
-            after: [9; 32],
-            ..target
-        };
-        assert_eq!(
-            wrong.check_path(&item, &path, leaves.len() as u64, root),
-            Err(Code::Unverified)
-        );
+        // The origin's rows per edit: 1552 under Pool policy 2 and 1008
+        // under policy 3. The path of the other width does not verify.
+        for (rows, other) in [(1552u64, 1008u64), (1008, 1552)] {
+            let mut leaves = vec![[0u8; 32]; 3 * rows as usize];
+            leaves[rows as usize] = target.result_id(&item);
+            let root = nacre_codec::merkle_root(&leaves);
+            let path = ListProof::build(&leaves, rows).unwrap();
+            let count = leaves.len() as u64;
+            assert!(target.check_path(&item, &path, rows, count, root).is_ok());
+            let wrong = Target {
+                after: [9; 32],
+                ..target
+            };
+            assert_eq!(
+                wrong.check_path(&item, &path, rows, count, root),
+                Err(Code::Unverified)
+            );
+            assert!(target.check_path(&item, &path, other, count, root).is_err());
+        }
         let mut open = fixture_action(OPEN);
         assert!(Action::read(&open).is_ok());
         open.push(0);

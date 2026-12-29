@@ -289,9 +289,12 @@ fn run_foreground(
     }
     // Refuse an unconfigured payout before opening the node. The miner
     // keeps the archive's recorded check mode.
-    let mining = mining
-        .map(|mining| mining.check(launcher.config()))
+    let checked = mining
+        .map(|mining| mining.checked(launcher.config()))
         .transpose()?;
+    // The threads the file asks for, as the page saved them.
+    let workers = checked.map_or_else(super::miner::workers, |(_, workers)| workers);
+    let mining = checked.map(|(mining, _)| mining);
     if mining.is_some() {
         options.check = recorded_check(data)?.or(options.check);
     }
@@ -467,7 +470,7 @@ fn run_foreground(
         // The mining supervisor is separate from the node supervisor. It
         // reaches the checked node only under the admission lock.
         let mut miner = mining
-            .map(|mining| super::miner::start(&admission, mining, super::miner::workers()))
+            .map(|mining| super::miner::start(&admission, mining, workers))
             .transpose()?;
         if let Some((miner, _)) = &mut miner {
             if let Some(monitor) = &monitor {
@@ -541,6 +544,30 @@ fn run_foreground(
         let producer = miner
             .is_none()
             .then(|| training_host::start_worker(&admission));
+        // Without a foreground miner the page can start and stop one while
+        // the node runs. A saved start in the host mining file mines from
+        // the node start on, unless the training producer runs.
+        let control = if miner.is_none() {
+            // A saved start belongs to the data directory it was confirmed
+            // for. Another one under the same home waits for a new start.
+            let data = super::miner::data_identity(launcher.data_path());
+            let control = super::miner::Controller::start(
+                &admission,
+                monitor.clone(),
+                launcher.config().clone(),
+                data,
+                MINING_RANGE,
+            )?;
+            let producing = admission.update(|_, node| node.13.produces())?;
+            if let Some(setup) =
+                super::miner::autostart(launcher.config(), &data).filter(|_| !producing)
+            {
+                control.order(super::miner::Order::Start(setup.config(), setup.workers()));
+            }
+            Some(control)
+        } else {
+            None
+        };
         let chat = Chat::start_worker(&admission)?;
         let disputes = super::item_disputes::worker(Arc::clone(&admission));
         // Serve retained history to peers only over an attached transport.
@@ -618,6 +645,9 @@ fn run_foreground(
                 halt.request();
                 thread.join()
             });
+            if let Some(control) = control {
+                control.finish();
+            }
             let _ = chat.await;
             // As on Unix: close the transport, then let the follower finish
             // its step. The child's own shutdown reply is the run's result.
@@ -646,6 +676,9 @@ fn run_foreground(
                 halt.request();
                 thread.join()
             });
+            if let Some(control) = control {
+                control.finish();
+            }
             let _ = chat.await;
             // Close the transport first so a pending exchange returns, then let
             // the follower finish its step. Each step leaves durable state.

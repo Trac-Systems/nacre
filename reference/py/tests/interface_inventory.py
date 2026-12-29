@@ -340,6 +340,11 @@ SCHEMAS = MappingProxyType({
         '{id:Label,digest:H,name:Label|null,url:Text|null,revision:Label|null,license:Label|null,license_evid'
         'ence_url:Text|null,size:N|null,origin:Label|null,note:Text|null,status:Label,decided_at:N|null}'
     ),
+    "NewAccount": '{account:Account,phrase:Text<1024>|null}',
+    "MiningSetup": (
+        '{payout:H|null,threads:U|null,start:B,running:B,problem:Label|null,cores:U,'
+        'default_threads:U,available:B}'
+    ),
 })
 
 # §2, lines 305–406. Pagination and J expand in _operation.
@@ -491,6 +496,10 @@ R approval/list -> Page<ApprovalSummary>
 R approval/show id:H -> ApprovalReview
 L approval/approve id:H terms:H -> ApprovalDecision
 L approval/deny id:H -> Ack
+L wallet/new-account label?:Label password:Text -> NewAccount
+R work/mining-setup -> MiningSetup
+L work/mining-start payout:H threads:U -> Ack
+L work/mining-stop -> Ack
 """
 
 # §2.1, lines 641–691. Each row has the same Submit and Wire<Action> fields.

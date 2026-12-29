@@ -1,4 +1,4 @@
-import { built, call, collect, served, HEAD } from '/api.js';
+import { built, call, collect, everything, propose, served, HEAD } from '/api.js';
 import { limits, segments } from '/charts.js';
 import { h, fill } from '/dom.js';
 import { NACRE, address, amount, count, date, money, short, until } from '/format.js';
@@ -10,7 +10,7 @@ import { editRewards, paymentList, showPayment } from '/payments.js';
 import { tabMove } from '/service.js';
 import { node } from '/state.js';
 import { openTx, owned } from '/tx.js';
-import { account, button, command, confirm, copy, dialog, empty, facts, finding, form, id, kindName, kv, named, paged, pages, pill, table, toast, unlock } from '/ui.js';
+import { account, button, command, confirm, copy, dialog, empty, explain, facts, finding, form, id, kindName, kv, named, paged, pages, pill, table, toast, unlock } from '/ui.js';
 import { earnings, miningPay } from '/views/contribute.js';
 
 let chosen = null;
@@ -32,6 +32,110 @@ function watch(done) {
         done();
       },
     }),
+  });
+}
+
+// ---- a new account
+
+const MAKE = 'wallet/new-account';
+
+/** Why the node did not make the account, in its words. */
+const UNMADE = {
+  'human-action-required': ['This wallet has a recovery passphrase.', 'Add the account in the terminal with nacre wallet create-account.'],
+  unverified: ['The password does not open the wallet of this node.', 'Use the password you chose when its first account was made.'],
+  busy: ['The wallet is in use.', 'Wait until the terminal or another tab is done with it, then try again.'],
+  'limit-exceeded': ['No more accounts can be added for now.', 'Use one of the accounts that has not received anything yet.'],
+  'invalid-argument': ['The terminal could not type this password.', 'Use 1 to 1024 bytes, without a tab or another control character.'],
+};
+
+function why(error) {
+  const [title, next] = UNMADE[error.code] ?? [];
+  return title ? { title, next } : explain(error);
+}
+
+/** A password field of this dialog. The shared form has none. */
+function secretField(id, label, hint) {
+  const input = h('input', { type: 'password', id, name: id, autocomplete: 'new-password', spellcheck: 'false' });
+  return { input, part: h('div', { class: 'field' }, h('label', { for: id }, label), h('div', { class: 'control' }, input), hint && h('small', null, hint)) };
+}
+
+/**
+ * The node makes the key the way the terminal does, in its own protected keys
+ * folder. The page sends the password once and never gets a key or a file.
+ * A new wallet comes back with its recovery phrase, shown here once.
+ */
+export function makeAccount(done) {
+  const first = secretField('new-password', 'Wallet password', 'The node keeps the key encrypted with it. The terminal asks for it whenever this key signs.');
+  const again = secretField('new-password-again', 'Password again');
+  const clear = () => { first.input.value = ''; again.input.value = ''; };
+  const box = dialog({
+    title: 'Make an account',
+    body: form({
+      fields: [{ name: 'label', label: 'Name', example: 'For you only', optional: true }, { part: first.part }, { part: again.part }],
+      yes: 'Make account',
+      submit: async ({ label }) => {
+        const password = first.input.value;
+        if (!password) throw new Error('The password is empty.');
+        if (password !== again.input.value) throw new Error('The two passwords are not the same.');
+        let step;
+        try {
+          step = await propose(MAKE, label ? { label, password } : { password });
+        } catch (error) {
+          const { title, next } = why(error);
+          throw new Error(`${title} ${next}`.trim());
+        }
+        clear();
+        box.close();
+        confirm({
+          title: 'Make this account?',
+          body: [h('p', null, `The node makes a new key${label ? ` named ${label}` : ''} in its protected keys folder.`),
+            h('p', { class: 'note' }, 'If this node has no wallet yet, you see its recovery phrase next, once.')],
+          yes: 'Make account', tone: 'go',
+          run: async () => {
+            let made;
+            try {
+              made = await step.approve();
+            } catch (error) {
+              const { title, next } = why(error);
+              toast(`${title} ${next}`.trim(), 'bad');
+              return;
+            }
+            chosen = made.account.account;
+            if (made.phrase === null) {
+              toast('Account added');
+              done();
+            } else backup(made.phrase, done);
+          },
+        });
+      },
+    }),
+  });
+  box.addEventListener('close', clear);
+}
+
+/** The recovery phrase, once. It closes only after the person says it is written down. */
+function backup(phrase, done) {
+  const kept = h('input', { type: 'checkbox', id: 'phrase-kept' });
+  const finish = button('Done', () => box.close(), { tone: 'go', disabled: true });
+  kept.addEventListener('change', () => { finish.disabled = !kept.checked; });
+  const words = h('ol', { class: 'steps plain' }, phrase.split(' ').map(word => h('li', null, h('b', null, word))));
+  const box = dialog({
+    title: 'Write down your recovery phrase',
+    body: [
+      h('p', null, 'This page shows it only now. Anyone with these words can take every account of this wallet. Write them on paper, in this order, and keep it offline. Do not copy them to a file or a message.'),
+      words,
+      h('div', { class: 'field flag' }, kept, h('label', { for: 'phrase-kept' }, 'I wrote down all words in this order.')),
+    ],
+    actions: finish,
+  });
+  // Neither the close button, the backdrop nor Escape ends it early.
+  box.querySelector('header .ib').hidden = true;
+  box.addEventListener('click', event => { if (event.target === box) event.stopImmediatePropagation(); }, { capture: true });
+  box.addEventListener('cancel', event => { if (!kept.checked) event.preventDefault(); });
+  box.addEventListener('close', () => {
+    words.replaceChildren();
+    toast('Account made');
+    done();
   });
 }
 
@@ -73,12 +177,15 @@ function accounts(scope, detail) {
     title: 'Accounts',
     needs: ['wallet/accounts'],
     wide: true,
-    tools: served('wallet/watch-add') && button('Watch an account', () => watch(() => panel.reload()), { glyph: 'plus', small: true }),
-    load: () => collect('wallet/accounts', {}, 200),
+    tools: [served(MAKE) && button('Make an account', () => makeAccount(() => panel.reload()), { glyph: 'plus', small: true }),
+      served('wallet/watch-add') && button('Watch an account', () => watch(() => panel.reload()), { glyph: 'plus', small: true, tone: 'ghost' })],
+    load: () => everything('wallet/accounts'),
     render: (items, reload) => {
       if (!items.length) {
         fill(detail);
-        return empty('No accounts yet', 'Create one in the terminal, or watch an address you know.', command('nacre wallet create'));
+        return served(MAKE)
+          ? empty('No accounts yet', 'Make one here, or watch an address you know.', button('Make an account', () => makeAccount(reload), { tone: 'go', glyph: 'plus' }))
+          : empty('No accounts yet', 'Create one in the terminal, or watch an address you know.', command('nacre wallet create'));
       }
       const current = items.find(item => item.account === chosen) ?? items[0];
       const show = item => {
@@ -176,7 +283,7 @@ function one(scope, item, reload) {
     !item.watch_only && scope.panel({
       title: 'Backup and keys',
       render: () => [
-        h('p', null, 'These run in the terminal. Keys and phrases never reach this page.'),
+        h('p', null, 'These run in the terminal. Keys never reach this page. Only an account made here shows its recovery phrase here, once.'),
         h('ol', { class: 'steps plain' }, [['Back up', 'nacre wallet backup --path wallet.backup'], ['Restore', 'nacre wallet restore'], ['Add account', 'nacre wallet create-account --label NAME'], ['Export key', `nacre wallet export-key --account ${item.account} --path key.backup`], ['Unlock', 'nacre wallet unlock --seconds 60']]
           .map(([name, text]) => h('li', null, h('b', null, name), command(text)))),
         h('h3', null, 'Change the account'),

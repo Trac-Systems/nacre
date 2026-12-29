@@ -14,15 +14,15 @@ workspace = true
 fixture-verifier = []
 
 [dependencies]
-nacre-host = { version = "0.0.2", path = "../nacre-host" }
-nacre-codec = { version = "0.0.2", path = "../nacre-codec" }
-nacre-exam = { version = "0.0.2", path = "../nacre-exam" }
-nacre-model = { version = "0.0.2", path = "../nacre-model" }
-nacre-order = { version = "0.0.2", path = "../nacre-order" }
-nacre-replay = { version = "0.0.2", path = "../nacre-replay" }
-nacre-rules = { version = "0.0.2", path = "../nacre-rules" }
-nacre-store = { version = "0.0.2", path = "../nacre-store" }
-nacre-text = { version = "0.0.2", path = "../nacre-text" }
+nacre-host = { version = "0.0.3", path = "../nacre-host" }
+nacre-codec = { version = "0.0.3", path = "../nacre-codec" }
+nacre-exam = { version = "0.0.3", path = "../nacre-exam" }
+nacre-model = { version = "0.0.3", path = "../nacre-model" }
+nacre-order = { version = "0.0.3", path = "../nacre-order" }
+nacre-replay = { version = "0.0.3", path = "../nacre-replay" }
+nacre-rules = { version = "0.0.3", path = "../nacre-rules" }
+nacre-store = { version = "0.0.3", path = "../nacre-store" }
+nacre-text = { version = "0.0.3", path = "../nacre-text" }
 # Local interface (spec 13): stdio MCP via rmcp, loopback and Unix HTTP via hyper on tokio.
 # Exact pins, each release at least two weeks old when added.
 rmcp = { version = "=3.12.1", default-features = false, features = ["server", "transport-io"] }
@@ -36,14 +36,14 @@ serde_json = { version = "=1.0.157", features = ["raw_value"] }
 base64 = "=0.23.1"
 blake3 = "=1.8.9"
 getrandom = "=0.4.4"
-nacre-edit = { version = "0.0.2", path = "../nacre-edit" }
-nacre-export = { version = "0.0.2", path = "../nacre-export" }
-nacre-ledger = { version = "0.0.2", path = "../nacre-ledger" }
-nacre-p2p = { version = "0.0.2", path = "../nacre-p2p" }
-nacre-scorer = { version = "0.0.2", path = "../nacre-scorer" }
-nacre-state = { version = "0.0.2", path = "../nacre-state" }
-nacre-crypto = { version = "0.0.2", path = "../nacre-crypto" }
-nacre-work = { version = "0.0.2", path = "../nacre-work" }
+nacre-edit = { version = "0.0.3", path = "../nacre-edit" }
+nacre-export = { version = "0.0.3", path = "../nacre-export" }
+nacre-ledger = { version = "0.0.3", path = "../nacre-ledger" }
+nacre-p2p = { version = "0.0.3", path = "../nacre-p2p" }
+nacre-scorer = { version = "0.0.3", path = "../nacre-scorer" }
+nacre-state = { version = "0.0.3", path = "../nacre-state" }
+nacre-crypto = { version = "0.0.3", path = "../nacre-crypto" }
+nacre-work = { version = "0.0.3", path = "../nacre-work" }
 
 httpdate = "=1.0.3"
 # SHA-256 digests for the embedded runtime payload and release assets.
@@ -55,11 +55,11 @@ nix = { version = "=0.32.0", default-features = false, features = ["user", "reso
 rustix = { version = "=1.1.6", features = ["event", "fs", "process"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-nacre-scorer-metal = { version = "0.0.2", path = "../nacre-scorer-metal" }
+nacre-scorer-metal = { version = "0.0.3", path = "../nacre-scorer-metal" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-nacre-scorer-cuda = { version = "0.0.2", path = "../nacre-scorer-cuda" }
+nacre-scorer-cuda = { version = "0.0.3", path = "../nacre-scorer-cuda" }
 
 [dev-dependencies]
-nacre-founding = { version = "0.0.2", path = "../nacre-founding" }
-nacre-order = { version = "0.0.2", path = "../nacre-order", features = ["fixture-replay"] }
+nacre-founding = { version = "0.0.3", path = "../nacre-founding" }
+nacre-order = { version = "0.0.3", path = "../nacre-order", features = ["fixture-replay"] }

@@ -455,19 +455,34 @@ fn encode_disputes(
 #[cfg(test)]
 #[test]
 fn retained_safety_page_uses_wide_result_ids() {
+    use nacre_codec::exam::{SAFETY_POLICY, TEXT_POLICY};
+
+    // Each founding Pool policy at its own width: policy 3 has 1000 stored
+    // and 1008 logical rows, policy 2 has 1544 and 1552.
+    for policy in [TEXT_POLICY, SAFETY_POLICY] {
+        retained_safety_page_at_policy_width(policy);
+    }
+}
+
+#[cfg(test)]
+fn retained_safety_page_at_policy_width(policy: u16) {
     use nacre_codec::{exam::SafetyDispute, merkle_root};
     use nacre_scorer::F;
 
-    let ordinals = vec![0; nacre_codec::exam::DRAW_ROWS];
+    let stored = nacre_codec::exam::stored_rows(policy);
+    let rows = nacre_codec::exam::rows(policy) as u64;
+    let ordinals = vec![0; stored];
     let layout = RowLayout::safety(BlockVersion::Prepared, &ordinals).unwrap();
-    let shape = ComparisonShape::safety(false, 2).unwrap();
+    let shape = ComparisonShape::safety_rows(rows, false, 2).unwrap();
+    assert_eq!(shape.item_count(), 2 * rows);
     let draw = [1; 32];
     let models = [[2; 32], [3; 32], [4; 32]];
     let mut wire = VarU64(shape.item_count()).encode_to_vec();
     let mut ids = Vec::new();
     for index in 0..shape.item_count() {
         let (comparison, position) = shape.locate(index).unwrap();
-        let kind = nacre_codec::exam::stored_kind(position).unwrap_or(nacre_exam::safety::KIND);
+        let kind = nacre_codec::exam::policy_stored_kind(policy, position)
+            .unwrap_or(nacre_exam::safety::KIND);
         let checks: &[_] = match kind {
             9 | 15 => &[F],
             16 => &[F, F],
@@ -500,7 +515,7 @@ fn retained_safety_page_uses_wide_result_ids() {
         kind: 72,
         anchor: header.id(),
         key: [0; 32],
-        index: 1550,
+        index: rows - 2,
     };
     let source = || Source {
         wire: wire.as_slice(),
@@ -548,7 +563,7 @@ fn retained_safety_page_uses_wide_result_ids() {
     single.check_proof_selector(policy, &single_page).unwrap();
     assert!(query.check_proof_selector(policy, &single_page).is_err());
     let resumed = Find {
-        index: 1552,
+        index: rows,
         ..query
     };
     let resumed_page = encode(resumed, &header, source(), 32_768).unwrap();
@@ -556,7 +571,7 @@ fn retained_safety_page_uses_wide_result_ids() {
     assert!(query.check_proof_selector(policy, &resumed_page).is_err());
 
     let mut reader = nacre_codec::Reader::new(&page[COMPARISON_PAGE_PREFIX as usize..]);
-    for leaf in 1550..1552 {
+    for leaf in rows - 2..rows {
         let dispute = SafetyDispute::decode(&mut reader).unwrap();
         assert_eq!(dispute.item.position, leaf);
         assert!(dispute.path.verify(

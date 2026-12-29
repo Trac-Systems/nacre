@@ -343,9 +343,16 @@ impl BlockInput {
         // A BlockBody 8 may carry one coverage supplement with its own live
         // PayloadBudget besides the payloads under `detached`.
         let page = u128::from(self.body.get(..2) == Some(&[8, 0]));
+        // One edit payload per comparison. Before its rules apply, a
+        // BlockBody 8 is bounded by the narrowest founding width (1008 rows
+        // under Pool policy 3, 1552 under policy 2).
+        let rows = if page == 1 {
+            crate::shape::min_comparison_rows(crate::BlockVersion::Founding)
+        } else {
+            crate::wire::ROWS_PER_COMPARISON
+        };
         if self.body.len() as u128 > live.body
-            || self.payloads.len() as u128
-                > u128::from(header.item_count / crate::wire::ROWS_PER_COMPARISON) + page
+            || self.payloads.len() as u128 > u128::from(header.item_count / rows) + page
             || size - self.header.len() as u128 - self.body.len() as u128
                 > detached.payload.saturating_add(page * live.payload)
             || size > detached.block.saturating_add(page * live.payload)

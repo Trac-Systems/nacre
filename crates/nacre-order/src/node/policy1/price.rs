@@ -150,6 +150,21 @@ impl SafetyPrice {
         )?))
     }
 
+    /// The price of a founding comparison under Pool `policy`, its sampled
+    /// side at that policy's selected stratum counts.
+    pub(crate) fn sampled(
+        endpoint: &Manifest,
+        check_load: u128,
+        policy: u16,
+    ) -> super::super::Result<Self> {
+        Ok(Self(nacre_scorer::cost::safety_price_sampled(
+            endpoint.config(),
+            endpoint.stats().encoded_bytes,
+            check_load,
+            super::sample::safety_sample_takes(policy)?,
+        )?))
+    }
+
     pub(crate) fn sample_side(self) -> u128 {
         self.0.sample_side
     }

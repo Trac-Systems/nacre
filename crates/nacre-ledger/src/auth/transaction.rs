@@ -340,10 +340,12 @@ impl TransactionRequest<'_> {
             || (tags == [55] && (tip != 0 || valid_until != height))
             || max_base_fee < self.base_rate
             || self.base_rate == 0
-            || unit_limit < intrinsic
             || unit_limit > crate::TX_UNITS
         {
             return Err(Error::InvalidValue("transaction fee, work or expiry"));
+        }
+        if unit_limit < intrinsic {
+            return Err(Error::InvalidValue("transaction work limit too low"));
         }
         let fee_reserve = fee_reserve(self.base_rate, unit_limit, tip)?;
         if sponsor.is_some() != self.payer_proof.is_some()

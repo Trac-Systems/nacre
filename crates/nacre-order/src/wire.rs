@@ -132,6 +132,10 @@ impl HeaderEnvelope {
         }
         if envelope.version == BlockVersion::Founding {
             let header = BlockHeader::decode_founding(bytes, cap, table.get("BlockTx"))?;
+            // The table's founding Pool policy fixes the width exactly.
+            if !header.item_count.is_multiple_of(table.safety_rows()) {
+                return Err(Error::InvalidValue("block header counts"));
+            }
             header.validate_common(table, true)?;
             return Ok(Self::new(BlockVersion::Founding, header));
         }
@@ -540,8 +544,22 @@ pub mod founding {
 
     /// The record version of founding headers, bodies and training records.
     pub const VERSION: u16 = 8;
-    /// ScoreRows and ItemResults per comparison.
-    pub const ROWS: u64 = 1552;
+    /// ScoreRows and ItemResults per comparison under Pool policy 2.
+    pub const ROWS: u64 = nacre_codec::exam::SAFETY_ROWS as u64;
+    /// The comparison width of each founding Pool policy: 1552 rows under
+    /// policy 2 and 1008 under policy 3.
+    pub const WIDTHS: [u64; 2] = [ROWS, nacre_codec::exam::TEXT_ROWS as u64];
+
+    /// Whether `count` is whole comparisons of one founding width, for
+    /// framing before the rules select the Pool policy.
+    pub fn whole_comparisons(count: u64) -> bool {
+        WIDTHS.iter().any(|&rows| count.is_multiple_of(rows))
+    }
+
+    /// Whether `count` is exactly one comparison of a founding width.
+    pub fn one_comparison(count: u64) -> bool {
+        WIDTHS.contains(&count)
+    }
     /// Fixed Reveal 8 core bytes before the counted author authority.
     pub const REVEAL_CORE_BYTES: usize = 230;
     pub const PART_BYTES: u64 = 1_048_576;
@@ -573,7 +591,8 @@ pub mod founding {
         }
 
         /// Decode a version-8 header. Other versions are rejected before use.
-        /// Comparisons come in whole 1552-row blocks, and no comparison
+        /// Comparisons come in whole blocks of one founding width (1552 or
+        /// 1008 rows; the rules bind the exact one), and no comparison
         /// implies zero items, an empty item root, zero bond and no proof.
         pub fn decode_founding(
             bytes: &[u8],
@@ -597,7 +616,7 @@ pub mod founding {
         }
 
         fn check_founding(&self, block_tx: u64) -> Result<(), Error> {
-            if !self.item_count.is_multiple_of(ROWS) {
+            if !whole_comparisons(self.item_count) {
                 return Err(Error::InvalidValue("block header counts"));
             }
             self.check_counts(block_tx)?;
@@ -1000,22 +1019,36 @@ pub mod founding {
                 return Err(Error::InvalidValue("block body shape"));
             }
             let comparisons = self.comparisons(measured);
-            let items = comparisons
-                .checked_mul(ROWS)
-                .ok_or(Error::InvalidValue("block item count"))?;
-            if header.item_count != items || self.items.len() as u64 != items {
-                return Err(Error::InvalidValue("block item count"));
+            let count = Error::InvalidValue("block item count");
+            if comparisons == 0 {
+                if header.item_count != 0 || !self.items.is_empty() {
+                    return Err(count);
+                }
+                if header.bond != 0 || header.score_auth.is_some() {
+                    return Err(Error::InvalidValue("mining proof or bond"));
+                }
+                return Ok(());
             }
-            if comparisons == 0 && (header.bond != 0 || header.score_auth.is_some()) {
-                return Err(Error::InvalidValue("mining proof or bond"));
+            // One founding width per comparison: 1552 rows under Pool
+            // policy 2, 1008 under policy 3.
+            let rows = header.item_count / comparisons;
+            if !header.item_count.is_multiple_of(comparisons) || !WIDTHS.contains(&rows) {
+                return Err(count);
+            }
+            let shape = crate::ComparisonShape::safety_rows(
+                rows,
+                measured,
+                comparisons - u64::from(measured),
+            )
+            .map_err(|_| count.clone())?;
+            if shape.item_count() != header.item_count
+                || self.items.len() as u64 != header.item_count
+            {
+                return Err(count);
             }
             // Index r × (comparison + m − 1) + position, adding first.
             for (index, item) in self.items.iter().enumerate() {
-                let expected = (
-                    index as u64 / ROWS + 1 - u64::from(measured),
-                    index as u64 % ROWS,
-                );
-                if (item.comparison, item.position) != expected {
+                if Ok((item.comparison, item.position)) != shape.locate(index as u64) {
                     return Err(Error::InvalidValue("item order"));
                 }
             }
@@ -1210,6 +1243,11 @@ pub mod founding {
         };
 
         fn body(parts: &Parts) -> Vec<u8> {
+            body_rows(parts, ROWS)
+        }
+
+        /// A body of `rows`-row comparisons.
+        fn body_rows(parts: &Parts, rows: u64) -> Vec<u8> {
             let mut out = VERSION.encode_to_vec();
             VarU64(parts.registrations as u64).encode(&mut out);
             for _ in 0..parts.registrations {
@@ -1233,9 +1271,9 @@ pub mod founding {
                     }
                 }
             }
-            VarU64(parts.comparisons * ROWS).encode(&mut out);
+            VarU64(parts.comparisons * rows).encode(&mut out);
             for c in 0..parts.comparisons {
-                for position in 0..ROWS {
+                for position in 0..rows {
                     out.extend(item(parts.first + c, position));
                 }
             }
@@ -1329,6 +1367,60 @@ pub mod founding {
                 crate::wire::check_prepared_framing(count).unwrap();
             }
             assert!(crate::wire::check_prepared_framing(1009).is_err());
+
+            // BlockHeader 8 frames whole comparisons of either founding width
+            // before the rules are selected; bounded decoding under a table
+            // binds that table's own width.
+            let framed = |count: u64| {
+                crate::HeaderEnvelope::new(crate::BlockVersion::Founding, with(count))
+                    .encode_to_vec()
+            };
+            for count in [1008, 2 * 1008, 1552, 2 * 1552] {
+                crate::HeaderEnvelope::decode_framed(&framed(count)).unwrap();
+            }
+            for count in [1544, 1009] {
+                assert_eq!(
+                    crate::HeaderEnvelope::decode_framed(&framed(count)),
+                    Err(Error::InvalidValue("block header counts"))
+                );
+            }
+            for (table, rows, other) in [(&production, 1008, 1552), (&tiny, 1552, 1008)] {
+                let decoded = crate::HeaderEnvelope::decode_bounded(&framed(rows), table).unwrap();
+                assert_eq!(decoded.fields().item_count, rows);
+                assert_eq!(
+                    crate::HeaderEnvelope::decode_bounded(&framed(other), table),
+                    Err(Error::InvalidValue("block header counts"))
+                );
+            }
+
+            // The body shape takes the width of its comparisons: one or two
+            // accepted edits at 1008 rows, in row order.
+            for (edits, rows) in [(1, 1008), (2, 1008), (1, 1552)] {
+                let parts = Parts {
+                    improvement: Some(edits),
+                    comparisons: edits as u64,
+                    ..PLAIN
+                };
+                let bytes = body_rows(&parts, rows);
+                let header = with(edits as u64 * rows);
+                read(&bytes, &header)
+                    .unwrap()
+                    .check_shape(false, false, &header)
+                    .unwrap();
+            }
+            let parts = Parts {
+                improvement: Some(1),
+                comparisons: 1,
+                ..PLAIN
+            };
+            let bytes = body_rows(&parts, 1008);
+            let short = with(1000);
+            assert!(
+                read(&bytes, &with(1008))
+                    .unwrap()
+                    .check_shape(false, false, &short)
+                    .is_err()
+            );
         }
 
         #[test]

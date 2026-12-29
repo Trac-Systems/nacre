@@ -16,8 +16,9 @@ use nacre_ledger::{
 use nacre_scorer::cost::{OUTCOME_BUILD, OUTCOME_CHECK, WorkCost};
 use nacre_text::{MAX_GUARD_OUTPUT_IDS, Tokenizer, is_stop};
 
-/// ScoreRows per endpoint comparison.
-pub const ROWS: u64 = 1552;
+/// ScoreRows per endpoint comparison under Pool policy 2. An origin's own
+/// width is read from its authenticated count (1008 under policy 3).
+pub const ROWS: u64 = crate::wire::founding::ROWS;
 /// The origin wide loss row: comparison, position, kind, ordinal and two
 /// bounded loss values with empty checks and no histories.
 pub const LOSS_ROW_BYTES: usize = 39;
@@ -209,8 +210,17 @@ fn authenticate(
         return miss("landing row");
     }
     let accepted = header.accepted.len() as u64;
-    let index = j * ROWS;
-    let count = ROWS.checked_mul(accepted);
+    // The landing's founding width from its checked count and accepted
+    // list: 1552 rows under Pool policy 2, 1008 under policy 3.
+    let Some(rows) = header
+        .item_count
+        .checked_div(accepted)
+        .filter(|rows| crate::wire::founding::WIDTHS.contains(rows))
+    else {
+        return miss("item count");
+    };
+    let index = j * rows;
+    let count = rows.checked_mul(accepted);
     if count != Some(header.item_count) || landing.path.count() != header.item_count {
         return miss("item count");
     }

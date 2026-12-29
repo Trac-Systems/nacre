@@ -544,7 +544,7 @@ fn wire_action(action: &[u8]) -> serde_json::Value {
     json!(URL_SAFE_NO_PAD.encode(action))
 }
 
-fn batch(asset: Hash, outputs: &[(Hash, u128)]) -> Vec<u8> {
+pub(in crate::local) fn batch(asset: Hash, outputs: &[(Hash, u128)]) -> Vec<u8> {
     let mut action = vec![1];
     asset.encode(&mut action);
     VarU64(outputs.len() as u64).encode(&mut action);
@@ -645,13 +645,15 @@ async fn transfer_batch() {
     };
 
     // Scoped outputs: the node signs one exact session Tx per request.
-    // A new recipient account needs at least 200000 NACRE.
-    let send = request(
+    let mut send = request(
         &bindings,
         &agent,
         "action",
         wire_action(&transfer(third, NACRE, 200_000)),
     );
+    let refused = bindings.http_call("wallet/send", &send);
+    assert_eq!(code(&refused), "limit-exceeded");
+    send["submit"].as_object_mut().unwrap().remove("unit_limit");
     let reply = bindings.call("wallet/send", send).await;
     assert_eq!(reply["ok"], true, "{reply}");
     let queued = bindings.node(|node, data| {

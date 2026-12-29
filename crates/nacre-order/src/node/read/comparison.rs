@@ -23,6 +23,24 @@ fn draw_work() -> u128 {
     DRAW_BYTES as u128 + u128::from(ROWS) * (2 * DrawKey::MIN_ENCODED_LEN as u128 + 1)
 }
 
+/// `draw_work` for a founding comparison of `rows` rows: policy 3 rebuilds
+/// 1000 stored rows and a Draw 3 of `TEXT_DRAW_BYTES`; policy 2 keeps the
+/// 1544-row charge.
+fn safety_draw_work(rows: u64) -> u128 {
+    let text = nacre_codec::exam::TEXT_POLICY;
+    if usize::try_from(rows)
+        .ok()
+        .and_then(nacre_codec::exam::safety_policy_by_rows)
+        == Some(text)
+    {
+        nacre_codec::exam::TEXT_DRAW_BYTES as u128
+            + nacre_codec::exam::stored_rows(text) as u128
+                * (2 * DrawKey::MIN_ENCODED_LEN as u128 + 1)
+    } else {
+        draw_work()
+    }
+}
+
 fn bounds(count: u64, offset: u64) -> Result<std::ops::Range<usize>> {
     rows_of(ROWS, count, offset)
 }
@@ -297,7 +315,7 @@ impl<'a, D> ReadPin<'a, D> {
         // The body prefix read and the draw rebuilt from its View and seed.
         debit(
             work,
-            draw_work()
+            safety_draw_work(rows)
                 + nacre_exam::View::MAX_ENCODED_LEN as u128
                 + (archive::RECORD_BUFFER_BYTES + BlockHeader::MAX_ENCODED_LEN) as u128,
         )?;
@@ -552,4 +570,15 @@ impl Proof<'_, '_> {
         require(bytes.len() == length, "comparison encoded length")?;
         Ok(bytes)
     }
+}
+
+#[cfg(test)]
+#[test]
+fn founding_draw_work_follows_the_pool_policy() {
+    let per_row = 2 * DrawKey::MIN_ENCODED_LEN as u128 + 1;
+    // Policy 2 keeps the 1544-row charge; policy 3 charges its own draw.
+    assert_eq!(safety_draw_work(1552), draw_work());
+    assert_eq!(draw_work(), 112_780 + 1544 * per_row);
+    assert_eq!(safety_draw_work(1008), 73_071 + 1000 * per_row);
+    assert!(safety_draw_work(1008) < draw_work());
 }

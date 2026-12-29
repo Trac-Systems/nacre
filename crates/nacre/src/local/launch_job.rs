@@ -100,7 +100,11 @@ pub(super) fn observer_exit(error: &Failure) -> u8 {
         Some(RefusalReason::HostAccessDenied) => OBSERVER_HOST_ACCESS_DENIED,
         Some(RefusalReason::HandleNotApproved) => OBSERVER_PERMISSION_DENIED,
         Some(RefusalReason::NodeNotRunning) => OBSERVER_NODE_NOT_RUNNING,
-        Some(RefusalReason::WindowPassed | RefusalReason::ActiveTrialBackend) => 1,
+        Some(
+            RefusalReason::WindowPassed
+            | RefusalReason::ActiveTrialBackend
+            | RefusalReason::WorkLimitExceeded,
+        ) => 1,
         None => match error.details().1 {
             Code::PermissionDenied => OBSERVER_PERMISSION_DENIED,
             Code::TooLarge => OBSERVER_TOO_LARGE,

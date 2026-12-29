@@ -2187,7 +2187,10 @@ impl<S: CatalogSource, D: Clone> Coordinator<S, D> {
         };
         let available = self.env.capacity_source.try_memory()?;
         let mut plan = capacity::Plan::default();
-        let pairs = u128::from(header.item_count / crate::wire::ROWS_PER_COMPARISON);
+        let pairs = u128::from(crate::shape::max_comparisons(
+            envelope.version(),
+            header.item_count,
+        ));
         plan.category(capacity::Category::Staging).additional_memory = prior_load
             + capacity::sibling_decode_memory(&input, header, envelope.version())
             + pairs * (3 * RetainedInputs::PAYLOAD_INDEX_BYTES)
@@ -2229,7 +2232,8 @@ impl<S: CatalogSource, D: Clone> Coordinator<S, D> {
         let prior = &self.nodes[&header.parent].state;
         let transition = rejected || activation.is_some();
         let mut bounds = order.sibling_wire_limits(header, transition)?;
-        let mut payload_count = header.item_count / crate::wire::ROWS_PER_COMPARISON;
+        let mut payload_count =
+            crate::shape::max_comparisons(envelope.version(), header.item_count);
         let (net, rejection) = self.env.domain(&order, prior)?;
         let body_matches = header.verify_body_id(&input.body).is_ok();
         let original_count = input.payloads.len();

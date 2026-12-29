@@ -177,6 +177,12 @@ fn principal_value(principal: &str, approval: super::codec::Value) -> super::cod
 }
 
 impl TrainingHost {
+    /// Whether this node's training producer makes blocks. A host miner
+    /// would then be a second producer.
+    pub(super) fn produces(&self) -> bool {
+        self.payout.is_some()
+    }
+
     pub(super) fn open(data: &Root) -> Result<Self, Code> {
         let root = match data.open_dir("training") {
             Ok(root) => {

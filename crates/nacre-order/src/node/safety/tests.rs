@@ -45,11 +45,17 @@ fn row(comparison: u64, position: u64) -> Vec<u8> {
 struct Origin {
     header: OriginHeader,
     leaves: Vec<Hash>,
+    rows: u64,
 }
 
 impl Origin {
     fn new() -> Self {
-        let count = 3 * ROWS;
+        Self::with_rows(ROWS)
+    }
+
+    /// The same block with `rows`-row comparisons.
+    fn with_rows(rows: u64) -> Self {
+        let count = 3 * rows;
         let mut leaves: Vec<Hash> = (0..count)
             .map(|i| {
                 let mut leaf = [0; 32];
@@ -58,7 +64,7 @@ impl Origin {
             })
             .collect();
         for j in 0..3 {
-            leaves[(j * ROWS) as usize] =
+            leaves[(j * rows) as usize] =
                 result_digest(DRAW, M[j as usize], M[j as usize + 1], &row(j + 1, 0));
         }
         let item_root = ListProof::stream(&leaves, 0, count).unwrap().0;
@@ -84,13 +90,14 @@ impl Origin {
                 vocabulary: 154_880,
             },
             leaves,
+            rows,
         }
     }
 
     fn landing(&self, j: u64, row: Vec<u8>) -> Landing {
         Landing {
             row: BoundedBytes::new(row).unwrap(),
-            path: ListProof::build(&self.leaves, j * ROWS).unwrap(),
+            path: ListProof::build(&self.leaves, j * self.rows).unwrap(),
         }
     }
 }
@@ -164,6 +171,31 @@ fn target(j: usize) -> Target {
 
 fn is_miss(fetch: &Fetch<CheckedPair>) -> bool {
     matches!(fetch, Fetch::Miss(_))
+}
+
+/// A policy 3 landing has 1008-row comparisons: the origin pair of each
+/// edit is found at j × 1008 and a count of no founding width is a miss.
+#[test]
+fn origin_pair_takes_the_landing_width() {
+    for rows in [1008, ROWS] {
+        let origin = Origin::with_rows(rows);
+        let view = View::new(&origin);
+        for j in 0..3u64 {
+            let landing = origin.landing(j, row(j + 1, 0));
+            let Fetch::Ready(pair) = pair(&view, &target(j as usize), &landing) else {
+                panic!("{rows} rows, position {j}");
+            };
+            assert_eq!((pair.comparison, pair.index), (j + 1, j * rows));
+        }
+    }
+    // Three edits over 3 × 1000 rows is no founding width.
+    let origin = Origin::with_rows(1000);
+    let view = View::new(&origin);
+    let landing = origin.landing(1, row(2, 0));
+    assert!(matches!(
+        pair(&view, &target(1), &landing),
+        Fetch::Miss("item count")
+    ));
 }
 
 #[test]

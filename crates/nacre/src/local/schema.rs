@@ -148,7 +148,7 @@ impl<'a> Shape<'a> {
                     if let Some(enumerated) = Self::enum_field(owner, name) {
                         shape = enumerated;
                     }
-                    if owner == "Submit" && name == "lane" {
+                    if matches!(owner, "Submit" | "TransferSubmit") && name == "lane" {
                         shape = Self::U32(0, SUBMIT_LANES - 1);
                     }
                     if owner == "Ref<T>" && name == "type" {
@@ -185,7 +185,7 @@ impl<'a> Shape<'a> {
                     })
                 })
                 .collect::<Result<Vec<_>>>()?;
-            return Ok(if owner == "Submit" {
+            return Ok(if matches!(owner, "Submit" | "TransferSubmit") {
                 Self::PairedNulls {
                     fields,
                     pair: ["sponsor", "payer_proof"],

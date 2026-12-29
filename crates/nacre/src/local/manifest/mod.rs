@@ -142,6 +142,8 @@ const CLOSED_SERVICE: &[&str] = &[
 pub(super) const UNIQUE_TRANSFER_ROLE: Role = Role::H;
 const SUBMIT: Field = Field::required("submit", "Submit");
 const ACTION: Field = Field::required("action", "Wire<Action>");
+const TRANSFER_FIELDS: &[Field] = &[Field::required("submit", "TransferSubmit"), ACTION];
+const TAGGED_FIELDS: &[Field] = &[SUBMIT, ACTION];
 const DISCLOSE: Field = Field::required("disclose", "true");
 /// Without `sender_proof` the node signs with the approved session key.
 const BOUNTY_FIELDS: &[Field] = &[
@@ -205,9 +207,14 @@ impl Operation {
     }
 
     const fn tagged(name: &'static str, role: Role, tag: u8) -> Self {
+        let fields = if tag <= 1 {
+            TRANSFER_FIELDS
+        } else {
+            TAGGED_FIELDS
+        };
         Self {
             action: Action::Tagged(tag),
-            ..Self::new(name, role, &[SUBMIT, ACTION], Output::Immediate("Id"))
+            ..Self::new(name, role, fields, Output::Immediate("Id"))
         }
     }
 

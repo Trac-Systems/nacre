@@ -33,7 +33,7 @@ use crate::{
 use super::{
     admit::Admission,
     branch::read_code,
-    codec::{Value, decode_document},
+    codec::{Value, decode_document, encode_document},
     daemon::Node,
     follow::Follow,
     host_state::{self, Warning, publish::Publisher},
@@ -49,7 +49,7 @@ use super::{
 /// The protected host mining configuration in the config root. Only the
 /// host writes it, like the approvals and grants beside it.
 pub(super) const CONFIG: &str = "mining.json";
-const SHAPE: &str = "{version:U,payout:H,grant?:H,isolated?:B}";
+const SHAPE: &str = "{version:U,payout:H,grant?:H,isolated?:B,threads?:U,start?:B,data?:H}";
 const MAX_BYTES: u64 = 4096;
 const ARGUMENTS: Failure = Failure::Usage("Invalid operation arguments.");
 /// Network IDs below this are the public network definitions.
@@ -77,16 +77,19 @@ impl MiningConfig {
         })
     }
 
+    #[cfg(test)]
     pub(super) fn check(self, config: &Root) -> Result<Self, Failure> {
-        let (payout, grant, isolated) = configured(config)?;
-        if payout != self.payout || self.grant.is_some_and(|id| Some(id) != grant) {
+        self.checked(config).map(|(config, _)| config)
+    }
+
+    /// The configured choice for this payout, with the search threads the
+    /// file asks for.
+    pub(super) fn checked(self, config: &Root) -> Result<(Self, NonZeroUsize), Failure> {
+        let setup = Setup::read(config)?.ok_or(Failure::Interface(Code::PermissionDenied))?;
+        if setup.payout != self.payout || self.grant.is_some_and(|id| Some(id) != setup.grant) {
             return Err(Code::PermissionDenied.into());
         }
-        Ok(Self {
-            payout,
-            grant,
-            isolated,
-        })
+        Ok((setup.config(), setup.workers()))
     }
 }
 
@@ -96,38 +99,161 @@ fn parse_hash(hex: &str) -> Option<Hash> {
         .map(|hash| *hash.as_bytes())
 }
 
-/// The configured payout, grant and isolated choice. Absent, unreadable or
-/// malformed configuration permits no mining.
-fn configured(config: &Root) -> Result<(Hash, Option<Hash>, bool), Failure> {
-    let denied = || Failure::Interface(Code::PermissionDenied);
-    let raw = match private::read_config(config, CONFIG, MAX_BYTES) {
-        Ok(raw) => raw,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(denied()),
-        Err(error) => return Err(Failure::startup_io(error, denied())),
-    };
-    let Ok(Value::Object(fields)) = decode_document(&raw, SHAPE) else {
-        return Err(denied());
-    };
-    if fields.get("version") != Some(&Value::Integer(1)) {
-        return Err(denied());
+/// Mining without peers is a private network's choice only.
+pub(super) fn check_isolated(isolated: bool, network: u32) -> Result<(), Code> {
+    if isolated && network < PRIVATE_NETWORKS {
+        return Err(Code::PermissionDenied);
     }
-    let hash = |name| fields.get(name).and_then(Value::as_str).map(parse_hash);
-    let isolated = match fields.get("isolated") {
-        None => false,
-        Some(Value::Bool(isolated)) => *isolated,
-        Some(_) => return Err(denied()),
-    };
-    match (hash("payout"), hash("grant")) {
-        (Some(Some(payout)), None) => Ok((payout, None, isolated)),
-        (Some(Some(payout)), Some(Some(grant))) => Ok((payout, Some(grant), isolated)),
-        _ => Err(denied()),
+    Ok(())
+}
+
+/// The digest the page's saved start is bound to: the approved data
+/// directory path. Another approved directory under the same home does
+/// not resume it.
+pub(super) fn data_identity(path: &std::path::Path) -> Hash {
+    *blake3::hash(path.as_os_str().as_encoded_bytes()).as_bytes()
+}
+
+/// The whole host mining file. Absent, unreadable or malformed
+/// configuration permits no mining. `threads`, `start` and `data` are what
+/// the dashboard page sets: the search threads, whether a plain node start
+/// mines, and the data directory that start was confirmed for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Setup {
+    pub(super) payout: Hash,
+    pub(super) grant: Option<Hash>,
+    pub(super) isolated: bool,
+    pub(super) threads: Option<u32>,
+    pub(super) start: bool,
+    pub(super) data: Option<Hash>,
+}
+
+impl Setup {
+    /// The file in the config root, or `None` when there is none. A file
+    /// that cannot be read as written permits no mining.
+    pub(super) fn read(config: &Root) -> Result<Option<Self>, Failure> {
+        let denied = || Failure::Interface(Code::PermissionDenied);
+        let raw = match private::read_config(config, CONFIG, MAX_BYTES) {
+            Ok(raw) => raw,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(Failure::startup_io(error, denied())),
+        };
+        Self::parse(&raw).map(Some).ok_or_else(denied)
     }
+
+    /// The one reading of the file bytes, for the runner and the page alike.
+    pub(super) fn parse(raw: &[u8]) -> Option<Self> {
+        let Ok(Value::Object(fields)) = decode_document(raw, SHAPE) else {
+            return None;
+        };
+        if fields.get("version") != Some(&Value::Integer(1)) {
+            return None;
+        }
+        let hash = |name| fields.get(name).and_then(Value::as_str).map(parse_hash);
+        let flag = |name| match fields.get(name) {
+            None => Some(false),
+            Some(Value::Bool(value)) => Some(*value),
+            Some(_) => None,
+        };
+        let threads = match fields.get("threads") {
+            None => None,
+            Some(Value::Integer(threads)) => Some(u32::try_from(*threads).ok().filter(|n| *n > 0)?),
+            Some(_) => return None,
+        };
+        let (payout, grant) = match (hash("payout"), hash("grant")) {
+            (Some(Some(payout)), None) => (payout, None),
+            (Some(Some(payout)), Some(Some(grant))) => (payout, Some(grant)),
+            _ => return None,
+        };
+        let data = match hash("data") {
+            None => None,
+            Some(Some(data)) => Some(data),
+            Some(None) => return None,
+        };
+        Some(Self {
+            payout,
+            grant,
+            isolated: flag("isolated")?,
+            threads,
+            start: flag("start")?,
+            data,
+        })
+    }
+
+    /// The canonical file bytes. [`Setup::parse`] reads them back unchanged.
+    pub(super) fn encode(&self) -> Result<Vec<u8>, Code> {
+        let hex = |hash: &Hash| Value::String(blake3::Hash::from_bytes(*hash).to_hex().to_string());
+        let mut fields = std::collections::BTreeMap::new();
+        fields.insert("version".to_owned(), Value::Integer(1));
+        fields.insert("payout".to_owned(), hex(&self.payout));
+        if let Some(grant) = &self.grant {
+            fields.insert("grant".to_owned(), hex(grant));
+        }
+        if self.isolated {
+            fields.insert("isolated".to_owned(), Value::Bool(true));
+        }
+        if let Some(threads) = self.threads {
+            fields.insert("threads".to_owned(), Value::Integer(threads.into()));
+        }
+        fields.insert("start".to_owned(), Value::Bool(self.start));
+        if let Some(data) = &self.data {
+            fields.insert("data".to_owned(), hex(data));
+        }
+        encode_document(&Value::Object(fields), SHAPE).map_err(|_| Code::Internal)
+    }
+
+    pub(super) fn config(&self) -> MiningConfig {
+        MiningConfig {
+            payout: self.payout,
+            grant: self.grant,
+            isolated: self.isolated,
+        }
+    }
+
+    /// The search threads this file asks for, within the cores this
+    /// process may use.
+    pub(super) fn workers(&self) -> NonZeroUsize {
+        let cap = workers();
+        self.threads
+            .and_then(|threads| NonZeroUsize::new(usize::try_from(threads).ok()?))
+            .map_or(cap, |threads| threads.min(cap))
+    }
+
+    /// Whether a plain node start of the data directory `data` mines: the
+    /// page confirmed a start for that directory.
+    pub(super) fn starts(&self, data: &Hash) -> bool {
+        self.start && self.data.as_ref() == Some(data)
+    }
+}
+
+/// The saved page start a plain node start of `data` resumes, if any. A
+/// start confirmed for another data directory waits for a new one.
+pub(super) fn autostart(config: &Root, data: &Hash) -> Option<Setup> {
+    Setup::read(config)
+        .ok()
+        .flatten()
+        .filter(|setup| setup.starts(data))
+}
+
+/// Half the cores this process may use, at least one: what the page offers
+/// first.
+pub(super) fn default_threads() -> NonZeroUsize {
+    NonZeroUsize::new(workers().get() / 2).unwrap_or(NonZeroUsize::MIN)
+}
+
+/// A thread count the page may ask for: at least one, at most [`workers`].
+pub(super) fn check_threads(threads: u64) -> Result<u32, Code> {
+    let cap = u64::try_from(workers().get()).unwrap_or(u64::MAX);
+    if threads == 0 || threads > cap {
+        return Err(Code::LimitExceeded);
+    }
+    u32::try_from(threads).map_err(|_| Code::LimitExceeded)
 }
 
 /// Measurements of the current foreground runner. The rate ages out even
 /// if the runner has no recent work or exits without a final publication.
 #[derive(Default)]
-pub(super) struct Statistics(Mutex<Counters>);
+pub(super) struct Statistics(Mutex<Counters>, Orders);
 
 #[derive(Default)]
 struct Counters {
@@ -150,6 +276,205 @@ impl Statistics {
             .filter(|(at, _)| at.elapsed().as_secs() < 5)
             .map(|(_, rate)| rate);
         (rate, stats.won, stats.stale)
+    }
+}
+
+/// The dashboard page's way to the host miner of a running node. The node
+/// opens it when it starts its mining control thread. Without one, as under
+/// a foreground `mining run` or a light node, page orders are unavailable.
+#[derive(Default)]
+struct Orders(Mutex<Option<Control>>);
+
+struct Control {
+    config: Root,
+    data: Hash,
+    send: std::sync::mpsc::Sender<Order>,
+    running: Arc<AtomicBool>,
+    failure: Arc<Mutex<Option<Code>>>,
+}
+
+/// What the control thread does next. Each order first stops a running
+/// miner and waits until it has drained.
+pub(super) enum Order {
+    Start(MiningConfig, NonZeroUsize),
+    Stop,
+    End,
+}
+
+impl Statistics {
+    fn orders(&self) -> std::sync::MutexGuard<'_, Option<Control>> {
+        self.1
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The protected config root the page's mining choice is written to.
+    pub(super) fn config_root(&self) -> Result<Root, Code> {
+        self.orders()
+            .as_ref()
+            .map(|control| control.config.clone())
+            .ok_or(Code::Unavailable)
+    }
+
+    /// The data directory a page start is confirmed for.
+    pub(super) fn data(&self) -> Result<Hash, Code> {
+        self.orders()
+            .as_ref()
+            .map(|control| control.data)
+            .ok_or(Code::Unavailable)
+    }
+
+    /// Hand an order to the control thread. It runs outside the admission
+    /// lock, so this returns before the miner has started or stopped.
+    pub(super) fn send(&self, order: Order) -> Result<(), Code> {
+        let orders = self.orders();
+        let control = orders.as_ref().ok_or(Code::Unavailable)?;
+        if matches!(order, Order::Start(..)) {
+            *lock(&control.failure) = None;
+        }
+        control.send.send(order).map_err(|_| Code::Unavailable)
+    }
+
+    /// Whether a miner the page started runs now, and why the last one
+    /// stopped or did not start.
+    pub(super) fn running(&self) -> (bool, Option<Code>) {
+        self.orders().as_ref().map_or((false, None), |control| {
+            (
+                control.running.load(Ordering::Acquire),
+                *lock(&control.failure),
+            )
+        })
+    }
+}
+
+// The dashboard route tests that read these run on Unix.
+#[cfg(all(test, unix))]
+impl Statistics {
+    /// Take page orders on `config` without a control thread, so a test reads
+    /// what the routes ask for instead of starting a miner.
+    pub(super) fn take_orders(&self, config: Root, data: Hash) -> std::sync::mpsc::Receiver<Order> {
+        let (send, receive) = std::sync::mpsc::channel();
+        *self.orders() = Some(Control {
+            config,
+            data,
+            send,
+            running: Arc::default(),
+            failure: Arc::default(),
+        });
+        receive
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Clears the running flag when the miner thread ends, also by unwinding.
+struct Running(Arc<AtomicBool>);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+/// The thread that starts and stops the host miner for the page while the
+/// node runs. [`Controller::finish`] stops a running miner and waits for
+/// it before the stores are released.
+pub(super) struct Controller {
+    send: std::sync::mpsc::Sender<Order>,
+    thread: std::thread::JoinHandle<()>,
+}
+
+impl Controller {
+    pub(super) fn start(
+        admission: &Arc<Admission<Node>>,
+        monitor: Option<Arc<Monitor>>,
+        config: Root,
+        data: Hash,
+        range: u64,
+    ) -> Result<Self, Failure> {
+        let (send, receive) = std::sync::mpsc::channel();
+        let running = Arc::new(AtomicBool::new(false));
+        let failure = Arc::new(Mutex::new(None));
+        admission.update(|_, node| {
+            *node.22.orders() = Some(Control {
+                config,
+                data,
+                send: send.clone(),
+                running: Arc::clone(&running),
+                failure: Arc::clone(&failure),
+            });
+        })?;
+        let admission = Arc::clone(admission);
+        let thread = std::thread::Builder::new()
+            .name("nacre-mining-control".into())
+            .spawn(move || {
+                let mut current = None::<(std::thread::JoinHandle<()>, Halt)>;
+                while let Ok(order) = receive.recv() {
+                    if let Some((thread, halt)) = current.take() {
+                        halt.request();
+                        let _ = thread.join();
+                    }
+                    let (config, workers) = match order {
+                        Order::Start(config, workers) => (config, workers),
+                        Order::Stop => continue,
+                        Order::End => break,
+                    };
+                    // Nobody answers a terminal prompt here: a stake key
+                    // that needs its password stays locked.
+                    let started = start_with(&admission, config, workers, Unlock::Never)
+                        .map_err(|error| error.details().1);
+                    let (mut miner, halt) = match started {
+                        Ok(started) => started,
+                        Err(code) => {
+                            *lock(&failure) = Some(code);
+                            continue;
+                        }
+                    };
+                    if let Some(monitor) = &monitor {
+                        miner.host_mut().supervise(Arc::clone(monitor));
+                    }
+                    running.store(true, Ordering::Release);
+                    let flag = Running(Arc::clone(&running));
+                    let failed = Arc::clone(&failure);
+                    let thread = std::thread::Builder::new()
+                        .name("nacre-miner".into())
+                        .spawn(move || {
+                            let _running = flag;
+                            let result = miner.run(host_time, range, |_| false);
+                            // Drain VM work and publish the stopped state.
+                            let drained = miner.drain();
+                            if let Err(code) = result.and(drained.map(drop)) {
+                                *lock(&failed) = Some(code);
+                            }
+                        });
+                    match thread {
+                        Ok(thread) => current = Some((thread, halt)),
+                        Err(_) => *lock(&failure) = Some(Code::Unavailable),
+                    }
+                }
+                if let Some((thread, halt)) = current.take() {
+                    halt.request();
+                    let _ = thread.join();
+                }
+            })
+            .map_err(|error| Failure::required_io(error, Code::Unavailable))?;
+        Ok(Self { send, thread })
+    }
+
+    /// Hand the first order to the thread, for a node start that mines.
+    pub(super) fn order(&self, order: Order) {
+        let _ = self.send.send(order);
+    }
+
+    /// Stop a running miner, wait until it has drained and end the thread.
+    pub(super) fn finish(self) {
+        let _ = self.send.send(Order::End);
+        let _ = self.thread.join();
     }
 }
 
@@ -616,12 +941,42 @@ impl Halt {
     }
 }
 
+/// Whether a start may ask the terminal for the stake key's password.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Unlock {
+    /// `mining run` in the foreground terminal.
+    Terminal,
+    /// The page's control thread. A pinned grant mines without its signer.
+    Never,
+}
+
+/// The signer of a pinned grant, opened only where a terminal may ask.
+fn signer<S>(
+    grant: Option<Hash>,
+    unlock: Unlock,
+    open: impl FnOnce(Hash) -> Option<S>,
+) -> Option<S> {
+    match unlock {
+        Unlock::Terminal => grant.and_then(open),
+        Unlock::Never => None,
+    }
+}
+
 /// Open the one host publication and, for an explicitly pinned grant,
-/// try to unlock the dedicated local identity once.
+/// try to unlock the dedicated local identity once in the terminal.
 pub(super) fn start(
     admission: &Arc<Admission<Node>>,
     config: MiningConfig,
     workers: NonZeroUsize,
+) -> Result<(Miner, Halt), Failure> {
+    start_with(admission, config, workers, Unlock::Terminal)
+}
+
+fn start_with(
+    admission: &Arc<Admission<Node>>,
+    config: MiningConfig,
+    workers: NonZeroUsize,
+    unlock: Unlock,
 ) -> Result<(Miner, Halt), Failure> {
     let MiningConfig {
         payout,
@@ -630,16 +985,13 @@ pub(super) fn start(
     } = config;
     let (publisher, stopping, inputs, statistics, network) = admission.update(|_, node| {
         node.6.check_open()?;
-        // Mining without peers is a private network's choice only.
         if isolated {
             let at = node
                 .0
                 .read(Select::Head)
                 .map_err(|error| read_code(&error))?
                 .at();
-            if at.network < PRIVATE_NETWORKS {
-                return Err(Code::PermissionDenied);
-            }
+            check_isolated(isolated, at.network)?;
         }
         Ok::<_, Code>((
             Publisher::open(&node.2),
@@ -661,9 +1013,9 @@ pub(super) fn start(
             .configure(payout, grant)
             .map_err(|error| Failure::required_io(error, Code::Unavailable))?;
     }
-    let signer = grant.and_then(|id| {
+    let signer = signer(grant, unlock, |id| {
         admission
-            .update(|_, node| unlock(node, payout, id))
+            .update(|_, node| unlock_signer(node, payout, id))
             .ok()
             .flatten()
     });
@@ -700,7 +1052,7 @@ pub(super) fn start(
     Ok((miner, Halt(halt)))
 }
 
-fn unlock(node: &Node, payout: Hash, grant: Hash) -> Option<HostSigner> {
+fn unlock_signer(node: &Node, payout: Hash, grant: Hash) -> Option<HostSigner> {
     use crate::wallet::{PrivateTerminal, Prompt};
 
     let pin = node.0.read(Select::Head).ok()?;
@@ -737,3 +1089,6 @@ pub(super) fn host_time() -> u64 {
         .and_then(|time| u64::try_from(time.as_millis()).ok())
         .unwrap_or(0)
 }
+
+#[cfg(test)]
+mod tests;
