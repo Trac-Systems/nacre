@@ -112,9 +112,7 @@
   "permissions": {
     "network": [
       "p2p",
-      "localhost",
-      "api.openmayhem.ai",
-      "huggingface.co"
+      "localhost"
     ],
     "money": true,
     "moneyTools": [
