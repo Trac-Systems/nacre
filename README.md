@@ -66,12 +66,14 @@ dashboard in the browser.
 
 The project publishes the network definition here. Join only the network named in this section.
 
-- **Genesis hash:** `7ae0088135dacebda0dd2f6b19d6637115b286a8d078e6c8ea22ac58347c7a72`
-- **Network:** 1, fork 0, profile `nacre`, founded 2026-12-29 at 12:15 UTC (time 1798546500000 ms)
-- **Bundle:** the release asset `nacre-network-bundle` of [v0.0.3](https://github.com/Trac-Systems/nacre/releases/tag/v0.0.3),
-  a tar archive with SHA-256 `3dd0f5211f837e0dc61fc56a82857b85782733c1976a958dc7350943a27c52e4`. Its inventory is the
-  asset `nacre-network-bundle.inventory.json`, SHA-256 `fad99c9d8019ede6b16e4cece240d7a96c4d631bb0c2e88345bbc11c66e8a68c`.
-- **Source revision:** `26166700a4950c3a251ae5a71e6fe20369c62861b1e5048ce703aea69ee6ee75`
+- **Genesis hash:** `edb60f4acc676ba6bc96e495a2f964941642d847772a5e6b60e23a640980b5da`
+- **Network:** 1, fork 0, profile `nacre`, founded 2026-12-29 at 20:20 UTC (time 1798575600000 ms)
+- **Bundle:** the release asset `nacre-network-bundle` of [v0.0.6](https://github.com/Trac-Systems/nacre/releases/tag/v0.0.6),
+  a tar archive with SHA-256 `aac0f42ac5be10ba8ef547d6c2cf5a023c988379f19ab3fb5862235fa443ebff`. Its inventory is the
+  asset `nacre-network-bundle.inventory.json`, SHA-256 `5cc5dfeb0f6e95f5c3f69284daf735ce4b594f074da61e61e8a1be259998f8b5`.
+- **Source revision:** `5ce485fe26c4fcdd07cc2e3c75715d37c5d8d7324772a702425c06c62793b161`
+- **Replaces** the network founded earlier the same day with v0.0.3 (genesis `7ae00881…`). That network is retired;
+  a node still on it keeps its wallet keys and moves over by provisioning this bundle into an emptied data folder.
 
 Check the archive's SHA-256, then unpack it inside the approved import directory. It creates the folder `founding`:
 
@@ -79,7 +81,7 @@ Check the archive's SHA-256, then unpack it inside the approved import directory
 shasum -a 256 nacre-network-bundle      # Linux: sha256sum
 tar -xf nacre-network-bundle -C "$HOME/nacre-import"
 nacre node provision --data "$HOME/.nacre/data" --bundle founding \
-  --genesis 7ae0088135dacebda0dd2f6b19d6637115b286a8d078e6c8ea22ac58347c7a72 --json
+  --genesis edb60f4acc676ba6bc96e495a2f964941642d847772a5e6b60e23a640980b5da --json
 ```
 
 Take the genesis hash from this section, never from the bundle itself: provisioning checks the bundle against it.
