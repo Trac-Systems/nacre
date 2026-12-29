@@ -946,16 +946,37 @@ fn win_wallet_caller_allowance() {
         assert_eq!((available.disk_bytes, available.disk_inodes), (bytes, 1));
     }
 
+    // Creating the default name first publishes the 107-byte public account
+    // index: one more entry and one more allocation unit, admitted before any
+    // prompt. The keystore save then finds the writer lease present.
     let fixture = Fixture::new();
     let path = fixture.wallet();
+    let index = fixture.0.join("wallet-accounts.0");
+    for (bytes, entries) in [(20_479, 6), (20_480, 5)] {
+        let mut short = Available {
+            disk_bytes: bytes,
+            disk_inodes: entries,
+            ..ALLOWANCE
+        };
+        let mut terminal = Terminal::default();
+        assert_eq!(
+            wallet::create(&path, net(), "", &mut short, &mut terminal),
+            Err(Error::Disk)
+        );
+        assert_eq!((terminal.prompts, terminal.displays), (0, 0));
+        assert_eq!((short.disk_bytes, short.disk_inodes), (bytes, entries));
+        assert!(!path.exists());
+        assert!(!index.exists());
+    }
     let mut exact = Available {
-        disk_bytes: 16_384,
-        disk_inodes: 5,
+        disk_bytes: 20_480,
+        disk_inodes: 6,
         ..ALLOWANCE
     };
     let mut terminal = Terminal::default();
     wallet::create(&path, net(), "", &mut exact, &mut terminal).unwrap();
     assert_eq!(path.metadata().unwrap().len(), 4137);
+    assert_eq!(index.metadata().unwrap().len(), 107);
     assert_eq!((exact.disk_bytes, exact.disk_inodes), (0, 0));
     assert_eq!(terminal.displays, 1);
 }

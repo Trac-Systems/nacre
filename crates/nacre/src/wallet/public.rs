@@ -205,23 +205,25 @@ pub(super) fn current_digest(directory: &CustodyDir) -> Result<Option<Hash>> {
 /// the next ciphertext into the slot that does not hold the current keystore's
 /// index, which stays valid until the save makes the new ciphertext current.
 /// The caller holds no keystore lease, so `current` is read beforehand.
+/// As on Unix, the publication is charged to the caller's allowance.
 #[cfg(windows)]
 pub(super) fn publish_next_index(
     directory: &CustodyDir,
     current: Option<Hash>,
     ciphertext: &[u8],
     accounts: &[PublicAccount],
+    available: &mut Available,
 ) -> Result<()> {
     let active = current
         .map(|digest| index(directory, digest))
         .transpose()?
         .flatten();
-    write_index(
-        directory,
-        active.map_or(0, |(slot, _)| 1 - slot),
+    let slot = active.map_or(0, |(slot, _)| 1 - slot);
+    let bytes = index_bytes(
         *blake3::hash(ciphertext).as_bytes(),
-        accounts,
-    )
+        account_bytes(accounts)?,
+    );
+    publish(directory, INDEX[slot], &bytes, Some(available))
 }
 
 fn index_bytes(digest: Hash, accounts: Vec<u8>) -> Vec<u8> {
@@ -354,12 +356,36 @@ pub(crate) fn has_watch_lists(directory: &CustodyDir) -> Result<bool> {
 /// publication lease, replacing the checked previous entry if any.
 #[cfg(windows)]
 fn replace(directory: &CustodyDir, name: &str, bytes: &[u8]) -> Result<()> {
+    publish(directory, name, bytes, None)
+}
+
+/// [`replace`]. With an allowance, the publication is admitted before it
+/// creates any entry and then debited: the file's allocation units, its entry
+/// when the name is new, and the writer lease's entry when it is missing.
+#[cfg(windows)]
+fn publish(
+    directory: &CustodyDir,
+    name: &str,
+    bytes: &[u8],
+    available: Option<&mut Available>,
+) -> Result<()> {
     use nacre_host::windows::commit::Stage;
 
+    let target = Name::text(name).map_err(windows_io)?;
+    let charged = match available {
+        Some(available) => {
+            let charge = publication_charge(directory, &target, bytes.len() as u64)?;
+            available
+                .storage_allowance()
+                .check(charge)
+                .map_err(windows_io)?;
+            Some((available, charge))
+        }
+        None => None,
+    };
     let lease = Lease::try_acquire_writer(directory)
         .map_err(windows_io)?
         .ok_or(Error::Busy)?;
-    let target = Name::text(name).map_err(windows_io)?;
     let previous = directory.probe(&target).map_err(windows_io)?;
     let mut stage = Stage::create(directory).map_err(windows_io)?;
     stage.write_at(0, bytes).map_err(windows_io)?;
@@ -373,7 +399,38 @@ fn replace(directory: &CustodyDir, name: &str, bytes: &[u8]) -> Result<()> {
             .publish_new(directory, &target, &mut |_| Ok(()))
             .map(drop),
     }
-    .map_err(|failure| windows_io(failure.into()))
+    .map_err(|failure| windows_io(failure.into()))?;
+    if let Some((available, charge)) = charged {
+        available.debit_storage(charge)?;
+    }
+    Ok(())
+}
+
+/// The caller charge for publishing `length` bytes as `target`, measured
+/// before the writer lease is taken. The allocation is rounded up to whole
+/// units, as the keystore journal charges its files.
+#[cfg(windows)]
+fn publication_charge(directory: &CustodyDir, target: &Name, length: u64) -> Result<StorageCharge> {
+    let missing = |name: &Name| {
+        directory
+            .probe(name)
+            .map(|entry| entry.is_none())
+            .map_err(windows_io)
+    };
+    let lease = Name::text(PUBLISH_LEASE).map_err(windows_io)?;
+    let handle = directory
+        .handle()
+        .try_clone_to_owned()
+        .map_err(windows_io)?;
+    let allocation_unit = DiskBudget::new(handle)
+        .and_then(|budget| budget.measure())
+        .map_err(windows_io)?
+        .allocation_unit;
+    Ok(StorageCharge {
+        allocation_unit,
+        allocation_units: length.div_ceil(allocation_unit.get()),
+        entries: u64::from(missing(target)?) + u64::from(missing(&lease)?),
+    })
 }
 
 #[cfg(all(test, windows))]

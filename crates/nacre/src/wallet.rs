@@ -1212,6 +1212,8 @@ fn create_inner(
         writer
     };
     #[cfg(windows)]
+    let indexed = location.target.to_os_string() == public::WALLET_FILE;
+    #[cfg(windows)]
     let writer = {
         let writer = location.writer()?;
         checkpoint(&cancelled)?;
@@ -1221,7 +1223,12 @@ fn create_inner(
             location.journal(available, &mut |_| Ok(()))?;
         }
         location.require_absent()?;
-        writer.check_create_storage(file_len, available, has_journal)?;
+        writer.check_create_storage(
+            file_len,
+            indexed.then(|| public::initial_index_size(&label)),
+            available,
+            has_journal,
+        )?;
         writer
     };
     checkpoint(&cancelled)?;
@@ -1309,7 +1316,8 @@ fn create_inner(
             staged.finish()?;
         }
         // As on Unix, the default keystore name publishes its public
-        // account index first; the keystore save then makes it current.
+        // account index first, charged to the caller; the keystore save
+        // then makes it current.
         #[cfg(windows)]
         {
             checkpoint(&cancelled)?;
@@ -1317,14 +1325,20 @@ fn create_inner(
                 checkpoint(&cancelled)?;
                 available.charge(keystore_work(work, password.len()))
             })?;
-            if location.target.to_os_string() == public::WALLET_FILE {
+            if indexed {
                 let created = public::PublicAccount {
                     net,
                     id: account.id,
                     label: label.as_str().into(),
                     watch_only: false,
                 };
-                public::publish_next_index(&location.directory, None, &ciphertext, &[created])?;
+                public::publish_next_index(
+                    &location.directory,
+                    None,
+                    &ciphertext,
+                    &[created],
+                    available,
+                )?;
             }
             writer.save_ciphertext(
                 &ciphertext,
@@ -1603,6 +1617,9 @@ const WALLET_LEASE: &str = ".nacre-wallet-lease";
 /// custody reader takes to replay a pending keystore intent.
 #[cfg(windows)]
 const CUSTODY_LEASE: &str = ".nacre-custody-lease";
+/// The persistent entry of a directory's shared publication writer lease.
+#[cfg(windows)]
+const PUBLISH_LEASE: &str = ".publish-lease";
 
 #[cfg(windows)]
 #[allow(
@@ -1696,7 +1713,7 @@ impl WindowsWallet {
         if display.starts_with(JOURNAL_PREFIX)
             || matches!(
                 display.as_str(),
-                WALLET_LEASE | CUSTODY_LEASE | ".publish-lease"
+                WALLET_LEASE | CUSTODY_LEASE | PUBLISH_LEASE
             )
         {
             return Err(Error::Io);
@@ -1932,16 +1949,19 @@ pub(super) struct WindowsWriter<'a> {
 
 #[cfg(windows)]
 impl WindowsWriter<'_> {
+    /// Admit the first save of a `file_len`-byte keystore and, with
+    /// `index_len`, the public account index published before it.
     fn check_create_storage(
         &self,
         file_len: usize,
+        index_len: Option<usize>,
         available: &Available,
         has_journal: bool,
     ) -> Result<()> {
-        let entries = if has_journal {
+        let saved = if has_journal {
             1
         } else {
-            let lease = Name::text(".publish-lease").map_err(windows_io)?;
+            let lease = Name::text(PUBLISH_LEASE).map_err(windows_io)?;
             // Workspace, two slots and stage, plus the shared writer lease
             // when it is missing. The custody lease has its own admission.
             4 + u64::from(
@@ -1952,7 +1972,11 @@ impl WindowsWriter<'_> {
                     .is_none(),
             )
         };
+        // The index is one more entry with its own allocation. Whichever of
+        // the two publications creates the writer lease is charged for it.
+        let entries = saved + u64::from(index_len.is_some());
         let length = file_len as u64;
+        let index = index_len.map_or(0, |index| index as u64);
         let redo = Journal::first_redo_size(&self.location.target, length).map_err(windows_io)?;
         let allowance = available.storage_allowance();
         if allowance.entries < entries {
@@ -1960,20 +1984,19 @@ impl WindowsWriter<'_> {
         }
         let capacity = self.budget.measure().map_err(windows_io)?;
         let bytes = capacity
-            .allocation_bytes([length, redo])
+            .allocation_bytes([length, redo, index])
             .map_err(windows_io)?;
         if allowance.bytes < bytes {
             return Err(Error::Disk);
         }
         // The journal reserves another allocation unit for its rename.
         // This is physical headroom and does not debit the caller.
-        let growth =
-            [(length, length), (redo, redo), (1, 0)].map(|(physical_bytes, stream_bytes)| {
-                DiskGrowth {
-                    physical_bytes,
-                    stream_bytes,
-                }
-            });
+        let growth = [(length, length), (redo, redo), (index, index), (1, 0)].map(
+            |(physical_bytes, stream_bytes)| DiskGrowth {
+                physical_bytes,
+                stream_bytes,
+            },
+        );
         self.budget
             .try_reserve_growth(&growth)
             .map_err(windows_io)?

@@ -838,8 +838,14 @@ fn save(
     if let Some(location) = &location
         && kind == SaveKind::Create
     {
+        let index_len = accounts
+            .as_deref()
+            .map(|accounts| {
+                public::account_bytes(accounts).map(|bytes| bytes.len() + public::INDEX_OVERHEAD)
+            })
+            .transpose()?;
         let writer = location.writer()?;
-        writer.check_create_storage(file_len, available, location.has_journal()?)?;
+        writer.check_create_storage(file_len, index_len, available, location.has_journal()?)?;
     }
     let ciphertext = keystore::encrypt_with(text, payload, |work| {
         checkpoint(cancelled)?;
@@ -850,7 +856,7 @@ fn save(
         return export(directory, name, &ciphertext);
     };
     if let Some(accounts) = &accounts {
-        public::publish_next_index(directory, current, &ciphertext, accounts)?;
+        public::publish_next_index(directory, current, &ciphertext, accounts, available)?;
     }
     let mode = if kind == SaveKind::Replace {
         Save::Replace
