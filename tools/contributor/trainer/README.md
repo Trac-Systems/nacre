@@ -92,8 +92,10 @@ after a neutral expansion. The network scores and prices the whole edit once.
 
 Each path is a flat little-endian u32 stream of token IDs from the pinned tokenizer
 (documents joined by end-of-text 154820). Training windows of `seq_len + 1` tokens are
-drawn from the first 95 % of every source, validation windows from the rest. The
-held-out file for `evaluate` uses the same format and must be disjoint from training.
+drawn from the first 95 % of each source, with the rest reserved for validation.
+For short sources the split moves to leave at least one full window on each side.
+Sources shorter than two windows are refused. The held-out file for
+`evaluate` uses the same format and must be disjoint from training.
 
 ## Outputs
 

@@ -69,12 +69,13 @@ class Mixture:
         self.length = length
         self.rng = np.random.default_rng(seed)
         self.train, self.valid = [], []
+        window = length + 1
         for tokens in streams:
-            if tokens.size < 2 * (length + 1):
+            if tokens.size < 2 * window:
                 raise Refused("a data source is shorter than two windows")
-            cut = int(tokens.size * (1 - validation))
+            cut = max(window, min(int(tokens.size * (1 - validation)), tokens.size - window))
             self.train.append(tokens[:cut])
-            self.valid.append(tokens[cut:] if tokens.size - cut > length + 1 else tokens[-(length + 1):])
+            self.valid.append(tokens[cut:])
         self.seen = np.unique(np.concatenate(self.train))  # token IDs present in training windows
         w = np.asarray(weights, dtype=np.float64)
         if (w <= 0).any():
