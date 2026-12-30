@@ -163,7 +163,7 @@ const REFUSED = {
   'serve/tab-key-create': { 'limit-exceeded': ['Too many keys wait for their first use.', 'Paste one of those instead.'] },
   'bounty/open': { 'invalid-argument': ['The next block would refuse this bounty.', 'Lower the most work to score it, or check both blocks.'] },
   'bounty/tokenize': {
-    'too-large': ['This text is too long.', 'Use at most 16,384 letters.'],
+    'too-large': ['This text is too long.', 'Use at most 16,384 UTF-8 bytes.'],
     'missing-data': ['The word list of the model is not here yet.', 'Let the node catch up, then try again.'],
   },
   'bounty/reveal': { 'invalid-argument': ['The test cannot be shown now.', 'It is outside its time, or this is another test.'], 'not-found': ENDED },

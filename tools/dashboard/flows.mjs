@@ -1220,7 +1220,9 @@ const flows = {
     const { node, page, open, shot, end } = await session({ served: 'today' });
     await open('home');
     // The work check is being prepared, and the node has more to say in the same text.
-    node.say([say.known[1], say.lacking, `Selected split ${split}.`, say.known[7], say.yours, 'The clock is off by 90 seconds.'].join(' '));
+    const pending = say.known.find(text => text.startsWith('Protected work remains pending.'));
+    assert.ok(pending);
+    node.say([say.known[1], say.lacking, `Selected split ${split}.`, pending, say.yours, 'The clock is off by 90 seconds.'].join(' '));
     await page.wait(`${main}.includes('Getting ready to check blocks')`, 'the first warning', 12);
     const text = await page.run(main);
     for (const part of ['Install it before block 52,366', 'This node is on its own version of the chain', split, 'Training work is still open', '7 of your requests are not settled yet', 'The clock is off by 90 seconds.']) assert.ok(text.includes(part), `Home shows ${part}: ${text}`);
@@ -1346,7 +1348,7 @@ const flows = {
     assert.ok((await page.run('t.why()')).includes('Keep the test file'));
     await shot('bounty-review');
     await page.run("t.click('Open bounty with 25 NACRE')");
-    await page.wait("t.top().includes('Keep the test file')", 'the bounty');
+    await page.wait("t.top().includes('Bounty sent') && t.top().includes('Keep the test file')", 'the bounty');
     const { submit, action } = await asked('bounty/open');
     const bytes = Buffer.from(action, 'base64url');
     assert.deepEqual([bytes[0], bytes.length, bytes.readBigUInt64LE(1), bytes.readBigUInt64LE(65), bytes.readBigUInt64LE(73), bytes.readBigUInt64LE(81)], [22, 89, 2500000000n, 1200n, BigInt(next + 26), BigInt(next + 34)]);
@@ -1417,8 +1419,9 @@ const flows = {
     assert.equal((await asked('bounty/tokenize')).text.length, 600);
     await add('x'.repeat(16000));
     await page.wait("t.top().includes('It has 4,000 word pieces, and 3,946 are left')", 'the text that does not fit');
-    await add('y'.repeat(17000));
-    await page.wait("t.top().includes('This text is too long.')", 'the text the node refuses');
+    // The local limit above and the node's byte limit share the first sentence.
+    await add('\u00e9'.repeat(8193));
+    await page.wait("t.top().includes('Use at most 16,384 UTF-8 bytes.') && !t.button('Add this text').disabled", 'the text the node refuses');
     await add('z'.repeat(520));
     await page.wait("t.top().includes('280 of 4,096 word pieces, 2 of 16 texts')", 'both texts');
     await shot('bounty-write');
