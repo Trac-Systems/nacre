@@ -546,8 +546,8 @@ const VIEWS = {
 export default (scope, section) => {
   if (!node.status) return empty('Starting', 'Waiting for the node to answer.');
   // The explorer reads a public account without adding it to the wallet.
-  if (node.accountsDenied && node.payout && served('wallet/balance')) {
-    return h('div', { class: 'grid' }, profile(scope, node.payout, { watching: true }));
+  if (node.accountsDenied && node.miningPayout && served('wallet/balance')) {
+    return h('div', { class: 'grid' }, profile(scope, node.miningPayout, { watching: true }));
   }
   const open = VIEWS[section] ? section : 'overview';
   const detail = h('div', { class: 'grid' });

@@ -1851,6 +1851,53 @@ const flows = {
       assert.equal(await limited.asked('wallet/balance'), null);
     } finally { await limited.end(); }
   },
+  // A new foreground miner can pay a different account in an existing browser tab.
+  async changedPayout() {
+    for (const without of [[], ['work/mining-start', 'work/mining-stop', 'wallet/accounts']]) {
+      const { node, page, open, again, asked, end } = await session({ keyless: 'paid', without });
+      try {
+        const next = 'ab'.repeat(32);
+        Object.assign(node.mining, { available: false, state: 'mining-run', start: false, running: false, payout: next });
+        await again();
+        await open('blocks');
+        await open('home');
+        assert.equal((await asked('work/mining-status')).payout, next);
+        assert.equal((await asked('wallet/earnings')).account, next);
+        await open('mining');
+        await page.wait(`(${MINER})?.textContent.includes('Mining is on')`, 'the current foreground miner');
+        assert.equal((await asked('work/mining-status')).payout, next);
+        assert.equal((await asked('wallet/earnings')).account, next);
+        await open('mining/history');
+        assert.equal((await asked('work/mining-templates')).payout, next);
+        if (without.length) {
+          await open('wallet');
+          assert.equal((await asked('wallet/balance')).account, next);
+        }
+        // The account chosen for improvements and votes stays selected.
+        assert.equal(await page.run("sessionStorage.getItem('nacre-payout')"), node.account);
+      } finally { await end(); }
+    }
+  },
+  // A full final page and a page with another cursor have the same size.
+  async earningsWindow() {
+    for (const [extra, age, recent] of [[false, 0, '400 NACRE'], [true, 0, 'Not known'], [true, 144, '399 NACRE']]) {
+      const { page, open, end } = await session({ earnings: (entry, head) => [
+        ...Array.from({ length: 399 }, (_, i) => entry(head - Math.floor(i / 3), 'tips', 100000000n)),
+        entry(head - (age || 143), 'block-pay', 100000000n),
+        ...(extra ? [entry(head - (age || 143), 'tips', 100000000n)] : []),
+      ] });
+      try {
+        await open('home');
+        const total = extra ? 'Latest 400 entries' : 'Earned in all';
+        assert.equal(await page.run(`(${MINES}).querySelector('dl').textContent`), `Last 144 blocks${recent}${total}400 NACRE`);
+        await open('mining');
+        const stats = await page.run(`[...(${cardOf('Earnings')}).querySelectorAll('.stat')].map(item => item.textContent)`);
+        assert.deepEqual(stats, [`${recent}Last 144 blocks`, `400 NACRE${extra ? total : 'In all'}`]);
+        const reward = await page.run(`(${cardOf('Blocks you found')}).querySelector('tbody tr td:nth-child(3)').textContent`);
+        assert.equal(reward, extra ? 'Not known' : '1 NACRE');
+      } finally { await end(); }
+    }
+  },
   // A missing grant or failed read tells us nothing about earnings. The block count is a separate read.
   async miningEarnings() {
     const tile = `(${MINES})`;
@@ -1866,7 +1913,7 @@ const flows = {
       assert.equal(await limited.page.run(`${tile}.querySelector('.figure').textContent`), count);
     } finally { await limited.end(); }
 
-    const { node, page, open, end } = await session();
+    const { node, page, open, again, end } = await session();
     try {
       await open('mining');
       node.fail('wallet/earnings', 'unavailable');
@@ -1879,9 +1926,9 @@ const flows = {
       // A successful empty history really is zero.
       await open('mining');
       node.mining.payout = 'ab'.repeat(32);
-      await page.run(`import('/state.js').then(({ node }) => node.setPayout('${node.mining.payout}'))`);
+      await again();
       await open('home');
-      assert.equal(await page.run(`${tile}.querySelector('dl').textContent`), 'Earned today0 NACREEarned in all0 NACRE');
+      assert.equal(await page.run(`${tile}.querySelector('dl').textContent`), 'Last 144 blocks0 NACREEarned in all0 NACRE');
       page.problems.splice(0, page.problems.length, ...page.problems.filter(text => !text.includes('409') || !text.includes('/v1/wallet/earnings')));
     } finally { await end(); }
   },

@@ -576,6 +576,13 @@ live miner's payout even when the wallet is elsewhere. If the page can read
 the payout balance but cannot list local accounts, Wallet shows the public
 account under Watching. This does not add the account to the wallet.
 
+When the dashboard opens, the live miner's payout takes precedence on the
+mining screens. The account selected for training and voting stays selected.
+**Last 144 blocks** covers the newest 144 blocks, about a day at the target
+block rate. The dashboard reads up to 400 earnings entries. If older entries
+remain, **Latest 400 entries** shows only the rewards in those entries. A
+total that cannot be determined from them is shown as **Not known**.
+
 `nacre mining run` runs the node and miner together. Stop a running node first, and save
 `{"version":1,"payout":"..."}` as `mining.json` in the `.nacre` folder of your home
 directory, readable only by you. This separately approved runner carries the same

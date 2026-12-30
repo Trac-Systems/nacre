@@ -145,6 +145,11 @@ export async function read(id, offset, length) {
 
 /** Walk a paged read to the end, up to a fixed number of rows. A job fixed its page size at the start. */
 export async function collect(operation, input, most = 400) {
+  return (await collectPages(operation, input, most)).items;
+}
+
+/** Only a continuation cursor distinguishes a full last page from a partial history. */
+export async function collectPages(operation, input, most) {
   const items = [];
   let cursor;
   do {
@@ -152,7 +157,7 @@ export async function collect(operation, input, most = 400) {
     items.push(...page.items);
     cursor = page.next_cursor;
   } while (cursor && items.length < most);
-  return items;
+  return { items, more: Boolean(cursor) };
 }
 
 /** Walk a paged read to its end. A list that changed on the way is read again from its start. */

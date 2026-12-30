@@ -26,6 +26,11 @@ export const node = {
   use: [],
   /** The account that mining and training on these screens are about. */
   payout: sessionStorage.getItem('nacre-payout'),
+  /** A running miner can pay a different account from the one selected for training. */
+  livePayout: null,
+  get miningPayout() {
+    return this.livePayout ?? this.payout;
+  },
   /** The accounts of this node with their names, and those it only watches. */
   own: new Map(),
   watched: new Map(),
@@ -59,7 +64,7 @@ export const node = {
   },
   /** Whether an account is this person's: one of this node, or the one its miner pays. That one can keep its key elsewhere. */
   mine(account) {
-    return this.own.has(account) || account === this.payout;
+    return this.own.has(account) || account === this.miningPayout;
   },
   get network() {
     return this.status?.head.network ?? 1;
@@ -85,8 +90,9 @@ export async function learnAccounts() {
  * node was told, the one a running miner pays, or else the first account.
  */
 export async function learnPayout() {
-  if (node.payout) return;
   const setup = served('work/mining-setup') ? await call('work/mining-setup').catch(() => null) : null;
+  node.livePayout = setup?.state === 'mining-run' || setup?.running || setup?.start ? setup.payout : null;
+  if (node.payout) return;
   if (setup?.payout) { node.setPayout(setup.payout); return; }
   const own = [...node.own.keys()];
   if (own.length > 1 && served('work/mining-status')) {
