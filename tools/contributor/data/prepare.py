@@ -20,6 +20,9 @@ is dropped when it has the same normalized text as a held-out document or
 shares a 13-token shingle with one, so the held-out set measures transfer,
 not recall.
 
+A fetched preparation rebuilds the held-out set, even with --only. Include
+every training source already in OUT or use a fresh output directory.
+
 The catalog files are JSON lines {"id", "tokens": [ids]} or {"id", "text"},
 optionally with "doc" (a name or URL); text is tokenized here.
 
@@ -332,11 +335,23 @@ def tokenizer(directory):
 
 
 def prepare(fetched, encode, catalogs, out, fraction=0.01, heldout_tokens=1_000_000, max_docs=None, only=None):
-    catalog = Catalog(catalogs, encode)
     sources = sorted(name for name in os.listdir(fetched)
                      if os.path.exists(os.path.join(fetched, name, "fetched.json")) and (not only or name in only))
+    train = os.path.join(out, "train")
+    os.makedirs(train, exist_ok=True)
+    with PublishLock(train):
+        # The daemon can use any approved .bin, even one absent from the new manifest.
+        rebuilding = {source + ".bin" for source in sources}
+        for name in sorted(os.listdir(train)):
+            if name.endswith(".bin") and name not in rebuilding:
+                raise SystemExit("rebuilding the held-out set would leave %s unchecked; "
+                                 "include all training sources or use a fresh --out directory" % name)
+        return _prepare(fetched, sources, encode, catalogs, out, fraction, heldout_tokens, max_docs)
+
+
+def _prepare(fetched, sources, encode, catalogs, out, fraction, heldout_tokens, max_docs):
+    catalog = Catalog(catalogs, encode)
     os.makedirs(os.path.join(out, "heldout"), exist_ok=True)
-    os.makedirs(os.path.join(out, "train"), exist_ok=True)
     held = Shard(os.path.join(out, "heldout", "heldout"))
     held_keys, held_shingles, held_docs, dropped = set(), set(), [], []
     held_count = 0
@@ -476,8 +491,7 @@ def teacher_records(path, model, ids, count):
 
 
 class PublishLock:
-    """An exclusive lock on a train folder, across processes, while a
-    teacher shard is checked for and published there."""
+    """Keep the held-out set fixed while checking and publishing training shards."""
 
     def __init__(self, directory):
         self.path = os.path.join(directory, ".add-teacher.lock")
@@ -519,6 +533,13 @@ def heldout_keys(out):
 
 
 def add_teacher(teacher, encode, catalogs, out, only=None):
+    train = os.path.join(out, "train")
+    os.makedirs(train, exist_ok=True)
+    with PublishLock(train):
+        return _add_teacher(teacher, encode, catalogs, out, only)
+
+
+def _add_teacher(teacher, encode, catalogs, out, only):
     prefix = os.path.join(out, "heldout", "heldout")
     if not (os.path.isfile(prefix + ".bin") and os.path.isfile(prefix + ".idx")):
         raise SystemExit("%s has no held-out set: prepare the fetched sources first" % out)
@@ -527,7 +548,6 @@ def add_teacher(teacher, encode, catalogs, out, only=None):
     for tokens in read_shard(prefix):
         held_shingles |= shingles(tokens)
     held_keys = heldout_keys(out)
-    os.makedirs(os.path.join(out, "train"), exist_ok=True)
     report = {"added": {}, "kept": [], "rejected": []}
     for name in sorted(os.listdir(teacher)):
         directory = os.path.join(teacher, name)
@@ -574,21 +594,14 @@ def add_teacher(teacher, encode, catalogs, out, only=None):
             continue
         counts = {"documents": shard.docs, "tokens": shard.offset, "removed_near_heldout": removed,
                   "removed_exam": exam}
-        with PublishLock(os.path.join(out, "train")):
-            if os.path.exists(target + ".bin"):
-                # Another preparation published this source meanwhile.
-                for suffix in (".bin", ".idx"):
-                    os.remove(partial + suffix)
-                report["kept"].append(name)
-                continue
-            with open(partial + ".json", "w") as handle:
-                json.dump(dict(counts, version=1, kind="teacher",
-                               teacher=[{"model": model, "request_ids": list(dict.fromkeys(kept_ids))}]),
-                          handle, indent=1, sort_keys=True)
-            # The counts and the index first: a training shard is used once its .bin exists.
-            os.replace(partial + ".json", target + ".json")
-            os.replace(partial + ".idx", target + ".idx")
-            os.replace(partial + ".bin", target + ".bin")
+        with open(partial + ".json", "w") as handle:
+            json.dump(dict(counts, version=1, kind="teacher",
+                           teacher=[{"model": model, "request_ids": list(dict.fromkeys(kept_ids))}]),
+                      handle, indent=1, sort_keys=True)
+        # The counts and the index first: a training shard is used once its .bin exists.
+        os.replace(partial + ".json", target + ".json")
+        os.replace(partial + ".idx", target + ".idx")
+        os.replace(partial + ".bin", target + ".bin")
         report["added"][name] = counts
     return report
 

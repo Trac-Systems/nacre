@@ -350,6 +350,50 @@ class PrepareTest(unittest.TestCase):
         manifest = prepare.prepare(self.fetched, encode, [self.catalog([])], out, fraction=0.2)
         return out, manifest
 
+    def test_rebuild_refuses_to_leave_an_unchecked_training_shard(self):
+        # Document a goes to training in s but to held-out in t.
+        shared = "a document shared between the two sources"
+        fetched = self.byte_source([("a", shared), ("b", "first held-out document"), ("e", "keep training s")])
+        other = self.byte_source([("a", shared), ("b", "keep training t")])
+        os.rename(os.path.join(other, "s"), os.path.join(fetched, "t"))
+        out = os.path.join(self.root, "prepared")
+        catalog = self.catalog([])
+
+        def build(only=None):
+            return prepare.prepare(fetched, lambda text: list(text.encode()), [catalog], out, fraction=0.5, only=only)
+
+        def snapshot():
+            result = {}
+            for directory in ("train", "heldout"):
+                for name in os.listdir(os.path.join(out, directory)):
+                    if name.endswith((".bin", ".idx", ".json")):
+                        with open(os.path.join(out, directory, name), "rb") as handle:
+                            result[directory, name] = handle.read()
+            return result
+
+        build(["s"])
+        before = snapshot()
+        tokens = list(shared.encode())
+        self.assertIn(tokens, prepare.read_shard(os.path.join(out, "train", "s")))
+        with self.assertRaisesRegex(SystemExit, "fresh"):
+            build(["t"])
+        self.assertEqual(snapshot(), before)
+        # Rebuilding every source filters the copy and keeps both training shards.
+        manifest = build()
+        self.assertEqual(set(manifest["train"]), {"s", "t"})
+        self.assertEqual(manifest["train"]["s"]["removed_near_heldout"], 1)
+        self.assertIn(tokens, prepare.read_shard(os.path.join(out, "heldout", "heldout")))
+        self.assertNotIn(tokens, prepare.read_shard(os.path.join(out, "train", "s")))
+
+    def test_rebuild_refuses_to_leave_a_teacher_shard(self):
+        out, _ = self.prepared()
+        teacher = os.path.join(self.root, "teacher")
+        self.teacher_shard(teacher, "teacher-extra", ["A completely separate answer"])
+        result = prepare.add_teacher(teacher, encode, [self.catalog([])], out)
+        self.assertIn("teacher-extra", result["added"])
+        with self.assertRaisesRegex(SystemExit, "fresh"):
+            prepare.prepare(self.fetched, encode, [self.catalog([])], out)
+
     def test_a_normalized_copy_of_a_heldout_document_stays_out_of_training(self):
         fetched = self.byte_source([("a", "abcdefghijklm"), ("b", "ABCDEFGHIJKLM")])
         self.assertTrue(prepare.split_value("s", "b") < 0.5 <= prepare.split_value("s", "a"))
@@ -440,7 +484,8 @@ class PrepareTest(unittest.TestCase):
         other["thread"].join()
         shard = os.path.join(out, "train", "teacher-race")
         documents = list(prepare.read_shard(shard))
-        counts = json.load(open(shard + ".json"))
+        with open(shard + ".json") as handle:
+            counts = json.load(handle)
         self.assertEqual(counts["tokens"], sum(len(d) for d in documents))
         self.assertEqual(counts["documents"], len(documents))
         self.assertEqual((report["added"].keys() | other["report"]["added"].keys()), {"teacher-race"})
@@ -465,7 +510,8 @@ class PrepareTest(unittest.TestCase):
         self.assertEqual(report["added"], {"teacher-notes-1": {"documents": 3, "tokens": sum(
             len(encode(t)) for t in fresh), "removed_near_heldout": 1, "removed_exam": 1}})
         # The teacher model and the request IDs of the kept records stay beside the tokens.
-        kept = json.load(open(os.path.join(out, "train", "teacher-notes-1.json")))
+        with open(os.path.join(out, "train", "teacher-notes-1.json")) as handle:
+            kept = json.load(handle)
         self.assertEqual((kept["kind"], kept["teacher"]),
                          ("teacher", [{"model": "example-model-a", "request_ids": ["req-0", "req-1", "req-2"]}]))
         self.assertEqual({r["source"]: r["reason"] for r in report["rejected"]},
