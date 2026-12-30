@@ -13,6 +13,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
@@ -1040,6 +1041,34 @@ class DaemonTest(unittest.TestCase):
         daemon.step()
         self.assertIsNone(daemon.state["training"])
         self.assertIsNotNone(proc.poll())
+
+    def test_group_rss_is_checked_before_rounding_to_decimal_gb(self):
+        fixture = Fixture(self, caps={"memory_gb": 8})
+        daemon = fixture.start()
+        training = {"pid": 42, "phase": "training", "paused": False}
+        daemon.state["training"] = training
+        # The group total at 8 GB is 7,812,500 KiB. Ignore the unrelated process.
+        for kib, over, display in ((7_812_499, False, 8.0), (7_812_500, False, 8.0),
+                                   (7_812_501, True, 8.0), (8_000_000, True, 8.192)):
+            listing = f"42 {kib - 1000}\n42 1000\n43 9000000\n".encode()
+            with (self.subTest(kib=kib),
+                  mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, listing)),
+                  mock.patch.object(daemon, "end_process") as end,
+                  mock.patch.object(daemon, "finish_training"),
+                  mock.patch.object(daemons, "group_signal") as send):
+                self.assertEqual(daemon.memory_gb(), display)
+                daemon.watch()
+                self.assertEqual(mock.call(42, signal.SIGTERM) in send.call_args_list, over)
+                daemon.supervise()
+                self.assertEqual(end.called, over)
+
+    def test_failed_rss_query_leaves_usage_unknown(self):
+        daemon = Fixture(self).start()
+        daemon.state["training"] = {"pid": 42}
+        failed = subprocess.CompletedProcess([], 1, b"42 9000000\n")
+        with mock.patch.object(subprocess, "run", return_value=failed):
+            self.assertIsNone(daemon.memory_gb())
+            self.assertFalse(daemon.over_memory_cap(8))
 
     def test_a_lowered_memory_cap_ends_the_running_attempt(self):
         fixture = Fixture(self, trainer={"attempt_sleep": 60, "evaluate": PASS})

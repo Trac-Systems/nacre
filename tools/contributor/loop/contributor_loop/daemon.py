@@ -486,21 +486,31 @@ class Daemon:
         limit = self.control().get("max_memory_gb")
         return min(cap, limit) if limit else cap
 
-    def memory_gb(self):
+    def memory_bytes(self):
         training = self.state.get("training") or {}
         pid = training.get("pid")
         if not pid:
-            return 0.0
+            return 0
         try:
             done = subprocess.run(["ps", "-A", "-o", "pgid=,rss="], capture_output=True, timeout=10)
         except (OSError, subprocess.TimeoutExpired):
+            return None
+        if done.returncode:
             return None
         total = 0
         for line in done.stdout.decode().splitlines():
             parts = line.split()
             if len(parts) == 2 and parts[0] == str(pid) and parts[1].isdigit():
                 total += int(parts[1])
-        return round(total / (1 << 20), 3)
+        return total * 1024  # ps reports RSS in KiB.
+
+    def memory_gb(self):
+        used = self.memory_bytes()
+        return None if used is None else round(used / 1e9, 3)
+
+    def over_memory_cap(self, cap):
+        used = self.memory_bytes()
+        return used is not None and used > cap * 1e9
 
     # ---- node ----------------------------------------------------------
 
@@ -569,12 +579,14 @@ class Daemon:
             return
         cap = self.memory_cap()
         planned = ((training.get("plan") or {}).get("budget") or {}).get("memory_gb")
-        used = self.memory_gb()
-        if (training["phase"] == "training" and planned and planned > cap + 1e-9) or (used and used > cap):
-            # A lowered cap the running process cannot meet ends the work; the
-            # next attempt starts under the new cap.
-            self.end_process(training)
-            self.finish_training(training, "interrupted", "the memory cap was lowered to %.1f GB" % cap)
+        if training["phase"] == "training" and planned and planned > cap + 1e-9:
+            reason = "the memory cap was lowered to %.1f GB" % cap
+        elif self.over_memory_cap(cap):
+            reason = "the process group exceeded the memory cap of %.1f GB" % cap
+        else:
+            return
+        self.end_process(training)
+        self.finish_training(training, "interrupted", reason)
 
     def step(self):
         """One pass: quick node reads and process polls only."""
@@ -616,9 +628,8 @@ class Daemon:
             self.watch_stopped.discard(other)
         if not pid:
             return
-        used = self.memory_gb()
         if (not self.control()["run"] or os.path.exists(os.path.join(self.work, "STOP"))
-                or (used and used > self.memory_cap())):
+                or self.over_memory_cap(self.memory_cap())):
             group_signal(pid, signal.SIGCONT)
             group_signal(pid, signal.SIGTERM)
             self.watch_stopped.discard(pid)
