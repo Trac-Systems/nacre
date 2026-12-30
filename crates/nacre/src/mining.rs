@@ -564,9 +564,11 @@ pub(crate) mod lifecycle {
 
     type Retirement = Box<dyn Send + Sync>;
 
+    type Retire = dyn Fn(&WorkScope, Option<&mut FullRowlessSearch>) + Send + Sync;
+
     struct ScopeRegistration {
         coordinator: Weak<dyn Send + Sync>,
-        retire: Box<dyn Fn(&WorkScope) + Send + Sync>,
+        retire: Box<Retire>,
         budget: &'static Budget,
     }
 
@@ -627,14 +629,18 @@ pub(crate) mod lifecycle {
 
     impl WorkScope {
         pub(crate) fn new(binding: WorkBinding) -> Self {
-            Self::with_registration(binding, None)
+            Self::with_registration(binding, None, FullRowlessSearch::default())
         }
 
         fn with_registration(
             binding: WorkBinding,
             registration: Option<ScopeRegistration>,
+            engine: FullRowlessSearch,
         ) -> Self {
-            let state = ScopeState::default();
+            let state = ScopeState {
+                engine,
+                ..ScopeState::default()
+            };
             let nonce_workers = Box::new(state.engine.worker_count());
             Self {
                 binding,
@@ -739,12 +745,12 @@ pub(crate) mod lifecycle {
         }
 
         pub(crate) fn active_workers(&self) -> [usize; 2] {
-            let [delay, nonce] = self
-                .workers
-                .state
-                .lock()
-                .expect("mining scope state")
-                .workers;
+            let state = self.workers.state.lock().expect("mining scope state");
+            let [delay, nonce] = state.workers;
+            // The engine can move to a new scope once this range has drained.
+            if nonce == 0 {
+                return state.workers;
+            }
             [delay, nonce.max((self.nonce_workers)())]
         }
 
@@ -791,15 +797,19 @@ pub(crate) mod lifecycle {
         pub(crate) fn cancel_if_stale(&self, current: WorkBinding) -> bool {
             let stale = self.binding != current;
             if stale {
-                self.cancel_and_drain();
+                self.cancel_and_drain(None);
             }
             stale
         }
 
         /// A checkpoint can request cancellation and return to release its worker.
         pub(crate) fn request_stop(&self) {
+            self.retire(None);
+        }
+
+        fn retire(&self, reuse: Option<&mut FullRowlessSearch>) {
             if let Some(registration) = &self.registration {
-                (registration.retire)(self);
+                (registration.retire)(self, reuse);
             } else {
                 let state = self.workers.state.lock().expect("mining scope state");
                 self.cancelled.store(true, Ordering::Release);
@@ -820,8 +830,8 @@ pub(crate) mod lifecycle {
         }
 
         /// Return true once all workers have left the scope.
-        fn cancel_and_drain(&self) -> bool {
-            self.request_stop();
+        fn cancel_and_drain(&self, reuse: Option<&mut FullRowlessSearch>) -> bool {
+            self.retire(reuse);
             // A checkpoint can retire a scope and finish an idle drain. It
             // must return promptly if there are workers still using it.
             self.workers.drain(!in_mining_worker())
@@ -1280,7 +1290,7 @@ pub(crate) mod lifecycle {
             }
             let result = self.reconcile(node);
             if result.is_err() {
-                self.drain_scope();
+                self.drain_scope(None);
             }
             result
         }
@@ -1303,13 +1313,28 @@ pub(crate) mod lifecycle {
                 WorkBinding::checked(&head)?
             };
             let coordinator = node.mining_scope_identity();
-            if self.scope.as_ref().is_some_and(|scope| {
-                scope.cancelled() || scope.binding != binding || !scope.belongs_to(&coordinator)
-            }) && !self.drain_scope()
+            let mut retained = None;
+            if let Some(scope) = &self.scope
+                && (scope.cancelled()
+                    || scope.binding != binding
+                    || !scope.belongs_to(&coordinator))
             {
-                return Ok(Vec::new());
+                // A new parent needs fresh jobs, but can use the completed
+                // dataset and its existing reservation for the same rules and key.
+                if scope.belongs_to(&coordinator) && scope.binding.key == binding.key {
+                    retained = Some(FullRowlessSearch::default());
+                }
+                if !self.drain_scope(retained.as_mut()) {
+                    return Ok(Vec::new());
+                }
             }
             if self.scope.is_none() {
+                let mut engine = retained.unwrap_or_default();
+                if engine.dataset_key().is_some()
+                    && FullRowlessSearch::light_memory_pressure() != Some(false)
+                {
+                    engine.release_dataset();
+                }
                 self.delay.refresh(node)?;
                 for entry in self.delay.entries.values_mut() {
                     entry.dispatch = Weak::new();
@@ -1325,11 +1350,21 @@ pub(crate) mod lifecycle {
                     node.notify_mining_scope_available(ready);
                     wait.recv().expect("mining retirement notification");
                 };
-                let retire = Box::new(move |scope: &WorkScope| {
-                    let (state, retirement) =
-                        registration.retire(&scope.cancelled, &scope.workers.state);
-                    scope.finish_stop(state, retirement);
-                });
+                let retire = Box::new(
+                    move |scope: &WorkScope, reuse: Option<&mut FullRowlessSearch>| {
+                        let (mut state, retirement) =
+                            registration.retire(&scope.cancelled, &scope.workers.state);
+                        // Only the first retirement can hand off an idle engine. A running
+                        // range owns its engine until it exits and discards it on cancellation.
+                        if retirement.is_some()
+                            && let Some(next) = reuse
+                            && state.template.is_none()
+                        {
+                            std::mem::swap(&mut state.engine, next);
+                        }
+                        scope.finish_stop(state, retirement);
+                    },
+                );
                 self.scope = Some(Arc::new(WorkScope::with_registration(
                     binding,
                     Some(ScopeRegistration {
@@ -1337,6 +1372,7 @@ pub(crate) mod lifecycle {
                         retire,
                         budget: node.mining_work_budget(),
                     }),
+                    engine,
                 )));
             }
             let scope = self.scope.as_ref().expect("reconciled mining scope");
@@ -1360,15 +1396,27 @@ pub(crate) mod lifecycle {
             Ok(queued)
         }
 
+        pub(super) fn release_idle_dataset(&self) {
+            if let Some(scope) = &self.scope {
+                scope
+                    .workers
+                    .state
+                    .lock()
+                    .expect("mining scope state")
+                    .engine
+                    .release_dataset();
+            }
+        }
+
         pub(crate) fn stop(&mut self) {
             self.running = false;
-            self.drain_scope();
+            self.drain_scope(None);
             self.delay = DelayQueue::default();
         }
 
-        fn drain_scope(&mut self) -> bool {
+        fn drain_scope(&mut self, reuse: Option<&mut FullRowlessSearch>) -> bool {
             if let Some(scope) = &self.scope
-                && !scope.cancel_and_drain()
+                && !scope.cancel_and_drain(reuse)
             {
                 return false;
             }
@@ -2234,6 +2282,9 @@ pub(crate) mod host {
                 match self.host.ready() {
                     Ok(true) => {}
                     Ok(false) => {
+                        if self.host.shed() {
+                            self.work.release_idle_dataset();
+                        }
                         self.pause();
                         continue;
                     }

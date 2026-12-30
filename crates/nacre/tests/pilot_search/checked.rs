@@ -52,6 +52,12 @@ impl<'a> Account<'a> {
             .unwrap_or_else(|err| panic!("reserving {bytes} free work bytes: {err}"))
     }
 
+    /// Leave no worker for a light check. With a fixed byte cap, also
+    /// reserve the remaining bytes beside the retained dataset.
+    pub(super) fn hold_light_check_headroom(&self) -> Reservation {
+        self.reserve(self.bytes - DATASET_BYTES)
+    }
+
     pub(super) fn assert_released(&self, retained: Option<WorkDatasetKey>) {
         self.assert_headroom(retained, None);
     }
@@ -416,7 +422,8 @@ pub(super) fn signed_transfer(
 }
 
 const RECIPIENT: Hash = [0x52; 32];
-const TX_UNITS: u64 = 400_000;
+// The first transfer creates the fixture recipient.
+const TX_UNITS: u64 = 400_000 + nacre_ledger::NEW_ACCOUNT_WORK;
 
 fn transfer(amount: u128) -> Vec<u8> {
     let mut action = vec![0];
@@ -610,9 +617,10 @@ pub(super) fn mine_ordinary_registration<S: CatalogSource, D: Clone>(
     let balance = start.ledger().account(sender).unwrap().unwrap().balance;
     let base_rate = pin.ledger().state().base_rate;
     assert_eq!(base_rate, 1);
+    let reserve = nacre_ledger::base_fee(base_rate, TX_UNITS).unwrap();
     for (registrations, largest) in [
-        (&registrations[..], balance - fee - u128::from(TX_UNITS)),
-        (&[][..], balance - u128::from(TX_UNITS)),
+        (&registrations[..], balance - fee - reserve),
+        (&[][..], balance - reserve),
     ] {
         for (amount, expected) in [
             (largest - 1, Outcome::Success),

@@ -1163,8 +1163,10 @@ fn check_carried_search(tokenizer: std::sync::Arc<nacre_text::Tokenizer>, edit: 
     host.refresh(&builder).unwrap();
     assert_eq!(scope.active_workers(), [0; 2]);
     assert_eq!(scope.dataset_key(), None);
-    account.assert_released(None);
+    // The new parent uses the same dataset. Only its charge survives refresh.
+    account.assert_released(Some(key));
     host.stop();
+    account.assert_released(None);
     drop(follower);
     let follower = open(&follower_dir);
     let actual = follower.read(Select::Head).unwrap();
