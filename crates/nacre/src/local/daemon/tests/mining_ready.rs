@@ -459,6 +459,35 @@ async fn the_page_miner_mines_a_queued_transfer_for_its_own_payout() {
     let _ = producer.await;
 }
 
+/// A foreground miner has a payout but no dashboard start or stop control.
+/// The last payout on disk must not identify a miner that has stopped.
+#[test]
+fn dashboard_follows_the_foreground_payout_only_while_live() {
+    let (_tree, launcher) = node_tree();
+    let admission = Arc::new(reopen_daemon(&launcher, OPERATIONS));
+    let setup = || {
+        admission
+            .update(|_, node| crate::local::page_actions::setup_reply(node))
+            .unwrap()
+            .unwrap()
+    };
+    assert_eq!(setup().get("payout"), Some(&Value::Null));
+
+    let (miner, halt) = start_miner(&admission, &launcher, true);
+    let shown = setup();
+    assert_eq!(shown.get("payout"), Some(&Value::String(hex(PAYOUT))));
+    assert_eq!(shown.get("available"), Some(&Value::Bool(false)));
+    assert_eq!(shown.get("running"), Some(&Value::Bool(false)));
+    assert_eq!(
+        shown.get("state").and_then(Value::as_str),
+        Some("mining-run")
+    );
+
+    halt.request();
+    miner.drain().map(drop).unwrap();
+    assert_eq!(setup().get("payout"), Some(&Value::Null));
+}
+
 /// A miner started with a running transport and no peer issues no
 /// template, produces no block and reports why it waits.
 #[test]

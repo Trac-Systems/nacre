@@ -29,6 +29,7 @@ export const node = {
   /** The accounts of this node with their names, and those it only watches. */
   own: new Map(),
   watched: new Map(),
+  accountsDenied: false,
   /** While no sync job runs: the newest block, and when this page last saw one arrive. */
   newest: null,
   grew: 0,
@@ -67,8 +68,13 @@ export const node = {
 
 /** What the accounts of this node are called. */
 export async function learnAccounts() {
-  if (!served('wallet/accounts')) return;
-  const all = await everything('wallet/accounts').catch(() => null);
+  // Without wallet/session-status the page learns the grant from the read itself.
+  node.accountsDenied = !served('wallet/accounts');
+  if (node.accountsDenied) return;
+  const all = await everything('wallet/accounts').catch(error => {
+    node.accountsDenied = error.code === 'permission-denied';
+    return null;
+  });
   if (!all) return;
   const [own, watched] = [false, true].map(kind => new Map(all.filter(item => item.watch_only === kind).map(item => [item.account, item.label])));
   Object.assign(node, { own, watched });

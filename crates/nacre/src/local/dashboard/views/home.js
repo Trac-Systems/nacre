@@ -107,8 +107,9 @@ const mining = scope => tile(scope, {
     if (!node.payout) return { off: true };
     const [now, earned] = await Promise.all([
       served('work/mining-status') ? call('work/mining-status', { payout: node.payout }) : null,
-      served('wallet/earnings') ? collect('wallet/earnings', { account: node.payout }, 400).catch(() => []) : [],
+      served('wallet/earnings') ? collect('wallet/earnings', { account: node.payout }, 400).catch(() => null) : null,
     ]);
+    if (earned === null) return { now, found: now?.blocks_won ?? null, all: null };
     const rows = earned.filter(row => MINED.includes(row.kind) && row.asset === NACRE);
     const from = BigInt(node.status.head.height) - DAY;
     const more = earned.length >= 400;
@@ -122,7 +123,8 @@ const mining = scope => tile(scope, {
     const idle = off || (state === 'off' && all === 0n);
     return {
       mark, figure: idle || found === null ? text : [count(found), h('span', null, 'Blocks found')],
-      rows: idle ? [] : [['Earned today', coin(today)], [more ? 'Earned lately' : 'Earned in all', coin(all)]],
+      rows: idle ? [] : all === null ? [['Earnings', 'Not known']]
+        : [['Earned today', coin(today)], [more ? 'Earned lately' : 'Earned in all', coin(all)]],
       actions: go('#/mining', state === 'off' ? 'Start mining' : 'Open mining'),
     };
   },

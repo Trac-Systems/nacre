@@ -1826,6 +1826,62 @@ const flows = {
     await shot('work');
     await end();
   },
+  // A dashboard can read the payout balance without permission to list local accounts.
+  async payoutOnly() {
+    for (const without of [['wallet/accounts'], ['wallet/accounts', 'wallet/session-status']]) {
+      const { node, page, open, again, end } = await session({ keyless: 'paid', without });
+      try {
+        await page.run("sessionStorage.removeItem('nacre-payout')");
+        await again();
+        await open('wallet');
+        const text = await page.run("document.querySelector('main').textContent");
+        for (const part of ['Watching', 'Balance', '1,284.55 NACRE', 'Activity']) assert.ok(text.includes(part), text);
+        assert.equal(await page.run("Boolean(t.button('Send') || t.button('Stop watching'))"), false);
+        assert.equal(await page.run("t.asked.some(([url]) => url === '/v1/wallet/watch-add')"), false);
+        assert.equal(await page.run("sessionStorage.getItem('nacre-payout')"), node.account);
+      } finally { await end(); }
+    }
+    const limited = await session({ without: ['wallet/accounts', 'wallet/balance'] });
+    try {
+      await limited.open('wallet');
+      assert.ok(await limited.page.run("document.querySelector('main').textContent.includes('Not allowed on this page')"));
+      assert.equal(await limited.asked('wallet/balance'), null);
+    } finally { await limited.end(); }
+  },
+  // A missing grant or failed read tells us nothing about earnings. The block count is a separate read.
+  async miningEarnings() {
+    const tile = `(${MINES})`;
+    const limited = await session({ without: ['wallet/earnings'] });
+    try {
+      await limited.open('home');
+      const count = await limited.page.run(`${tile}.querySelector('.figure').textContent`);
+      assert.match(count, /^[1-9][\d,]*Blocks found$/);
+      assert.equal(await limited.page.run(`${tile}.querySelector('dl').textContent`), 'EarningsNot known');
+      limited.node.mining.start = limited.node.mining.running = false;
+      await limited.open('mining');
+      await limited.open('home');
+      assert.equal(await limited.page.run(`${tile}.querySelector('.figure').textContent`), count);
+    } finally { await limited.end(); }
+
+    const { node, page, open, end } = await session();
+    try {
+      await open('mining');
+      node.fail('wallet/earnings', 'unavailable');
+      await open('home');
+      assert.equal(await page.run(`${tile}.querySelector('dl').textContent`), 'EarningsNot known');
+      node.fail('wallet/earnings', null);
+      await open('mining');
+      await open('home');
+      assert.ok(await page.run(`${tile}.textContent.includes('Earned in all')`));
+      // A successful empty history really is zero.
+      await open('mining');
+      node.mining.payout = 'ab'.repeat(32);
+      await page.run(`import('/state.js').then(({ node }) => node.setPayout('${node.mining.payout}'))`);
+      await open('home');
+      assert.equal(await page.run(`${tile}.querySelector('dl').textContent`), 'Earned today0 NACREEarned in all0 NACRE');
+      page.problems.splice(0, page.problems.length, ...page.problems.filter(text => !text.includes('409') || !text.includes('/v1/wallet/earnings')));
+    } finally { await end(); }
+  },
   // The blocks found are all of them: Home and the miner agree, and stopping or starting the miner changes nothing.
   async total() {
     const { node, page, open, shot, end } = await session();

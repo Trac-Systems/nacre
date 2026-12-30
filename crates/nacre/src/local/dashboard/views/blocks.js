@@ -250,11 +250,13 @@ const upcoming = scope => scope.panel({
 
 // ---- an account
 
-function profile(scope, owner) {
+export function profile(scope, owner, { watching = false } = {}) {
   const known = node.own.get(owner);
   return [
     scope.panel({
-      title: known || (node.mine(owner) ? 'Your account' : 'Account'), wide: true, live: true, needs: ['wallet/balance'],
+      title: watching ? 'Payout account' : known || (node.mine(owner) ? 'Your account' : 'Account'),
+      tools: watching && pill('Watching'),
+      wide: true, live: true, needs: ['wallet/balance'],
       load: async () => {
         const now = await call('wallet/balance', { account: owner, asset: '0'.repeat(64), source: HEAD });
         const recent = served('wallet/earnings') ? (await call('wallet/earnings', { account: owner, limit: 100 }).catch(() => null)) : null;

@@ -496,6 +496,11 @@ pub(in crate::local) fn setup_reply(node: &Node) -> Result<Value> {
     let setup = read.ok().flatten();
     let starts = setup.is_some_and(|setup| node.22.data().is_ok_and(|data| setup.starts(&data)));
     let mut state = MinerState::of(available, running, starts, failure.is_some());
+    let payout = if matches!(state, MinerState::MiningRun) {
+        super::mining_reads::live_payout(node)?
+    } else {
+        setup.map(|setup| setup.payout)
+    };
     let mut problem = failure;
     let mut blocked = false;
     // A start the page offers is one the node can make now.
@@ -509,7 +514,7 @@ pub(in crate::local) fn setup_reply(node: &Node) -> Result<Value> {
         [
             (
                 "payout".to_owned(),
-                setup.map_or(Value::Null, |setup| hex(&setup.payout)),
+                payout.as_ref().map_or(Value::Null, hex),
             ),
             (
                 "threads".to_owned(),

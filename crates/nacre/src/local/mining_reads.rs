@@ -26,6 +26,15 @@ pub(super) fn status(call: Start<'_>) -> Result<Value, Code> {
     status_at(node, intent.branch, intent.at, payout)
 }
 
+/// The dashboard can follow a foreground miner even when its key is elsewhere.
+/// A stopped runner leaves a snapshot on disk, including its old payout.
+pub(super) fn live_payout(node: &Node) -> Result<Option<Hash>, Code> {
+    Ok(host_state::read(&node.2)
+        .map_err(host_read_code)?
+        .filter(|host| !matches!(host.activity, Activity::Stopped))
+        .map(|host| host.payout))
+}
+
 /// MiningStatus for `payout` at a checked At, from the host publication.
 /// The foreground `mining run` reports the same record at its head.
 pub(super) fn status_at(

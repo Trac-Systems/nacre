@@ -25,8 +25,9 @@ try {
   await page.wait("document.querySelector('.shell')", 'the dashboard of the miner', 30);
   const { open, click, see } = hands(page);
   const config = JSON.parse(readFileSync(ready.config, 'utf8'));
-  await page.run(`sessionStorage.setItem('nacre-payout', '${config.payout}'); window.old = true; location.reload()`);
-  await page.wait("!window.old && document.querySelector('.shell')", 'the page with the account of the miner', 30);
+  assert.equal(await page.run("sessionStorage.getItem('nacre-payout')"), config.payout);
+  // Home asks once about private improvements. This node only knows the public payout.
+  await see('You do not take part yet');
   await open('mining');
   await see('Mining is ', 'the miner', 60);
   // It ends with its node, so there is one button for both.
@@ -50,9 +51,9 @@ try {
   await open('blocks');
   await page.wait("document.querySelectorAll('.cube.own').length > 0", 'the own blocks', 60);
   await page.shot(join(out, 'mining-blocks.png'));
-  const wrong = page.problems.filter(line => !/status of 404/.test(line));
-  if (wrong.length) console.log(`Browser errors:\n${wrong.join('\n')}`);
-  process.exitCode = wrong.length ? 1 : 0;
+  const errors = page.problems.filter(line => !/status of 404/.test(line));
+  assert.equal(errors.length, 1, `Expected only the private improvements refusal.\n${errors.join('\n')}`);
+  assert.match(errors[0], /status of 403\b.*\/v1\/work\/my-edits$/);
 } finally {
   await chrome.close();
   await stop();
