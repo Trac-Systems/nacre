@@ -51,6 +51,9 @@ across attempts.
 
 Regions are globs over the logical tensor names of spec 01 (`layers.3.self_attn.q_a_proj.weight`,
 `layers.5.mlp.experts.7.up_proj.weight`, `norm.weight`, ...), optionally with a row span.
+A span includes the first row and excludes the end row. Select at most one
+span per tensor. Conflicting matches, including a whole tensor and a partial
+span, are refused. A tensor trained as new capacity needs its full range.
 MTP tensors are never trained (MTP adds no paid loss). Unknown plan, budget, region or
 hyper fields are refused, never guessed. At most one assisting model fits the recipe origin.
 
