@@ -356,6 +356,7 @@ fn pilot_stale_work_cancels_on_parent_and_key_switch() {
     let new_scope = Arc::clone(&new_jobs[0].scope);
     assert_eq!(new_scope.binding().parent.head.block_id, replacement);
     assert_eq!(new_scope.binding().key, old_scope.binding().key);
+    assert_eq!(new_scope.dataset_key(), None);
     let [first, second, delay_at_shutdown] = new_jobs.try_into().ok().unwrap();
     miner
         .complete_delay(&node, first.generate(|| {}).unwrap())
@@ -468,4 +469,74 @@ fn pilot_stale_work_cancels_on_parent_and_key_switch() {
     let miner = MiningWork::new(payout, grant);
     check_status(&miner, &node, false, None, SigningState::Locked);
     assert_eq!(enables.load(Ordering::SeqCst), 3);
+}
+
+#[test]
+fn same_key_head_change_reuses_the_dataset_but_rejects_old_work() {
+    let _account = lock_work_account();
+    let (objects, table, bundle) = fixture(1);
+    let dir = Scratch::new();
+    let mut node =
+        Coordinator::fixture(&dir.0, &bundle.genesis, &table, Source(&objects), vec![]).unwrap();
+    let account = checked_search::Account::measure(node.mining_work_budget());
+    let mut miner = MiningWork::new([2; 32], None);
+    miner.start(&node).unwrap();
+    let workers = NonZeroUsize::new(4).unwrap();
+    let time = bundle.genesis.time_ms + 600_000;
+    let first = miner.nonce(&node, time).unwrap();
+    let old = Arc::clone(&first.scope);
+    let key = old.binding().key;
+    let peer = node
+        .stage_fixture_payment(old.binding().parent.head.block_id, [1; 32])
+        .unwrap();
+
+    // Publish a competing child while the search is in flight. As in the
+    // foreground runner, rebind only after rejecting the old completion.
+    let late = first
+        .search(0, 1, workers, |_| {
+            node.follow([]).unwrap();
+        })
+        .unwrap();
+    assert_eq!(node.read(Select::Head).unwrap().at().block_id, peer);
+    assert!(matches!(
+        miner.complete_nonce(&node, late),
+        Err(WorkFailure::Stale)
+    ));
+    miner.refresh(&node).unwrap();
+    assert!(old.cancelled());
+    assert_eq!(old.dataset_key(), None);
+
+    let next_time = node.read(Select::Head).unwrap().header().unwrap().time_ms + 600_000;
+    let next = miner.nonce(&node, next_time).unwrap();
+    let current = Arc::clone(&next.scope);
+    assert_eq!(current.binding().key, key);
+    assert_eq!(current.dataset_key(), Some(key));
+    account.assert_released(Some(key));
+    let done = next
+        .search(0, 1, workers, |_| {
+            assert_eq!(old.active_workers(), [0, 0]);
+            assert_eq!(current.active_workers(), [0, 1]);
+        })
+        .unwrap();
+    let (candidate, digest) = miner.complete_nonce(&node, done).unwrap().unwrap();
+    assert_eq!(
+        BlockHeader::decode_exact(&candidate.header).unwrap().parent,
+        peer
+    );
+    assert_eq!(
+        digest,
+        work_hash(&key.ancestor_id(), &candidate.header).unwrap()
+    );
+
+    // A compatible dataset must still yield its reservation when a light
+    // check would no longer fit alongside it.
+    node.stage_fixture_payment(peer, [1; 32]).unwrap();
+    node.follow([]).unwrap();
+    account.assert_released(Some(key));
+    let pressure = account.hold_light_check_headroom();
+    miner.refresh(&node).unwrap();
+    drop(pressure);
+    assert_eq!(current.dataset_key(), None);
+    account.assert_released(None);
+    miner.stop();
 }

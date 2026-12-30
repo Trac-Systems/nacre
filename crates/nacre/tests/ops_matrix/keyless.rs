@@ -556,7 +556,7 @@ impl<'a> Host for Local<'a> {
     }
 }
 
-fn solve_fixture_work(input: &mut nacre_order::node::BlockInput, key: Hash) {
+fn solve_fixture_work(input: &mut nacre_order::node::BlockInput, key: Hash) -> u128 {
     let mut header = BlockHeader::decode_exact(&input.header).unwrap();
     loop {
         match header.verify_work(&key) {
@@ -566,6 +566,7 @@ fn solve_fixture_work(input: &mut nacre_order::node::BlockInput, key: Hash) {
         }
     }
     input.header = header.encode_to_vec();
+    header.nonce
 }
 
 fn workers() -> NonZeroUsize {
@@ -607,8 +608,7 @@ fn empty_hit_yields_to_input_released_at_admission() {
     let time = mining::host::child_time(&node, 0).unwrap();
     let parent = node.read(Select::Head).unwrap().snapshot();
     let (mut input, _, key) = node.prepare_empty_block(parent, PAYOUT, time).unwrap();
-    solve_fixture_work(&mut input, key);
-    let nonce = BlockHeader::decode_exact(&input.header).unwrap().nonce;
+    let nonce = solve_fixture_work(&mut input, key);
     let mut local = Local::new(node);
     local.advance_on_stage = true;
     let mut runner = Runner::start(local, PAYOUT, workers()).unwrap();
@@ -1060,24 +1060,22 @@ fn scored_pool_template() {
     let late = runner.search_checked(&template, budget, nonce, 1, |_, _| panic!("late work"));
     assert_eq!(late.unwrap(), Mined::Stale);
 
-    // A rowless range in flight when another producer extends the head:
-    // the publication retires the scope, so the range returns stale and the
-    // refresh rebinds to the new head.
+    // A warm dataset can produce a hit immediately. Extend the head while
+    // the worker waits at the nonce checkpoint, before the hit can land.
     runner.refresh().unwrap();
     let next = time(schedule.b + 1);
-    let extended = Mutex::new(None);
-    let mined = std::thread::scope(|threads| {
-        threads.spawn(|| {
-            std::thread::sleep(Duration::from_secs(2));
-            let mut node = node.lock().unwrap();
-            *extended.lock().unwrap() = Some(advance(&mut node, schedule.b + 1, OTHER));
-        });
-        runner.search(next, 0, 1 << 16, |_, _| {})
+    let nonce = {
+        let node = node.lock().unwrap();
+        let parent = node.read(Select::Head).unwrap().snapshot();
+        let (mut input, _, key) = node.prepare_empty_block(parent, PAYOUT, next).unwrap();
+        solve_fixture_work(&mut input, key)
+    };
+    let mut extended = None;
+    let mined = runner.search(next, nonce, 1, |_, _| {
+        let mut node = node.lock().unwrap();
+        extended = Some(advance(&mut node, schedule.b + 1, OTHER));
     });
-    let extended = extended
-        .into_inner()
-        .unwrap()
-        .expect("the head was extended");
+    let extended = extended.expect("the head was extended");
     assert_eq!(mined.unwrap(), Mined::Stale);
     runner.refresh().unwrap();
     assert_eq!(runner.status().unwrap().node.at.block_id, extended);
