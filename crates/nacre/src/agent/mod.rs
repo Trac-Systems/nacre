@@ -292,6 +292,8 @@ fn dispatch(
     ]);
     binding.update(&job.timeout_seconds.to_le_bytes());
     binding.update(&payload);
+    // Held until the outcome is recorded, also when that fails.
+    let holder = scheduler.hold()?;
     let idempotency = reserve_dispatch(
         data,
         &scheduler,
@@ -300,17 +302,19 @@ fn dispatch(
         model,
         models.max_in_flight(),
         binding.finalize(),
+        &holder,
         || {
             same_list(scheduler.0, models)?;
             seconds(SystemTime::now())
         },
     )?;
     let interrupted = Cell::new(false);
-    let delivery = client.send(&job, &payload, &route, &idempotency, |_| {
+    let delivery = deliverable(client.send(&job, &payload, &route, &idempotency, |_| {
         let stop = stopped(data);
         interrupted.set(interrupted.get() || stop);
         stop
-    });
+    }));
+    let refused = refusal(&delivery.outcome, delivery.refusal);
     scheduler.settle(|state| {
         if interrupted.get() || stopped(data) {
             state.observe_stop();
@@ -324,9 +328,34 @@ fn dispatch(
             digest(&payload),
         )
     })?;
-    delivery
-        .response
-        .ok_or(delivery.refusal.unwrap_or(Error::Transport))
+    delivery.response.ok_or(refused)
+}
+
+/// Why a request gave no reply: the client's own refusal, else capacity for
+/// a request the endpoint refused as busy before processing it (it is asked
+/// again with the same idempotency key, as after a capacity refusal), else
+/// no verified result.
+fn refusal(outcome: &scheduler::Outcome, refusal: Option<Error>) -> Error {
+    refusal.unwrap_or(match outcome {
+        scheduler::Outcome::Retry(_) => Error::Capacity,
+        _ => Error::Transport,
+    })
+}
+
+/// `delivery`, unless its reply cannot print as the command's result: the
+/// whole `--json` envelope, escapes and newline included, is bounded by
+/// `JSON_BYTES`. Such a reply completes no step, so a step is recorded only
+/// for a reply the caller receives; the request is refused as too large.
+fn deliverable(delivery: client::Delivery) -> client::Delivery {
+    let fits =
+        |text: &str| crate::failure::write_success_text(io::sink(), text, Output::Document).is_ok();
+    match &delivery.response {
+        Some(text) if !fits(text) => client::Delivery {
+            refusal: Some(Error::OutputTooLarge),
+            ..client::Delivery::failed(scheduler::Outcome::Failed)
+        },
+        _ => delivery,
+    }
 }
 
 /// The key for `job`, read for each request and only into memory: the key
@@ -353,6 +382,8 @@ fn reserve_dispatch(
     // The list-wide `max_in_flight`, counted over every model.
     total: Option<usize>,
     payload: Hash,
+    // The caller's holder lock, kept until the outcome is recorded.
+    holder: &scheduler::Holder,
     // Runs under the scheduler lock: the time, or the refusal of a job whose
     // checks no longer hold.
     clock: impl FnOnce() -> Result<u64>,
@@ -360,6 +391,7 @@ fn reserve_dispatch(
     require_running(data, scheduler)?;
     scheduler
         .update(|state| {
+            state.release_abandoned(holder)?;
             if stopped(data) {
                 state.observe_stop();
                 return Ok(None);
@@ -368,7 +400,9 @@ fn reserve_dispatch(
             if total.is_some_and(|limit| state.in_flight() >= limit) {
                 return Err(Error::Capacity);
             }
-            state.reserve(job, role, model, now, payload).map(Some)
+            state
+                .reserve_held(job, role, model, now, payload, holder)
+                .map(Some)
         })?
         .ok_or(Error::Capacity)
 }

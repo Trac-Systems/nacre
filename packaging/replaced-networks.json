@@ -1,7 +1,7 @@
 {
   "version": 1,
   "network": 1,
-  "tag": "v0.0.11",
+  "tag": "v0.0.12",
   "source_revision": "8ce3c794a6dbd46ae5e560234075ce4a481b0a391a46f04b16d87c1b961b165f",
   "genesis": "74b06e8b0cf168058703709ca3b620ec76dc64d9ca5f3da4515aae0fb2de1ab2",
   "bundle_bytes": 284973568,

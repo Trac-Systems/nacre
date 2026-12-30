@@ -107,6 +107,10 @@ const FLAT_INPUTS: &[&str] = &[
     "definition",
 ];
 
+/// The local endpoint sockets a stopped node leaves behind, by directory
+/// (empty for the data root) and name: its API socket and the sidecar's.
+const ENDPOINTS: &[(&str, &str)] = &[("", "api.sock"), ("sidecar", "sidecar.sock")];
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Move {
@@ -173,18 +177,17 @@ fn changed() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "switch entry changed")
 }
 
-/// A directory, single-link regular file or the stale local socket owned
-/// by this account. Links and other kinds are refused. A `kept` entry must
-/// also have exactly the private mode, 0700 for a directory and 0600 for a
-/// file, with no special bits; a retired one moves into the private
-/// sibling as it is.
-fn check_owned(stat: &Stat, name: &str, kept: bool) -> io::Result<()> {
+/// A directory or single-link regular file owned by this account. Links,
+/// sockets and other kinds are refused; the stale endpoint sockets are
+/// already gone. A `kept` entry must also have exactly the private mode,
+/// 0700 for a directory and 0600 for a file, with no special bits; a
+/// retired one moves into the private sibling as it is.
+fn check_owned(stat: &Stat, kept: bool) -> io::Result<()> {
     let owner = nix::unistd::Uid::effective().as_raw();
     let kind = FileType::from_raw_mode(stat.st_mode);
     let (allowed, private) = match kind {
         FileType::Directory => (true, 0o700),
         FileType::RegularFile => (stat.st_nlink == 1, 0o600),
-        FileType::Socket => (!kept && name == "api.sock", 0o600),
         _ => (false, 0),
     };
     if !allowed || stat.st_uid != owner || (kept && stat.st_mode & 0o7777 != private) {
@@ -199,8 +202,40 @@ fn check_owned(stat: &Stat, name: &str, kept: bool) -> io::Result<()> {
 fn open_dir_at(parent: &File, name: &str) -> io::Result<File> {
     let dir = File::from(fs::openat(parent, name, DIR_FLAGS, Mode::empty())?);
     let stat = fs::fstat(&dir)?;
-    check_owned(&stat, name, true)?;
+    check_owned(&stat, true)?;
     Ok(dir)
+}
+
+/// Remove the stale sockets at this node's own endpoints. Under the writer
+/// lock nothing of this folder listens on them, and a start removes them
+/// before it binds as well. They never move into the sibling. Anything
+/// else at those names, or a socket of another owner, stays for the walk
+/// to refuse.
+fn clear_endpoints(data: &File) -> io::Result<()> {
+    let owner = nix::unistd::Uid::effective().as_raw();
+    for &(dir, name) in ENDPOINTS {
+        let parent = if dir.is_empty() {
+            data.try_clone()?
+        } else {
+            match probe(data, dir)? {
+                Some(stat) if FileType::from_raw_mode(stat.st_mode) == FileType::Directory => {
+                    open_dir_at(data, dir)?
+                }
+                _ => continue,
+            }
+        };
+        match probe(&parent, name)? {
+            Some(stat)
+                if FileType::from_raw_mode(stat.st_mode) == FileType::Socket
+                    && stat.st_uid == owner =>
+            {
+                fs::unlinkat(&parent, name, AtFlags::empty())?;
+                parent.sync_all()?;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 fn names(dir: &File) -> io::Result<Vec<String>> {
@@ -515,8 +550,10 @@ fn prepare(
 ) -> Result<Plan, Failure> {
     let path = launcher.data_path();
     boundary()?;
-    // Links, shared modes and substitutions refuse before anything is
-    // fetched or written.
+    // The stopped node's endpoint sockets go first. Links, shared modes,
+    // other sockets and substitutions refuse before anything is fetched or
+    // written.
+    clear_endpoints(data.launcher_dir()).map_err(io_failure)?;
     let moves = plan_moves(data.launcher_dir(), flat).map_err(io_failure)?;
     match Obligations::open_existing(data) {
         Ok(Some(obligations)) if obligations.has_pending() => return Err(busy()),
@@ -689,7 +726,7 @@ fn plan_moves(data: &File, flat: bool) -> io::Result<Vec<Move>> {
     let mut moves = Vec::new();
     let mut add = |dir: &str, name: &str, parent: &File| -> io::Result<()> {
         let stat = probe(parent, name)?.ok_or_else(changed)?;
-        check_owned(&stat, name, false)?;
+        check_owned(&stat, false)?;
         moves.push(Move {
             dir: dir.to_owned(),
             name: name.to_owned(),
@@ -744,6 +781,9 @@ fn check_preserved(data: &File) -> io::Result<()> {
         if probe(data, dir)?.is_some() {
             let child = open_dir_at(data, dir)?;
             for &name in *kept {
+                if LOOP_STATUS.contains(&(*dir, name)) {
+                    narrow_loop_status(&child, name)?;
+                }
                 check_kept(&child, name)?;
             }
         }
@@ -751,12 +791,55 @@ fn check_preserved(data: &File) -> io::Result<()> {
     Ok(())
 }
 
+/// The contributor loop's own status files in their mixed directory. A
+/// loop of an earlier release wrote them readable by group or others.
+const LOOP_STATUS: &[(&str, &str)] = &[
+    ("contributor", "status.json"),
+    ("contributor", "history.jsonl"),
+];
+
+/// A regular single-link file owned by this account whose mode is the
+/// private 0600 plus only group or other read bits.
+fn loop_status_narrowable(stat: &Stat) -> bool {
+    let mode = stat.st_mode & 0o7777;
+    FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile
+        && stat.st_nlink == 1
+        && stat.st_uid == nix::unistd::Uid::effective().as_raw()
+        && mode & !0o044 == 0o600
+        && mode & 0o044 != 0
+}
+
+/// Narrow a loop status file to 0600 through its opened handle, never
+/// following a link. Anything else is left as it is for the check.
+fn narrow_loop_status(parent: &File, name: &str) -> io::Result<()> {
+    match probe(parent, name)? {
+        Some(stat) if loop_status_narrowable(&stat) => {
+            let flags = OFlags::RDONLY
+                .union(OFlags::NOFOLLOW)
+                .union(OFlags::NONBLOCK)
+                .union(OFlags::CLOEXEC);
+            let file = match fs::openat(parent, name, flags, Mode::empty()) {
+                Ok(fd) => File::from(fd),
+                // Replaced or removed since the probe: the check decides.
+                Err(Errno::NOENT | Errno::LOOP) => return Ok(()),
+                Err(error) => return Err(error.into()),
+            };
+            let opened = fs::fstat(&file)?;
+            if ident(&opened) == ident(&stat) && loop_status_narrowable(&opened) {
+                fs::fchmod(&file, Mode::from_raw_mode(0o600))?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
 /// A kept entry and, for a directory, every entry below it.
 fn check_kept(parent: &File, name: &str) -> io::Result<()> {
     let Some(stat) = probe(parent, name)? else {
         return Ok(());
     };
-    check_owned(&stat, name, true)?;
+    check_owned(&stat, true)?;
     if FileType::from_raw_mode(stat.st_mode) == FileType::Directory {
         let child = open_dir_at(parent, name)?;
         for member in names_within(&child, MAX_STAGED_ENTRIES)? {

@@ -565,12 +565,11 @@ fn warnings() -> Value {
         "refused":rules(false, false, true),
         "known":[
             diagnostic::FINALITY_STOP, diagnostic::VM_PREPARING, diagnostic::VM_FAILED,
-            diagnostic::VM_UNAVAILABLE, diagnostic::COVERAGE, diagnostic::OBLIGATIONS_REOPEN,
-            diagnostic::OBLIGATIONS_BRANCH, diagnostic::OBLIGATIONS_PENDING, diagnostic::SEED_LOSS,
-            diagnostic::PEER_WAITING, diagnostic::PEER_REJECTED, diagnostic::PEER_COPY,
-            diagnostic::PEER_FORK,
+            diagnostic::COVERAGE, diagnostic::OBLIGATIONS_REOPEN, diagnostic::OBLIGATIONS_BRANCH,
+            diagnostic::OBLIGATIONS_PENDING, diagnostic::SEED_LOSS, diagnostic::PEER_WAITING,
+            diagnostic::PEER_REJECTED, diagnostic::PEER_COPY, diagnostic::PEER_FORK,
         ],
-        "shown":[diagnostic::CLAIMS, diagnostic::PEER_CLAIMS],
+        "shown":[diagnostic::VM_UNAVAILABLE, diagnostic::CLAIMS, diagnostic::PEER_CLAIMS],
         "yours":yours(),
     })
 }

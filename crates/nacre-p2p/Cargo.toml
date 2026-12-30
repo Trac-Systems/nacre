@@ -23,4 +23,4 @@ sha2 = "0.11.3"
 serde_json = "1.0.157"
 
 [target.'cfg(any(unix, windows))'.dependencies]
-nacre-host = { version = "0.0.11", path = "../nacre-host" }
+nacre-host = { version = "0.0.12", path = "../nacre-host" }

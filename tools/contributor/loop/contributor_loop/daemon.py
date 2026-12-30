@@ -886,8 +886,11 @@ class Daemon:
                     self.record("plan-refused", cycle=training["cycle"], reason="default plan: %s" % error)
                     self.finish_training(training, "refused", "the default plan was refused: %s" % str(error)[:300])
                     return False
-            # A control change while gathering inputs can lower the launch cap.
-            chosen["budget"]["memory_gb"] = min(chosen["budget"]["memory_gb"], self.memory_cap())
+            # The memory budget is the person's cap, read at launch: a control
+            # change while gathering inputs can lower it. A plan cannot ask
+            # for less, since the trainer refuses any attempt that needs more
+            # than its budget and only ever uses what it needs.
+            chosen["budget"]["memory_gb"] = self.memory_cap()
             try:
                 if chosen["method"] == "grow":
                     chosen = self.fit_growth(training, chosen, source)

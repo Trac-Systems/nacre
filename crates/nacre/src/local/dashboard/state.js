@@ -104,7 +104,7 @@ export function compare(before, after) {
   if (better > 0n) node.note(better === 1n ? 'The model got better' : `The model got better ${count(better)} times`, 'ok');
   const known = new Set(warnings(before.warning).map(({ title }) => title));
   const said = warnings(after.warning);
-  said.filter(({ title }) => !known.has(title)).forEach(({ title }) => node.note(title, 'warn'));
+  said.filter(({ title }) => !known.has(title)).forEach(({ title, calm }) => node.note(title, calm ? 'ok' : 'warn'));
   if (!said.length && known.size) node.note('The warning cleared', 'ok');
   const rules = upgrade(after);
   if (rules && upgrade(before)?.state !== rules.state) node.note(UPGRADE[rules.state](rules), rules.state === 'coming' ? 'ok' : 'warn');
@@ -187,13 +187,12 @@ export const selection = (latest = release.latest) => call('model/selection', { 
 export const canReadHeaders = () => served('chain/block') && served('jobs/read');
 
 export const CONFLICT = 'Two versions of the past disagree';
-/** What the node writes, word by word, with a title and the next step. The sample file holds its own sentences. */
+/** What the node writes, word by word, with a title and the next step, and whether it asks nothing of anyone. The sample file holds its own sentences. */
 const WARNINGS = [
-  ['Moved to the new network. Your old chain is saved separately. Balances do not carry over.', 'Moved to the new network', 'Your old chain is saved separately. Balances do not carry over.'],
+  ['Moved to the new network. Your old chain is saved separately. Balances do not carry over.', 'Moved to the new network', 'Your old chain is saved separately. Balances do not carry over.', true],
   ['Finality conflict. Advancement is stopped pending explicit recovery.', CONFLICT, 'Do not start anything new.'],
   ['RandomX VM preparation is in progress.', 'Getting ready to check blocks', 'This takes a few minutes.'],
   ['RandomX VM preparation failed.', 'Block checks could not start', 'Free some memory and restart Nacre.'],
-  ['RandomX VM readiness is unavailable for the next key.', 'Block checks are not ready', 'Restart Nacre if this stays.'],
   ['Local score-check coverage is unavailable.', 'The record of checks could not be read', 'Restart Nacre.'],
   ['Protected work storage needs to be reopened.', 'Saved training work is locked', 'Restart Nacre to open it again.'],
   ['Protected work needs review after a branch change.', 'The chain changed while your training work was open', 'Look at your improvements before you go on.'],
@@ -321,7 +320,8 @@ export function miner({ active, warning }) {
 }
 
 // The headline and the block strip already show unchecked blocks. A chosen split has its own notice.
-const SHOWN = ['Head work and improvements include claims beyond the verified boundary.', 'Peers advertise descendants beyond the checked tip. They remain unchecked claims.', /Selected split [0-9a-f]{64}\./];
+// Without a block to check yet, nothing has prepared the checks: the next block does.
+const SHOWN = ['RandomX VM readiness is unavailable for the next key.', 'Head work and improvements include claims beyond the verified boundary.', 'Peers advertise descendants beyond the checked tip. They remain unchecked claims.', /Selected split [0-9a-f]{64}\./];
 
 /** The full digest of the split this node follows after it refused an upgrade. */
 export const chosenSplit = ({ warning }) => /Selected split ([0-9a-f]{64})\./.exec(warning)?.[1] ?? null;
@@ -344,9 +344,9 @@ export function warnings(status) {
   const found = [];
   // An accepted upgrade and a chosen split have their own places.
   let rest = [...SHOWN, upgrade({ warning: status })?.text ?? ''].reduce((text, part) => text.replace(part, ''), status);
-  for (const [sentence, title, next] of WARNINGS) {
+  for (const [sentence, title, next, calm = false] of WARNINGS) {
     if (!rest.includes(sentence)) continue;
-    found.push({ title, next });
+    found.push({ title, next, calm });
     rest = rest.replace(sentence, '');
   }
   const mine = YOURS.exec(rest);

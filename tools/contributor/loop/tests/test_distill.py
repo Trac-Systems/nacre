@@ -227,12 +227,57 @@ class DistillTest(unittest.TestCase):
         self.assertTrue(5 <= self.clock.slept[0] <= 7.5 and 10 <= self.clock.slept[1] <= 15, self.clock.slept)
         self.assertEqual(summary["records"], 1)
 
-    def test_a_long_capacity_wait_ends_the_category(self):
-        teacher = Teacher({"PROMPTS:notes": [CAPACITY] * 50})
-        config = categories(category("notes", "none", records=1), max_wait_seconds=300)
-        self.assertEqual(self.run_distill(teacher, config), [])
-        self.assertTrue(any("max_wait_seconds" in line for line in self.logged), self.logged)
+    def test_a_long_capacity_wait_ends_the_run_with_its_reason(self):
+        # Every category asks the same model: once one wait passes
+        # max_wait_seconds, the run ends and says why, instead of each
+        # category waiting it out in turn.
+        teacher = Teacher({"PROMPTS:notes": [CAPACITY] * 50, "PROMPTS:other": [CAPACITY] * 50})
+        config = categories(category("notes", "none", records=1), category("other", "none", records=1),
+                            max_wait_seconds=300)
+        ended = []
+        self.assertEqual(self.run_distill(teacher, config, ended=ended), [])
         self.assertLessEqual(sum(self.clock.slept), 300)
+        self.assertEqual({c["messages"][-1]["content"].split()[0] for c in teacher.calls}, {"PROMPTS:notes"})
+        self.assertEqual(len(ended), 1)
+        self.assertIn("no free place for %s" % MODEL, ended[0])
+        self.assertIn("max_wait_seconds (300 s)", ended[0])
+        self.assertIn("Development capacity is unavailable", ended[0])
+        self.assertEqual(self.logged[-1], "distill ends: %s" % ended[0])
+        # The wait is in the log from its start.
+        self.assertTrue(self.logged[0].startswith("the node has no free place for %s now" % MODEL), self.logged)
+
+    def test_max_wait_seconds_bounds_one_wait_not_the_shard(self):
+        # Waits with answers between them add up to more than max_wait_seconds;
+        # none of them alone does, so every record is made.
+        prompts = json.dumps([{"prompt": "Explain recursion well."}, {"prompt": "Explain iteration well."},
+                              {"prompt": "Explain closures well."}])
+        busy = [CAPACITY] * 4
+        teacher = Teacher({"PROMPTS:notes": busy + [prompts],
+                           "ANSWER:notes": busy + ["Recursion calls itself."] + busy + ["Iteration repeats."]
+                           + busy + ["A closure keeps its scope."]})
+        summary = self.run_distill(teacher, categories(category("notes", "none", records=3), max_wait_seconds=200))
+        self.assertEqual([s["records"] for s in summary], [3], self.logged)
+        self.assertGreater(sum(self.clock.slept), 200)
+        self.assertEqual(sum("answered after a wait" in line for line in self.logged), 4, self.logged)
+
+    def test_a_stop_signal_is_named_as_such(self):
+        teacher = Teacher({"PROMPTS:notes": [json.dumps([{"prompt": "Explain recursion well."}])],
+                           "ANSWER:notes": ["unused"]})
+        teacher.stop = True
+        teacher.stop_reason = lambda: "a stop signal was received"
+        with self.assertRaises(distill.Halted) as caught:
+            self.run_distill(teacher, categories(category("notes", "none", records=1)))
+        self.assertIn("a stop signal was received", str(caught.exception))
+
+        def stop(teacher, user):
+            teacher.stop = True
+            return json.dumps([{"prompt": "Explain recursion well."}])
+        teacher = Teacher({"PROMPTS:notes": [stop]})
+        teacher.stop_reason = lambda: "a stop signal was received"
+        ended = []
+        self.assertEqual(self.run_distill(teacher, categories(category("notes", "none", records=1)), ended=ended),
+                         [])
+        self.assertEqual(ended, ["a stop signal was received"])
 
     def test_a_run_that_cannot_continue_is_replaced_and_its_request_dropped(self):
         prompts = json.dumps([{"prompt": "Explain recursion well."}, {"prompt": "Explain iteration well."}])

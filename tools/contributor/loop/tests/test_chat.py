@@ -4,8 +4,11 @@ import json
 import os
 import re
 import shutil
+import signal
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -106,6 +109,39 @@ class SelectionTest(unittest.TestCase):
 
 
 class CompleteTest(unittest.TestCase):
+    @unittest.skipUnless(hasattr(os, "killpg"), "process groups")
+    def test_a_signal_to_the_loops_process_group_lets_the_request_in_flight_finish(self):
+        # A stop at the terminal or by the scheduler signals the loop's whole
+        # process group. The node runs in a session of its own, so its request
+        # finishes and its reply is read instead of the node dying of the signal.
+        agent = Agent(self, replies={MODEL_A: [{"content": "kept", "id": "chatcmpl-9", "delay": 1.5}]})
+        script = (
+            "import json, signal, sys\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "from contributor_loop import chat\n"
+            "signal.signal(signal.SIGTERM, lambda *_: None)\n"
+            "client = chat.Client(sys.argv[2], sys.argv[3], sys.argv[4])\n"
+            "reply = client.complete('teacher', sys.argv[5], 'teacher-signal', 0, [{'role': 'user', 'content': 'x'}])\n"
+            "print(json.dumps(reply))\n")
+        loop = subprocess.Popen([sys.executable, "-I", "-c", script, os.path.dirname(HERE), agent.binary, agent.data,
+                                 agent.state_dir, MODEL_A], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                start_new_session=True)
+        self.addCleanup(lambda: loop.poll() is None and loop.kill())
+        deadline = time.time() + 30
+        while not os.path.exists(agent.state_file + ".started") and time.time() < deadline:
+            time.sleep(0.05)
+        os.killpg(loop.pid, signal.SIGTERM)
+        out, err = loop.communicate(timeout=30)
+        self.assertEqual(loop.returncode, 0, err)
+        self.assertEqual(json.loads(out)["content"], "kept")
+
+    def test_a_job_larger_than_the_node_reads_is_not_sent(self):
+        agent = Agent(self)
+        with self.assertRaises(chat.Unsendable):
+            agent.client().complete("teacher", MODEL_A, "teacher-big", 0,
+                                    [{"role": "user", "content": "x" * chat.MAX_JOB_BYTES}])
+        self.assertEqual(agent.calls(), [])
+
     def test_a_request_is_one_job_of_the_node_run(self):
         agent = Agent(self, replies={MODEL_B: [{"content": "first", "id": "chatcmpl-1"},
                                                {"content": "second", "id": "chatcmpl-2"}]})

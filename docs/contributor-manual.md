@@ -453,8 +453,11 @@ The loop trains only on approved sources. Fetch and prepare them with:
         --tokenizer TOKENIZER_DIR --catalog CATALOG.jsonl --out DATASETS/prepared
 
 `fetch.py` checks every file against its pin and deletes a mismatch.
-`export_catalog.py` reads exam Documents from the node data directory
-or a founding bundle. `prepare.py` writes token shards per source and the
+`export_catalog.py` reads exam Documents from a founding bundle's
+`objects/` or a node data directory's catalog, where the node reads its
+definition: `initial-inputs/objects/`, or `objects/` when the inputs lie at
+the top. With no such folder or no Document in it there is nothing to
+export: it says so, leaves `CATALOG.jsonl` as it was and exits 0. `prepare.py` writes token shards per source and the
 held-out set. Point `daemon.json`'s `train` at `DATASETS/prepared/train`
 and `heldout` at `DATASETS/prepared/heldout/heldout.bin`. The held-out
 `manifest.json` lists each held-out document and each document dropped
@@ -489,7 +492,12 @@ request IDs), `max_tokens` and `reasoning_effort` bound each category,
 and `models` lists the teacher models the file allows. A failed request
 counts toward `max_requests` too. A refusal for capacity waits with
 backoff and asks again with the same request, so the node keeps its
-idempotency key; `max_wait_seconds` ends the category. A request whose
+idempotency key. Each wait is logged; `max_wait_seconds` bounds one wait
+from the first refusal to the next answer, and since every category asks
+the same model, a wait past it ends the run with its reason. A stop
+signal (SIGTERM or SIGINT) ends dispatch while the request in flight
+finishes: the node runs in a session of its own, out of reach of a signal
+to the loop's process group. A request whose
 outcome is unknown is asked again only as the same request of its run,
 and once given up it is never sent again as a new one. A request refused
 as too large counts as a request and is never asked again, and when two

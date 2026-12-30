@@ -4,8 +4,9 @@ MOCK_AGENT_STATE names the file. Every call is appended to its "calls" list
 as {"op", "data", "job"}. State fields:
 
   selection   the `agent models` answer, or {"error": code} for a refusal
-  replies     by model ID: a queue of {"content", "id"} or {"error": code,
-              "message": optional text in place of the default}
+  replies     by model ID: a queue of {"content", "id", "delay": optional
+              seconds to wait first, after writing STATE.started} or
+              {"error": code, "message": optional text in place of the default}
   runs        kept by the mock: a run holds the model of its first job, and a
               job's step must be the number of its completed steps, as in
               the node's scheduler
@@ -14,6 +15,7 @@ import fcntl
 import json
 import os
 import sys
+import time
 
 path = os.environ["MOCK_AGENT_STATE"]
 args = sys.argv[1:]
@@ -53,6 +55,10 @@ with open(path + ".lock", "a+") as lock:
     reply = queue.pop(0)
     if "error" in reply:
         error(reply["error"], reply.get("message"))
+    if reply.get("delay"):
+        with open(path + ".started", "w"):
+            pass
+        time.sleep(reply["delay"])
     run["steps"] += 1
     body = {"id": reply["id"], "model": reply.get("model", model), "object": "chat.completion",
             "choices": [{"index": 0, "message": {"role": "assistant", "content": reply["content"]},

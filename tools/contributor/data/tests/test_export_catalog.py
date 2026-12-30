@@ -45,6 +45,47 @@ class ExportCatalogTest(unittest.TestCase):
         catalog = prepare.Catalog([self.out], lambda text: [])
         self.assertEqual(catalog.collides("other", "other", expected[rows[0]["id"]][:13]), "13-token shingle")
 
+    def document(self, start):
+        tokens = list(range(start, start + 40))
+        wire = V1 + seq([b"s" * 32]) + b"b" * 32 + seq(map(u32, tokens))
+        return H("exam-document", wire).hex(), wire, tokens
+
+    def test_a_provisioned_data_directory_exports_its_installed_catalog(self):
+        # The node reads its definition from initial-inputs/ when it has one;
+        # its local-objects/ holds per-caller copies, never the catalog.
+        self.objects.rmdir()
+        installed = self.root / "initial-inputs" / "objects"
+        installed.mkdir(parents=True)
+        ident, wire, tokens = self.document(30)
+        (installed / ident).write_bytes(wire)
+        (self.root / "local-objects").mkdir()
+        other, other_wire, _ = self.document(90)
+        (self.root / "local-objects" / other).write_bytes(other_wire)
+        result = self.run_export()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        rows = [json.loads(line) for line in self.out.read_text().splitlines()]
+        self.assertEqual(rows, [{"id": ident, "tokens": tokens}])
+
+    def test_nothing_to_export_is_skipped_and_keeps_the_existing_export(self):
+        # A data directory without a catalog objects folder, and one whose
+        # folder holds no Document, have nothing to export.
+        self.out.write_text("existing\n")
+        (self.objects / "unrelated.txt").write_text("x")
+        result = self.run_export()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("nothing to export: no exam Document in", result.stderr)
+        self.assertEqual(self.out.read_text(), "existing\n")
+        for path in self.objects.iterdir():
+            path.unlink()
+        self.objects.rmdir()
+        (self.root / "local-objects").mkdir()
+        self.out.unlink()
+        result = self.run_export()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("nothing to export: %s has no catalog objects folder (objects)" % self.root, result.stderr)
+        self.assertFalse(self.out.exists())
+        self.assertEqual([p.name for p in self.root.iterdir()], ["local-objects"])
+
     def test_bad_typed_document_preserves_an_existing_export(self):
         (self.objects / ("26-" + "0" * 64)).write_bytes(b"bad")
         self.out.write_text("existing\n")

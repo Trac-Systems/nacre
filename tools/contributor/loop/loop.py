@@ -256,15 +256,17 @@ def run_distill(args):
     signal.signal(signal.SIGINT, stop)
     stopped = client.stopped
     client.stopped = lambda: bool(stopping) or stopped()
+    client.stop_reason = lambda: "a stop signal was received" if stopping else "the STOP file is present"
+    ended = []
     try:
         summaries = distill.run(client, config["contributor"], categories, args.out, only=args.only,
-                                until=until, records=args.records)
+                                until=until, records=args.records, ended=ended)
     except distill.Ended as error:
         raise SystemExit(str(error))
     for summary in summaries:
         print(json.dumps(summary, sort_keys=True))
     if not summaries:
-        print("no teacher text was produced", file=sys.stderr)
+        print("no teacher text was produced%s" % (": %s" % ended[0] if ended else ""), file=sys.stderr)
         return 1
     return 0
 

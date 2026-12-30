@@ -21,6 +21,9 @@ use archive::{Segment, Space};
 pub(super) use archive::TEST_SPACE;
 
 const LOCK_FILE: &str = "agent-scheduler-v1.lock";
+/// One holder lock for each request that may be in flight at once: up to 16
+/// models with up to 8 requests each.
+const HOLDER_SLOTS: u32 = 128;
 
 pub(super) struct Scheduler<'a>(pub &'a Root);
 
@@ -51,6 +54,23 @@ struct Live {
 struct Reservation {
     model: String,
     attempt: Attempt,
+    /// The holder lock its `nacre agent` process keeps until it has recorded
+    /// the outcome. A reservation written by an earlier version names none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    holder: Option<u32>,
+}
+
+/// The holder lock of one dispatching process. It is taken before the
+/// request is admitted and dropped after its outcome is recorded; the system
+/// releases it when the process ends in any way, so a reservation whose
+/// holder lock is free belongs to a process that ended without recording.
+pub(super) struct Holder {
+    slot: u32,
+    _lock: super::storage::Held,
+}
+
+fn holder_name(slot: u32) -> String {
+    format!("agent-holder-{slot}.lock")
 }
 
 #[derive(Deserialize, Serialize)]
@@ -152,6 +172,17 @@ impl Scheduler<'_> {
         self.persist(change, true, Ok)
     }
 
+    /// Take the first free holder lock. With every one held, no place could
+    /// be free either.
+    pub(super) fn hold(&self) -> Result<Holder> {
+        for slot in 0..HOLDER_SLOTS {
+            if let Some(lock) = super::storage::try_lock(self.0, &holder_name(slot))? {
+                return Ok(Holder { slot, _lock: lock });
+            }
+        }
+        Err(Error::Capacity)
+    }
+
     pub(super) fn write_scratch<T>(&self, write: impl FnOnce(Space) -> Result<T>) -> Result<T> {
         self.update(|state| write(Space::measure(self.0)?.for_completions(&state.live)?))
     }
@@ -214,6 +245,58 @@ impl State {
         if self.live.reconciling_stop {
             self.observe_stop();
         }
+    }
+
+    /// Free the place of every request whose `nacre agent` process ended
+    /// without recording its outcome, for example when a signal ended it: its
+    /// holder lock is free, or is the caller's own `holder`, or it names none
+    /// because an earlier version wrote it. Such a request may have reached
+    /// the model, so its outcome is unknown: its run continues only with the
+    /// same request under the same idempotency key.
+    pub(super) fn release_abandoned(&mut self, holder: &Holder) -> Result<()> {
+        let config = self.config.clone();
+        let abandoned: Vec<String> = self
+            .live
+            .active
+            .iter()
+            .filter(|(_, reservation)| match reservation.holder {
+                None => true,
+                Some(slot) if slot == holder.slot => true,
+                Some(slot) => config.as_ref().is_some_and(|config| {
+                    matches!(
+                        super::storage::try_lock(config, &holder_name(slot)),
+                        Ok(Some(_))
+                    )
+                }),
+            })
+            .map(|(run, _)| run.clone())
+            .collect();
+        for id in abandoned {
+            let mut attempt = self.live.active.remove(&id).ok_or(Error::Storage)?.attempt;
+            if let Some(Entry::Model(mut run)) = self.entry(&id)? {
+                attempt.status = Status::Open;
+                run.pending = Some(attempt);
+                self.set_entry(&id, Entry::Model(run), None);
+            }
+        }
+        self.settle_stop();
+        Ok(())
+    }
+
+    /// Admit one request as `reserve` does, held by `holder`.
+    pub(super) fn reserve_held(
+        &mut self,
+        job: &Job,
+        role: Role,
+        model: &Model,
+        now: u64,
+        payload: Hash,
+        holder: &Holder,
+    ) -> Result<String> {
+        let key = self.reserve(job, role, model, now, payload)?;
+        let reservation = self.live.active.get_mut(&job.run).ok_or(Error::Storage)?;
+        reservation.holder = Some(holder.slot);
+        Ok(key)
     }
 
     /// How many requests are in flight across every model.
@@ -290,6 +373,7 @@ impl State {
             Reservation {
                 model: job.chat.model.clone(),
                 attempt,
+                holder: None,
             },
         );
         self.set_entry(&job.run, Entry::Model(run), None);

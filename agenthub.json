@@ -2,7 +2,7 @@
   "spec": 1,
   "id": "nacre",
   "name": "Nacre",
-  "version": "0.0.11",
+  "version": "0.0.12",
   "description": "Train one shared open language model in public that keeps growing with every accepted improvement. Node, wallet and dashboard.",
   "icon": "assets/icon.svg",
   "toolPrefix": "nacre",
@@ -14,7 +14,7 @@
   "source": {
     "type": "github",
     "repo": "Trac-Systems/nacre",
-    "tag": "v0.0.11",
+    "tag": "v0.0.12",
     "sha256": "TO_BE_FILLED_BY_REGISTRY_BUILD"
   },
   "runtime": {

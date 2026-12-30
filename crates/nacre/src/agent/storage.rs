@@ -59,6 +59,26 @@ pub(super) fn lock(root: &Root, name: &str, _settling: bool) -> io::Result<File>
     Ok(file)
 }
 
+/// An exclusive lock that the process holds until it drops it or ends.
+#[cfg(unix)]
+pub(super) type Held = File;
+
+/// The exclusive lock `name` if no other holder has it, without waiting.
+/// The system releases it when its process ends in any way.
+#[cfg(unix)]
+pub(super) fn try_lock(root: &Root, name: &str) -> io::Result<Option<Held>> {
+    let file = match root.create_private(name) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => root.open_read(name)?,
+        Err(error) => return Err(error),
+    };
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(std::fs::TryLockError::Error(error)) => Err(error),
+    }
+}
+
 #[cfg(unix)]
 pub(super) fn rename(root: &Root, source: &str, target: &str) -> io::Result<()> {
     let dir = root.launcher_dir();
@@ -154,6 +174,16 @@ mod windows {
                 remaining.min(pause)
             });
         }
+    }
+
+    /// An exclusive lock that the process holds until it drops it or ends.
+    pub(in crate::local::agent) type Held = Lease;
+
+    /// The exclusive lock `name` if no other holder has it, without waiting.
+    /// The system releases it when its process ends in any way.
+    pub(in crate::local::agent) fn try_lock(root: &Root, name: &str) -> io::Result<Option<Held>> {
+        let dir = root.private_directory()?;
+        Lease::try_acquire(&dir, &Name::text(name)?, Mode::Exclusive)
     }
 
     pub(in crate::local::agent) fn rename(

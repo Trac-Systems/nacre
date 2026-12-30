@@ -72,6 +72,36 @@ fn chmod(path: &Path, mode: u32) {
     fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
 }
 
+/// The node's own endpoint sockets, relative to the data root.
+const ENDPOINTS: [&str; 2] = ["api.sock", "sidecar/sidecar.sock"];
+
+/// A private socket at `path` below the data root, bound and closed so
+/// nothing listens on it. It binds at a short path beside the data root,
+/// within the native address width, and is renamed into place.
+fn leave_socket(home: &Home, path: &str) {
+    use std::os::unix::fs::FileTypeExt;
+    let bound = home.tree.0.join("bound.sock");
+    drop(std::os::unix::net::UnixListener::bind(&bound).unwrap());
+    chmod(&bound, 0o600);
+    let placed = home.data().join(path);
+    fs::rename(&bound, &placed).unwrap();
+    assert!(
+        fs::symlink_metadata(&placed)
+            .unwrap()
+            .file_type()
+            .is_socket()
+    );
+}
+
+/// What a stopped node leaves in its data root: both endpoint sockets.
+fn leave_endpoints(home: &Home) {
+    for path in ENDPOINTS {
+        if fs::symlink_metadata(home.data().join(path)).is_err() {
+            leave_socket(home, path);
+        }
+    }
+}
+
 /// The exported target: the archive and inventory bytes and its record
 /// pins, shared by every test in the process.
 struct Target {
@@ -557,6 +587,11 @@ fn assert_moved(home: &Home, before: &BTreeMap<String, (Vec<u8>, u32, u64)>, fla
     for secret in ["keys", "sidecar/keys", "sessions"] {
         assert!(!sibling.join(secret).exists(), "{secret}");
     }
+    // Stale endpoint sockets are gone, never retired.
+    for path in ENDPOINTS {
+        assert!(fs::symlink_metadata(data.join(path)).is_err(), "{path}");
+        assert!(fs::symlink_metadata(sibling.join(path)).is_err(), "{path}");
+    }
     let old_inputs = if flat {
         sibling.to_path_buf()
     } else {
@@ -582,6 +617,8 @@ fn listed_network_moves_from_the_import_root_and_keeps_keys_and_settings() {
     for flat in [false, true] {
         let home = Home::new(flat, &old);
         home.stage_pair(target);
+        // A stopped node leaves its endpoint sockets behind.
+        leave_endpoints(&home);
         let before = home.snapshot();
         transaction::reset_steps();
         let held = transaction::switch(&home.launcher(), &record, &NoFetch)
@@ -753,6 +790,7 @@ fn an_interrupted_move_finishes_on_restart_from_every_boundary() {
     for stop in 1..=total {
         let home = Home::new(false, &old);
         home.stage_pair(target);
+        leave_endpoints(&home);
         let before = home.snapshot();
         transaction::reset_steps();
         transaction::STOP_AT.set(stop);
@@ -767,6 +805,8 @@ fn an_interrupted_move_finishes_on_restart_from_every_boundary() {
         let data = Root::approve_data(home.data().to_str().unwrap()).unwrap();
         // An abandoned preparation does not keep status busy.
         gate(&data, &home.config, false).unwrap();
+        // The old node may run and stop again before the next attempt.
+        leave_endpoints(&home);
         for _ in 0..2 {
             transaction::reset_steps();
             transaction::switch(&home.launcher(), &record, &NoFetch)
@@ -781,6 +821,7 @@ fn an_interrupted_move_finishes_on_restart_from_every_boundary() {
     // boundary further on; none fetches or stages again.
     let home = Home::new(false, &old);
     home.stage_pair(target);
+    leave_endpoints(&home);
     let mut before = home.snapshot();
     transaction::reset_steps();
     transaction::STOP_AT.set(first_planned);
@@ -918,6 +959,113 @@ fn substitutions_links_and_shared_modes_refuse_before_the_plan() {
         chmod(&home.data().join("training"), 0o700);
         assert!(refused.is_err(), "setup {index}");
         assert_eq!(after, before, "setup {index}");
+    }
+}
+
+/// Only the node's own endpoint sockets are stale. Any other socket, in
+/// the data root, a mixed or a kept directory, or at an endpoint name in
+/// another directory, refuses with the old installation intact and stays
+/// where it is. Without it the same root moves over.
+#[test]
+fn an_unexpected_socket_refuses_before_the_plan() {
+    use std::os::unix::fs::FileTypeExt;
+    let target = target();
+    let old = old_genesis(7);
+    let record = record_for(target, vec![old.hash()]);
+    for path in [
+        "relay.sock",
+        "sidecar/peer.sock",
+        "follow/api.sock",
+        "keys/api.sock",
+    ] {
+        let home = Home::new(false, &old);
+        home.stage_pair(target);
+        leave_endpoints(&home);
+        leave_socket(&home, path);
+        let placed = home.data().join(path);
+        let inode = fs::symlink_metadata(&placed).unwrap().ino();
+        let before = home.snapshot();
+        let refused = transaction::switch(&home.launcher(), &record, &NoFetch);
+        assert_eq!(code(refused), Code::PermissionDenied, "{path}");
+        assert_intact(&home, &before);
+        let meta = fs::symlink_metadata(&placed).unwrap();
+        assert!(meta.file_type().is_socket(), "{path}");
+        assert_eq!(meta.ino(), inode, "{path}");
+        assert!(home.siblings().is_empty(), "{path}");
+        assert!(!home.data().join(SWITCH_DIR).exists(), "{path}");
+
+        fs::remove_file(&placed).unwrap();
+        leave_endpoints(&home);
+        transaction::reset_steps();
+        transaction::switch(&home.launcher(), &record, &NoFetch)
+            .unwrap_or_else(|failure| panic!("{path}: {:?}", failure.details()));
+        assert_moved(&home, &before, false);
+    }
+}
+
+/// The status files an earlier contributor loop wrote readable by group
+/// or others narrow to 0600 and the move completes. A writable loop file,
+/// another kept file with a read bit, a link or a hard link still refuses
+/// with nothing changed.
+#[test]
+fn loop_status_files_readable_by_others_narrow_and_others_refuse() {
+    let target = target();
+    let old = old_genesis(7);
+    let record = record_for(target, vec![old.hash()]);
+
+    let home = Home::new(false, &old);
+    home.stage_pair(target);
+    let loop_files = [
+        ("contributor/status.json", 0o644),
+        ("contributor/history.jsonl", 0o640),
+    ];
+    for (path, mode) in loop_files {
+        chmod(&home.data().join(path), mode);
+    }
+    let mut before = home.snapshot();
+    for (path, mode) in loop_files {
+        let entry = before.get_mut(&format!("data/{path}")).unwrap();
+        assert_eq!(entry.1, mode);
+        entry.1 = 0o600;
+    }
+    transaction::reset_steps();
+    drop(
+        transaction::switch(&home.launcher(), &record, &NoFetch)
+            .unwrap()
+            .expect("the switch writer"),
+    );
+    assert_moved(&home, &before, false);
+
+    let setups: [&dyn Fn(&Path); 7] = [
+        &|data| chmod(&data.join("contributor/status.json"), 0o666),
+        &|data| chmod(&data.join("contributor/status.json"), 0o660),
+        &|data| chmod(&data.join("contributor/history.jsonl"), 0o620),
+        &|data| chmod(&data.join("contributor/sources.json"), 0o644),
+        &|data| chmod(&data.join("training/policy.json"), 0o640),
+        &|data| {
+            let status = data.join("contributor/status.json");
+            fs::remove_file(&status).unwrap();
+            chmod(&data.join("contributor/attempt.json"), 0o644);
+            std::os::unix::fs::symlink("attempt.json", &status).unwrap();
+        },
+        &|data| {
+            chmod(&data.join("contributor/history.jsonl"), 0o644);
+            fs::hard_link(
+                data.join("contributor/history.jsonl"),
+                data.parent().unwrap().join("history-copy"),
+            )
+            .unwrap();
+        },
+    ];
+    for (index, setup) in setups.iter().enumerate() {
+        let home = Home::new(false, &old);
+        home.stage_pair(target);
+        setup(&home.data());
+        let before = home.snapshot();
+        transaction::reset_steps();
+        let refused = transaction::switch(&home.launcher(), &record, &NoFetch);
+        assert!(refused.is_err(), "setup {index}");
+        assert_eq!(home.snapshot(), before, "setup {index}");
     }
 }
 

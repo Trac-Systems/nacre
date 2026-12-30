@@ -130,7 +130,7 @@ function chain() {
   const box = h('a', { class: 'chain', href: '#/blocks' });
   node.listeners.add(() => {
     const { status, offline } = node;
-    const waits = status && (warnings(status.warning).length > 0 || upgrade(status)?.state === 'lacking');
+    const waits = status && (warnings(status.warning).some(({ calm }) => !calm) || upgrade(status)?.state === 'lacking');
     fill(box, offline ? pill('Not answering', 'bad') : !status ? pill('Loading') : [
       standstill() ? pill('Stopped', 'bad')
         : waits ? pill('Needs attention', 'warn') : pill(...synced(status)),

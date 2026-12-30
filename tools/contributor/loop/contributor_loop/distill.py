@@ -34,12 +34,15 @@ All requests go through the local node (`nacre agent teacher`), which
 reads the person's models.json, holds the key and counts each model's
 requests in flight across every caller. A shard comes from one teacher
 model, the first one models.json lists with the teacher role (and that the
-categories file allows). A refusal for capacity waits and asks again with
-the same request, so the node reuses its idempotency key; a request whose
-outcome the node left open is asked again only as the same request of its
-run and is never sent again as a new one. Every request that may have
-reached the model counts toward max_requests, and the end time is checked
-right before each one, also after a wait for steering.
+categories file allows). A refusal for capacity waits with backoff and asks
+again with the same request, so the node reuses its idempotency key; each
+wait is logged, and max_wait_seconds bounds one wait without an answer in
+between. Since every category asks the same model, a wait that passes it
+ends the run, with its reason. A request whose outcome the node left open
+is asked again only as the same request of its run and is never sent again
+as a new one. Every request that may have reached the model counts toward
+max_requests, and the end time is checked right before each one, also
+after a wait for steering.
 
 Each category run writes one shard <TEACHER_DIR>/<source id>/ with
 data.jsonl ({"text", "model", "request_ids", "category", "prompt"} per
@@ -641,9 +644,10 @@ class Session:
     run; a request given up with its outcome open is never sent again, in
     any run: OPEN holds those requests across the shards of one command.
     A request refused as too large is not asked again either: its reply, if
-    any, came after the request reached the model, and the node recorded
-    its step. When two requests in a row get the same refusal, the shard
-    ends rather than paying for the same refusal again."""
+    any, came after the request reached the model. When two requests in a
+    row get the same refusal, the shard ends rather than paying for the
+    same refusal again. WAITED is the current wait for a free place, from
+    the first capacity refusal to the next answer."""
 
     def __init__(self, client, model, shard, config, until=None, clock=time.time, sleep=time.sleep,
                  log=None, rng=None, open_requests=None):
@@ -675,9 +679,13 @@ class Session:
         if self.broken_runs >= 3:
             raise Ended("three node runs of this shard could not continue")
 
+    def stop_reason(self):
+        reason = getattr(self.client, "stop_reason", None)
+        return reason() if reason else "the STOP file is present"
+
     def check_time(self):
         if self.client.stopped():
-            raise Halted("the STOP file is present")
+            raise Halted(self.stop_reason())
         if self.until is not None and self.clock() + self.config["request_seconds"] > self.until:
             raise Halted("no request can finish before the end time")
 
@@ -692,6 +700,22 @@ class Session:
         self.waited += seconds
         if self.waited > self.config["max_wait_seconds"]:
             raise Ended("waited longer than max_wait_seconds (%s)" % why)
+        self.sleep(seconds)
+
+    def wait_for_place(self, busy, refusal):
+        """Wait before asking again after the BUSY-th capacity refusal in a
+        row. The wait counts from the first refusal to the next answer."""
+        base = min(120.0, 5.0 * (1 << min(busy, 5)))
+        seconds = base + self.rng.uniform(0, base / 2)
+        if busy == 0:
+            self.log("the node has no free place for %s now (%s); the same request is asked again with backoff, "
+                     "for up to max_wait_seconds (%d s) without an answer" % (
+                         self.model, refusal, self.config["max_wait_seconds"]))
+        if self.waited + seconds > self.config["max_wait_seconds"]:
+            raise Halted("the node had no free place for %s for %d s, longer than max_wait_seconds (%d s); every "
+                         "category asks this model, so the run ends here; the node said: %s" % (
+                             self.model, round(self.waited), self.config["max_wait_seconds"], refusal))
+        self.waited += seconds
         self.sleep(seconds)
 
     def ask(self, messages, max_tokens, effort):
@@ -715,7 +739,10 @@ class Session:
             try:
                 reply = self.client.complete("teacher", self.model, self.run(), self.step, messages, **options)
             except chat.Stopped:
-                raise Halted("the STOP file is present") from None
+                raise Halted(self.stop_reason()) from None
+            except chat.Unsendable as error:
+                self.log("teacher request not sent: %s" % error)
+                return None
             except chat.Invalid:
                 # The node completed the step, but its request ID cannot be kept.
                 self.step += 1
@@ -723,9 +750,8 @@ class Session:
                 return None
             except chat.AccessError as error:
                 if chat.capacity(error):
-                    base = min(120.0, 5.0 * (1 << min(busy, 5)))
+                    self.wait_for_place(busy, str(error)[:300])
                     busy += 1
-                    self.wait(base + self.rng.uniform(0, base / 2), "capacity")
                     continue
                 if chat.policy(error):
                     if self.step == 0 and self.index == 0 and self.requests == 0:
@@ -768,6 +794,9 @@ class Session:
             self.requests += 1
             self.failures = 0
             self.refused = None
+            if busy:
+                self.log("the teacher model answered after a wait of %d s for a free place" % round(self.waited))
+            self.waited = 0.0
             if self.config["pause_seconds"]:
                 self.sleep(self.config["pause_seconds"])
             return reply
@@ -944,12 +973,14 @@ def teacher_model(selection, config):
 
 
 def run(client, contributor, config, out, only=None, until=None, records=None, clock=time.time,
-        sleep=time.sleep, log=None, rng=None):
-    """Every selected category once. Returns the shard summaries."""
+        sleep=time.sleep, log=None, rng=None, ended=None):
+    """Every selected category once. Returns the shard summaries; ENDED, a
+    list, receives the reason when the run ends before its last category."""
     log = log or (lambda text: print(text, file=sys.stderr))
     rng = rng or random.Random()
     if client.stopped():
-        raise Halted("the STOP file is present; no teacher request is sent")
+        reason = getattr(client, "stop_reason", None)
+        raise Halted("%s; no teacher request is sent" % (reason() if reason else "the STOP file is present"))
     try:
         selection = client.selection()
     except chat.AccessError as error:
@@ -996,6 +1027,8 @@ def run(client, contributor, config, out, only=None, until=None, records=None, c
             summaries.append(write_shard(out, ident, model, category, config, got, rejected, contributor, now))
         if halted is not None:
             log("distill ends: %s" % halted)
+            if ended is not None:
+                ended.append(str(halted))
             break
     return summaries
 

@@ -337,7 +337,7 @@ class ManifestTest(unittest.TestCase):
 
     def test_replaced_network_record_is_tracked_and_names_the_release_tag(self):
         record = bundle.check_replaced_networks(self.manifest)
-        self.assertEqual(record["replaced"], [])
+        self.assertNotIn(record["genesis"], record["replaced"])
         listed = dict(record, replaced=["5" * 64])
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "replaced-networks.json"

@@ -45,7 +45,10 @@ class Node:
         self.completed = []
         self.refused = []
 
-    def __call__(self, command, input=b"", capture_output=True, timeout=None):
+    def __call__(self, command, input=b"", capture_output=True, timeout=None, start_new_session=False):
+        # The node runs in a session of its own, out of reach of a signal
+        # to the loop's process group.
+        assert start_new_session, command
         operation = command[3]
         if operation == "models":
             selection = {"configured": True, "steering": "auto", "planners": [], "teachers": [MODEL],

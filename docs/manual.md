@@ -716,10 +716,17 @@ requests through the node, such as the contributor loop: each model's `id`, `rol
 token, request or time-of-day limit. What you spend with your provider is between you and it.
 When the endpoint answers 429 or 503, the command waits as `Retry-After` says or backs off,
 and a reply that names another model than the one asked for stops further requests to that
-model. Every request frees its place when it ends. One that was never sent, such as one whose
+model. A request the endpoint refused that way before processing it is refused for capacity
+and asked again as it is. Every request frees its place when it ends, also when a signal or a
+crash ends its `nacre agent` process before it records the outcome: each process holds a lock
+of its own while its request may be in flight, and the next admission frees the place of a
+request whose lock is free (or that an earlier version admitted, which names no lock), as one
+whose outcome is unknown. One that was never sent, such as one whose
 connection was refused, is asked again as it is. One whose outcome is unknown, such as one cut
 by its timeout or by a stop, is sent again only as the same request at the same step, with the
-same `Idempotency-Key`, until `nacre agent confirm-cancel` records its cancellation.
+same `Idempotency-Key`, until `nacre agent confirm-cancel` records its cancellation. A reply
+completes its step only when it prints whole as the command's result, which `--json` bounds at
+16 MiB with escapes; a larger one is refused as `too-large` and its run cannot continue.
 
 Stop any running node before reviewing an MCP launch. The host grants standing
 permission for `nacre_node_start` with a private

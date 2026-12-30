@@ -31,8 +31,9 @@ ROLES = ("contributor", "teacher")
 # The node's own limit applies too; this bounds the wait for its answer.
 NODE_MARGIN_SECONDS = 60
 # The node prints a model's reply as one JSON envelope of at most 16 MiB,
-# escapes and newline included.
+# escapes and newline included, and reads a job of at most 16 MiB.
 MAX_REPLY_BYTES = 16 << 20
+MAX_JOB_BYTES = 16 << 20
 # A reasoning effort as the node passes it on: a short word.
 EFFORT = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 # The node's fixed refusals: no place free for the model right now, and a
@@ -55,6 +56,10 @@ class Stopped(AccessError):
 
 class Invalid(AccessError):
     """The node accepted a reply the loop cannot record (no request ID it can keep)."""
+
+
+class Unsendable(AccessError):
+    """The job is larger than the node reads: it is not sent."""
 
 
 def capacity(error):
@@ -117,12 +122,22 @@ class Client:
     def stopped(self):
         return os.path.exists(os.path.join(self.state_dir, "STOP"))
 
+    def stop_reason(self):
+        """Why stopped() holds, for the log."""
+        return "the STOP file is present"
+
     def _call(self, operation, job=None):
         command = [self.nacre, "--json", "agent", operation, "--data", self.data]
         payload = json.dumps(job, sort_keys=True, separators=(",", ":")).encode() if job is not None else b""
+        if len(payload) > MAX_JOB_BYTES:
+            raise Unsendable("the job is larger than the node reads (%d bytes); it is not sent" % MAX_JOB_BYTES)
         try:
+            # The node runs in a session of its own: a signal to the loop's
+            # process group (a stop at the terminal or by the scheduler) ends
+            # dispatch, while the request in flight finishes and the node
+            # records its outcome.
             done = self.runner(command, input=payload, capture_output=True,
-                               timeout=self.timeout + NODE_MARGIN_SECONDS)
+                               timeout=self.timeout + NODE_MARGIN_SECONDS, start_new_session=True)
         except subprocess.TimeoutExpired:
             raise AccessError("nacre agent %s did not answer in time" % operation) from None
         except OSError as error:

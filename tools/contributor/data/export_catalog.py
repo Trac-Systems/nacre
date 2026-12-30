@@ -1,5 +1,15 @@
 #!/usr/bin/env python3
-"""Export exam Documents from DIR/objects as JSON lines for prepare.py --catalog."""
+"""Export exam Documents as JSON lines for prepare.py --catalog.
+
+DIR is a founding bundle or a node data directory. The Documents are catalog
+objects, read where the node reads its definition: DIR/initial-inputs/objects
+in a data directory the node provisioned, else DIR/objects (a founding bundle
+or a data directory with its inputs at the top). The node's local-objects
+folder holds per-caller copies of other objects, not the catalog. When that
+folder is missing or holds no exam Document, there is nothing to export: the
+command says so on stderr, leaves --out as it was and exits 0. An invalid
+typed Document fails the export and also leaves --out as it was.
+"""
 
 import argparse
 import json
@@ -24,11 +34,27 @@ def document_reader(raw, limit):
     return reader
 
 
+INITIAL_INPUTS = "initial-inputs"
+
+
+class NothingToExport(Exception):
+    pass
+
+
+def objects_dir(root):
+    """The catalog objects folder of ROOT, as the node finds its definition."""
+    inputs = root / INITIAL_INPUTS
+    return (inputs if inputs.is_dir() else root) / "objects"
+
+
 def documents(root):
     """Read both digest filenames and typed filenames used for local staging."""
     seen = set()
     limit = CATALOG_BYTES[DOCUMENT]
-    for path in sorted((root / "objects").iterdir()):
+    folder = objects_dir(root)
+    if not folder.is_dir():
+        raise NothingToExport(f"{root} has no catalog objects folder ({folder.relative_to(root)})")
+    for path in sorted(folder.iterdir()):
         match = OBJECT_NAME.fullmatch(path.name)
         if match is None or not path.is_file():
             continue
@@ -56,7 +82,7 @@ def documents(root):
         seen.add(ident)
         yield {"id": ident, "tokens": tokens}
     if not seen:
-        raise ValueError("no exam Documents found in the objects directory")
+        raise NothingToExport(f"no exam Document in {folder}")
 
 
 def main(argv=None):
@@ -72,6 +98,8 @@ def main(argv=None):
             for record in documents(args.directory):
                 handle.write(json.dumps(record, separators=(",", ":")) + "\n")
         temporary.replace(args.out)
+    except NothingToExport as error:
+        print(f"export_catalog: nothing to export: {error}; {args.out} is left as it was", file=sys.stderr)
     except (OSError, ValueError) as error:
         parser.exit(1, f"export_catalog: {error}\n")
     finally:

@@ -887,7 +887,6 @@
       "Finality conflict. Advancement is stopped pending explicit recovery.",
       "RandomX VM preparation is in progress.",
       "RandomX VM preparation failed.",
-      "RandomX VM readiness is unavailable for the next key.",
       "Local score-check coverage is unavailable.",
       "Protected work storage needs to be reopened.",
       "Protected work needs review after a branch change.",
@@ -901,6 +900,7 @@
     "lacking": "Upgrade c3c3c3c3 is locked in for activation at 10081, but this software lacks support for 7:BaseMax, 6:TrialBlocks. Upgrade before 10081 or decide on rejection.",
     "refused": "Upgrade c3c3c3c3 is rejected locally at 10081. This node follows the split domain from that height.",
     "shown": [
+      "RandomX VM readiness is unavailable for the next key.",
       "Head work and improvements include claims beyond the verified boundary.",
       "Peers advertise descendants beyond the checked tip. They remain unchecked claims."
     ],

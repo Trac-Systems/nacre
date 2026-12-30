@@ -848,6 +848,7 @@ fn a_refused_connection_is_unsent_and_frees_the_list_wide_place() {
             models.model(&task.chat.model).unwrap(),
             models.max_in_flight(),
             [7; 32],
+            crate::local::agent::tests::held(&config),
             || Ok(100),
         )
     };

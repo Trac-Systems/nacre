@@ -81,6 +81,12 @@ pub(super) fn reserve(
     state.reserve(task, role, &models.models()[0], now, payload)
 }
 
+/// A holder lock kept for the rest of the test, as a `nacre agent` process
+/// keeps its own while its request is in flight.
+pub(super) fn held(config: &Root) -> &'static scheduler::Holder {
+    Box::leak(Box::new(Scheduler(config).hold().unwrap()))
+}
+
 pub(super) fn fixtures(root: &Root) {
     for role in [Role::Contributor, Role::Teacher] {
         root.create_dir(role.fixtures()).unwrap();
@@ -277,6 +283,7 @@ fn a_list_wide_limit_counts_requests_across_every_model() {
             models.model(&task.chat.model).unwrap(),
             total,
             [6; 32],
+            held(&config),
             || Ok(100),
         )
     };
@@ -662,6 +669,7 @@ fn a_stop_refuses_dispatch_and_an_interrupted_request_replays_only_with_its_key(
             models.model(&task.chat.model).unwrap(),
             models.max_in_flight(),
             [2; 32],
+            held(&config),
             || Ok(100),
         )
     };
@@ -1072,6 +1080,7 @@ fn a_changed_list_refuses_the_reservation_of_a_job_checked_against_the_old_one()
             models.model(MODEL_B).unwrap(),
             models.max_in_flight(),
             [3; 32],
+            held(&config),
             || {
                 same_list(&config, &models)?;
                 Ok(100)
@@ -1121,6 +1130,7 @@ fn an_unknown_outcome_frees_its_place_and_replays_only_with_its_key() {
             models.model(&task.chat.model).unwrap(),
             models.max_in_flight(),
             [payload; 32],
+            held(&config),
             || Ok(100),
         )
     };
@@ -1168,6 +1178,7 @@ fn settling_waits_for_the_lock_longer_than_an_admission() {
             models.model(&task.chat.model).unwrap(),
             models.max_in_flight(),
             [4; 32],
+            held(&config),
             || Ok(100),
         )
     };
@@ -1196,4 +1207,137 @@ fn settling_waits_for_the_lock_longer_than_an_admission() {
             .unwrap();
     });
     admit(&other).unwrap();
+}
+
+/// A `nacre agent` process that ends without recording its outcome, for
+/// example when a signal stops it mid-request, gives its place back: the
+/// next admission finds its holder lock free and takes the request as one
+/// whose outcome is unknown. Its run continues only with the same request
+/// under the same key. A place whose process is still running stays held,
+/// and so does none of an earlier version's reservations, which name no
+/// holder.
+#[test]
+fn a_place_whose_process_ended_unrecorded_is_freed() {
+    let tree = TestTree::new();
+    let data = tree.root();
+    let config = data.create_dir("config").unwrap();
+    let models = one_at_a_time();
+    let task = job("signalled", MODEL_A, "batch", false);
+    let next = job("next", MODEL_A, "batch", false);
+    let admit = |task: &Job, payload: u8, holder: &scheduler::Holder| {
+        reserve_dispatch(
+            &data,
+            &Scheduler(&config),
+            task,
+            Role::Teacher,
+            models.model(&task.chat.model).unwrap(),
+            models.max_in_flight(),
+            [payload; 32],
+            holder,
+            || Ok(100),
+        )
+    };
+    let ended = Scheduler(&config).hold().unwrap();
+    let key = admit(&task, 1, &ended).unwrap();
+    // While its process holds the lock, the one place stays taken.
+    let running = Scheduler(&config).hold().unwrap();
+    assert_eq!(admit(&next, 2, &running), Err(Error::Capacity));
+    drop(running);
+    // The process ends without settling: its lock is free, and the next
+    // admission, which may take that same lock, frees the place.
+    drop(ended);
+    let holder = Scheduler(&config).hold().unwrap();
+    let next_key = admit(&next, 2, &holder).unwrap();
+    Scheduler(&config)
+        .settle(|state| {
+            state.finish(
+                &next,
+                &next_key,
+                completed("fixture-receipt"),
+                at(100),
+                0,
+                [0; 32],
+            )
+        })
+        .unwrap();
+    // The abandoned request may have reached the model: another request at
+    // its step is refused, and the same one is asked again with its key.
+    assert_eq!(admit(&task, 3, &holder), Err(Error::Policy));
+    assert_eq!(admit(&task, 1, &holder).unwrap(), key);
+    Scheduler(&config)
+        .settle(|state| {
+            state.finish(
+                &task,
+                &key,
+                completed("fixture-receipt-2"),
+                at(100),
+                0,
+                [0; 32],
+            )
+        })
+        .unwrap();
+    // A reservation that names no holder, as an earlier version wrote it, is
+    // freed the same way.
+    let legacy = job("legacy", MODEL_A, "batch", false);
+    Scheduler(&config)
+        .update(|state| {
+            state.reserve(
+                &legacy,
+                Role::Teacher,
+                models.model(MODEL_A).unwrap(),
+                100,
+                [5; 32],
+            )
+        })
+        .unwrap();
+    let after = job("after-legacy", MODEL_A, "batch", false);
+    let after_key = admit(&after, 6, &holder).unwrap();
+    Scheduler(&config)
+        .settle(|state| {
+            state.finish(
+                &after,
+                &after_key,
+                completed("fixture-receipt-3"),
+                at(100),
+                0,
+                [0; 32],
+            )
+        })
+        .unwrap();
+}
+
+/// A completed reply too large for the command's result envelope is never
+/// recorded as a completed step: the request is refused as too large. A
+/// reply that fits is delivered as it is. A request the endpoint refused as
+/// busy before processing it is refused for capacity.
+#[test]
+fn only_a_reply_that_prints_completes_its_step() {
+    use crate::local::manifest::schema::JSON_BYTES;
+
+    let delivered = |text: String| {
+        deliverable(client::Delivery {
+            outcome: completed("fixture-receipt"),
+            response: Some(text),
+            refusal: None,
+        })
+    };
+    // Each quote prints as two bytes: half the envelope does not fit.
+    let large = delivered("\"".repeat(JSON_BYTES / 2));
+    assert!(large.response.is_none());
+    assert!(matches!(large.outcome, Outcome::Failed));
+    assert_eq!(large.refusal, Some(Error::OutputTooLarge));
+    assert!(matches!(
+        Failure::from(large.refusal.unwrap()),
+        Failure::OutputTooLarge
+    ));
+    let fits = "\"".repeat(JSON_BYTES / 2 - 64);
+    let small = delivered(fits.clone());
+    assert_eq!(small.response.as_deref(), Some(fits.as_str()));
+    assert!(matches!(small.outcome, Outcome::Completed { .. }));
+    assert_eq!(refusal(&Outcome::Retry(None), None), Error::Capacity);
+    assert_eq!(refusal(&Outcome::Unknown, None), Error::Transport);
+    assert_eq!(
+        refusal(&Outcome::Retry(None), Some(Error::OutputTooLarge)),
+        Error::OutputTooLarge
+    );
 }
