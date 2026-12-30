@@ -1,10 +1,10 @@
 // Mining: one switch, what it earned, and the blocks it found. What the miner
 // tried and its stake have tabs of their own.
 
-import { call, collect, everything, propose, served } from '/api.js';
+import { call, collectPages, everything, propose, served } from '/api.js';
 import { bins, coin, columns, segments, trace } from '/charts.js';
 import { h } from '/dom.js';
-import { ago, blocks, compact, count, money, until, words } from '/format.js';
+import { BLOCKS_PER_DAY, NACRE, ago, blocks, compact, count, money, until, words } from '/format.js';
 import { big } from '/plan.js';
 import { canReadHeaders, follows, headers, miner, minerSays, node, sample, startFollowing, stopNode } from '/state.js';
 import { account, button, confirm, dialog, empty, explain, facts, form, id, kindName, kv, lead, paged, pages, pill, sections, stats, table, toast } from '/ui.js';
@@ -120,7 +120,7 @@ function starter({ setup, accounts }, reload) {
         title: 'Start mining?', why: RESTART,
         body: facts(kv('Pay to', account(payout, node.network)), kv('Computer power', `${count(share)} of ${count(cores)} cores`)),
         yes: 'Start mining', tone: 'go',
-        done: () => { toast('Mining starts'); node.setPayout(payout); redraw(); },
+        done: () => { toast('Mining starts'); node.livePayout = payout; node.setPayout(payout); redraw(); },
       });
     },
   });
@@ -136,7 +136,7 @@ function machine(scope) {
       const setup = hosted ? await call('work/mining-setup') : null;
       // Stop needs no chain state. Only the start form lists the accounts, all of them.
       const accounts = setup?.available && !setup.running && !setup.start && !setup.blocked ? await everything('wallet/accounts') : [];
-      const payout = (setup?.running || setup?.start) && setup.payout ? setup.payout : node.payout;
+      const payout = (setup?.running || setup?.start) && setup.payout ? setup.payout : node.miningPayout;
       const status = payout ? settled(await call('work/mining-status', { payout })) : null;
       return { setup, accounts, status: status && { ...status, paged: setup?.available === true, speeds: speed(payout, status), resync: follows(node.status).start && served('node/sync') } };
     },
@@ -181,7 +181,23 @@ const PAY = [
   ['Improvement share', 'var(--c3)', ['producer-cut']],
   ['Training reward', 'var(--c2)', ['author']],
 ];
-const DAY = 144n;
+const LIMIT = 400;
+const mined = row => ['block-pay', 'producer-cut', 'tips'].includes(row.kind);
+const sum = rows => rows.reduce((total, row) => total + big(row.amount), 0n);
+
+/** Wallet earnings are newest first. Even a single block can straddle the last page. */
+export async function income(owner, keep = mined, operation = 'wallet/earnings') {
+  const { items, more } = await collectPages(operation, { account: owner }, LIMIT);
+  const rows = items.filter(row => keep(row) && row.asset === NACRE);
+  const head = big(node.status.head.height);
+  const from = head - BigInt(BLOCKS_PER_DAY);
+  const covered = !more || (operation === 'wallet/earnings' && big(items.at(-1).at.height) <= from);
+  const recent = covered ? sum(rows.filter(row => big(row.at.height) > from)) : null;
+  return { rows, recent, all: sum(rows), more, head };
+}
+
+export const WINDOW = `Last ${BLOCKS_PER_DAY} blocks`;
+export const LATEST = `Latest ${LIMIT} entries`;
 
 /** Income by block in at most 24 groups. Every kind keeps its color. */
 export function earnings(scope, owner, title, { keep = () => true, operation = 'wallet/earnings', why, none = 'Rewards show up here.' } = {}) {
@@ -190,20 +206,17 @@ export function earnings(scope, owner, title, { keep = () => true, operation = '
     needs: [operation],
     wide: true,
     live: true,
-    load: () => collect(operation, { account: owner }, 400),
-    render: all => {
-      const rows = all.filter(entry => keep(entry) && /^0+$/.test(entry.asset));
-      if (!rows.length) return empty('Nothing yet', none);
+    load: () => income(owner, keep, operation),
+    render: ({ rows, recent, all, more, head }) => {
+      if (!rows.length) return more ? empty(LATEST, 'No matching rewards in these entries.') : empty('Nothing yet', none);
       const seen = [...new Set(rows.map(entry => entry.kind))];
       const groups = PAY.filter(([, , kinds]) => kinds.some(kind => seen.includes(kind)));
       const rest = seen.filter(kind => !PAY.some(([, , kinds]) => kinds.includes(kind)));
       if (rest.length) groups.push([rest.length === 1 ? kindName(rest[0]) : 'Other', groups.length ? 'var(--quiet)' : 'var(--c2)', rest]);
-      const sum = list => list.reduce((total, entry) => total + BigInt(entry.amount), 0n);
-      const head = big(node.status.head.height);
       const locked = sum(rows.filter(entry => entry.unlock !== null && big(entry.unlock) > head));
       return [
-        stats(lead(coin(sum(rows.filter(entry => big(entry.at.height) > head - DAY))), 'Today'), lead(coin(sum(rows)), all.length >= 400 ? 'Lately' : 'In all'),
-          rows.some(entry => entry.unlock !== null) && lead(coin(locked), 'Not ready yet', undefined, 'You can spend mined coins after 100 blocks, about 17 hours.')),
+        stats(lead(recent === null ? 'Not known' : coin(recent), WINDOW), lead(coin(all), more ? LATEST : 'In all'),
+          rows.some(entry => entry.unlock !== null) && lead(coin(locked), more ? 'Locked in these entries' : 'Not ready yet', undefined, 'You can spend mined coins after 100 blocks, about 17 hours.')),
         columns({
           label: title, unit: 'NACRE', series: groups.map(([name]) => name), colors: groups.map(([, color]) => color),
           rows: bins(rows, entry => groups.findIndex(([, , kinds]) => kinds.includes(entry.kind)), groups.length, entry => BigInt(entry.amount)).map(bin => ({ ...bin, parts: bin.sums.map(units => Number(units) / 1e8) })),
@@ -216,22 +229,27 @@ export function earnings(scope, owner, title, { keep = () => true, operation = '
 
 /** What the live network pays (spec 07). A test network can pay something else. */
 const TERMS = 'Each block pays 0.25 NACRE and its tips. If it makes the model better, the miner also gets one eighth of that reward.';
-export const miningPay = (scope, owner, title) => earnings(scope, owner, title, { keep: entry => ['block-pay', 'producer-cut', 'tips'].includes(entry.kind), why: node.network === 1 ? TERMS : `On the live network: ${TERMS}`, none: 'Your first block shows up here.' });
+export const miningPay = (scope, owner, title) => earnings(scope, owner, title, { keep: mined, why: node.network === 1 ? TERMS : `On the live network: ${TERMS}`, none: 'Your first block shows up here.' });
 
 /** The blocks this account mined, newest first. */
 const found = (scope, owner) => canReadHeaders() && scope.panel({
   title: 'Blocks you found', wide: true, live: true, needs: ['wallet/earnings'],
   load: async () => {
-    const rows = await collect('wallet/earnings', { account: owner }, 400);
-    const won = rows.filter(row => row.kind === 'block-pay').slice(0, 20);
-    const all = new Map((await headers(won.slice(0, 10).map(row => row.at))).map(row => [row.id, row]));
-    const paid = at => rows.filter(row => row.at.height === at && ['block-pay', 'producer-cut', 'tips'].includes(row.kind)).reduce((sum, row) => sum + BigInt(row.amount), 0n);
-    return won.slice(0, 10).map(row => ({ height: row.at.height, time: all.get(row.at.block_id)?.time, paid: paid(row.at.height), unlock: row.unlock }));
+    const { items, more } = await collectPages('wallet/earnings', { account: owner }, LIMIT);
+    const rows = items.filter(row => mined(row) && row.asset === NACRE);
+    const won = rows.filter(row => row.kind === 'block-pay').slice(0, 10);
+    const all = new Map((await headers(won.map(row => row.at))).map(row => [row.id, row]));
+    const cut = more && items.at(-1).at.height;
+    const blocks = won.map(row => ({
+      height: row.at.height, time: all.get(row.at.block_id)?.time, unlock: row.unlock,
+      paid: row.at.height === cut ? null : sum(rows.filter(item => item.at.height === row.at.height)),
+    }));
+    return { blocks, more };
   },
-  render: rows => (rows.length ? table(['Block', 'Mined', 'Reward', 'State'], rows.map(row => [
-    h('a', { class: 'row-link', href: `#/blocks/${row.height}` }, count(row.height)), row.time ? ago(row.time) : '', coin(row.paid),
+  render: ({ blocks, more }) => (blocks.length ? table(['Block', 'Mined', 'Reward', 'State'], blocks.map(row => [
+    h('a', { class: 'row-link', href: `#/blocks/${row.height}` }, count(row.height)), row.time ? ago(row.time) : '', row.paid === null ? 'Not known' : coin(row.paid),
     row.unlock === null || big(row.unlock) <= big(node.status.head.height) ? pill('Ready to spend', 'ok') : pill(`Ready ${until(row.unlock, node.status.head.height).replace(/^in [\d,]+ blocks?, about/, 'in about')}`)]))
-    : empty('No blocks yet', 'It can take a while. Everyone who mines competes for each block.')),
+    : more ? empty(LATEST, 'No mined blocks in these entries.') : empty('No blocks yet', 'It can take a while. Everyone who mines competes for each block.')),
 });
 
 // ---- what the miner tried
@@ -242,7 +260,7 @@ const JOB = {
 
 /** What the miner worked on lately and what came of it. */
 function history(scope) {
-  const { payout } = node;
+  const payout = node.miningPayout;
   if (!payout) return none();
   return scope.panel({
     title: 'Latest tries',
@@ -310,7 +328,7 @@ function openWork(item, head) {
 const STAKE = 'Mining works without one. With a stake, a miner can include larger improvements before it has checked them in full. A wrong block costs part of the stake.';
 
 function stake(scope) {
-  const { payout } = node;
+  const payout = node.miningPayout;
   if (!payout) return none();
   return [
     scope.panel({
@@ -354,7 +372,10 @@ function stake(scope) {
 const none = () => h('section', { class: 'card wide' }, h('div', { class: 'card-body' }, empty('You need an account first', 'Start mining to set one up.', h('a', { class: 'btn go small', href: '#/mining' }, 'Set up mining'))));
 
 const VIEWS = {
-  overview: ['Overview', scope => [machine(scope), node.payout && [miningPay(scope, node.payout, 'Earnings'), found(scope, node.payout)]]],
+  overview: ['Overview', scope => {
+    const payout = node.miningPayout;
+    return [machine(scope), payout && [miningPay(scope, payout, 'Earnings'), found(scope, payout)]];
+  }],
   history: ['History', history], stake: ['Stake', stake],
 };
 

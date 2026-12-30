@@ -10,13 +10,9 @@ import { CONFLICT, chosenSplit, follows, headers, miner, node, standstill, start
 import { part } from '/training.js';
 import { button, copyBox, empty, id, notice, pill, table } from '/ui.js';
 import { strip } from '/views/blocks.js';
+import { LATEST, WINDOW, income } from '/views/mining.js';
 import { shared } from '/views/model.js';
 import { makeAccount } from '/views/wallet.js';
-
-const MINED = ['block-pay', 'producer-cut', 'tips'];
-/** Blocks in a day. */
-const DAY = 144n;
-const sum = rows => rows.reduce((all, row) => all + BigInt(row.amount), 0n);
 
 const go = (href, text, tone = 'sec') => h('a', { class: `btn ${tone} small`, href }, text);
 const pairs = rows => h('dl', null, rows.filter(Boolean).map(([name, value]) => h('div', null, h('dt', null, name), h('dd', null, value))));
@@ -74,7 +70,7 @@ const sync = scope => tile(scope, {
  * own and the one a miner pays, or else those they watch.
  */
 function accounts() {
-  const mine = new Set([...node.own.keys(), node.payout].filter(Boolean));
+  const mine = new Set([...node.own.keys(), node.miningPayout].filter(Boolean));
   return [...(mine.size ? mine : node.watched.keys())].slice(0, 8);
 }
 const nameOf = account => node.own.get(account) || node.watched.get(account) || `${address(account, node.network).slice(0, 14)}…`;
@@ -104,25 +100,26 @@ const wallet = scope => tile(scope, {
 const mining = scope => tile(scope, {
   title: 'Mining', glyph: 'mine',
   load: async () => {
-    if (!node.payout) return { off: true };
+    const payout = node.miningPayout;
+    if (!payout) return { off: true };
     const [now, earned] = await Promise.all([
-      served('work/mining-status') ? call('work/mining-status', { payout: node.payout }) : null,
-      served('wallet/earnings') ? collect('wallet/earnings', { account: node.payout }, 400).catch(() => []) : [],
+      served('work/mining-status') ? call('work/mining-status', { payout }) : null,
+      served('wallet/earnings') ? income(payout).catch(() => null) : null,
     ]);
-    const rows = earned.filter(row => MINED.includes(row.kind) && row.asset === NACRE);
-    const from = BigInt(node.status.head.height) - DAY;
-    const more = earned.length >= 400;
+    if (earned === null) return { now, found: now?.blocks_won ?? null, all: null };
+    const { rows, recent, all, more } = earned;
     // The node counts every block. The list of earnings is cut, so it stands in only while it is whole.
     const found = now?.blocks_won ?? (more ? null : rows.filter(row => row.kind === 'block-pay').length);
-    return { now, today: sum(rows.filter(row => BigInt(row.at.height) > from)), all: sum(rows), found, more };
+    return { now, recent, all, found, more };
   },
-  render: ({ off, now, today, all, found, more }) => {
+  render: ({ off, now, recent, all, found, more }) => {
     const { state } = now ? miner(now) : { state: 'off' };
     const [mark, text] = { on: [['On', 'ok'], 'Mining'], waiting: [['Waiting', 'warn'], 'Waiting'], off: [['Off'], 'Not mining'] }[standstill() ? 'off' : state];
-    const idle = off || (state === 'off' && all === 0n);
+    const idle = off || (state === 'off' && !more && all === 0n);
     return {
       mark, figure: idle || found === null ? text : [count(found), h('span', null, 'Blocks found')],
-      rows: idle ? [] : [['Earned today', coin(today)], [more ? 'Earned lately' : 'Earned in all', coin(all)]],
+      rows: idle ? [] : all === null ? [['Earnings', 'Not known']]
+        : [[WINDOW, recent === null ? 'Not known' : coin(recent)], [more ? LATEST : 'Earned in all', coin(all)]],
       actions: go('#/mining', state === 'off' ? 'Start mining' : 'Open mining'),
     };
   },

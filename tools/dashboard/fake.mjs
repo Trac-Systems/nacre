@@ -361,7 +361,7 @@ function world(scene, served, message = { role: 'assistant', content: 'Hello.' }
       'serve/tab-keys': () => data.keys.map(seed => ({ key: hybrid(seed).toString('base64url'), digest: digest(hybrid(seed)) })),
       'exam/posts': () => (scene === 'empty' ? [] : ['ab'.repeat(32), hash('failed opening'), hash('returned'), hash('fresh post')].map(post)),
       'work/agent-profiles': () => [{ label: 'inert', elapsed_ms: '5000', drain_ms: '1000', jobs: 1, processes: '1', cpu_slots: '1', rss: '67108864', output: '65536', scratch: '65536', signals: 0 }, { label: 'fixture', elapsed_ms: '600000', drain_ms: '5000', jobs: 2, processes: '4', cpu_slots: '2', rss: '2147483648', output: '1048576', scratch: '268435456', signals: 0 }],
-      'wallet/earnings': input => [...mined(input.account), ...(input.account === me ? rewards : [])], 'wallet/history': ({ account }) => (fresh(account) ? [] : [entry(base - 3, 'transfer-in', 250000000n), entry(base - 12, 'transfer-out', 1250000000n), { ...entry(base - 12, 'fee', 543000n), id: hash('stream tx') }, { ...entry(base - 12, 'stream-open', 1000n * COIN), id: hash('stream tx'), payment_deposit: String(1000n * COIN) }, { ...entry(base - 12, 'deposit', 250000n), id: hash('stream tx') }, entry(base - 30, 'deposit', 2110000n), { ...entry(base - 31, 'tab-open', 800000000n), tab_deposit: '800000000' }, ...rewards.slice(0, 40)]),
+      'wallet/earnings': input => data.earnings ? data.earnings(entry, head) : [...mined(input.account), ...(input.account === me ? rewards : [])], 'wallet/history': ({ account }) => (fresh(account) ? [] : [entry(base - 3, 'transfer-in', 250000000n), entry(base - 12, 'transfer-out', 1250000000n), { ...entry(base - 12, 'fee', 543000n), id: hash('stream tx') }, { ...entry(base - 12, 'stream-open', 1000n * COIN), id: hash('stream tx'), payment_deposit: String(1000n * COIN) }, { ...entry(base - 12, 'deposit', 250000n), id: hash('stream tx') }, entry(base - 30, 'deposit', 2110000n), { ...entry(base - 31, 'tab-open', 800000000n), tab_deposit: '800000000' }, ...rewards.slice(0, 40)]),
       'wallet/session-keys': input => {
         if (fresh(input.account)) throw { code: 'not-found', message: 'The requested item was not found.', hint: '' };
         // The twin has the lane, the actions and the end of key 0. With a gap in the numbers only the rest tells them apart.
@@ -472,7 +472,7 @@ function world(scene, served, message = { role: 'assistant', content: 'Hello.' }
         // A waiting miner holds all work and reads as not active.
         ...(data.waits && { active: false, hash_rate: null, template: null, mode: 'idle', required: '0', bond: '0', usable_bond: '0', return_height: null, warning: data.waits }),
         ...(trouble && { mode: 'full', required: '0', bond: '0', usable_bond: '0', return_height: null, warning: 'unavailable' }),
-        ...((scene === 'empty' || !data.mining.running || input.payout !== data.mining.payout) && { active: false, hash_rate: null, stale_work: '0', configured: null, grant: null, authority: null, limit: '0', free: '0', locked: '0', remaining_risk: '0', usable_bond: '0', template: null, mode: 'idle', required: '0', bond: '0', return_height: null, warning: 'unavailable' }) }),
+        ...((scene === 'empty' || (!data.mining.running && data.mining.state !== 'mining-run') || input.payout !== data.mining.payout) && { active: false, hash_rate: null, stale_work: '0', configured: null, grant: null, authority: null, limit: '0', free: '0', locked: '0', remaining_risk: '0', usable_bond: '0', template: null, mode: 'idle', required: '0', bond: '0', return_height: null, warning: 'unavailable' }) }),
       'work/mining-setup': () => ({ ...data.mining }),
       'work/mining-start': ({ payout, threads }) => {
         if (threads > data.mining.cores) throw { code: 'limit-exceeded', message: 'An operation limit was exceeded.', hint: '' };
@@ -602,12 +602,12 @@ function world(scene, served, message = { role: 'assistant', content: 'Hello.' }
 }
 
 /** `without` lists operations the grant of the page leaves out. `kind` is the kind of node. */
-export function fake({ served = 'all', scene = 'busy', port = 0, kind = 'full', without = [], message, waits = null, keyless = null, idle = undefined, better = null, oldestFirst = false } = {}) {
+export function fake({ served = 'all', scene = 'busy', port = 0, kind = 'full', without = [], message, waits = null, keyless = null, idle = undefined, better = null, oldestFirst = false, earnings = null } = {}) {
   const page = Buffer.from(JSON.stringify(manifest(served)));
   const operations = JSON.parse(page).operations;
   const data = world(scene, served, message, better);
   if (keyless === 'watched') Object.assign(data.mining, { payout: null, start: false, running: false });
-  Object.assign(data, { kind, waits, keyless, idle, oldestFirst, operations: Object.keys(operations).filter(name => operations[name].served && !without.includes(name)).sort() });
+  Object.assign(data, { kind, waits, keyless, idle, oldestFirst, earnings, operations: Object.keys(operations).filter(name => operations[name].served && !without.includes(name)).sort() });
   const tickets = new Set();
   const sessions = new Map();
   const consents = new Map();

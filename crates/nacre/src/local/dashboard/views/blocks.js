@@ -59,7 +59,7 @@ export function strip(scope, { most, open, title = 'Newest blocks', tools }) {
       const near = open && open !== 'next' && Number(open) < top - most + 3 ? Math.min(top, Number(open) + 3) : top;
       const [rows, next] = await Promise.all([headers(Array.from({ length: Math.min(most, near) }, (_, i) => near - i)), near === top ? waiting() : undefined]);
       // The minute is part of what is shown, so the times move on.
-      return { rows: rows.reverse(), next, newest: near === top, own: [...node.own.keys(), node.payout], minute: Math.floor(Date.now() / 60000) };
+      return { rows: rows.reverse(), next, newest: near === top, own: [...node.own.keys(), node.miningPayout], minute: Math.floor(Date.now() / 60000) };
     },
     render: ({ rows, next, newest }) => {
       const before = line?.scrollLeft;
@@ -153,10 +153,11 @@ async function reward(who, height) {
   for (let page = 0; page < DEEP; page += 1) {
     const { items, next_cursor: next } = await call('wallet/earnings', { account: who, limit: 100, ...(cursor && { cursor }) });
     for (const row of items) if (row.at.height === height && PAID.includes(row.kind)) sum = (sum ?? 0n) + BigInt(row.amount);
-    if (!next || items.some(row => BigInt(row.at.height) < BigInt(height))) break;
+    if (!next || items.some(row => BigInt(row.at.height) < BigInt(height))) return sum;
     cursor = next;
   }
-  return sum;
+  // The last page may end partway through this block's reward.
+  return null;
 }
 
 /** The receipts of a page of a block, each with what its transaction did. Older nodes keep only the receipt. */
@@ -250,11 +251,13 @@ const upcoming = scope => scope.panel({
 
 // ---- an account
 
-function profile(scope, owner) {
+export function profile(scope, owner, { watching = false } = {}) {
   const known = node.own.get(owner);
   return [
     scope.panel({
-      title: known || (node.mine(owner) ? 'Your account' : 'Account'), wide: true, live: true, needs: ['wallet/balance'],
+      title: watching ? 'Payout account' : known || (node.mine(owner) ? 'Your account' : 'Account'),
+      tools: watching && pill('Watching'),
+      wide: true, live: true, needs: ['wallet/balance'],
       load: async () => {
         const now = await call('wallet/balance', { account: owner, asset: '0'.repeat(64), source: HEAD });
         const recent = served('wallet/earnings') ? (await call('wallet/earnings', { account: owner, limit: 100 }).catch(() => null)) : null;

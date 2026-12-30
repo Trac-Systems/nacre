@@ -11,6 +11,7 @@ import { tabMove } from '/service.js';
 import { learnAccounts, learnPayout, node } from '/state.js';
 import { openTx, owned } from '/tx.js';
 import { account, button, byName, confirm, copy, dialog, empty, explain, facts, failed, finding, form, id, kindName, kv, notice, paged, pages, pill, sections, table, toast, unlock } from '/ui.js';
+import { profile } from '/views/blocks.js';
 import { earnings, miningPay } from '/views/mining.js';
 
 let chosen = null;
@@ -544,6 +545,10 @@ const VIEWS = {
 
 export default (scope, section) => {
   if (!node.status) return empty('Starting', 'Waiting for the node to answer.');
+  // The explorer reads a public account without adding it to the wallet.
+  if (node.accountsDenied && node.miningPayout && served('wallet/balance')) {
+    return h('div', { class: 'grid' }, profile(scope, node.miningPayout, { watching: true }));
+  }
   const open = VIEWS[section] ? section : 'overview';
   const detail = h('div', { class: 'grid' });
   const list = accounts(scope, detail, VIEWS[open][1]);

@@ -4,7 +4,7 @@
 export const NACRE = '0'.repeat(64);
 const COIN = 100000000n;
 const HRP = { 1: 'nacre', 2: 'tnacre', 3: 'dnacre' };
-const BLOCKS_PER_DAY = 144;
+export const BLOCKS_PER_DAY = 144;
 
 export const big = value => BigInt(value ?? 0);
 

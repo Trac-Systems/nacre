@@ -1220,7 +1220,9 @@ const flows = {
     const { node, page, open, shot, end } = await session({ served: 'today' });
     await open('home');
     // The work check is being prepared, and the node has more to say in the same text.
-    node.say([say.known[1], say.lacking, `Selected split ${split}.`, say.known[7], say.yours, 'The clock is off by 90 seconds.'].join(' '));
+    const pending = say.known.find(text => text.startsWith('Protected work remains pending.'));
+    assert.ok(pending);
+    node.say([say.known[1], say.lacking, `Selected split ${split}.`, pending, say.yours, 'The clock is off by 90 seconds.'].join(' '));
     await page.wait(`${main}.includes('Getting ready to check blocks')`, 'the first warning', 12);
     const text = await page.run(main);
     for (const part of ['Install it before block 52,366', 'This node is on its own version of the chain', split, 'Training work is still open', '7 of your requests are not settled yet', 'The clock is off by 90 seconds.']) assert.ok(text.includes(part), `Home shows ${part}: ${text}`);
@@ -1346,7 +1348,7 @@ const flows = {
     assert.ok((await page.run('t.why()')).includes('Keep the test file'));
     await shot('bounty-review');
     await page.run("t.click('Open bounty with 25 NACRE')");
-    await page.wait("t.top().includes('Keep the test file')", 'the bounty');
+    await page.wait("t.top().includes('Bounty sent') && t.top().includes('Keep the test file')", 'the bounty');
     const { submit, action } = await asked('bounty/open');
     const bytes = Buffer.from(action, 'base64url');
     assert.deepEqual([bytes[0], bytes.length, bytes.readBigUInt64LE(1), bytes.readBigUInt64LE(65), bytes.readBigUInt64LE(73), bytes.readBigUInt64LE(81)], [22, 89, 2500000000n, 1200n, BigInt(next + 26), BigInt(next + 34)]);
@@ -1417,8 +1419,9 @@ const flows = {
     assert.equal((await asked('bounty/tokenize')).text.length, 600);
     await add('x'.repeat(16000));
     await page.wait("t.top().includes('It has 4,000 word pieces, and 3,946 are left')", 'the text that does not fit');
-    await add('y'.repeat(17000));
-    await page.wait("t.top().includes('This text is too long.')", 'the text the node refuses');
+    // The local limit above and the node's byte limit share the first sentence.
+    await add('\u00e9'.repeat(8193));
+    await page.wait("t.top().includes('Use at most 16,384 UTF-8 bytes.') && !t.button('Add this text').disabled", 'the text the node refuses');
     await add('z'.repeat(520));
     await page.wait("t.top().includes('280 of 4,096 word pieces, 2 of 16 texts')", 'both texts');
     await shot('bounty-write');
@@ -1825,6 +1828,109 @@ const flows = {
     await page.wait("t.top().includes('Block before')", 'the details of one try');
     await shot('work');
     await end();
+  },
+  // A dashboard can read the payout balance without permission to list local accounts.
+  async payoutOnly() {
+    for (const without of [['wallet/accounts'], ['wallet/accounts', 'wallet/session-status']]) {
+      const { node, page, open, again, end } = await session({ keyless: 'paid', without });
+      try {
+        await page.run("sessionStorage.removeItem('nacre-payout')");
+        await again();
+        await open('wallet');
+        const text = await page.run("document.querySelector('main').textContent");
+        for (const part of ['Watching', 'Balance', '1,284.55 NACRE', 'Activity']) assert.ok(text.includes(part), text);
+        assert.equal(await page.run("Boolean(t.button('Send') || t.button('Stop watching'))"), false);
+        assert.equal(await page.run("t.asked.some(([url]) => url === '/v1/wallet/watch-add')"), false);
+        assert.equal(await page.run("sessionStorage.getItem('nacre-payout')"), node.account);
+      } finally { await end(); }
+    }
+    const limited = await session({ without: ['wallet/accounts', 'wallet/balance'] });
+    try {
+      await limited.open('wallet');
+      assert.ok(await limited.page.run("document.querySelector('main').textContent.includes('Not allowed on this page')"));
+      assert.equal(await limited.asked('wallet/balance'), null);
+    } finally { await limited.end(); }
+  },
+  // A new foreground miner can pay a different account in an existing browser tab.
+  async changedPayout() {
+    for (const without of [[], ['work/mining-start', 'work/mining-stop', 'wallet/accounts']]) {
+      const { node, page, open, again, asked, end } = await session({ keyless: 'paid', without });
+      try {
+        const next = 'ab'.repeat(32);
+        Object.assign(node.mining, { available: false, state: 'mining-run', start: false, running: false, payout: next });
+        await again();
+        await open('blocks');
+        await open('home');
+        assert.equal((await asked('work/mining-status')).payout, next);
+        assert.equal((await asked('wallet/earnings')).account, next);
+        await open('mining');
+        await page.wait(`(${MINER})?.textContent.includes('Mining is on')`, 'the current foreground miner');
+        assert.equal((await asked('work/mining-status')).payout, next);
+        assert.equal((await asked('wallet/earnings')).account, next);
+        await open('mining/history');
+        assert.equal((await asked('work/mining-templates')).payout, next);
+        if (without.length) {
+          await open('wallet');
+          assert.equal((await asked('wallet/balance')).account, next);
+        }
+        // The account chosen for improvements and votes stays selected.
+        assert.equal(await page.run("sessionStorage.getItem('nacre-payout')"), node.account);
+      } finally { await end(); }
+    }
+  },
+  // A full final page and a page with another cursor have the same size.
+  async earningsWindow() {
+    for (const [extra, age, recent] of [[false, 0, '400 NACRE'], [true, 0, 'Not known'], [true, 144, '399 NACRE']]) {
+      const { page, open, end } = await session({ earnings: (entry, head) => [
+        ...Array.from({ length: 399 }, (_, i) => entry(head - Math.floor(i / 3), 'tips', 100000000n)),
+        entry(head - (age || 143), 'block-pay', 100000000n),
+        ...(extra ? [entry(head - (age || 143), 'tips', 100000000n)] : []),
+      ] });
+      try {
+        await open('home');
+        const total = extra ? 'Latest 400 entries' : 'Earned in all';
+        assert.equal(await page.run(`(${MINES}).querySelector('dl').textContent`), `Last 144 blocks${recent}${total}400 NACRE`);
+        await open('mining');
+        const stats = await page.run(`[...(${cardOf('Earnings')}).querySelectorAll('.stat')].map(item => item.textContent)`);
+        assert.deepEqual(stats, [`${recent}Last 144 blocks`, `400 NACRE${extra ? total : 'In all'}`]);
+        const reward = await page.run(`(${cardOf('Blocks you found')}).querySelector('tbody tr td:nth-child(3)').textContent`);
+        assert.equal(reward, extra ? 'Not known' : '1 NACRE');
+      } finally { await end(); }
+    }
+  },
+  // A missing grant or failed read tells us nothing about earnings. The block count is a separate read.
+  async miningEarnings() {
+    const tile = `(${MINES})`;
+    const limited = await session({ without: ['wallet/earnings'] });
+    try {
+      await limited.open('home');
+      const count = await limited.page.run(`${tile}.querySelector('.figure').textContent`);
+      assert.match(count, /^[1-9][\d,]*Blocks found$/);
+      assert.equal(await limited.page.run(`${tile}.querySelector('dl').textContent`), 'EarningsNot known');
+      limited.node.mining.start = limited.node.mining.running = false;
+      await limited.open('mining');
+      await limited.open('home');
+      assert.equal(await limited.page.run(`${tile}.querySelector('.figure').textContent`), count);
+    } finally { await limited.end(); }
+
+    const { node, page, open, again, end } = await session();
+    try {
+      await open('mining');
+      node.fail('wallet/earnings', 'unavailable');
+      await open('home');
+      assert.equal(await page.run(`${tile}.querySelector('dl').textContent`), 'EarningsNot known');
+      node.fail('wallet/earnings', null);
+      await open('mining');
+      await open('home');
+      assert.ok(await page.run(`${tile}.textContent.includes('Earned in all')`));
+      // A successful empty history really is zero.
+      await open('mining');
+      node.mining.payout = 'ab'.repeat(32);
+      await again();
+      await open('home');
+      assert.equal(await page.run(`${tile}.querySelector('dl').textContent`), 'Last 144 blocks0 NACREEarned in all0 NACRE');
+      page.problems.splice(0, page.problems.length, ...page.problems.filter(text => !text.includes('409') || !text.includes('/v1/wallet/earnings')));
+    } finally { await end(); }
   },
   // The blocks found are all of them: Home and the miner agree, and stopping or starting the miner changes nothing.
   async total() {
