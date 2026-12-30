@@ -47,8 +47,9 @@ pub(super) fn same_volume(left: &Root, right: &Root) -> io::Result<bool> {
     Ok(device(left)? == device(right)?)
 }
 
+/// The exclusive lock `name`, waited for as long as another caller holds it.
 #[cfg(unix)]
-pub(super) fn lock(root: &Root, name: &str) -> io::Result<File> {
+pub(super) fn lock(root: &Root, name: &str, _settling: bool) -> io::Result<File> {
     let file = match root.create_private(name) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => root.open_read(name)?,
@@ -127,7 +128,14 @@ mod windows {
         DiskBudget::new(root.directory().handle().try_clone_to_owned()?)?.measure()
     }
 
-    pub(in crate::local::agent) fn lock(root: &Root, name: &str) -> io::Result<Lease> {
+    /// The exclusive lock `name`. A new admission waits a few seconds for
+    /// it; settling the outcome of a request already in flight waits as long
+    /// as another caller holds it, so a reply is never dropped unrecorded.
+    pub(in crate::local::agent) fn lock(
+        root: &Root,
+        name: &str,
+        settling: bool,
+    ) -> io::Result<Lease> {
         let dir = root.private_directory()?;
         let name = Name::text(name)?;
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -136,10 +144,15 @@ mod windows {
                 return Ok(lease);
             }
             let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-            if remaining.is_zero() {
+            if remaining.is_zero() && !settling {
                 return Err(io::ErrorKind::WouldBlock.into());
             }
-            std::thread::sleep(remaining.min(std::time::Duration::from_millis(25)));
+            let pause = std::time::Duration::from_millis(25);
+            std::thread::sleep(if settling {
+                pause
+            } else {
+                remaining.min(pause)
+            });
         }
     }
 

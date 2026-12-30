@@ -310,10 +310,15 @@ fn lost_live_cannot_restart_an_unresolved_step() {
     let reserve =
         || Scheduler(&config).update(|s| reserve_on(s, &task, Role::Contributor, 100, [1; 32]));
     let key = reserve().unwrap();
-    Scheduler(&config)
-        .settle(|s| s.finish(&task, &key, Outcome::Unknown, at(100), 0, [0; 32]))
-        .unwrap();
-    assert!(reserve().is_err());
+    let unknown = || {
+        Scheduler(&config)
+            .settle(|s| s.finish(&task, &key, Outcome::Unknown, at(100), 0, [0; 32]))
+            .unwrap()
+    };
+    unknown();
+    // Only the same request, under its key, continues the step.
+    assert_eq!(reserve().unwrap(), key);
+    unknown();
     std::fs::remove_file(tree.0.join(LIVE)).unwrap();
     assert_eq!(reserve(), Err(Error::Storage));
 }
@@ -485,7 +490,7 @@ fn restoring_an_older_live_file_cannot_readmit_an_unresolved_step() {
             )
         })
         .unwrap();
-    assert!(rev_c97c_reserve(&config, "a").is_err());
+    assert_eq!(rev_c97c_reserve(&config, "a").unwrap(), key);
     let current = private::read(&config, LIVE, 4096).unwrap();
 
     private::replace(&config, LIVE, &earlier).unwrap();

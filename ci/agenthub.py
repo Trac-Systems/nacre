@@ -195,6 +195,10 @@ def check_versions(platform: str, root: Path = ROOT) -> str:
     _require(manifest["version"] == version, f"agenthub.json {manifest['version']} != Cargo {version}")
     _require(manifest["source"]["tag"] == f"v{version}", f"source tag {manifest['source']['tag']} != v{version}")
     _require(manifest["source"]["type"] == "github", "the source is not a GitHub repository")
+    # AgentHub refuses a manifest whose name or description exceeds its schema (agenthub.v1).
+    _require(1 <= len(manifest["name"]) <= 24, f"name has {len(manifest['name'])} characters, AgentHub allows 1 to 24")
+    _require(len(manifest["description"]) <= 140,
+             f"description has {len(manifest['description'])} characters, AgentHub allows at most 140")
     _require(manifest["runtime"]["type"] == "binary", "the runtime is not binary")
     _require(manifest["runtime"]["attestation"] == manifest["source"]["repo"],
              "runtime.attestation differs from the source repository")

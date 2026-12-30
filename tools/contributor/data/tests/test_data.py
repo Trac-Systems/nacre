@@ -318,17 +318,133 @@ class PrepareTest(unittest.TestCase):
                                    fraction=0.5, heldout_tokens=500)
         self.assertLess(manifest["heldout"]["tokens"], 500 + 200)
 
-    def teacher_shard(self, teacher, name, texts, provenance=True):
+    def teacher_shard(self, teacher, name, texts, provenance=True, model="example-model-a", records=None):
         directory = os.path.join(teacher, name)
         os.makedirs(directory)
+        records = records if records is not None else [
+            {"text": text, "model": model, "request_ids": ["req-%d" % number]} for number, text in enumerate(texts)]
         with open(os.path.join(directory, "data.jsonl"), "w") as handle:
-            for number, text in enumerate(texts):
-                handle.write(json.dumps({"text": text, "model": "example-model-a",
-                                         "request_ids": ["req-%d" % number]}) + "\n")
+            for record in records:
+                handle.write(json.dumps(record) + "\n")
+        if provenance is True:
+            provenance = {"teacher": [{"model": model, "request_ids": [
+                i for record in records for i in record.get("request_ids", [])]}], "records": len(records)}
         if provenance:
             with open(os.path.join(directory, "provenance.json"), "w") as handle:
-                json.dump({"teacher": [{"model": "example-model-a", "request_ids": ["req-0"]}],
-                           "records": len(texts)}, handle)
+                json.dump(provenance, handle)
+
+    def byte_source(self, docs):
+        """A fetched folder with one JSON lines source "s" of (id, text) documents."""
+        fetched = os.path.join(self.root, "bytes-%d" % len(os.listdir(self.root)))
+        files = os.path.join(fetched, "s", "files")
+        os.makedirs(files)
+        with open(os.path.join(files, "data.jsonl"), "w") as handle:
+            for ident, text in docs:
+                handle.write(json.dumps({"id": ident, "text": text}) + "\n")
+        with open(os.path.join(fetched, "s", "fetched.json"), "w") as handle:
+            json.dump({"format": "dataset-files", "files": [{"path": "data.jsonl"}]}, handle)
+        return fetched
+
+    def prepared(self):
+        out = os.path.join(self.root, "prepared")
+        manifest = prepare.prepare(self.fetched, encode, [self.catalog([])], out, fraction=0.2)
+        return out, manifest
+
+    def test_a_normalized_copy_of_a_heldout_document_stays_out_of_training(self):
+        fetched = self.byte_source([("a", "abcdefghijklm"), ("b", "ABCDEFGHIJKLM")])
+        self.assertTrue(prepare.split_value("s", "b") < 0.5 <= prepare.split_value("s", "a"))
+        out = os.path.join(self.root, "bytes-out")
+        manifest = prepare.prepare(fetched, lambda text: list(text.encode()), [self.catalog([])], out, fraction=0.5)
+        self.assertEqual(self.held_names(manifest), {"b"})
+        # "a" has the held-out document's normalized text: no training shard remains.
+        self.assertNotIn("s", manifest["train"])
+        self.assertIn({"source": "s", "reason": "no usable training records"}, manifest["rejected"])
+        self.assertFalse(os.path.exists(os.path.join(out, "train", "s.bin")))
+        # A teacher record with that text is dropped as well.
+        teacher = os.path.join(self.root, "teacher")
+        self.teacher_shard(teacher, "teacher-copy", ["AbcdefghijklM"])
+        report = prepare.add_teacher(teacher, lambda text: list(text.encode()), [self.catalog([])], out)
+        self.assertEqual(report["rejected"], [{"source": "teacher-copy", "reason": "no usable training records"}])
+
+    def test_a_short_token_only_exam_item_stays_out_of_training(self):
+        byte = lambda text: list(text.encode())  # noqa: E731
+        fetched = self.byte_source([("a", "abcdefghijklm"), ("b", "ABC")])
+        catalog = self.catalog([{"id": "exam", "tokens": [65, 66, 67]}])
+        out = os.path.join(self.root, "short-out")
+        manifest = prepare.prepare(fetched, byte, [catalog], out, fraction=0.0)
+        self.assertEqual(manifest["train"]["s"]["removed_exam"], 1)
+        teacher = os.path.join(self.root, "teacher")
+        self.teacher_shard(teacher, "teacher-short", ["ABC", "a fresh teacher answer"])
+        report = prepare.add_teacher(teacher, byte, [catalog], out)
+        self.assertEqual(report["added"]["teacher-short"]["removed_exam"], 1)
+        self.assertEqual(report["added"]["teacher-short"]["documents"], 1)
+
+    def test_teacher_records_must_match_their_provenance(self):
+        out, _ = self.prepared()
+        teacher = os.path.join(self.root, "teacher")
+        text = "A teacher answer about " + " ".join("m%d" % j for j in range(30))
+        self.teacher_shard(teacher, "teacher-other-ids", [], provenance={
+            "teacher": [{"model": "m", "request_ids": ["r1"]}], "records": 1},
+            records=[{"text": text, "model": "m", "request_ids": ["r2"]}])
+        self.teacher_shard(teacher, "teacher-other-model", [], provenance={
+            "teacher": [{"model": "m", "request_ids": ["r1"]}], "records": 1},
+            records=[{"text": text, "model": "n", "request_ids": ["r1"]}])
+        self.teacher_shard(teacher, "teacher-unattributed", [], provenance={
+            "teacher": [{"model": "m", "request_ids": ["r1"]}], "records": 1}, records=[{"text": text}])
+        self.teacher_shard(teacher, "teacher-count", [], provenance={
+            "teacher": [{"model": "m", "request_ids": ["r1"]}], "records": 2},
+            records=[{"text": text, "model": "m", "request_ids": ["r1"]}])
+        report = prepare.add_teacher(teacher, encode, [self.catalog([])], out)
+        self.assertEqual(report["added"], {})
+        self.assertEqual({r["source"] for r in report["rejected"]},
+                         {"teacher-other-ids", "teacher-other-model", "teacher-unattributed", "teacher-count"})
+        self.assertTrue(all("records" in r["reason"] for r in report["rejected"]), report)
+        self.assertEqual([n for n in os.listdir(os.path.join(out, "train")) if n.startswith("teacher-")], [])
+
+    def test_a_teacher_model_the_daemon_refuses_is_refused_here(self):
+        out, _ = self.prepared()
+        teacher = os.path.join(self.root, "teacher")
+        text = "A teacher answer about " + " ".join("n%d" % j for j in range(30))
+        for name, model in (("teacher-auto", "auto"), ("teacher-off", "OFF"), ("teacher-space", "a model"),
+                            ("teacher-long", "m" * 129)):
+            self.teacher_shard(teacher, name, [text], model=model)
+        report = prepare.add_teacher(teacher, encode, [self.catalog([])], out)
+        self.assertEqual(report["added"], {})
+        self.assertEqual(len(report["rejected"]), 4)
+        self.assertTrue(all("names no single teacher model" in r["reason"] for r in report["rejected"]), report)
+
+    def test_concurrent_preparations_publish_one_consistent_shard(self):
+        out, _ = self.prepared()
+        teacher = os.path.join(self.root, "teacher")
+        first = "One teacher answer " + " ".join("x%d" % j for j in range(17))
+        second = "Another teacher answer " + " ".join("y%d" % j for j in range(17))
+        self.assertEqual((len(encode(first)), len(encode(second))), (20, 20))
+        self.teacher_shard(teacher, "teacher-race", [first, second])
+        narrow = self.catalog([{"id": "exam", "text": second}])
+        real_replace = os.replace
+        other = {}
+
+        def replace(source, target):
+            # The first publication's index lands; the second preparation runs before its binary does.
+            if target.endswith("teacher-race.idx") and "thread" not in other:
+                other["thread"] = threading.Thread(target=lambda: other.update(
+                    report=prepare.add_teacher(teacher, encode, [narrow], out)))
+                other["thread"].start()
+                other["thread"].join(1.0)
+            real_replace(source, target)
+        prepare.os.replace = replace
+        try:
+            report = prepare.add_teacher(teacher, encode, [self.catalog([])], out)
+        finally:
+            prepare.os.replace = real_replace
+        other["thread"].join()
+        shard = os.path.join(out, "train", "teacher-race")
+        documents = list(prepare.read_shard(shard))
+        counts = json.load(open(shard + ".json"))
+        self.assertEqual(counts["tokens"], sum(len(d) for d in documents))
+        self.assertEqual(counts["documents"], len(documents))
+        self.assertEqual((report["added"].keys() | other["report"]["added"].keys()), {"teacher-race"})
+        self.assertEqual(len(report["kept"] + other["report"]["kept"]), 1)
 
     def test_teacher_shards_join_an_existing_heldout_set_without_rebuilding_it(self):
         out = os.path.join(self.root, "prepared")
@@ -348,6 +464,10 @@ class PrepareTest(unittest.TestCase):
         report = prepare.add_teacher(teacher, encode, [self.catalog([{"id": "x", "text": exam}])], out)
         self.assertEqual(report["added"], {"teacher-notes-1": {"documents": 3, "tokens": sum(
             len(encode(t)) for t in fresh), "removed_near_heldout": 1, "removed_exam": 1}})
+        # The teacher model and the request IDs of the kept records stay beside the tokens.
+        kept = json.load(open(os.path.join(out, "train", "teacher-notes-1.json")))
+        self.assertEqual((kept["kind"], kept["teacher"]),
+                         ("teacher", [{"model": "example-model-a", "request_ids": ["req-0", "req-1", "req-2"]}]))
         self.assertEqual({r["source"]: r["reason"] for r in report["rejected"]},
                          {"teacher-copied": "no usable training records",
                           "teacher-unsigned": "provenance.json names no single teacher model with request IDs"})

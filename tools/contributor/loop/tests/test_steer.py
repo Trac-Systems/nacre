@@ -14,7 +14,7 @@ import urllib.parse
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 
-from contributor_loop import chat, plan as plans, sources, steer, store  # noqa: E402
+from contributor_loop import chat, distill, plan as plans, sources, steer, store  # noqa: E402
 
 MODEL_A = "example-model-a"
 MODEL_B = "example-model-b"
@@ -68,6 +68,24 @@ class FakeClient:
         if isinstance(answer, Exception):
             raise answer
         return {"content": answer, "model": model, "request_id": "r-%d" % len(self.calls)}
+
+
+class NodeRuns(FakeClient):
+    """A FakeClient that keeps the node's runs: a job's step must be the
+    number of its run's completed steps, or the node refuses it."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.runs = {}
+
+    def complete(self, role, model, run, step, messages, max_tokens=None, **options):
+        if self.runs.get(run, 0) != step:
+            self.calls.append((role, model, messages, {"max_tokens": max_tokens, **options}, run, step))
+            raise chat.AccessError("unverified: The job names no model with the needed role in models.json, "
+                                   "or breaks a job rule.")
+        reply = super().complete(role, model, run, step, messages, max_tokens=max_tokens, **options)
+        self.runs[run] = step + 1
+        return reply
 
 
 class SteeringTest(unittest.TestCase):
@@ -414,6 +432,70 @@ class MirrorTest(unittest.TestCase):
         self.assertEqual([(call[1], call[5]) for call in client.calls], [(MODEL_A, 0), (MODEL_B, 0), (MODEL_A, 0)])
         self.assertTrue(os.path.exists(self.machine_path("contributor-loop", "steer", "inbox",
                                                          "plan-%s.json" % REQUEST["id"])))
+
+    def test_the_teacher_waits_while_a_request_is_being_answered(self):
+        store.write_json(self.machine_path("contributor-loop", "steer", "outbox", "request-%s.json" % REQUEST["id"]),
+                         REQUEST)
+        outbox = os.path.join(self.exchange, "outbox")
+
+        class Waits(Exception):
+            pass
+
+        def sleep(seconds):
+            raise Waits()
+
+        class Idle:
+            def stopped(self):
+                return False
+        session = distill.Session(Idle(), MODEL_A, "shard", {"yield_to": outbox, "request_seconds": 1},
+                                  sleep=sleep, clock=lambda: 1000.0)
+        seen = []
+
+        class Answering:
+            busy = False
+
+            def answer(self, request):
+                # The steering request left the outbox and waits for its model.
+                try:
+                    session.yield_to_steering()
+                    seen.append("teacher dispatched")
+                except Waits:
+                    seen.append("teacher waited")
+                return None
+        steer.serve_once(Answering(), self.mirror, clock=lambda: 1000.0)
+        self.assertEqual(seen, ["teacher waited"])
+        # Once the request is done, the teacher goes on at once.
+        session.yield_to_steering()
+
+    def test_a_busy_repair_resumes_at_its_own_step_at_the_next_poll(self):
+        request = dict(REQUEST, methods=["gradient"], deadline=1200 * 1000)
+        wrong = json.loads(json.dumps(GOOD))
+        wrong["plan"]["method"] = "weight-space"
+        busy = chat.AccessError("limit-exceeded: no place is free")
+        for persisted in (False, True):
+            self.setUp()
+            outbox = self.machine_path("contributor-loop", "steer", "outbox")
+            store.write_json(os.path.join(outbox, "request-%s.json" % REQUEST["id"]), request)
+            client = NodeRuns([json.dumps(wrong), busy, json.dumps(GOOD)], planners=(MODEL_A,))
+            progress = os.path.join(self.root, "progress")
+            steering = steer.Steering(client, **({"progress_dir": progress} if persisted else {}))
+            now = [1000.0]
+            self.assertEqual(steer.serve_once(steering, self.mirror, clock=lambda: now[0]), [])
+            self.assertTrue(os.path.exists(os.path.join(self.exchange, "outbox", "request-%s.json" % REQUEST["id"])))
+            now[0] = 1100.0
+            if persisted:
+                # A restarted agent resumes from its saved progress.
+                steering = steer.Steering(client, progress_dir=progress)
+            self.assertEqual(steer.serve_once(steering, self.mirror, clock=lambda: now[0]), [REQUEST["id"]])
+            # The repair turn is asked again at step 1, with the first reply kept.
+            self.assertEqual([(call[1], call[5]) for call in client.calls], [(MODEL_A, 0), (MODEL_A, 1), (MODEL_A, 1)])
+            self.assertEqual(client.calls[1][2], client.calls[2][2])
+            self.assertIn("refused", client.calls[2][2][-1]["content"])
+            sent = store.read_json(self.machine_path("contributor-loop", "steer", "inbox",
+                                                     "plan-%s.json" % REQUEST["id"]))
+            self.assertEqual(sent["steering"]["request_ids"], ["r-1", "r-3"])
+            if persisted:
+                self.assertEqual(os.listdir(progress), [])
 
     def test_a_busy_request_close_to_its_deadline_is_retired(self):
         now = [1000.0]

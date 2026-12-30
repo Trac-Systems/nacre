@@ -91,6 +91,27 @@ class CliTest(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(shards, "teacher-3")))
         self.assertEqual({call["op"] for call in self.agent.calls()}, {"models"})
 
+    def test_steer_asks_a_busy_request_again_when_the_next_poll_comes_first(self):
+        agent = Agent(self, selection=selection(planners=(MODEL_A,)))
+        agent.update(replies={MODEL_A: [{"error": "limit-exceeded", "message": "Development capacity is unavailable."}]})
+        machine = os.path.join(self.root, "machine")
+        outbox = os.path.join(machine, "contributor-loop", "steer", "outbox")
+        os.makedirs(outbox)
+        name = "request-c000001-0123456789ab.json"
+        store.write_json(os.path.join(outbox, name), {
+            "version": 1, "id": "c000001-0123456789ab", "deadline": int((time.time() + 25) * 1000),
+            "methods": ["gradient"], "sources": {}})
+        exchange = os.path.join(self.root, "exchange")
+        config = os.path.join(self.root, "steer.json")
+        store.write_json(config, {"state": agent.state_dir, "contributor": os.path.join(self.root, "mac"),
+                                  "exchange": exchange, "transport": {"local": machine}, "nacre": agent.binary,
+                                  "data": agent.data, "poll_seconds": 5})
+        done = self.run_loop("steer", "--config", config, "--once")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual([call["op"] for call in agent.calls() if call["job"]], ["contributor"])
+        # The next poll comes before the deadline, so the request waits for it.
+        self.assertTrue(os.path.exists(os.path.join(exchange, "outbox", name)))
+
     def test_old_steer_fields_are_refused(self):
         config, prompts, _ = self.teacher_config(key_files={"teacher": "/k"}, models_file="/m")
         done = self.teacher(config, prompts, "teacher-4")

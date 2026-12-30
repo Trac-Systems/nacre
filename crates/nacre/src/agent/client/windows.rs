@@ -150,7 +150,9 @@ impl Client {
     }
 }
 
-fn wait(child: JobProcess, deadline: Instant, stopped: impl Fn() -> bool) -> Result<bool> {
+/// The exit code once curl ends by itself, or `None` when it is stopped at
+/// the deadline or by the caller.
+fn wait(child: JobProcess, deadline: Instant, stopped: impl Fn() -> bool) -> Result<Option<u32>> {
     let mut unavailable = false;
     while !stopped() {
         let now = Instant::now();
@@ -161,7 +163,7 @@ fn wait(child: JobProcess, deadline: Instant, stopped: impl Fn() -> bool) -> Res
         match child.wait(slice, None) {
             Ok(code) => {
                 if child.wait_empty(deadline).is_ok() {
-                    return Ok(code == 0);
+                    return Ok(Some(code));
                 }
                 unavailable = true;
                 break;
@@ -179,7 +181,7 @@ fn wait(child: JobProcess, deadline: Instant, stopped: impl Fn() -> bool) -> Res
     if unavailable {
         Err(Error::Unavailable)
     } else {
-        Ok(false)
+        Ok(None)
     }
 }
 
@@ -332,7 +334,7 @@ pub(super) mod tests {
         let version = version.resume().unwrap();
         assert_eq!(
             wait(version, Instant::now() + Duration::from_secs(10), || false),
-            Ok(true)
+            Ok(Some(0))
         );
         let (version, status) = read_response(stdout);
         assert_eq!(status, Ok(()));
@@ -384,7 +386,7 @@ pub(super) mod tests {
         assert!(matches!(timeout, Err(error) if error.kind() == io::ErrorKind::TimedOut));
         assert_eq!(
             wait(blocked, Instant::now() + Duration::from_secs(10), || true),
-            Ok(false)
+            Ok(None)
         );
         assert!(nacre_host::windows::process::process_has_exited(process).unwrap());
         drop(input);
@@ -415,7 +417,7 @@ pub(super) mod tests {
             });
             let reply = exchange_pipes(input, output, job, body, route, "request-id", |ready| {
                 peer.join().unwrap();
-                Ok(ready)
+                Ok(ready.then_some(0))
             })
             .unwrap();
             assert!(reply.complete);

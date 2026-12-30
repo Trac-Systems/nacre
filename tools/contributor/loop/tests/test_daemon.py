@@ -953,6 +953,45 @@ class DaemonTest(unittest.TestCase):
             self.assertEqual(history[-1]["outcome"], "refused", provenance)
             self.assertIn(outcome, history[-1]["why"], provenance)
 
+    def prepared_teacher(self, fixture, ident, model="example-model-c", request_ids=None):
+        record = {"version": 1, "kind": "teacher", "documents": 1, "tokens": 2048, "removed_exam": 0,
+                  "removed_near_heldout": 0}
+        if request_ids is not None:
+            record["teacher"] = [{"model": model, "request_ids": list(request_ids)}]
+        store.write_json(os.path.join(fixture.config["train"], ident + ".json"), record)
+
+    def test_a_prepared_teacher_shard_carries_its_provenance_without_teacher_dir(self):
+        fixture = Fixture(self, steering="off")
+        self.prepared_teacher(fixture, "code-a", request_ids=["chatcmpl-1", "chatcmpl-2"])
+        daemon = fixture.start(approve=True)
+        self.assertTrue(fixture.until(lambda: fixture.phase() == "training"))
+        plan = daemon.state["training"]["plan"]
+        self.assertIn("code-a", [d["source"] for d in plan["data"]])
+        self.assertEqual(plan["assist"], [{"model": "example-model-c", "request_ids": ["chatcmpl-1", "chatcmpl-2"]}])
+        daemon.stop_training("test end")
+        # A teacher shard prepared without its provenance is never trained on as people's text.
+        self.prepared_teacher(fixture, "code-a")
+        self.assertTrue(fixture.until(lambda: fixture.phase() == "training"))
+        plan = daemon.state["training"]["plan"]
+        self.assertEqual(([d["source"] for d in plan["data"]], plan["assist"]), (["wiki-en"], []))
+        daemon.stop_training("test end")
+
+    def test_the_default_plan_keeps_teacher_shards_within_the_recipe_limit(self):
+        fixture = Fixture(self, steering="off")
+        for index, ident in enumerate(("wiki-en", "code-a")):
+            self.prepared_teacher(fixture, ident, request_ids=["r%d-%d" % (index, i) for i in range(130)])
+        daemon = fixture.start(approve=True)
+        used = []
+        for _ in range(2):
+            self.assertTrue(fixture.until(lambda: fixture.phase() == "training"))
+            plan = daemon.state["training"]["plan"]
+            self.assertEqual(len(plan["data"]), 1)
+            self.assertEqual(len(plan["assist"][0]["request_ids"]), 130)
+            used.append(plan["data"][0]["source"])
+            daemon.stop_training("test end")
+        # The next cycle takes the other shard.
+        self.assertEqual(sorted(used), ["code-a", "wiki-en"])
+
     def test_a_published_verdict_is_not_appended_again_after_a_failed_poll(self):
         fixture, daemon, start = self.reach_registered()
         fixture.set_node(height=start + 6)
@@ -1158,6 +1197,17 @@ class MethodsTest(unittest.TestCase):
         used = daemon.state["training"]
         self.assertEqual(used["plan_source"], "default")
         self.assertIn(used["plan"]["method"], ("gradient", "grow"))
+        daemon.stop_training("test end")
+
+    def test_the_mix_counts_its_whole_window(self):
+        mix = {"window": 300, "groups": [{"methods": ["grow"], "min_share": 0.4}]}
+        fixture = Fixture(self, steering="auto", methods=["gradient", "grow"], method_mix=mix)
+        self.history(fixture, ["gradient"] * 100 + ["grow"] * 100 + ["gradient"] * 100)
+        daemon = fixture.start(approve=True)
+        daemon.step()
+        request = self.request(fixture, daemon.state["training"])
+        self.assertEqual((request["method_mix"]["attempts"], request["method_mix"]["groups"][0]["used"]), (300, 100))
+        self.assertEqual((request["method_mix"]["due"], request["methods"]), (["grow"], ["grow"]))
         daemon.stop_training("test end")
 
     def test_without_a_due_group_the_steering_model_picks_any_allowed_method(self):

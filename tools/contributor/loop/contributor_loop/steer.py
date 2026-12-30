@@ -70,6 +70,10 @@ Answer with ONE JSON object and nothing else:
 likely to give a verified, transferable gain"}, "search": {"query": "..."} or null, \
 "propose": [{"name": "owner/dataset", "revision": "40-hex commit"}]}"""
 
+# While the agent answers a request, the request is out of the outbox; a
+# marker "answering-<id>.json" with the request's deadline stands beside it
+# so a teacher run that yields to steering keeps waiting.
+ANSWERING = "answering-"
 MAX_INSPECTION = 24 << 10
 MAX_HISTORY = 40
 # A deployment's own steering instructions, appended to SYSTEM.
@@ -174,9 +178,22 @@ def system_prompt(instructions=None):
     return SYSTEM + "\n\nInstructions for this deployment (they never widen the request's bounds):\n" + instructions
 
 
+# Saved progress of a repair turn is dropped after this long.
+PROGRESS_SECONDS = 86400
+
+
+def progress_ok(value):
+    """A saved repair turn: the step to ask, its messages and the earlier request IDs."""
+    return (isinstance(value, dict) and type(value.get("step")) is int and 0 < value["step"] < 2
+            and isinstance(value.get("messages"), list)
+            and all(isinstance(m, dict) and isinstance(m.get("content"), str) for m in value["messages"])
+            and isinstance(value.get("request_ids"), list) and len(value["request_ids"]) == value["step"]
+            and all(isinstance(i, str) and plans.REQUEST_ID.fullmatch(i) for i in value["request_ids"]))
+
+
 class Steering:
     def __init__(self, client, max_tokens=None, log=None, clock=time.time, instructions=None,
-                 reasoning_effort=None):
+                 reasoning_effort=None, progress_dir=None):
         self.client = client
         self.max_tokens = max_tokens
         self.log = log
@@ -186,6 +203,46 @@ class Steering:
         self.options = {"reasoning_effort": reasoning_effort} if reasoning_effort is not None else {}
         # True after an answer that failed only because no place was free.
         self.busy = False
+        # A run whose later step was refused for capacity continues there at
+        # the next poll: its messages and request IDs are kept by run, in
+        # PROGRESS_DIR when given, so a restarted agent keeps them too.
+        self.progress_dir = progress_dir
+        self.progress = {}
+
+    def saved(self, run):
+        if self.progress_dir is None:
+            value = self.progress.get(run)
+        else:
+            try:
+                value = store.read_json(os.path.join(self.progress_dir, run + ".json"), None)
+            except (OSError, ValueError):
+                value = None
+        return value if progress_ok(value) else None
+
+    def keep(self, run, value):
+        """Save VALUE as the progress of RUN, or drop it when VALUE is None."""
+        if self.progress_dir is None:
+            if value is None:
+                self.progress.pop(run, None)
+            else:
+                self.progress[run] = value
+            return
+        path = os.path.join(self.progress_dir, run + ".json")
+        if value is None:
+            try:
+                os.remove(path)
+            except FileNotFoundError:
+                pass
+            return
+        os.makedirs(self.progress_dir, mode=0o700, exist_ok=True)
+        store.write_json(path, value)
+        for name in os.listdir(self.progress_dir):
+            other = os.path.join(self.progress_dir, name)
+            try:
+                if os.path.getmtime(other) < self.clock() - PROGRESS_SECONDS:
+                    os.remove(other)
+            except OSError:
+                pass
 
     def selection(self):
         """The node's selection, or None when it cannot be read (logged)."""
@@ -233,6 +290,8 @@ class Steering:
                 self._log("steer-stopped", model=model, reason=str(error))
                 return None
             if envelope is not None:
+                for other in tried:
+                    self.keep(chat.run_id("steer", request["id"], other), None)
                 envelope["steering"]["choice"] = selection.steering
                 return envelope
 
@@ -241,8 +300,14 @@ class Steering:
         messages = list(base)
         request_ids = []
         run = chat.run_id("steer", request["id"], model)
-        for step in range(2):
+        first = 0
+        saved = self.saved(run)
+        if saved is not None:
+            # A repair turn refused for capacity at an earlier poll goes on at its step.
+            first, messages, request_ids = saved["step"], list(saved["messages"]), list(saved["request_ids"])
+        for step in range(first, 2):
             if step and not self.allowed(model):
+                self.keep(run, None)
                 self._log("steer-switched", model=model, reason="the steering choice changed")
                 return None
             try:
@@ -251,9 +316,13 @@ class Steering:
             except chat.Stopped:
                 raise
             except chat.AccessError as error:
-                self.busy = self.busy or chat.capacity(error)
+                busy = chat.capacity(error)
+                self.busy = self.busy or busy
+                self.keep(run, {"step": step, "messages": messages, "request_ids": request_ids}
+                          if busy and step else None)
                 self._log("steer-refused", model=model, kind=type(error).__name__, reason=str(error))
                 return None
+            self.keep(run, None)
             if not self.allowed(model):
                 # The person switched the choice while this model answered.
                 self._log("steer-switched", model=model, reason="the reply came after the steering choice changed")
@@ -453,28 +522,37 @@ def serve_once(steering, mirror, clock=time.time, retry_seconds=30):
             continue
         path = os.path.join(outbox, name)
         request = store.read_json(path, None)
-        os.replace(path, os.path.join(mirror.exchange, "sent", name))
-        if not isinstance(request, dict) or not isinstance(request.get("id"), str):
-            continue
-        if not re.fullmatch(r"c\d{6}-[0-9a-f]{12}", request["id"]):
-            continue
-        if request.get("deadline", 0) < clock() * 1000:
-            continue
-        control = current_control(mirror)
-        if control is not None and control.get("run") is False:
-            continue
-        # The steering choice comes from the node, as the dashboard shows it.
-        reply = steering.answer(request)
-        control = current_control(mirror)
-        if control is not None and control.get("run") is False:
-            continue
-        if request.get("deadline", 0) < clock() * 1000:
-            continue
-        if reply is not None:
-            store.write_json(os.path.join(mirror.exchange, "inbox", "plan-%s.json" % request["id"]), reply)
-            answered.append(request["id"])
-        elif getattr(steering, "busy", False) and request.get("deadline", 0) > (clock() + retry_seconds) * 1000:
-            os.replace(os.path.join(mirror.exchange, "sent", name), path)
+        marker = os.path.join(outbox, ANSWERING + name[len("request-"):])
+        deadline = request.get("deadline") if isinstance(request, dict) else None
+        store.write_json(marker, {"deadline": deadline if type(deadline) is int else 0})
+        try:
+            os.replace(path, os.path.join(mirror.exchange, "sent", name))
+            if not isinstance(request, dict) or not isinstance(request.get("id"), str):
+                continue
+            if not re.fullmatch(r"c\d{6}-[0-9a-f]{12}", request["id"]):
+                continue
+            if request.get("deadline", 0) < clock() * 1000:
+                continue
+            control = current_control(mirror)
+            if control is not None and control.get("run") is False:
+                continue
+            # The steering choice comes from the node, as the dashboard shows it.
+            reply = steering.answer(request)
+            control = current_control(mirror)
+            if control is not None and control.get("run") is False:
+                continue
+            if request.get("deadline", 0) < clock() * 1000:
+                continue
+            if reply is not None:
+                store.write_json(os.path.join(mirror.exchange, "inbox", "plan-%s.json" % request["id"]), reply)
+                answered.append(request["id"])
+            elif getattr(steering, "busy", False) and request.get("deadline", 0) > (clock() + retry_seconds) * 1000:
+                os.replace(os.path.join(mirror.exchange, "sent", name), path)
+        finally:
+            try:
+                os.remove(marker)
+            except FileNotFoundError:
+                pass
     if answered:
         mirror.sync()
     return answered

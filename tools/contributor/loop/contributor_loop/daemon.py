@@ -230,6 +230,45 @@ def calls_line(text):
     return None
 
 
+def teacher_record(config, ident):
+    """The teacher provenance {"model", "request_ids"} of source IDENT, or
+    None for a source of people's text. A teacher source whose provenance is
+    missing or malformed raises PlanError: it is never taken for people's text."""
+    records = None
+    train = config.get("train")
+    prepared = None
+    if train:
+        try:
+            prepared = store.read_json(os.path.join(train, ident + ".json"), None)
+        except (OSError, ValueError):
+            raise plans.PlanError("the prepared counts of %s cannot be read" % ident) from None
+    teacher_shard = isinstance(prepared, dict) and prepared.get("kind") == "teacher"
+    if teacher_shard and "teacher" in prepared:
+        records = prepared["teacher"]
+    else:
+        root = config.get("teacher_dir")
+        path = os.path.join(root, ident, "provenance.json") if root else None
+        if path is None or not os.path.lexists(path):
+            if teacher_shard:
+                raise plans.PlanError("the teacher shard %s was prepared without its provenance; prepare it again"
+                                      % ident)
+            return None
+        try:
+            provenance = store.read_json(path, None)
+        except (OSError, ValueError):
+            provenance = None
+        records = provenance.get("teacher") if isinstance(provenance, dict) else None
+    if not isinstance(records, list) or len(records) != 1:
+        raise plans.PlanError("the teacher shard %s does not name exactly one model" % ident)
+    record = records[0]
+    ids = record.get("request_ids") if isinstance(record, dict) else None
+    if (not plans.model_id_ok(record.get("model") if isinstance(record, dict) else None)
+            or not isinstance(ids, list) or not ids
+            or not all(isinstance(i, str) and plans.REQUEST_ID.fullmatch(i) for i in ids)):
+        raise plans.PlanError("the teacher shard %s lacks its model or request IDs" % ident)
+    return {"model": record["model"], "request_ids": list(ids)}
+
+
 class Daemon:
     def __init__(self, config, clock=time.time, node=None, search=None, runner=subprocess.run,
                  popen=subprocess.Popen):
@@ -351,12 +390,15 @@ class Daemon:
         return path
 
     def history(self, limit=STATUS_HISTORY):
+        """The last LIMIT history entries, or every kept one when LIMIT is None."""
         path = os.path.join(self.contributor, "history.jsonl")
         try:
             with open(path, "rb") as handle:
-                lines = handle.readlines()[-limit:]
+                lines = handle.readlines()
         except FileNotFoundError:
             return []
+        if limit is not None:
+            lines = lines[-limit:]
         out = []
         for line in lines:
             try:
@@ -641,7 +683,8 @@ class Daemon:
             deadlines = []
         layout = nodes.offsets(deadlines)
         digest = self.model_digest()
-        mix = plans.mix_view(self.history(), self.config["methods"], self.config["method_mix"])
+        # The mix counts its whole window, which may be longer than the status history.
+        mix = plans.mix_view(self.history(None), self.config["methods"], self.config["method_mix"])
         training = {"cycle": cycle, "phase": "planning", "dir": directory, "target_start": target,
                     "window": window, "model": digest, "layout": layout, "inspection": inspection is not None,
                     "started": self.clock(), "pid": None, "paused": False, "paused_seconds": 0.0,
@@ -759,7 +802,8 @@ class Daemon:
         if chosen is None:
             try:
                 chosen = plans.validate(
-                    plans.default_plan(training["cycle"], self.history(), approved, inspection, caps, methods),
+                    plans.default_plan(training["cycle"], self.history(), self.default_sources(approved, training),
+                                       inspection, caps, methods),
                     sources=approved, caps=caps, regions=plans.region_names(inspection),
                     bounds=self.config["hyper_bounds"], methods=methods)
             except plans.PlanError as error:
@@ -780,37 +824,51 @@ class Daemon:
                     sources=[d["source"] for d in chosen["data"]], plan=chosen)
         return True
 
+    def default_sources(self, approved, training):
+        """The approved sources a default plan may use: every source of
+        people's text and the teacher shards whose provenance fits one
+        recipe, one teacher model and at most MAX_REQUEST_IDS request IDs.
+        The shards are taken in an order that turns with the cycle, so each
+        one is used in turn; a shard without usable provenance is left out."""
+        people, teachers = [], []
+        for ident in sorted(approved):
+            try:
+                record = teacher_record(self.config, ident)
+            except plans.PlanError as error:
+                self.record("source-skipped", cycle=training["cycle"], source=ident, reason=str(error))
+                continue
+            (people if record is None else teachers).append((ident, record))
+        if teachers:
+            turn = training["cycle"] % len(teachers)
+            teachers = teachers[turn:] + teachers[:turn]
+        model, ids, kept = None, set(), []
+        for ident, record in teachers:
+            more = ids | set(record["request_ids"])
+            if (model is not None and record["model"] != model) or len(more) > plans.MAX_REQUEST_IDS:
+                continue
+            model, ids = record["model"], more
+            kept.append(ident)
+        return {ident: approved[ident] for ident in sorted([i for i, _ in people] + kept)}
+
     def with_teacher_assist(self, chosen):
         """Teacher shards carry their model and request IDs into the recipe.
 
-        A teacher shard is a directory <teacher_dir>/<source id>/ whose
-        provenance.json lists {"teacher": [{"model", "request_ids"}]}: one
-        model and at least one request ID. All IDs are kept, one record per
-        model; a plan whose complete provenance is malformed or does not fit
-        the bounds is refused (PlanError), never cut or dropped.
+        A teacher source's provenance comes from its prepared shard
+        (<train>/<source id>.json of kind "teacher", which names the model
+        and the request IDs of the records kept), or else from
+        <teacher_dir>/<source id>/provenance.json: {"teacher": [{"model",
+        "request_ids"}]}, one model and at least one request ID. All IDs are
+        kept, one record per model; a plan whose complete provenance is
+        missing, malformed or does not fit the bounds is refused (PlanError),
+        never cut or dropped.
         """
         merged = {}
         for record in chosen["assist"]:
             merged.setdefault(record["model"], []).extend(record["request_ids"])
-        root = self.config.get("teacher_dir")
-        for item in chosen["data"] if root else []:
-            path = os.path.join(root, item["source"], "provenance.json")
-            if not os.path.lexists(path):
-                continue
-            try:
-                provenance = store.read_json(path, None)
-            except ValueError:
-                provenance = None
-            records = provenance.get("teacher") if isinstance(provenance, dict) else None
-            if not isinstance(records, list) or len(records) != 1:
-                raise plans.PlanError("the teacher shard %s does not name exactly one model" % item["source"])
-            for record in records:
-                ids = record.get("request_ids") if isinstance(record, dict) else None
-                if (not plans.model_id_ok(record.get("model") if isinstance(record, dict) else None)
-                        or not isinstance(ids, list) or not ids
-                        or not all(isinstance(i, str) and plans.REQUEST_ID.fullmatch(i) for i in ids)):
-                    raise plans.PlanError("the teacher shard %s lacks its model or request IDs" % item["source"])
-                merged.setdefault(record["model"], []).extend(ids)
+        for item in chosen["data"]:
+            record = teacher_record(self.config, item["source"])
+            if record is not None:
+                merged.setdefault(record["model"], []).extend(record["request_ids"])
         if len(merged) > plans.MAX_ASSIST:
             raise plans.PlanError("the recipe can record only one assisting model across steering and data sources")
         assist = [{"model": model, "request_ids": list(dict.fromkeys(ids))} for model, ids in merged.items()]

@@ -14,10 +14,11 @@ with the pinned extensions), JSON lines and plain text files, and parquet
 Each document goes to the held-out set when BLAKE2b(source, document) falls
 below the fraction, until the held-out token cap is reached. A held-out
 document is dropped when it matches the exam catalog by identity (the same
-normalized text, or the same document name or URL) or shares any 13-token
-shingle with a catalog document. A training document is dropped when it has
-the same normalized text as a held-out document or shares a 13-token shingle
-with one, so the held-out set measures transfer, not recall.
+normalized text, the same token sequence, or the same document name or URL)
+or shares any 13-token shingle with a catalog document. A training document
+is dropped when it has the same normalized text as a held-out document or
+shares a 13-token shingle with one, so the held-out set measures transfer,
+not recall.
 
 The catalog files are JSON lines {"id", "tokens": [ids]} or {"id", "text"},
 optionally with "doc" (a name or URL); text is tokenized here.
@@ -31,10 +32,16 @@ offset and the total as little-endian uint64):
 --add-teacher adds teacher shards (<TEACHER_DIR>/<source>/data.jsonl with
 its provenance.json, as `loop.py teacher` and `loop.py distill` write them)
 next to an existing held-out set, which is read and never rebuilt: a record
-that matches the exam catalog or shares a 13-token shingle with a held-out
-document is dropped. A source that
-already has its training shard keeps it, since a teacher source ID is
-never reused. OUT/train/<source>.json records the counts.
+that matches the exam catalog, has the normalized text of a held-out
+document or shares a 13-token shingle with one is dropped. provenance.json
+names one teacher model, as models.json accepts it, and its request IDs;
+every record carries that model and request IDs among them, and the count
+matches, or the shard is refused. A source that already has its training
+shard keeps it, since a teacher source ID is never reused.
+OUT/train/<source>.json records the counts and the teacher model with the
+request IDs of the records kept, which the loop puts into the recipe.
+Preparations that run at once publish each shard under one lock, so a
+shard's index, binary and counts always come from the same run.
 """
 
 import argparse
@@ -49,10 +56,20 @@ import sys
 import unicodedata
 import xml.etree.ElementTree as ElementTree
 
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None
+    import msvcrt
+
 SHINGLE = 13
 MAX_FILE = 1 << 20
 SOURCE_ID = re.compile(r"^[a-z0-9][a-z0-9._-]{0,95}$")
 REQUEST_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
+# A model ID as models.json accepts it (the loop's plan.MODEL_ID): 1..128
+# ASCII letters, digits or / _ . -, never a steering word in any letter case.
+MODEL_ID = re.compile(r"[A-Za-z0-9/_.-]{1,128}")
+STEERING_WORDS = ("auto", "off")
 
 
 # ---- documents ---------------------------------------------------------
@@ -222,6 +239,10 @@ def text_key(text):
     return hashlib.blake2b(normalized(text).encode(), digest_size=16).hexdigest()
 
 
+def token_key(tokens):
+    return hashlib.blake2b(array.array("I", tokens).tobytes(), digest_size=16).hexdigest()
+
+
 def shingles(tokens):
     out = set()
     for start in range(0, max(0, len(tokens) - SHINGLE + 1)):
@@ -246,6 +267,9 @@ def split_value(source, doc):
 class Catalog:
     def __init__(self, paths, encode):
         self.texts, self.names, self.shingles, self.documents = set(), set(), set(), 0
+        # The exact token sequence of every entry: an entry shorter than a
+        # shingle, such as a token-only one, still matches its copy.
+        self.sequences = set()
         for path in paths:
             with open(path, encoding="utf-8") as handle:
                 for line in handle:
@@ -256,12 +280,17 @@ class Catalog:
                         self.texts.add(text_key(record["text"]))
                     if isinstance(record.get("doc"), str):
                         self.names.add(normalized(record["doc"]))
-                    self.shingles |= shingles(list(tokens or []))
+                    tokens = list(tokens or [])
+                    if tokens:
+                        self.sequences.add(token_key(tokens))
+                    self.shingles |= shingles(tokens)
                     self.documents += 1
 
     def collides(self, name, text, tokens):
         if text_key(text) in self.texts:
             return "identity: same text"
+        if tokens and token_key(tokens) in self.sequences:
+            return "identity: same tokens"
         if normalized(str(name)) in self.names:
             return "identity: same document"
         if has_shingle(tokens, self.shingles):
@@ -343,7 +372,7 @@ def prepare(fetched, encode, catalogs, out, fraction=0.01, heldout_tokens=1_000_
             if str(name)[:200] in held_names:
                 continue
             tokens = encode(text)
-            if has_shingle(tokens, held_shingles):
+            if text_key(text) in held_keys or has_shingle(tokens, held_shingles):
                 removed += 1
                 continue
             # Exam items stay out of training too, held out or not.
@@ -362,7 +391,9 @@ def prepare(fetched, encode, catalogs, out, fraction=0.01, heldout_tokens=1_000_
                           "removed_exam": exam}
     manifest = {
         "version": 1, "shingle": SHINGLE, "fraction": fraction,
-        "heldout": {"documents": len(held_docs), "tokens": held_count, "items": held_docs},
+        "heldout": {"documents": len(held_docs), "tokens": held_count, "items": held_docs,
+                    # Normalized-text keys, so later teacher records are checked by identity too.
+                    "keys": sorted(held_keys)},
         "catalog": {"files": [os.path.basename(p) for p in catalogs], "documents": catalog.documents,
                     "dropped": dropped},
         "train": counts,
@@ -392,19 +423,99 @@ def read_shard(prefix):
         yield tokens[begin:end].tolist()
 
 
+def model_ok(value):
+    return isinstance(value, str) and MODEL_ID.fullmatch(value) is not None and value.lower() not in STEERING_WORDS
+
+
 def teacher_provenance(directory):
-    """True when the shard names exactly one teacher model and its request IDs."""
+    """The shard's manifest when it names exactly one teacher model, as
+    models.json accepts it, and its request IDs: (model, request IDs,
+    records or None). None otherwise."""
     try:
         with open(os.path.join(directory, "provenance.json")) as handle:
             value = json.load(handle)
     except (OSError, ValueError):
-        return False
+        return None
     records = value.get("teacher") if isinstance(value, dict) else None
     if not isinstance(records, list) or len(records) != 1 or not isinstance(records[0], dict):
-        return False
+        return None
     ids = records[0].get("request_ids")
-    return (isinstance(records[0].get("model"), str) and isinstance(ids, list) and bool(ids)
-            and all(isinstance(i, str) and REQUEST_ID.fullmatch(i) for i in ids))
+    if (not model_ok(records[0].get("model")) or not isinstance(ids, list) or not ids
+            or not all(isinstance(i, str) and REQUEST_ID.fullmatch(i) for i in ids)):
+        return None
+    count = value.get("records")
+    return records[0]["model"], ids, count if type(count) is int else None
+
+
+def teacher_records(path, model, ids, count):
+    """The (name, text, request IDs) of a teacher shard's records, or None
+    when a record lacks the manifest's model or request IDs, or the count differs."""
+    allowed, out = set(ids), []
+    try:
+        with open(path, encoding="utf-8") as handle:
+            for number, line in enumerate(handle):
+                if not line.strip():
+                    continue
+                try:
+                    record = json.loads(line)
+                except ValueError:
+                    return None
+                if not isinstance(record, dict):
+                    return None
+                text, request_ids = record.get("text"), record.get("request_ids")
+                if (not isinstance(text, str) or not text.strip() or record.get("model") != model
+                        or not isinstance(request_ids, list) or not request_ids
+                        or not all(isinstance(i, str) and i in allowed for i in request_ids)):
+                    return None
+                out.append((str(record.get("id", "%s:%d" % (os.path.basename(path), number))), text, request_ids))
+    except (OSError, UnicodeDecodeError):
+        return None
+    if count is not None and count != len(out):
+        return None
+    return out
+
+
+class PublishLock:
+    """An exclusive lock on a train folder, across processes, while a
+    teacher shard is checked for and published there."""
+
+    def __init__(self, directory):
+        self.path = os.path.join(directory, ".add-teacher.lock")
+
+    def __enter__(self):
+        self.handle = open(self.path, "a+b")
+        if fcntl is not None:
+            fcntl.flock(self.handle, fcntl.LOCK_EX)
+        else:
+            while True:
+                self.handle.seek(0)
+                try:
+                    msvcrt.locking(self.handle.fileno(), msvcrt.LK_LOCK, 1)
+                    break
+                except OSError:
+                    continue
+        return self
+
+    def __exit__(self, *exc):
+        try:
+            if fcntl is not None:
+                fcntl.flock(self.handle, fcntl.LOCK_UN)
+            else:
+                self.handle.seek(0)
+                msvcrt.locking(self.handle.fileno(), msvcrt.LK_UNLCK, 1)
+        finally:
+            self.handle.close()
+        return False
+
+
+def heldout_keys(out):
+    """The normalized-text keys of the held-out documents, from its manifest."""
+    try:
+        with open(os.path.join(out, "heldout", "manifest.json")) as handle:
+            keys = json.load(handle).get("heldout", {}).get("keys")
+    except (OSError, ValueError, AttributeError):
+        return set()
+    return {k for k in keys if isinstance(k, str)} if isinstance(keys, list) else set()
 
 
 def add_teacher(teacher, encode, catalogs, out, only=None):
@@ -415,6 +526,7 @@ def add_teacher(teacher, encode, catalogs, out, only=None):
     held_shingles = set()
     for tokens in read_shard(prefix):
         held_shingles |= shingles(tokens)
+    held_keys = heldout_keys(out)
     os.makedirs(os.path.join(out, "train"), exist_ok=True)
     report = {"added": {}, "kept": [], "rejected": []}
     for name in sorted(os.listdir(teacher)):
@@ -424,26 +536,36 @@ def add_teacher(teacher, encode, catalogs, out, only=None):
         if not SOURCE_ID.fullmatch(name):
             report["rejected"].append({"source": name, "reason": "not a source ID"})
             continue
-        if not teacher_provenance(directory):
+        provenance = teacher_provenance(directory)
+        if provenance is None:
             report["rejected"].append({"source": name, "reason": "provenance.json names no single teacher model "
                                                                  "with request IDs"})
+            continue
+        model, ids, count = provenance
+        records = teacher_records(os.path.join(directory, "data.jsonl"), model, ids, count)
+        if records is None:
+            report["rejected"].append({"source": name, "reason": "the records do not match provenance.json: each "
+                                                                 "needs its model and request IDs, and the count "
+                                                                 "must agree"})
             continue
         target = os.path.join(out, "train", name)
         if os.path.exists(target + ".bin"):
             report["kept"].append(name)
             continue
-        partial = target + ".partial-%d" % os.getpid()
+        partial = target + ".partial-%d-%s" % (os.getpid(), os.urandom(4).hex())
         shard = Shard(partial)
         removed = exam = 0
-        for doc, text in json_lines(os.path.join(directory, "data.jsonl")):
+        kept_ids = []
+        for doc, text, request_ids in records:
             tokens = encode(text)
-            if has_shingle(tokens, held_shingles):
+            if text_key(text) in held_keys or has_shingle(tokens, held_shingles):
                 removed += 1
                 continue
             if catalog.collides(doc, text, tokens):
                 exam += 1
                 continue
             shard.add(tokens)
+            kept_ids.extend(request_ids)
         shard.close()
         if not shard.docs:
             for suffix in (".bin", ".idx"):
@@ -452,11 +574,21 @@ def add_teacher(teacher, encode, catalogs, out, only=None):
             continue
         counts = {"documents": shard.docs, "tokens": shard.offset, "removed_near_heldout": removed,
                   "removed_exam": exam}
-        with open(target + ".json", "w") as handle:
-            json.dump(dict(counts, version=1, kind="teacher"), handle, indent=1, sort_keys=True)
-        # The index first: a training shard is used once its .bin exists.
-        os.replace(partial + ".idx", target + ".idx")
-        os.replace(partial + ".bin", target + ".bin")
+        with PublishLock(os.path.join(out, "train")):
+            if os.path.exists(target + ".bin"):
+                # Another preparation published this source meanwhile.
+                for suffix in (".bin", ".idx"):
+                    os.remove(partial + suffix)
+                report["kept"].append(name)
+                continue
+            with open(partial + ".json", "w") as handle:
+                json.dump(dict(counts, version=1, kind="teacher",
+                               teacher=[{"model": model, "request_ids": list(dict.fromkeys(kept_ids))}]),
+                          handle, indent=1, sort_keys=True)
+            # The counts and the index first: a training shard is used once its .bin exists.
+            os.replace(partial + ".json", target + ".json")
+            os.replace(partial + ".idx", target + ".idx")
+            os.replace(partial + ".bin", target + ".bin")
         report["added"][name] = counts
     return report
 
@@ -481,7 +613,7 @@ def main(argv=None):
         return 1 if report["rejected"] else 0
     manifest = prepare(args.fetched, tokenizer(args.tokenizer), args.catalog, args.out, args.heldout_fraction,
                        args.heldout_tokens, args.max_docs, args.only)
-    print(json.dumps({"heldout": {k: v for k, v in manifest["heldout"].items() if k != "items"},
+    print(json.dumps({"heldout": {k: v for k, v in manifest["heldout"].items() if k not in ("items", "keys")},
                       "dropped": len(manifest["catalog"]["dropped"]), "train": manifest["train"],
                       "rejected": manifest["rejected"]}))
     return 1 if manifest["rejected"] else 0

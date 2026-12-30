@@ -418,11 +418,11 @@ fn the_durable_scheduler_counts_both_roles_and_uncertain_streams() {
     scheduler
         .update(|state| state.finish(&partial, key, Outcome::Unknown, at(7), 0, [0; 32]))
         .unwrap();
-    // The unresolved request keeps its place until the owner confirms it.
-    let new = job("new", MODEL_A, "interactive", false);
+    // The unresolved request frees its place; its run waits for the same request.
+    let role = entries[index].1;
     assert_eq!(
-        scheduler.update(|state| state.reserve(&new, Role::Contributor, model, 1000, [0; 32])),
-        Err(Error::Capacity)
+        scheduler.update(|state| state.reserve(&partial, role, model, 1000, [1; 32])),
+        Err(Error::Policy)
     );
     assert!(
         scheduler
@@ -432,6 +432,11 @@ fn the_durable_scheduler_counts_both_roles_and_uncertain_streams() {
     scheduler
         .update(|state| state.confirm_cancel(run, key))
         .unwrap();
+    assert_eq!(
+        scheduler.update(|state| state.reserve(&partial, role, model, 1000, [0; 32])),
+        Err(Error::Policy)
+    );
+    let new = job("new", MODEL_A, "interactive", false);
     scheduler
         .update(|state| state.reserve(&new, Role::Contributor, model, 1000, [0; 32]))
         .unwrap();
@@ -641,7 +646,7 @@ fn jobs_carry_at_most_one_output_limit_in_the_wire_payload() {
 }
 
 #[test]
-fn stop_requires_reconciliation_before_dispatch_can_resume_on_another_model() {
+fn a_stop_refuses_dispatch_and_an_interrupted_request_replays_only_with_its_key() {
     let tree = TestTree::new();
     let data = tree.root();
     let config = data.create_dir("config").unwrap();
@@ -661,17 +666,22 @@ fn stop_requires_reconciliation_before_dispatch_can_resume_on_another_model() {
         )
     };
     let key = admit(&interrupted).unwrap();
-    Scheduler(&config)
-        .settle(|state| state.finish(&interrupted, &key, Outcome::Unknown, at(100), 0, [0; 32]))
-        .unwrap();
     put(&data, STOP, b"");
-    assert_eq!(admit(&after_stop), Err(Error::Capacity));
-    std::fs::remove_file(tree.0.join(STOP)).unwrap();
-    assert_eq!(admit(&after_stop), Err(Error::Capacity));
     Scheduler(&config)
-        .settle(|state| state.confirm_cancel(&interrupted.run, &key))
+        .settle(|state| {
+            state.observe_stop();
+            state.finish(&interrupted, &key, Outcome::Unknown, at(100), 0, [0; 32])
+        })
         .unwrap();
-    assert!(admit(&after_stop).is_ok());
+    assert_eq!(admit(&after_stop), Err(Error::Capacity));
+    assert_eq!(admit(&interrupted), Err(Error::Capacity));
+    std::fs::remove_file(tree.0.join(STOP)).unwrap();
+    // The interrupted request freed its place; its run resumes with its key.
+    let other = admit(&after_stop).unwrap();
+    Scheduler(&config)
+        .settle(|state| state.finish(&after_stop, &other, Outcome::Unsent, at(100), 0, [0; 32]))
+        .unwrap();
+    assert_eq!(admit(&interrupted).unwrap(), key);
 }
 
 #[test]
@@ -1040,4 +1050,115 @@ fn a_changed_list_refuses_the_reservation_of_a_job_checked_against_the_old_one()
     std::fs::remove_file(tree.0.join("config").join(models::FILE)).unwrap();
     put(&config, models::FILE, &serde_json::to_vec(&list()).unwrap());
     assert!(admit().is_ok());
+}
+
+/// A list of the two example models with one request in flight across both.
+fn one_at_a_time() -> Models {
+    let mut value = list();
+    value["max_in_flight"] = json!(1);
+    models::tests::models(&value)
+}
+
+fn completed(id: &str) -> Outcome {
+    Outcome::Completed {
+        id: id.into(),
+        output: None,
+    }
+}
+
+/// A request whose outcome is unknown, such as one its timeout cut, frees
+/// its place at once. Its run continues only with the same request, which
+/// is sent again with the same idempotency key.
+#[test]
+fn an_unknown_outcome_frees_its_place_and_replays_only_with_its_key() {
+    let tree = TestTree::new();
+    let data = tree.root();
+    let config = data.create_dir("config").unwrap();
+    let models = one_at_a_time();
+    let task = job("timed-out", MODEL_A, "batch", false);
+    let other = job("other", MODEL_B, "batch", false);
+    let admit = |task: &Job, payload: u8| {
+        reserve_dispatch(
+            &data,
+            &Scheduler(&config),
+            task,
+            Role::Contributor,
+            models.model(&task.chat.model).unwrap(),
+            models.max_in_flight(),
+            [payload; 32],
+            || Ok(100),
+        )
+    };
+    let settle = |task: &Job, key: &str, outcome| {
+        Scheduler(&config).settle(|state| state.finish(task, key, outcome, at(100), 0, [0; 32]))
+    };
+    let key = admit(&task, 1).unwrap();
+    settle(&task, &key, Outcome::Unknown).unwrap();
+    let other_key = admit(&other, 2).unwrap();
+    settle(&other, &other_key, completed("fixture-receipt")).unwrap();
+    // Another request at that step is refused; the same one keeps its key.
+    assert_eq!(admit(&task, 3), Err(Error::Policy));
+    assert_eq!(admit(&task, 1).unwrap(), key);
+    settle(&task, &key, Outcome::Unknown).unwrap();
+    // The owner can still confirm its cancellation, which ends the run.
+    assert!(
+        Scheduler(&config)
+            .settle(|state| state.confirm_cancel(&task.run, "wrong-key"))
+            .is_err()
+    );
+    Scheduler(&config)
+        .settle(|state| state.confirm_cancel(&task.run, &key))
+        .unwrap();
+    assert_eq!(admit(&task, 1), Err(Error::Policy));
+    assert!(admit(&job("third", MODEL_B, "batch", false), 2).is_ok());
+}
+
+/// A reply that arrives while another caller holds the scheduler lock for
+/// longer than an admission waits is still settled, so the completed
+/// request never stays in flight.
+#[test]
+fn settling_waits_for_the_lock_longer_than_an_admission() {
+    let tree = TestTree::new();
+    let data = tree.root();
+    let config = data.create_dir("config").unwrap();
+    let models = one_at_a_time();
+    let task = job("held", MODEL_A, "batch", false);
+    let other = job("other", MODEL_B, "batch", false);
+    let admit = |task: &Job| {
+        reserve_dispatch(
+            &data,
+            &Scheduler(&config),
+            task,
+            Role::Contributor,
+            models.model(&task.chat.model).unwrap(),
+            models.max_in_flight(),
+            [4; 32],
+            || Ok(100),
+        )
+    };
+    let key = admit(&task).unwrap();
+    let held = Barrier::new(2);
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            Scheduler(&config).update(|_| {
+                held.wait();
+                thread::sleep(std::time::Duration::from_secs(6));
+                Ok(())
+            })
+        });
+        held.wait();
+        Scheduler(&config)
+            .settle(|state| {
+                state.finish(
+                    &task,
+                    &key,
+                    completed("fixture-receipt"),
+                    at(100),
+                    0,
+                    [0; 32],
+                )
+            })
+            .unwrap();
+    });
+    admit(&other).unwrap();
 }

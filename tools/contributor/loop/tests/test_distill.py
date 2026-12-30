@@ -327,6 +327,51 @@ class DistillTest(unittest.TestCase):
         self.assertEqual(self.clock.slept, [5.0] * 9)
         self.assertEqual(len(teacher.calls), 2)
 
+    def test_an_open_prompt_batch_is_never_sent_again_as_a_new_request(self):
+        # The first batch gives a record; the next one ends with an unknown
+        # outcome twice, asked both times as the same request of its run.
+        first = json.dumps([{"prompt": "Explain closures well."}])
+        teacher = Teacher({"PROMPTS:notes": [first, FAILED, FAILED, json.dumps([{"prompt": "Explain loops well."}])],
+                           "ANSWER:notes": ["A closure keeps its scope.", "A loop repeats a block."]})
+        config = categories(category("notes", "none", records=2, batch=1, topics=["topic one"]))
+        summary = self.run_distill(teacher, config)[0]
+        self.assertEqual(summary["records"], 1)
+        batches = [c for c in teacher.calls if c["messages"][-1]["content"].startswith("PROMPTS")]
+        open_batch = batches[1]["messages"]
+        repeats = [(c["run"], c["step"]) for c in batches if c["messages"] == open_batch]
+        # The identical batch is asked only at its own run and step, so the
+        # node replays it under the same idempotency key, never in a new run.
+        self.assertEqual(repeats, [(batches[1]["run"], 2), (batches[1]["run"], 2)])
+
+    def test_a_failed_request_counts_toward_max_requests(self):
+        prompts = json.dumps([{"prompt": "Explain closures well."}, {"prompt": "Explain generators well."}])
+        teacher = Teacher({"PROMPTS:notes": [prompts],
+                           "ANSWER:notes": [FAILED, POLICY, "A generator yields values lazily."]})
+        config = categories(category("notes", "none", records=2, batch=2), max_requests=2)
+        self.assertEqual(self.run_distill(teacher, config), [])
+        # The prompts and the failed answer are the two requests of the shard.
+        self.assertEqual(len(teacher.calls), 2)
+        self.assertIn("notes ends: the shard reached max_requests", self.logged)
+
+    def test_no_request_is_sent_after_the_end_time_once_steering_is_done(self):
+        outbox = os.path.join(self.root, "outbox")
+        os.makedirs(outbox)
+        waiting = os.path.join(outbox, "request-c000001-0123456789ab.json")
+        store.write_json(waiting, {})
+
+        def sleep(seconds):
+            self.clock.sleep(seconds)
+            if os.path.exists(waiting):
+                os.remove(waiting)
+        teacher = Teacher({"PROMPTS:notes": [json.dumps([{"prompt": "Explain recursion well."}])],
+                           "ANSWER:notes": ["Recursion is a function calling itself."]})
+        checked = distill.check_categories(categories(category("notes", "none", records=1), yield_to=outbox,
+                                                      request_seconds=1))
+        self.assertEqual(distill.run(teacher, self.contributor, checked, self.out, until=self.clock.now + 2,
+                                     clock=self.clock, sleep=sleep, log=self.logged.append), [])
+        self.assertEqual(teacher.calls, [])
+        self.assertIn("distill ends: no request can finish before the end time", self.logged)
+
     def test_the_request_budget_bounds_a_shard(self):
         prompts = json.dumps([{"prompt": "Explain topic number %d in detail." % i} for i in range(3)])
         teacher = Teacher({"PROMPTS:notes": [prompts] * 5,
@@ -380,6 +425,130 @@ class DistillTest(unittest.TestCase):
         self.assertIn("rust is skipped: the Rust compiler %s does not start" % missing, self.logged)
         self.assertFalse(any("rust" in c["messages"][-1]["content"].split(" ", 1)[0] for c in teacher.calls))
         self.assertFalse(distill.rust_compiles(distill.rust_code(RUST_GOOD), [missing]))
+
+    def fake_rustc(self, version="rustc 1.0.0 (fixture)"):
+        """A stand-in compiler that records where it ran and what it compiled."""
+        record = os.path.join(self.root, "rustc-calls.jsonl")
+        script = os.path.join(self.root, "fake_rustc.py")
+        with open(script, "w") as handle:
+            handle.write("import json, os, sys\n"
+                         "if sys.argv[-1] == '--version':\n"
+                         "    print(%r)\n"
+                         "    sys.exit(0)\n"
+                         "with open(%r, 'a') as out:\n"
+                         "    out.write(json.dumps({'cwd': os.getcwd(), 'args': sys.argv[1:],\n"
+                         "                          'tmp': os.environ.get('TMPDIR')}) + '\\n')\n" % (version, record))
+        return [sys.executable, "-I", script], record
+
+    def test_rust_checks_stay_inside_the_output_folder(self):
+        rustc, record = self.fake_rustc()
+        outside = os.path.join(self.root, "system-tmp")
+        os.makedirs(outside)
+        teacher = Teacher({"PROMPTS:rust": [json.dumps([{"prompt": "Write a function that doubles."}])],
+                           "ANSWER:rust": [RUST_GOOD]})
+        saved = tempfile.tempdir
+        tempfile.tempdir = outside
+        try:
+            summary = self.run_distill(teacher, categories(category("rust", "rust", records=1), rustc=rustc))[0]
+        finally:
+            tempfile.tempdir = saved
+        self.assertEqual(summary["records"], 1)
+        with open(record) as handle:
+            call = json.loads(handle.readline())
+        out = os.path.realpath(self.out)
+        for path in (call["cwd"], call["tmp"], call["args"][-1], call["args"][call["args"].index("-o") + 1]):
+            self.assertTrue(os.path.realpath(path).startswith(out + os.sep), path)
+        self.assertEqual(os.listdir(outside), [])
+        # Nothing of the check is left behind, and an earlier run's leftover is removed.
+        self.assertEqual([n for n in os.listdir(self.out) if n.startswith(".")], [])
+        os.makedirs(os.path.join(self.out, ".rust-check-leftover"))
+        self.clock.now += 60
+        self.run_distill(Teacher({}), categories(category("notes", "none", records=1)))
+        self.assertFalse(os.path.exists(os.path.join(self.out, ".rust-check-leftover")))
+
+    def test_commented_out_tests_do_not_count(self):
+        for code in ("// #[test] fn check() { assert!(true); }\npub fn f() {}\n",
+                     "/* #[test]\nfn check() { assert!(true); } */\npub fn f() {}\n",
+                     "pub const S: &str = \"#[test] fn check() { assert!(true); }\";\n",
+                     "#[test]\nfn check() {}\n// assert!(true);\n"):
+            with self.assertRaises(distill.Rejected, msg=code) as caught:
+                distill.rust_code("```rust\n%s```\n" % code)
+            self.assertEqual(caught.exception.reason, "tests")
+        self.assertIn("fn check", distill.rust_code(
+            "```rust\n/// Doubles.\n#[test]\nfn check() {\n    // the check\n    assert_eq!(2 * 2, 4);\n}\n```"))
+
+    def test_a_compiler_run_through_a_launcher_is_ready(self):
+        rustc, _ = self.fake_rustc()
+        # The launcher itself does not name itself as rustc; the configured command does.
+        self.assertTrue(distill.rust_ready(rustc))
+        self.assertFalse(distill.rust_ready(self.fake_rustc(version="something else")[0]))
+
+    def test_the_final_answer_line_ends_the_solution(self):
+        with self.assertRaises(distill.Rejected) as caught:
+            distill.math_solution("Two plus two.\nFinal answer: 4\nCorrection: the answer is 5.", "4", 10000)
+        self.assertEqual(caught.exception.reason, "format")
+        self.assertIn("Final answer: 4", distill.math_solution("Two plus two.\nFinal answer: 4\n\n", "4", 10000))
+
+    def test_answers_keep_their_value(self):
+        for given, expected, same in (("1 1/2", "11/2", False), ("1 1/2", "3/2", True), ("-1 1/2", "-3/2", True),
+                                      ("2²", "22", False), ("2²", "4", False), ("x₂", "x2", False),
+                                      ("２２", "22", True), ("1 000", "1000", True)):
+            self.assertEqual(distill.same_answer(given, expected), same, (given, expected))
+
+    def test_an_exact_decimal_answer_is_kept_as_written(self):
+        teacher = Teacher({"PROMPTS:math": ['[{"prompt": "What is 2^53 plus one?", "answer": 9007199254740993.0}]'],
+                           "ANSWER:math": ["Add one.\nFinal answer: 9007199254740992"]})
+        self.assertEqual(self.run_distill(teacher, categories(category("math", "math", records=1))), [])
+        items = distill.check_items(distill.extract_list('[{"prompt": "What is 2^53 plus one?", '
+                                                         '"answer": 9007199254740993.0}]'), "math", 3)
+        self.assertEqual(items[0]["answer"], "9007199254740993.0")
+
+    def test_a_prompt_that_is_not_valid_text_is_dropped(self):
+        teacher = Teacher({"PROMPTS:notes": [json.dumps([{"prompt": "Explain closures well."}]),
+                                             '[{"prompt":"Explain this \\ud800 thing"}]'],
+                           "ANSWER:notes": ["A closure keeps its scope."]})
+        summary = self.run_distill(teacher, categories(category("notes", "none", records=2, batch=1)))[0]
+        self.assertEqual(summary["records"], 1)
+        self.assertEqual(summary["rejected"].get("prompts"), 1)
+
+    def test_a_busy_registry_leaves_the_shard_for_the_next_run_to_enter(self):
+        teacher = Teacher({"PROMPTS:notes": [json.dumps([{"prompt": "Explain what a hash map is."}])],
+                           "ANSWER:notes": ["A hash map stores values by key."]})
+        real = sources.add_pending
+
+        def busy(*args, **kwargs):
+            raise sources.LockBusy("sources.json is locked by another writer")
+        distill.registry.add_pending = busy
+        try:
+            summary = self.run_distill(teacher, categories(category("notes", "none", records=1)))[0]
+        finally:
+            distill.registry.add_pending = real
+        self.assertEqual(summary["pending"], [])
+        self.assertEqual(sources.load(self.contributor), [])
+        # The next run enters the finished shard before it asks for anything.
+        self.clock.now += 60
+        self.run_distill(Teacher({}), categories(category("other", "none", records=1)))
+        entries = {e["id"]: e for e in sources.load(self.contributor)}
+        self.assertEqual(entries[summary["source"]]["status"], "pending")
+        self.assertEqual(entries[summary["source"]]["license"], "teacher-output")
+
+    def test_a_near_copy_of_a_prompt_of_another_category_is_dropped(self):
+        first = Teacher({"PROMPTS:notes": [json.dumps([{"prompt": "Explain what a hash map is."}])],
+                         "ANSWER:notes": ["A hash map stores values by key."]})
+        self.assertEqual(len(self.run_distill(first, categories(category("notes", "none", records=1)))), 1)
+        self.clock.now += 60
+        again = Teacher({"PROMPTS:other": [json.dumps([{"prompt": "Explain what a hash map is!"}])] * 3,
+                         "ANSWER:other": ["Keys map to values in a hash map."]})
+        self.assertEqual(self.run_distill(again, categories(category("other", "none", records=1))), [])
+
+    def test_a_torn_earlier_manifest_does_not_stop_a_new_category(self):
+        torn = os.path.join(self.out, "teacher-old-20260101t000000")
+        os.makedirs(torn)
+        with open(os.path.join(torn, "provenance.json"), "w") as handle:
+            handle.write("{")
+        teacher = Teacher({"PROMPTS:notes": [json.dumps([{"prompt": "Explain what a hash map is."}])],
+                           "ANSWER:notes": ["A hash map stores values by key."]})
+        self.assertEqual(len(self.run_distill(teacher, categories(category("notes", "none", records=1)))), 1)
 
     @unittest.skipUnless(shutil.which("rustc"), "needs rustc")
     def test_rust_answers_are_type_checked_with_their_tests(self):

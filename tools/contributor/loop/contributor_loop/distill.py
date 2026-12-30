@@ -12,17 +12,20 @@ is checked before it is kept:
                 that alternate between the assistant and the user and end
                 with the assistant;
   rust          the answer holds one ```rust block with #[test] functions
-                that the configured rustc type-checks (`--test
-                --emit=metadata`: compiled, never run), without file or
-                environment reads at compile time;
-  math          each prompt comes with its final answer, and the worked
-                solution must end with a line "Final answer: X" that equals
-                it (as a number or fraction where both are numbers);
+                and an assertion outside comments and strings, which the
+                configured rustc type-checks (`--test --emit=metadata`:
+                compiled, never run) in a folder inside TEACHER_DIR, without
+                file or environment reads at compile time;
+  math          each prompt comes with its final answer, kept as written,
+                and the worked solution must end with a line "Final answer:
+                X" that equals it (as a number, fraction or mixed number
+                where both are numbers; an exponent or index is kept);
   none          any nonempty answer.
 
 Prompts and texts are deduplicated within the shard and against earlier
-shards in TEACHER_DIR: the same normalized text, or a prompt whose word
-shingles mostly match an earlier one, is dropped. Every size is bounded:
+shards in TEACHER_DIR, of every category: the same normalized text, or a
+prompt whose word shingles mostly match an earlier one, is dropped. A
+prompt or an answer that is not valid Unicode text is dropped too. Every size is bounded:
 records per shard, characters per record, bytes per shard and model
 requests per shard (all of a plan's teacher shards and its steering share
 the recipe's limit of 256 request IDs).
@@ -33,16 +36,22 @@ requests in flight across every caller. A shard comes from one teacher
 model, the first one models.json lists with the teacher role (and that the
 categories file allows). A refusal for capacity waits and asks again with
 the same request, so the node reuses its idempotency key; a request whose
-outcome the node left open is never sent again as a new one.
+outcome the node left open is asked again only as the same request of its
+run and is never sent again as a new one. Every request that may have
+reached the model counts toward max_requests, and the end time is checked
+right before each one, also after a wait for steering.
 
 Each category run writes one shard <TEACHER_DIR>/<source id>/ with
 data.jsonl ({"text", "model", "request_ids", "category", "prompt"} per
 line) and provenance.json ({"teacher": [{"model", "request_ids"}],
 "records", "category", "license", "license_note", "generator", ...}), and
-enters it in the registry as pending for the person's decision.
+enters it in the registry as pending for the person's decision. A shard the
+registry could not take then (another writer held it) is entered at the
+start of the next run.
 """
 
 import datetime
+import decimal
 import hashlib
 import json
 import os
@@ -56,7 +65,7 @@ import time
 import unicodedata
 from fractions import Fraction
 
-from . import chat, plan as plans, sources as registry, store
+from . import chat, plan as plans, sources as registry, steer, store
 
 VERSION = 1
 CHECKS = ("conversation", "rust", "math", "none")
@@ -89,6 +98,8 @@ PLACEHOLDERS = {"prompts": ("{count}", "{topic}", "{avoid}"), "answer": ("{promp
 RUST_REFUSED = re.compile(r"\b(?:include|include_str|include_bytes|env|option_env)\s*!|#\s*!?\s*\[\s*path\b|"
                           r"\bextern\s+crate\b|^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*;", re.M)
 RUST_BLOCK = re.compile(r"```rust[^\n]*\n(.*?)```", re.S)
+RUST_RAW = re.compile(r'b?r(#*)"')
+RUST_CHAR = re.compile(r"'(?:\\.|[^\\'\n])'")
 FINAL = re.compile(r"^\s*\**\s*final answer\s*\**\s*[:=]\s*(.+?)\s*$", re.I | re.M)
 
 
@@ -244,7 +255,16 @@ def normalized(text):
 
 
 def key(text):
-    return hashlib.blake2b(normalized(text).encode(), digest_size=16).hexdigest()
+    return hashlib.blake2b(normalized(text).encode("utf-8", "surrogatepass"), digest_size=16).hexdigest()
+
+
+def valid_text(text):
+    """True when TEXT is Unicode text that UTF-8 can hold: no lone surrogate."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def shingles(text):
@@ -264,7 +284,8 @@ def extract_list(text):
     """The first JSON list in TEXT (code fences allowed), or the list of a
     {"items": [...]} object."""
     text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text.strip())
-    decoder = json.JSONDecoder()
+    # Decimals are kept exact, so an answer is never rounded to a float.
+    decoder = json.JSONDecoder(parse_float=decimal.Decimal)
     for index, char in enumerate(text):
         if char not in "[{":
             continue
@@ -303,14 +324,14 @@ def check_items(items, check, limit):
         if not isinstance(item, dict):
             continue
         prompt = item.get("prompt")
-        if not isinstance(prompt, str) or not 8 <= len(prompt.strip()) <= 4000:
+        if not isinstance(prompt, str) or not 8 <= len(prompt.strip()) <= 4000 or not valid_text(prompt):
             continue
         clean = {"prompt": prompt.strip()}
         if check == "math":
             answer = item.get("answer")
-            if isinstance(answer, (int, float)) and not isinstance(answer, bool):
+            if isinstance(answer, (int, decimal.Decimal)) and not isinstance(answer, bool):
                 answer = str(answer)
-            if not isinstance(answer, str) or not 0 < len(answer.strip()) <= 200:
+            if not isinstance(answer, str) or not 0 < len(answer.strip()) <= 200 or not valid_text(answer):
                 continue
             clean["answer"] = answer.strip()
         out.append(clean)
@@ -344,12 +365,53 @@ def conversation(prompt, content, limit):
     return text
 
 
+def rust_source(code):
+    """CODE with its comments removed and the contents of its string and
+    character literals blanked, so text checks see only the code itself."""
+    out, index, length = [], 0, len(code)
+    while index < length:
+        char = code[index]
+        if code.startswith("//", index):
+            end = code.find("\n", index)
+            index = length if end < 0 else end
+        elif code.startswith("/*", index):
+            depth, index = 1, index + 2
+            while index < length and depth:
+                if code.startswith("/*", index):
+                    depth, index = depth + 1, index + 2
+                elif code.startswith("*/", index):
+                    depth, index = depth - 1, index + 2
+                else:
+                    index += 1
+            out.append(" ")
+        elif char in "br" and RUST_RAW.match(code, index):
+            hashes = RUST_RAW.match(code, index)
+            end = code.find('"' + hashes.group(1), hashes.end())
+            index = length if end < 0 else end + 1 + len(hashes.group(1))
+            out.append('""')
+        elif char == '"' or code.startswith('b"', index):
+            index += 2 if char == "b" else 1
+            while index < length and code[index] != '"':
+                index += 2 if code[index] == "\\" else 1
+            index += 1
+            out.append('""')
+        elif char == "'" and RUST_CHAR.match(code, index):
+            index = RUST_CHAR.match(code, index).end()
+            out.append("' '")
+        else:
+            out.append(char)
+            index += 1
+    return "".join(out)
+
+
 def rust_code(content):
     blocks = RUST_BLOCK.findall(content)
     if len(blocks) != 1:
         raise Rejected("format", "the answer needs exactly one ```rust block")
     code = blocks[0]
-    if not re.search(r"#\s*\[\s*test\s*\]", code) or "assert" not in code:
+    source = rust_source(code)
+    if (not re.search(r"#\s*\[\s*test\s*\](?:\s*#\s*\[[^\]]*\])*\s*(?:pub\s+)?(?:async\s+)?fn\s", source)
+            or not re.search(r"\b(?:debug_)?assert(?:_eq|_ne)?\s*!", source)):
         raise Rejected("tests", "the code has no #[test] function with an assertion")
     if RUST_REFUSED.search(code):
         raise Rejected("refused", "the code reads files or the environment at compile time")
@@ -357,19 +419,24 @@ def rust_code(content):
 
 
 def rust_ready(rustc):
-    """True when the configured compiler starts and names itself."""
+    """True when the configured compiler command starts and names itself."""
     try:
-        done = subprocess.run(list(rustc)[:1] + ["--version"], stdin=subprocess.DEVNULL, capture_output=True,
+        done = subprocess.run(list(rustc) + ["--version"], stdin=subprocess.DEVNULL, capture_output=True,
                               timeout=RUST_SECONDS)
     except (OSError, subprocess.TimeoutExpired):
         return False
     return done.returncode == 0 and done.stdout.startswith(b"rustc ")
 
 
-def rust_compiles(code, rustc, seconds=RUST_SECONDS):
+RUST_CHECK = ".rust-check-"
+
+
+def rust_compiles(code, rustc, seconds=RUST_SECONDS, inside=None):
     """True when RUSTC type-checks CODE with its tests. Nothing is run, and
-    neither the code nor the compiler's messages are kept."""
-    directory = tempfile.mkdtemp(prefix="distill-rust-")
+    neither the code nor the compiler's messages are kept. The check runs in
+    a folder of its own inside INSIDE (the output folder), where an earlier
+    run's leftover is removed when the next run starts."""
+    directory = tempfile.mkdtemp(prefix=RUST_CHECK, dir=inside)
     try:
         path = os.path.join(directory, "lib.rs")
         with open(path, "w", encoding="utf-8") as handle:
@@ -391,8 +458,17 @@ def rust_compiles(code, rustc, seconds=RUST_SECONDS):
 
 
 def number(text):
-    """TEXT as an exact number, or None: an integer, a decimal, a/b or \\frac{a}{b}."""
-    text = text.strip().replace(",", "").replace(" ", "")
+    """TEXT as an exact number, or None: an integer, a decimal, a/b, a mixed
+    number such as 1 1/2, or \\frac{a}{b}."""
+    text = text.strip().replace(",", "")
+    mixed = re.fullmatch(r"([-+]?)(\d+)\s+(\d+)/(\d+)", text)
+    if mixed:
+        sign, whole, top, bottom = mixed.groups()
+        if int(bottom) == 0:
+            return None
+        value = int(whole) + Fraction(int(top), int(bottom))
+        return -value if sign == "-" else value
+    text = text.replace(" ", "")
     match = re.fullmatch(r"\\d?frac\{(-?\d+)\}\{(-?\d+)\}", text)
     if match:
         text = "%s/%s" % match.groups()
@@ -419,18 +495,33 @@ def answer_text(text):
     return re.sub(r"^[A-Za-z]\s*=\s*", "", text)
 
 
+def answer_form(text):
+    """TEXT for comparison: normalized, with a run of superscripts or
+    subscripts kept as ^n or _n, so an exponent never becomes a digit."""
+    out, mark = [], None
+    for char in text:
+        form = unicodedata.decomposition(char)
+        kind = "^" if form.startswith("<super>") else "_" if form.startswith("<sub>") else None
+        if kind is not None and kind != mark:
+            out.append(kind)
+        out.append(unicodedata.normalize("NFKC", char) if kind else char)
+        mark = kind
+    return re.sub(r"\s+", "", normalized("".join(out)))
+
+
 def same_answer(given, expected):
     given, expected = answer_text(given), answer_text(expected)
     a, b = number(given), number(expected)
     if a is not None and b is not None:
         return a == b
-    return re.sub(r"\s+", "", normalized(given)) == re.sub(r"\s+", "", normalized(expected))
+    return answer_form(given) == answer_form(expected)
 
 
 def math_solution(content, expected, limit):
-    finals = FINAL.findall(content)
+    lines = [line for line in content.strip().splitlines() if line.strip()]
+    finals = FINAL.findall(lines[-1]) if lines else []
     if not finals:
-        raise Rejected("format", "the solution has no line \"Final answer: X\"")
+        raise Rejected("format", "the solution does not end with a line \"Final answer: X\"")
     if not same_answer(finals[-1].strip("* "), expected):
         raise Rejected("answer", "the final answer does not match")
     text = content.strip()
@@ -439,16 +530,18 @@ def math_solution(content, expected, limit):
     return text
 
 
-def record_text(category, item, content, rustc=None):
+def record_text(category, item, content, rustc=None, inside=None):
     """The training text of one checked answer, or Rejected."""
     check, limit = category["check"], category["max_record_chars"]
     if not content.strip():
         raise Rejected("format", "the answer is empty")
+    if not valid_text(content):
+        raise Rejected("format", "the answer is not valid Unicode text")
     if check == "conversation":
         return conversation(item["prompt"], content, limit)
     if check == "rust":
         code = rust_code(content)
-        if not rust_compiles(code, rustc):
+        if not rust_compiles(code, rustc, inside=inside):
             raise Rejected("compile", "the code does not compile with its tests")
         text = "Task: %s\n\n%s" % (item["prompt"], content.strip())
     elif check == "math":
@@ -463,15 +556,19 @@ def record_text(category, item, content, rustc=None):
 # ---- earlier shards --------------------------------------------------------
 
 class Known:
-    """The prompts and texts of earlier shards, for deduplication."""
+    """The prompts and texts of earlier shards of every category, for
+    deduplication. A shard whose files cannot be read is skipped."""
 
-    def __init__(self, root, category):
+    def __init__(self, root, category=None):
         self.keys = set()
         self.prompts = []
         if not os.path.isdir(root):
             return
         for name in sorted(os.listdir(root)):
-            provenance = store.read_json(os.path.join(root, name, "provenance.json"), None)
+            try:
+                provenance = store.read_json(os.path.join(root, name, "provenance.json"), None)
+            except (OSError, ValueError):
+                continue
             path = os.path.join(root, name, "data.jsonl")
             if not isinstance(provenance, dict) or not os.path.isfile(path):
                 continue
@@ -487,8 +584,7 @@ class Known:
                         for field in ("text", "prompt"):
                             if isinstance(record.get(field), str):
                                 self.keys.add(key(record[field]))
-                        if (record.get("category") == category and isinstance(record.get("prompt"), str)
-                                and len(self.prompts) < MAX_KNOWN_PROMPTS):
+                        if isinstance(record.get("prompt"), str) and len(self.prompts) < MAX_KNOWN_PROMPTS:
                             self.prompts.append(shingles(record["prompt"]))
             except (OSError, UnicodeDecodeError):
                 continue
@@ -506,16 +602,47 @@ class Known:
 
 # ---- requests --------------------------------------------------------------
 
+def steering_waits(directory, now):
+    """True while the steering agent holds a request in DIRECTORY: one that
+    waits there, or one it is answering (its marker, until the request's
+    deadline)."""
+    try:
+        names = os.listdir(directory)
+    except OSError:
+        return False
+    for name in names:
+        if not name.endswith(".json"):
+            continue
+        if name.startswith("request-"):
+            return True
+        if name.startswith(steer.ANSWERING):
+            try:
+                marker = store.read_json(os.path.join(directory, name), None)
+            except (OSError, ValueError):
+                marker = None
+            deadline = marker.get("deadline") if isinstance(marker, dict) else None
+            if type(deadline) is int and deadline > now * 1000:
+                return True
+    return False
+
+
+def request_key(messages, max_tokens, effort):
+    return hashlib.sha256(json.dumps([messages, max_tokens, effort], sort_keys=True).encode()).hexdigest()
+
+
 class Session:
     """The requests of one shard to one model, as node runs.
 
     A run holds one model; STEP counts its completed requests. A request
     refused for capacity is asked again unchanged at the same step, so the
-    node keeps its idempotency key. When a run cannot continue, the next
-    request opens a new run and the open request is not asked again."""
+    node keeps its idempotency key, and so is a request whose outcome is
+    unknown. Every request that may have reached the model counts toward
+    max_requests. When a run cannot continue, the next request opens a new
+    run; a request given up with its outcome open is never sent again, in
+    any run: OPEN holds those requests across the shards of one command."""
 
     def __init__(self, client, model, shard, config, until=None, clock=time.time, sleep=time.sleep,
-                 log=None, rng=None):
+                 log=None, rng=None, open_requests=None):
         self.client = client
         self.model = model
         self.shard = shard
@@ -531,6 +658,7 @@ class Session:
         self.waited = 0.0
         self.failures = 0
         self.broken_runs = 0
+        self.open = open_requests if open_requests is not None else set()
 
     def run(self):
         return chat.run_id("teacher", "%s.%d" % (self.shard, self.index), self.model)
@@ -550,13 +678,7 @@ class Session:
 
     def yield_to_steering(self):
         directory = self.config.get("yield_to")
-        while directory:
-            try:
-                waiting = any(n.startswith("request-") and n.endswith(".json") for n in os.listdir(directory))
-            except OSError:
-                waiting = False
-            if not waiting:
-                return
+        while directory and steering_waits(directory, self.clock()):
             # Bounded by the end time and the STOP file, not by max_wait_seconds.
             self.check_time()
             self.sleep(5.0)
@@ -569,6 +691,10 @@ class Session:
 
     def ask(self, messages, max_tokens, effort):
         """The reply to MESSAGES, or None when this request is given up."""
+        ident = request_key(messages, max_tokens, effort)
+        if ident in self.open:
+            self.log("an identical teacher request is still open at the node; it is not sent as a new one")
+            return None
         busy = 0
         retried = False
         while True:
@@ -576,6 +702,8 @@ class Session:
                 raise Ended("the shard reached max_requests")
             self.check_time()
             self.yield_to_steering()
+            # Waiting for steering may have used up the time left.
+            self.check_time()
             options = {"max_tokens": max_tokens}
             if effort is not None:
                 options["reasoning_effort"] = effort
@@ -599,14 +727,20 @@ class Session:
                         raise Halted("the node refused the first teacher job: %s" % str(error)[:300]) from None
                     self.log("teacher run %d cannot continue at step %d; a new run follows" % (self.index,
                                                                                               self.step))
+                    if retried:
+                        self.open.add(ident)
                     self.new_run()
                     return None
+                # It may have reached the model, so it counts as a request.
+                self.requests += 1
                 self.failures += 1
                 self.log("teacher request failed: %s" % str(error)[:300])
                 if self.failures >= 3:
+                    self.open.add(ident)
                     raise Ended("three requests failed") from None
                 if retried:
                     # Its outcome is open: never asked again as a new request.
+                    self.open.add(ident)
                     self.new_run()
                     return None
                 retried = True
@@ -688,7 +822,7 @@ def fill_shard(session, category, config, known, records_wanted, rng, log, recor
             if solved is None:
                 continue
             try:
-                text = record_text(category, item, solved["content"], config.get("rustc"))
+                text = record_text(category, item, solved["content"], config.get("rustc"), config.get("check_dir"))
             except Rejected as error:
                 reject(error.reason)
                 continue
@@ -732,15 +866,57 @@ def write_shard(out, ident, model, category, config, records, rejected, contribu
                       "answer_sha256": hashlib.sha256(json.dumps(category["answer"], sort_keys=True)
                                                       .encode()).hexdigest()},
     })
-    added = registry.add_pending(contributor, [{
-        "id": ident, "name": "Teacher text %s (%s)" % (ident, category["id"]), "url": "local:%s" % ident,
-        "revision": None, "license": config["license"], "license_evidence_url": None,
-        "size_bytes": os.path.getsize(os.path.join(shard, "data.jsonl")), "origin": "added-by-human",
-        "provenance_note": "Generated by %s (%s, checked: %s); request IDs in provenance.json." % (
-            model, category["id"], category["check"]),
-    }])
+    try:
+        added = registry.add_pending(contributor, [pending_entry(shard, ident, model, category["id"],
+                                                                 category["check"], config["license"])])
+    except registry.LockBusy:
+        # The shard is complete; the next run enters it before anything else.
+        added = []
     return {"shard": shard, "source": ident, "category": category["id"], "records": len(records),
             "requests": len(request_ids), "rejected": rejected, "pending": added}
+
+
+def pending_entry(shard, ident, model, category, check, license_id):
+    return {
+        "id": ident, "name": "Teacher text %s (%s)" % (ident, category), "url": "local:%s" % ident,
+        "revision": None, "license": license_id, "license_evidence_url": None,
+        "size_bytes": os.path.getsize(os.path.join(shard, "data.jsonl")), "origin": "added-by-human",
+        "provenance_note": "Generated by %s (%s, checked: %s); request IDs in provenance.json." % (
+            model, category, check),
+    }
+
+
+def enter_finished(out, contributor, log):
+    """Enter as pending every finished shard in OUT the registry does not
+    have yet: one whose registration found the registry busy."""
+    known = {e["id"] for e in registry.load(contributor)}
+    entries = []
+    for name in sorted(os.listdir(out)):
+        shard = os.path.join(out, name)
+        if name in known or not registry.SOURCE_ID.fullmatch(name) or not os.path.isfile(
+                os.path.join(shard, "data.jsonl")):
+            continue
+        try:
+            provenance = store.read_json(os.path.join(shard, "provenance.json"), None)
+        except (OSError, ValueError):
+            continue
+        teacher = provenance.get("teacher") if isinstance(provenance, dict) else None
+        generator = provenance.get("generator") if isinstance(provenance, dict) else None
+        if (not isinstance(generator, dict) or generator.get("kind") != "distill" or not isinstance(teacher, list)
+                or len(teacher) != 1 or not isinstance(teacher[0], dict)
+                or not plans.model_id_ok(teacher[0].get("model"))
+                or not all(isinstance(provenance.get(k), str) for k in ("category", "check", "license"))):
+            continue
+        entries.append(pending_entry(shard, name, teacher[0]["model"], provenance["category"],
+                                     provenance["check"], provenance["license"]))
+    if entries:
+        try:
+            added = registry.add_pending(contributor, entries)
+        except registry.LockBusy:
+            log("the registry is busy; %d finished shard(s) wait to be entered" % len(entries))
+            return
+        if added:
+            log("entered finished shard(s) as pending: %s" % ", ".join(added))
 
 
 def teacher_model(selection, config):
@@ -765,7 +941,14 @@ def run(client, contributor, config, out, only=None, until=None, records=None, c
     if model is None:
         raise Halted("models.json lists no teacher model that the categories file allows; nothing is sent")
     os.makedirs(out, mode=0o700, exist_ok=True)
+    for name in os.listdir(out):
+        if name.startswith(RUST_CHECK):
+            # A check folder left by a run that was ended during a compile.
+            shutil.rmtree(os.path.join(out, name), ignore_errors=True)
+    enter_finished(out, contributor, log)
+    config = dict(config, check_dir=out)
     summaries = []
+    open_requests = set()
     for category in config["categories"]:
         if only and category["id"] not in only:
             continue
@@ -777,9 +960,10 @@ def run(client, contributor, config, out, only=None, until=None, records=None, c
         if os.path.exists(os.path.join(out, ident)) or any(
                 e["id"] == ident for e in registry.load(contributor)):
             raise Halted("source ID %s already exists" % ident)
-        session = Session(client, model, ident, config, until=until, clock=clock, sleep=sleep, log=log, rng=rng)
+        session = Session(client, model, ident, config, until=until, clock=clock, sleep=sleep, log=log, rng=rng,
+                          open_requests=open_requests)
         wanted = min(records or category["records"], category["records"])
-        known = Known(out, category["id"])
+        known = Known(out)
         halted = None
         try:
             got, rejected = make_shard(session, category, config, known, wanted, rng, log)

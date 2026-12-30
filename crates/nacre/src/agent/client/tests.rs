@@ -340,7 +340,7 @@ fn retry_refuses_partial_stream_after_a_heartbeat_with_generic_media() {
 }
 
 #[test]
-fn ambiguous_overload_parks_the_model_without_releasing_its_reservation() {
+fn ambiguous_overload_parks_the_model_and_replays_only_with_its_key() {
     let task = job("partial", MODEL_A, "batch", true);
     let other = job("another", MODEL_A, "batch", false);
     let raw = response(503, "text/event-stream", "Retry-After: 60\r\n", "data: {");
@@ -356,7 +356,7 @@ fn ambiguous_overload_parks_the_model_without_releasing_its_reservation() {
         .unwrap();
     assert_eq!(reserve(&other, 101), Err(Error::Capacity));
     assert_eq!(reserve(&other, 159), Err(Error::Capacity));
-    assert_eq!(reserve(&task, 160), Err(Error::Policy));
+    assert_eq!(reserve(&task, 160), Ok(key));
     assert!(reserve(&other, 160).is_ok());
 }
 
@@ -821,4 +821,49 @@ fn win_agent_private_delivery() {
 
     #[cfg(windows)]
     windows::tests::check_native(&tree.0, &job, &body, &route);
+}
+
+/// A connection the local model server refuses sends no request byte: the
+/// request is unsent, so it frees its place under a list-wide limit and
+/// the other model is admitted as soon as the server answers again.
+#[cfg(unix)]
+#[test]
+fn a_refused_connection_is_unsent_and_frees_the_list_wide_place() {
+    let mut value = list();
+    // Nothing listens on this loopback port, so the connection is refused.
+    value["endpoint"] = "http://127.0.0.1:1/v1/chat/completions".into();
+    value["max_in_flight"] = 1.into();
+    let models = models(&value);
+    let tree = TestTree::new();
+    let data = tree.root();
+    let config = data.create_dir("config").unwrap();
+    let first = job("first", MODEL_A, "batch", false);
+    let second = job("second", MODEL_B, "batch", false);
+    let admit = |task: &Job| {
+        crate::local::agent::reserve_dispatch(
+            &data,
+            &Scheduler(&config),
+            task,
+            Role::Contributor,
+            models.model(&task.chat.model).unwrap(),
+            models.max_in_flight(),
+            [7; 32],
+            || Ok(100),
+        )
+    };
+    let key = admit(&first).unwrap();
+    let body = payload(&first).unwrap();
+    let route = Route::new(&models, models.model(MODEL_A).unwrap(), None);
+    let delivery = Client.send(&first, &body, &route, &key, |_| false);
+    assert!(matches!(delivery.outcome, Outcome::Unsent));
+    assert!(delivery.response.is_none());
+    Scheduler(&config)
+        .settle(|state| state.finish(&first, &key, delivery.outcome, at(100), 0, [0; 32]))
+        .unwrap();
+    let other = admit(&second).unwrap();
+    Scheduler(&config)
+        .settle(|state| state.finish(&second, &other, Outcome::Unsent, at(100), 0, [0; 32]))
+        .unwrap();
+    // The unsent request is asked again with its own key.
+    assert_eq!(admit(&first).unwrap(), key);
 }

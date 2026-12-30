@@ -660,7 +660,10 @@ requests through the node, such as the contributor loop: each model's `id`, `rol
 token, request or time-of-day limit. What you spend with your provider is between you and it.
 When the endpoint answers 429 or 503, the command waits as `Retry-After` says or backs off,
 and a reply that names another model than the one asked for stops further requests to that
-model.
+model. Every request frees its place when it ends. One that was never sent, such as one whose
+connection was refused, is asked again as it is. One whose outcome is unknown, such as one cut
+by its timeout or by a stop, is sent again only as the same request at the same step, with the
+same `Idempotency-Key`, until `nacre agent confirm-cancel` records its cancellation.
 
 Stop any running node before reviewing an MCP launch. The host grants standing
 permission for `nacre_node_start` with a private

@@ -112,8 +112,14 @@ struct Attempt {
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 enum Status {
     Active,
+    /// Not sent, or refused before it was processed: asked again with the
+    /// same idempotency key.
     Retry,
     Failed,
+    /// Sent with an unknown outcome. Its place is free, and the run
+    /// continues only with the same request under the same idempotency key,
+    /// unless the owner confirms its cancellation.
+    Open,
 }
 
 pub(super) enum Outcome {
@@ -164,7 +170,7 @@ impl Scheduler<'_> {
         settling: bool,
         after: impl FnOnce(T) -> Result<U>,
     ) -> Result<U> {
-        let _lock = super::storage::lock(self.0, LOCK_FILE)?;
+        let _lock = super::storage::lock(self.0, LOCK_FILE, settling)?;
         let live = archive::load(self.0)?;
         let mut state = State {
             config: Some(self.0.clone()),
@@ -260,7 +266,10 @@ impl State {
             return Err(Error::Policy);
         }
         let mut attempt = match run.pending.take() {
-            Some(attempt) if attempt.status == Status::Retry && attempt.payload == payload => {
+            Some(attempt)
+                if matches!(attempt.status, Status::Retry | Status::Open)
+                    && attempt.payload == payload =>
+            {
                 attempt
             }
             Some(_) => return Err(Error::Policy),
@@ -366,7 +375,7 @@ impl State {
             } => {
                 health.suspended |= conflict;
                 health.record_overload(rounded, jitter, resume_at);
-                return Ok(());
+                Some(Status::Open)
             }
             Outcome::Failed => {
                 health.record_failure(rounded);
@@ -374,14 +383,15 @@ impl State {
             }
             Outcome::Conflict { completed } => {
                 health.suspended = true;
-                if !completed {
-                    return Ok(());
-                }
-                Some(Status::Failed)
+                Some(if completed {
+                    Status::Failed
+                } else {
+                    Status::Open
+                })
             }
             Outcome::Unknown => {
                 health.record_failure(rounded);
-                return Ok(());
+                Some(Status::Open)
             }
         };
         let mut attempt = self
@@ -400,20 +410,22 @@ impl State {
     }
 
     /// The owner may acknowledge a provider-confirmed cancellation of an
-    /// abandoned attempt. A cancelled logical request still cannot replay.
+    /// abandoned attempt, in flight or with an unknown outcome. A cancelled
+    /// logical request still cannot replay.
     pub(super) fn confirm_cancel(&mut self, id: &str, key: &str) -> Result<()> {
         let Some(Entry::Model(mut run)) = self.entry(id)? else {
             return Err(Error::Policy);
         };
-        if self
-            .live
-            .active
-            .get(id)
-            .is_none_or(|active| active.attempt.key != key)
-        {
-            return Err(Error::Policy);
-        }
-        let mut attempt = self.live.active.remove(id).ok_or(Error::Storage)?.attempt;
+        let mut attempt = match self.live.active.get(id) {
+            Some(active) if active.attempt.key == key => {
+                self.live.active.remove(id).ok_or(Error::Storage)?.attempt
+            }
+            Some(_) => return Err(Error::Policy),
+            None => match run.pending.take() {
+                Some(attempt) if attempt.status == Status::Open && attempt.key == key => attempt,
+                _ => return Err(Error::Policy),
+            },
+        };
         attempt.status = Status::Failed;
         run.pending = Some(attempt);
         self.set_entry(id, Entry::Model(run), None);

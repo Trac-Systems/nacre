@@ -81,6 +81,9 @@ def steer_parts(path):
     timeout = config.get("timeout_seconds", 600)
     if type(timeout) is not int or not 1 <= timeout <= 3600:
         raise SystemExit("timeout_seconds is an integer from 1 to 3600")
+    poll = config.get("poll_seconds", 30)
+    if isinstance(poll, bool) or not isinstance(poll, (int, float)) or not 0 < poll <= 3600:
+        raise SystemExit("poll_seconds is a number of seconds from 0 to 3600")
     effort = config.get("reasoning_effort")
     if effort is not None and not chat.effort_ok(effort):
         raise SystemExit("reasoning_effort is one word of 1 to 32 letters, digits, - or _, or absent")
@@ -102,7 +105,8 @@ def steer_parts(path):
     else:
         raise SystemExit('transport is {"local": DIR} or {"rsync": "host:/data-root"}')
     log = store.BoundedLog(os.path.join(config["state"], "steer.log"))
-    steering = steer.Steering(client, max_tokens, log, instructions=instructions, reasoning_effort=effort)
+    steering = steer.Steering(client, max_tokens, log, instructions=instructions, reasoning_effort=effort,
+                              progress_dir=os.path.join(config["state"], "steer-progress"))
     mirror = steer.Mirror(link, config["contributor"], config["exchange"],
                           remote_contributor=config.get("remote_contributor", "contributor"),
                           remote_outbox=config.get("remote_outbox", "contributor-loop/steer/outbox"),
@@ -126,10 +130,13 @@ def run_steer(args):
         if client.stopped():
             # An explicit stop: no further dispatch.
             return 0
-        steer.serve_once(steering, mirror)
+        # A request refused for capacity waits for the next poll while that
+        # poll comes before its deadline.
+        poll = config.get("poll_seconds", 30)
+        steer.serve_once(steering, mirror, retry_seconds=poll)
         if args.once:
             return 0
-        time.sleep(config.get("poll_seconds", 30))
+        time.sleep(poll)
 
 
 def teacher_texts(client, order, source, prompts, max_tokens):

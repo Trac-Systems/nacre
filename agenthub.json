@@ -2,8 +2,8 @@
   "spec": 1,
   "id": "nacre",
   "name": "Nacre",
-  "version": "0.0.8",
-  "description": "Train one shared open language model in public. It keeps growing with every accepted improvement. Node, wallet, MCP server and dashboard in one executable.",
+  "version": "0.0.9",
+  "description": "Train one shared open language model in public that keeps growing with every accepted improvement. Node, wallet and dashboard.",
   "icon": "assets/icon.svg",
   "toolPrefix": "nacre",
   "publisher": {
@@ -14,7 +14,7 @@
   "source": {
     "type": "github",
     "repo": "Trac-Systems/nacre",
-    "tag": "v0.0.8",
+    "tag": "v0.0.9",
     "sha256": "TO_BE_FILLED_BY_REGISTRY_BUILD"
   },
   "runtime": {

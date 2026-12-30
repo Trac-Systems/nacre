@@ -164,20 +164,22 @@ impl Client {
         let input = child.stdin.take().ok_or(Error::Transport)?;
         let output = child.stdout.take().ok_or(Error::Transport)?;
         exchange_pipes(input, output, job, body, route, idempotency, |ready| {
-            let complete = loop {
+            let exit = loop {
                 match child.try_wait() {
-                    Ok(Some(status)) => break status.success(),
+                    Ok(Some(status)) => {
+                        break status.code().and_then(|code| u32::try_from(code).ok());
+                    }
                     Ok(None) if ready && !stopped(false) => {
                         thread::sleep(Duration::from_millis(50))
                     }
                     Ok(None) | Err(_) => {
                         let _ = child.kill();
-                        break false;
+                        break None;
                     }
                 }
             };
             let _ = child.wait();
-            Ok(complete)
+            Ok(exit)
         })
     }
 }
@@ -195,6 +197,12 @@ impl Client {
             return Delivery::failed(Outcome::Unsent);
         }
         match self.exchange(job, body, route, idempotency, stopped) {
+            Ok(reply) if reply.bytes.is_empty() && reply.exit.is_some_and(unsent_exit) => {
+                Delivery {
+                    refusal: reply.refusal,
+                    ..Delivery::failed(Outcome::Unsent)
+                }
+            }
             Ok(reply) => Delivery {
                 refusal: reply.refusal,
                 ..check_response(
@@ -225,7 +233,20 @@ impl Client {
 struct PipeReply {
     bytes: Vec<u8>,
     complete: bool,
+    /// curl's exit code when it ended by itself, not when it was stopped.
+    exit: Option<u32>,
     refusal: Option<Error>,
+}
+
+/// curl exit codes that end a transfer before any byte of the request is
+/// sent: an unusable URL or protocol, a host name that does not resolve, a
+/// refused or unreachable connection, or a failed TLS handshake or
+/// certificate check. A request that ends so was never sent.
+fn unsent_exit(code: u32) -> bool {
+    matches!(
+        code,
+        1 | 2 | 3 | 6 | 7 | 35 | 51 | 58 | 59 | 60 | 77 | 83 | 90 | 91
+    )
 }
 
 fn exchange_pipes(
@@ -235,7 +256,8 @@ fn exchange_pipes(
     body: &[u8],
     route: &Route<'_>,
     idempotency: &str,
-    wait: impl FnOnce(bool) -> Result<bool>,
+    // The exit code once curl ends, or `None` when it was stopped.
+    wait: impl FnOnce(bool) -> Result<Option<u32>>,
 ) -> Result<PipeReply> {
     thread::scope(|scope| {
         let config = thread::Builder::new().spawn_scoped(scope, move || {
@@ -250,7 +272,8 @@ fn exchange_pipes(
             .map_err(|_| Error::Transport)?;
         Ok(PipeReply {
             bytes,
-            complete: exited == Ok(true) && configured && read.is_ok(),
+            complete: exited == Ok(Some(0)) && configured && read.is_ok(),
+            exit: exited.unwrap_or(None),
             refusal: exited
                 .err()
                 .or_else(|| if cfg!(windows) { read.err() } else { None }),

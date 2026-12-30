@@ -413,21 +413,31 @@ For each category the teacher model writes a batch of prompts for one of
 its topics, then answers each prompt in a request of its own. The
 category's `check` decides what is kept: `conversation` (the turns after
 the opening, alternating and ending with the assistant), `rust` (one
-fenced `rust` block with `#[test]` functions that the configured `rustc`
-type-checks with `--test --emit=metadata`; nothing is run, and code that
-reads files or the environment at compile time is refused), `math` (the
-prompt comes with its final answer, and the solution must end with a line
-`Final answer: X` that equals it) or `none`. Prompts and texts that
-repeat an earlier shard, or nearly repeat one of its prompts, are dropped.
+fenced `rust` block with `#[test]` functions and an assertion outside
+comments and strings, which the configured `rustc` command, run as
+written, type-checks with `--test --emit=metadata` in a folder inside the
+output folder; nothing is run, and code that reads files or the
+environment at compile time is refused), `math` (the prompt comes with its
+final answer, kept as written, and the solution's last line must be
+`Final answer: X` equal to it; a mixed number such as `1 1/2` counts as
+its value and an exponent such as `2²` never as digits) or `none`.
+Prompts and texts that repeat an earlier shard of any category, or nearly
+repeat one of its prompts, are dropped, and so is a prompt or an answer
+that is not valid Unicode text. A finished shard that the registry could
+not take because another writer held it is entered at the next run.
 `records`, `batch`, `max_record_chars`, `max_requests` (at most 250 per
 shard, so a plan's teacher shards and its steering fit the recipe's 256
 request IDs), `max_tokens` and `reasoning_effort` bound each category,
-and `models` lists the teacher models the file allows. A refusal for
-capacity waits with backoff and asks again with the same request, so the
-node keeps its idempotency key; `max_wait_seconds` ends the category.
-`--until` stops dispatch when no request could finish before that time,
-and `yield_to` names the steering agent's request folder: while it holds
-a request, the next teacher request waits. Each category gives one shard
+and `models` lists the teacher models the file allows. A failed request
+counts toward `max_requests` too. A refusal for capacity waits with
+backoff and asks again with the same request, so the node keeps its
+idempotency key; `max_wait_seconds` ends the category. A request whose
+outcome is unknown is asked again only as the same request of its run,
+and once given up it is never sent again as a new one. `--until` stops
+dispatch when no request could finish before that time, also after a
+wait for steering, and `yield_to` names the steering agent's request
+folder: while a request waits there or the agent is answering one, the
+next teacher request waits. Each category gives one shard
 `<source>/data.jsonl` with `provenance.json` (model, request IDs, the
 license identifier and note, the check and the counts of refused
 answers), entered as pending for the person. Then add the approved
@@ -436,9 +446,18 @@ shards to the prepared data without rebuilding the held-out set:
     python3 -I tools/contributor/data/prepare.py --add-teacher DATASETS/teacher \
         --tokenizer TOKENIZER_DIR --catalog CATALOG.jsonl --out DATASETS/prepared
 
-A record that matches the exam catalog or shares a 13-token shingle with
-a held-out document is dropped, and a source that already has its
-training shard keeps it.
+A record that matches the exam catalog (by text, token sequence or
+shingle), has the normalized text of a held-out document or shares a
+13-token shingle with one is dropped, and a source that already has its
+training shard keeps it. A shard is refused unless `provenance.json`
+names one teacher model that `models.json` accepts and every record
+carries that model and request IDs it lists; the counts next to the
+tokens keep the model and the request IDs of the records kept, for the
+recipe. The daemon reads them there for every plan, so `teacher_dir` in
+`daemon.json` matters only for shards prepared before, and a teacher
+shard without its provenance is never trained on as people's text. A
+default plan takes the teacher shards of one teacher model in turn,
+cycle by cycle, as many as fit the recipe's 256 request IDs.
 
 ### Methods
 
@@ -518,8 +537,10 @@ answers with a plan. `instructions` in `steer.json` names a text file of
 at most 16 KiB that is appended to the steering instructions for this
 deployment; it never widens the request's bounds. `reasoning_effort`
 is passed on to the service as written. A request that no model could
-take only for capacity is asked again at a later poll while its deadline
-allows. Nothing in the answer is run: the plan is checked
+take only for capacity is asked again at the next poll when that poll,
+`poll_seconds` later, comes before its deadline; a repair turn refused so
+goes on at its own step with the first reply kept, also after a restart
+of the agent. Nothing in the answer is run: the plan is checked
 twice, and the search query is the only input to the daemon's search. The
 agent also mirrors the machine's `contributor/` files into the local node's
 data directory, so the dashboard shows the loop. It sends source decisions
@@ -543,8 +564,9 @@ the request ID of every text. Each model gets at most its
 `max_in_flight` requests at a time across every caller of the node, and
 a top-level `max_in_flight` caps the requests of all models together.
 With `key_files` each role reads only its own key file. The
-node keeps the service's Retry-After and backoff per model, never
-repeats a request whose outcome is unknown, and refuses a reply that
+node keeps the service's Retry-After and backoff per model, sends a
+request whose outcome is unknown again only as the same request with the
+same idempotency key, and refuses a reply that
 names another model or holds the key. `max_tokens` is sent only when
 `steer.json` or `--max-tokens` sets it. There is no spending, request,
 token or time-of-day limit.
