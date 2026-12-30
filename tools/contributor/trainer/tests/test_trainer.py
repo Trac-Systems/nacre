@@ -4,6 +4,7 @@ Run: python -m unittest discover -s tools/contributor/trainer/tests -p 'test_tra
 """
 import os
 import shutil
+import sys
 import tempfile
 import unittest
 
@@ -17,6 +18,44 @@ import edit
 import forward
 import layout
 import methods
+
+
+class DefaultGradientPlan(unittest.TestCase):
+    def test_inspection_rotates_active_decoder_blocks_after_startup(self):
+        from common import TRAINER
+        import trainer
+
+        loop = os.path.join(os.path.dirname(TRAINER), "loop")
+        sys.path.insert(0, loop)
+        self.addCleanup(sys.path.remove, loop)
+        from contributor_loop import plan
+
+        model = layout.Model.zero(layout.Config("tiny"))
+        model.config.layers[1].bypass = True
+        sources = {"sample": {}}
+        caps = {"seconds": 60, "steps": 1, "memory_gb": 8}
+
+        def selection(info, cycle):
+            p = plan.default_plan(cycle, [], sources, info, caps, methods=["gradient"])
+            clean = plan.validate(p, sources=sources, caps=caps, regions=plan.region_names(info))
+            return set(methods.select(model, clean["regions"]))
+
+        bootstrap = set(plan.BOOTSTRAP_REGIONS)
+        self.assertEqual(selection(trainer.describe(model), 1), bootstrap)
+        for name in bootstrap:
+            model.tensors[name].fill_(0.01)
+        info = trainer.describe(model)
+        for cycle, index in enumerate((0, 2, 3), 1):
+            names = selection(info, cycle)
+            prefix = f"layers.{index}."
+            self.assertTrue(all(name.startswith(prefix) for name in names))
+            self.assertIn(prefix + "input_layernorm.weight", names)
+            self.assertIn(prefix + "self_attn.o_proj.weight", names)
+            self.assertIn(prefix + "post_attention_layernorm.weight", names)
+            self.assertTrue(any(name.endswith(".down_proj.weight") for name in names))
+            self.assertFalse(any(".experts." in name or ".indexer." in name for name in names))
+        self.assertEqual(selection(info, 4), bootstrap)
+        self.assertEqual(selection(info, 5), selection(info, 1))
 
 
 class GradientCheck(unittest.TestCase):

@@ -504,13 +504,39 @@ def fit_weight_space(plan, inspection, bounds=None):
     return {**plan, "hyper": {**hyper, **{name: fit[name] for name in changes}}}, changes
 
 
+def _default_regions(cycle, method, inspection):
+    names = region_names(inspection)
+    if names:
+        width = min(4, len(names))
+        first = (cycle * width) % len(names)
+        return list(dict.fromkeys(names[(first + i) % len(names)] for i in range(width)))
+
+    # The bundled trainer describes blocks instead of listing individual tensors.
+    # Rotate whole paths together so a zero decoder can start passing gradients.
+    blocks = inspection.get("blocks")
+    if method == "gradient" and inspection.get("zero_model") is False and isinstance(blocks, list):
+        active = [b for i, b in enumerate(blocks) if isinstance(b, dict)
+                  and type(b.get("index")) is int and b["index"] == i and b.get("bypass") is False
+                  and b.get("attention") in ("linear", "sparse") and b.get("ff") in ("dense", "moe")]
+        slot = cycle % (len(active) + 1)
+        if slot:
+            block = active[slot - 1]
+            prefix = "layers.%d." % block["index"]
+            # Short training windows skip the sparse indexer. Routed experts may be disabled.
+            attention = "self_attn.*" if block["attention"] == "linear" else "self_attn.[qkvo]*"
+            network = "mlp.*" if block["ff"] == "dense" else "mlp.shared_experts.*"
+            return [prefix + "input_layernorm.weight", prefix + attention,
+                    prefix + "post_attention_layernorm.weight", prefix + network]
+    return list(BOOTSTRAP_REGIONS)
+
+
 def default_plan(cycle, history, sources, inspection, caps, methods=METHODS, *,
                  grow_min_attempts=GROW_MIN_ATTEMPTS):
     """A plan built without a steering model, so the loop never stops.
 
     Picks the allowed method with the best upper-confidence score (ties go
     in the METHODS order), all manifest sources at their default weights
-    and a rotating window of the inspection's regions.
+    and a rotating selection from the inspection's regions or decoder blocks.
     """
     methods = [m for m in METHODS if m in methods]
     if "grow" in methods and grow_block_reason(history, inspection, grow_min_attempts):
@@ -523,11 +549,7 @@ def default_plan(cycle, history, sources, inspection, caps, methods=METHODS, *,
     mechanical = [m for m in ("gradient", "grow") if m in methods]
     if (inspection or {}).get("zero_model") and method == "weight-space" and mechanical:
         method = max(mechanical, key=scores.get)
-    names = region_names(inspection) or BOOTSTRAP_REGIONS
-    width = min(4, len(names))
-    first = (cycle * width) % len(names)
-    regions = [names[(first + i) % len(names)] for i in range(width)]
-    regions = list(dict.fromkeys(regions))
+    regions = _default_regions(cycle, method, inspection or {})
     data = [{"source": source, "weight": float(entry.get("default_weight", 1.0))}
             for source, entry in sorted(sources.items())][:MAX_SOURCES]
     return {
