@@ -244,9 +244,10 @@ def quote_deadline(anchor, releases, selected):
 
 
 def _anchor_room(anchor):
-    from .capacity import behavior_price
+    from .capacity import PanelPrice, layout_work
 
-    return budget(anchor) - service_reserve(anchor.model) - 20 * behavior_price(Work(anchor.model))
+    price = PanelPrice.of(layout_work(anchor.model.profile), founding=True)
+    return budget(anchor) - price.forward_regular()
 
 
 def protected(release, anchor):

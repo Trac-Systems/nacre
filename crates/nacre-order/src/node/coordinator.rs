@@ -1210,21 +1210,23 @@ impl<S: CatalogSource, D: Clone> Coordinator<S, D> {
         };
         #[cfg(not(test))]
         let ledger = SettledLedger::from_state(0, 0, state, Ledger::new())?;
+        let genesis_price = items::panel_price(model.config(), rules.terms.safety().is_some())?;
         let parent_delivery = ParentDelivery {
-            panel: items::worst_panel_cost(model.config(), rules.terms.safety().is_some())?,
+            panel: genesis_price.panel,
             service: model
                 .config()
                 .service_work()
                 .map_err(nacre_store::Error::from)?,
             coefficients: 0,
+            test: genesis_price.test,
+            job: genesis_price.single,
         };
         let capacity_rules = rules.order.capacity();
         let exponents = Exponents::default();
-        let budget = nacre_rules::capacity::score_envelope(
+        let budget = parent_delivery.envelope(
             capacity_rules.score_unit,
             exponents,
             exponents,
-            parent_delivery.panel,
             parent_delivery.service,
             0,
         )?;
@@ -1236,7 +1238,7 @@ impl<S: CatalogSource, D: Clone> Coordinator<S, D> {
                     model: genesis.zero_model,
                     value: parent_delivery.service,
                 },
-                parent_delivery.panel,
+                genesis_price,
                 budget.live,
                 rules,
                 &ledger,
@@ -1265,6 +1267,11 @@ impl<S: CatalogSource, D: Clone> Coordinator<S, D> {
             delivery: Delivery::default(),
             delivery_mode: nacre_rules::grants::ScoreMode::Rowless,
             parent_delivery,
+            job_source: super::capacity::maxima::Source {
+                height: 0,
+                model: genesis.zero_model,
+                value: parent_delivery.job,
+            },
             services: vec![parent_delivery.service],
             service_history,
             eligibility: stable::Eligibility::genesis(),

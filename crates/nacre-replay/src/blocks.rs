@@ -1202,6 +1202,32 @@ struct NodePanelContext<'a, 'wire> {
     pins: &'a NodePins<'a>,
 }
 
+/// The 04 growth charge K of S′ over S for `[GrowthCells,
+/// GrowthCellsPerTick]`, in exact u128 with `m = max(S, GrowthCells)`:
+/// `ceil(ceil(added × GrowthCells / m) × icbrt(2^90 × GrowthCells / m) /
+/// (2^30 × GrowthCellsPerTick))`.
+fn growth_charge(size: u128, after: u128, [cells, per_tick]: [u128; 2]) -> Option<u128> {
+    let added = after - size.min(after);
+    let scale = size.max(cells);
+    let target = cells.checked_shl(90)? / scale;
+    // Floor cube root by bisection; the root of a u128 is below 2^43.
+    let (mut low, mut high) = (0u128, 1u128 << 43);
+    while high - low > 1 {
+        let mid = (low + high) / 2;
+        if mid.checked_pow(3).is_some_and(|cube| cube <= target) {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    let relative = added.checked_mul(cells)?.div_ceil(scale);
+    Some(
+        relative
+            .checked_mul(low)?
+            .div_ceil(per_tick.checked_shl(30)?),
+    )
+}
+
 fn embed_node(reader: &mut Reader<'_>, wire: &[u8], selected: u16, name: &str) -> Result<()> {
     if !wire.starts_with(&selected.to_le_bytes()) || reader.take(wire.len())? != wire {
         return Err(Error::invalid(format!(
@@ -1668,6 +1694,19 @@ impl NodeTrace {
         let mut commits = MerkleFrontier::default();
         let mut minimum = checked[&parent].state.minimum;
         let mut before = checked[&parent].model;
+        let mut before_size =
+            nacre_store::Manifest::decode(self.node_record(file, "Manifest", before)?.wire())?
+                .stats()
+                .parameters;
+        let cells_per_tick = rules
+            .table
+            .value(4, "CellsPerTick")
+            .expect("validated table");
+        // Tables without the two 04 growth rows (the legacy schema) charge nothing.
+        let growth = rules
+            .table
+            .value(4, "GrowthCells")
+            .zip(rules.table.value(4, "GrowthCellsPerTick"));
         let mut total_gain = 0u64;
         let training = if anchor_active {
             TrainingVersion::Active
@@ -1683,12 +1722,22 @@ impl NodeTrace {
             let after = Hash::decode(reader)?;
             let manifest =
                 nacre_store::Manifest::decode(self.node_record(file, "Manifest", after)?.wire())?;
-            let next_minimum = minimum.min(manifest.stats().parameters);
-            let derived_credit = (minimum - next_minimum)
-                / rules
-                    .table
-                    .value(4, "CellsPerTick")
-                    .expect("validated table");
+            let after_size = manifest.stats().parameters;
+            let next_minimum = minimum.min(after_size);
+            let derived_credit = (minimum - next_minimum) / cells_per_tick;
+            let charge = match growth {
+                Some((cells, per_tick)) => {
+                    growth_charge(before_size, after_size, [cells, per_tick])
+                        .ok_or_else(|| Error::invalid("test growth charge"))?
+                }
+                None => 0,
+            };
+            // G = D + C − K, positive and exact.
+            let paid = u128::try_from(quality)
+                .ok()
+                .and_then(|quality| quality.checked_add(derived_credit))
+                .and_then(|gross| gross.checked_sub(charge))
+                .filter(|&gain| gain > 0);
             if reveal.draw != draw_id
                 || reveal.context.anchor != anchor
                 || reveal.context.start != start
@@ -1696,16 +1745,15 @@ impl NodeTrace {
                 || reveal.context.net.0.to_le_bytes() != header.net[..4]
                 || reveal.context.net.1.to_le_bytes() != header.net[4..]
                 || u128::from(credit) != derived_credit
-                || u64::try_from(quality)
-                    .ok()
-                    .and_then(|quality| quality.checked_add(credit))
-                    != Some(gain)
+                || quality < 0
+                || (quality == 0 && (after_size >= before_size || credit == 0))
+                || paid != Some(u128::from(gain))
                 || u128::from(gain) < rules.table.value(6, "Floor").expect("validated table")
-                || (quality == 0 && credit == 0)
             {
                 return Err(Error::invalid("test reveal context, credit or gain"));
             }
             minimum = next_minimum;
+            before_size = after_size;
             total_gain = total_gain
                 .checked_add(gain)
                 .ok_or_else(|| Error::invalid("test gain overflow"))?;

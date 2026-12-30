@@ -123,7 +123,13 @@ pub(in crate::node) fn check_recovery(
     let one = Exponents::default();
     let capacity = rules.order.capacity();
     let edit = rules.scaled_limits(one);
-    check_after_decay(capacity, small_panel, service, shortest, edit.text_bytes)?;
+    check_after_decay(
+        capacity,
+        nacre_rules::capacity::PanelPrice::plain(small_panel),
+        nacre_rules::capacity::Maxima { service, job: 0 },
+        shortest,
+        edit.text_bytes,
+    )?;
     let authority = rules.terms.authority_policy();
     let wire = capacity.wire_limits(one, []);
     let body = comparison_overhead(rules, crate::wire::ROWS_PER_COMPARISON)

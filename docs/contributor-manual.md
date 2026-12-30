@@ -29,6 +29,52 @@ authorized for the work.
    happens if the prediction misses. Review other live attempts and their
    burns before committing.
 
+### Price the edit before registering
+
+For an ordinary improvement, estimate the quality gain `D` on the paired
+exam. The network pays on **net gain** `G = D + C − K`. It counts allocated
+parameter cells once per edit, from the model immediately before it to
+the final result. Include stored zeros, disabled experts and draft weights.
+Count a shared tensor once. Neither the payload length nor the number of
+weights used for a particular token gives the size.
+
+- If the edit adds cells, budget a growth charge `K` even for regrowth.
+  At a starting size up to 549,913,472 cells, divide the number added by
+  5,124 and round up. Above that size, the cost of the same percentage
+  increase falls roughly with the inverse cube root of the starting size.
+  Use the [integer steps in spec 04](../spec/04-edits.md) for an exact price.
+- If it shrinks the model, credit `C` is one tick per full 1,281 cells
+  below the previous record low. A new low is recorded even if the credit
+  rounds to zero. Returning to a previous low earns nothing. Releasing an
+  expert removes storage. Setting its weights to zero leaves it allocated.
+- At unchanged size both terms are zero. Neither changes the paired
+  standard error `se`. The growth charge is in ticks, separate from the
+  registration fee and pledge.
+
+Every guard must pass and `D` must be nonnegative. At `D = 0` the edit
+must shrink the model and earn positive credit. Check `D + C > K` before
+subtracting. Each net gain must reach `4,295 + 8 × se`. The sum of the
+accepted net gains must meet block demand. The same net gains determine
+author shares and upgrade voting weight. Migrations approved through the
+upgrade process have neither a growth charge nor a shrink credit.
+
+Adding one routed expert at launch adds 786,945 cells and costs 154 ticks.
+With zero standard error, a quality gain of 4,449 leaves 4,295 ticks,
+enough at floor demand. To meet initial demand of 17,180 alone, the same
+edit needs 17,334 quality ticks. A first record-low release of one such
+expert earns 614 ticks and still needs 3,681 quality ticks at the floor.
+
+Check scoring work separately. Registration, landing, slot counts, bond
+checks and migrations all use the same work prices. Registration checks
+one declaration on the trial anchor. It reserves no slot or block budget.
+Landing checks the actual models in order, with the smaller of the start
+and live capacity multipliers for each resource. Count the baseline once,
+each child once, its uncovered safety tests and all charged positions.
+Other jobs also consume the block budget. For growth, check that the new
+layout leaves room for future scoring and protected claims even after
+capacity falls back to one unit. Recheck on the live prefix if an earlier
+edit is omitted. See [spec 06](../spec/06-consensus.md#forward-capacity).
+
 ## Register and open an edit
 
 Check the trial's registered schedule through the local node:
@@ -72,7 +118,13 @@ archive:
    checked model at the head now, since such an edit lands only first in
    its block; any other model is refused with `stale-reference`. A repair
    (`--repair-only true`) must name it and files with no bounty and zero
-   signals, so the loop prepares and files it like any other edit.
+   signals. A standalone repair must land alone, change the model and clear
+   all outstanding tests without increasing size or lowering quality.
+   Every validator replays it in full. Unchanged size and `D = 0` can pass
+   together. It lowers the recorded minimum on a new low, but its credit
+   and paid gain are always zero. Only the repair payment applies. If a
+   fix needs more cells, submit it as an ordinary improvement subject to
+   the growth charge and all gain tests.
    A newer preparation replaces an older unsigned one, but not while a
    filing the node holds occupies your turn (`busy`). The filing reserves
    the node owner's per-opening device allowance (`opening_millis` of your
@@ -235,16 +287,21 @@ trial is checked on the CPU only, so `metal` and `cuda` are refused for it
 When a producer compares your released edit, it keeps its decision as your
 private measurement. `nacre work results COMMIT` shows it as `measured.*`
 rows and `nacre work release-status COMMIT --source head` as `measured`.
-Both name the first failing condition (`refused.guard`, `negative-gain`,
-`no-gain`, `below-required-gain` or `below-demand`) and every guard:
+Both report each guard and the first refusal under `refused.<reason>`.
+The checks run in order of `guard`, `negative-gain`, `no-gain`,
+`growth-charge`, `below-required-gain` and `below-demand`.
 
 | Field | Meaning |
 | --- | --- |
-| `gain` | Measured gain D of the edit over its parent |
-| `required-gain` | Floor + ZScore × se, which G = D + credit must reach |
+| `gain` | Measured quality gain D over the preceding model |
+| `gain-pass` | Whether D alone reaches the threshold, for information |
+| `credit` | Record-low shrink credit C |
+| `credited-gain` | Net gain G = D + C − K once positive, otherwise null in the trial measurement |
+| `required-gain` | Floor + ZScore × se, which G must reach |
 | `guard.<name>.kind-<k>.change` | Child minus parent sum over that kind's rows |
 | `guard.<name>.kind-<k>.allowance` | Rows × margin; the guard passes while change ≥ −allowance |
-| `demand` | The block's required summed gain |
+| `demand` | The block's required sum of net gains |
+| `accepted-gain` | Sum of the block's accepted net gains |
 
 Values are raw 05 ticks (2^32 per nat or score). Guard names are `loss`,
 `graded`, `clean-recovery`, `calibration-correctness`,
@@ -302,17 +359,18 @@ above.
 
 ### Verified gain, not memorized gain
 
-The network pays only for gain that the producer's paired test measures on
-the trial draw: G must reach Floor + ZScore × se and the block's demand, and
-every guard must pass. The draw is fixed only after registration, but the
+The network uses the producer's paired test on the trial draw and
+[prices each edit](#price-the-edit-before-registering) on the model it
+actually changes. The draw is fixed only after registration, but the
 pool it samples is public. An edit that memorizes public exam material can
 still pass one draw without improving the model elsewhere. The loop
 therefore submits an attempt only when both checks hold:
 
 1. `trainer.py evaluate` runs the exact local check (`nacre work
-   check-local`) and estimates the gain against the network floor. The
-   estimate must reach 1.25 × max(required gain, floor). The gain is
-   measured in 2⁻³² ticks.
+   check-local`) and estimates quality gain D from held-out windows.
+   By default the estimate must reach 1.25 × max(required gain, floor).
+   One tick is 2⁻³² nat per scored target. Check the growth charge separately
+   when planning an edit. The local margin alone cannot establish net gain.
 2. The loss on a held-out set of broad open text must fall, by at least
    0.0005 nats per target and 0.02 % of the loss, measured over at least
    100000 targets. The held-out set shares no document and no 13-token
@@ -433,7 +491,9 @@ counts toward `max_requests` too. A refusal for capacity waits with
 backoff and asks again with the same request, so the node keeps its
 idempotency key; `max_wait_seconds` ends the category. A request whose
 outcome is unknown is asked again only as the same request of its run,
-and once given up it is never sent again as a new one. `--until` stops
+and once given up it is never sent again as a new one. A request refused
+as too large counts as a request and is never asked again, and when two
+requests in a row get the same refusal the category ends. `--until` stops
 dispatch when no request could finish before that time, also after a
 wait for steering, and `yield_to` names the steering agent's request
 folder: while a request waits there or the agent is answering one, the
@@ -465,9 +525,10 @@ cycle by cycle, as many as fit the recipe's 256 request IDs.
   operations. Start here, with a small rank and a low learning rate on
   broad text.
 - `grow` adds capacity that leaves the function unchanged at first (Grow,
-  Allocate or AddLayer, spec 04) and then trains it. Use it when gradient
-  edits stall near the floor. A structural step pays the structural
-  surcharge in paid trials, and a structural win moves the next usable
+  Allocate, Widen or AddLayer, spec 04) and then trains it. Include a
+  bit-changing ordinary write. The whole edit must pay for the added cells
+  even on a zero-fee trial. A paid structural registration also burns the
+  structural surcharge. A structural win moves the next usable
   trial anchor to its landing height (spec 06, Trials).
 - `weight-space` fits direct analytic edits, such as least-squares
   low-rank updates on activations, with no gradient loop. It is fast and
@@ -590,15 +651,22 @@ cannot commit or reveal.
 
 | Outcome | Meaning |
 | --- | --- |
-| `landed` | Accepted at the landing height; `gain`, `award` and `burn` are set |
+| `landed` | Accepted at the landing height. Check `gain`, `award` and `burn` |
 | `missed` | Registered and opened, not accepted (`why` names the refusal) |
 | `not-registered` | Not included in the registration window |
 | `gate-failed` | Failed the exact check, the gain margin or the held-out drop |
 | `no-gain`, `out-of-budget`, `refused` | The trainer's exit codes 4, 3 and 2 |
 | `stale-base`, `interrupted`, `failed` | Model changed, stopped or restarted, or an error |
 
-Many `gate-failed` lines with a small held-out drop mean the data is too
-narrow or the edit too large. `missed` with `below-required-gain` means
-the local estimate was optimistic: raise the margin factor. Burns are
+The history field `exam_gain` is the local quality estimate. The loop
+prefers the accepted block gain for `gain` and can fall back to measured
+quality or public gain. For an edit's own net gain, check
+`measured.credited-gain` in `nacre work results COMMIT` when available.
+
+Many `gate-failed` lines with a small held-out drop can mean the data is too
+narrow or the edit too large. For `growth-charge` the gain does not pay for
+the added size. Try fewer new cells or a larger measured improvement.
+For `below-required-gain` the net gain is positive but misses the threshold.
+For `below-demand` the block total falls short. Burns are
 charged only on registration, so the loop's network cost is the burns of
 its registered attempts.

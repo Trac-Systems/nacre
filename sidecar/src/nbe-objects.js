@@ -8,8 +8,8 @@ const FORMAT_VERSIONS = [8, 3, 5, 6, 7, 8, 8, 8, 8, 8, 9, 8, 8, 8, 5, 8];
 const FOUNDING_FORMAT_VERSION = 10;
 const FOUNDING_FORMAT_VERSIONS = FORMAT_VERSIONS.map(() => FOUNDING_FORMAT_VERSION);
 const MAX_LABEL_BYTES = 64;
-const PARAMETER_TABLE_BYTES = 11934;
-const FOUNDING_TABLE_BYTES = 13137;
+const PARAMETER_TABLE_BYTES = 12084;
+const FOUNDING_TABLE_BYTES = 13287;
 const REWARD_TABLE_BYTES = 54118;
 const RATE_COUNT = 3358;
 const CHECK_COUNT = 7;
@@ -1147,7 +1147,7 @@ function compareKeys(a, b) {
   return a.file - b.file || a.name.length - b.name.length || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
 }
 
-// The 191-row founding table in canonical order: the inventory with 06
+// The 193-row founding table in canonical order: the inventory with 06
 // Version (8,8,8), the fixed founding rows and the bound money rows.
 const foundingSchema = [
   ...parameterSchema.map(([file, name, low, high, unit]) => file === 6 && name === 'Version'
@@ -1195,7 +1195,7 @@ function checkFoundingRows(rows) {
       finder + r('RepairPayment') >= pledge) throw invalid();
 }
 
-// The 174-row table, or the exact 191-row founding table.
+// The 176-row table, or the exact 193-row founding table.
 export function decodeParameterTable(bytes) {
   const founding = bytes.length === FOUNDING_TABLE_BYTES;
   if (!founding && bytes.length !== PARAMETER_TABLE_BYTES) throw invalid();

@@ -940,11 +940,10 @@ impl<'a> SiblingBody<'a> {
         let effective = landing.map_or(live, |(_, start)| live.landing(start.frozen));
         let price = parent.parent_delivery;
         let promised = parent.ledger.ledger().promised_bounty_work(header.height)?;
-        let mut envelope = nacre_rules::capacity::score_envelope(
+        let mut envelope = price.envelope(
             rules.order.capacity().score_unit,
             live,
             effective,
-            price.panel,
             price.service,
             promised,
         )?;

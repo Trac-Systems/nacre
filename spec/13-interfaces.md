@@ -329,7 +329,7 @@ expected W and exclusive u128 threshold 2^64 div W. Return null for
 unavailable fields. prepared means this VM is ready for that key.
 Report the trust source and skipped interval when applicable. Never
 add unchecked puzzles to verified_work. Recompute on reorg.
-Report cumulative gain only as a derived metric in 05 ticks. Use 06 A.id,
+Derive cumulative gain from header gains in 05 ticks. Use 06 A.id,
 a, j, c, s, f, b respectively in Deadline. seal is the last registration
 height. first=f is the earliest publication height with burial and delay
 complete. last=b is the sole landing. Return the nearest pending deadline
@@ -541,7 +541,7 @@ stored bytes, one part. The §1.1 api-object digest with that type is
 Using a null input cursor or a new limit at jobs/page fails.
 
 model/follow.every counts work blocks from the installed ancestor.
-gain counts accumulated raw 05 ticks over accepted edits on that branch.
+gain counts accumulated 04 net gains in raw 05 ticks on that branch.
 For wallet/swap-plan amount is NACRE base units. refund_height is a Nacre work height. Use exact
 chain labels BTC and TAP for absolute Bitcoin block heights, ETH for
 Unix seconds and TNK for absolute Trac Network block heights in
@@ -807,13 +807,13 @@ records in this order, with unlock=null.
 
 | kind | at | id | account | asset | amount |
 |---|---|---|---|---|---|
-| block | each height in (from,to] in order | block ID | producer | resulting model | raw gain |
+| block | each height in (from,to] in order | block ID | producer | resulting model | header gain in raw ticks |
 | fields | to | target Release ID | source Release ID | target model | 02 missing digest count |
-| history-without-common-panel | to | Pool | rules | target model | raw gain summed per (rules, Pool) in key order |
+| history-without-common-panel | to | Pool | rules | target model | header gain summed per (rules, Pool) in key order |
 | common-panel-unavailable | to | requested panel | source model | target model | 0 |
 
-Include the last row only when common_panel is supplied. Each gain
-uses its block's panel. These sums provide no common-panel comparison
+Include the last row only when common_panel is supplied. Each ordinary gain
+uses its own panel and both 04 size terms. These sums provide no common-panel comparison
 of the endpoints.
 
 For exam/view require a known regular draw
@@ -892,7 +892,8 @@ mark it unavailable and keep independently verified series at that At.
   `outcome/{before,after,gain,standard_error,variance,guards_pass}`,
   `outcome/<id>/e<e>/{wins,losses,both_pass,both_fail,variance,veto}`
   per band, then `outcome/{credit,credited_gain,demand,payment}` only
-  on settlement. Use ticks2 for variance and base units for payment.
+  on settlement. Use D for gain, C for credit and net G=D+C−K for
+  credited_gain. Use ticks2 for variance and base units for payment.
 
 For chain/item-proof check the u64 comparison, position and exact
 flat index under 06. Return the complete public proof by reference.
@@ -982,10 +983,16 @@ only to the originating principal while the parent remains selected.
 After gain, standard error and row counts give `measured.` metrics for
 floor, z-score, required-gain, gain-pass, guards-pass, failed-guards,
 `guard.<name>.kind-<k>.{change,allowance,pass}`, credit, credited-gain,
-demand, accepted, accepted-gain and `refused.<reason>`. Use the first
-failure in order of guard, negative-gain, no-gain, below-required-gain,
-below-demand. Include the same measurement and guards in release
-status. A follower can reproduce public landed gain only.
+demand, accepted, accepted-gain and `refused.<reason>`. Use D for gain,
+05 quality_pass for gain-pass and C for credit. Report credited-gain
+as net G=D+C−K once it exists, null in TrialMeasurement before then.
+Accepted-gain is the accepted block sum. Use the first failure in
+order of guard, negative-gain, no-gain, growth-charge,
+below-required-gain, below-demand. Use `growth-charge` for
+“the gain does not pay for the added size” at the 04 subtraction
+check. Use below-required-gain for a positive G below the threshold.
+Include the same measurement and guards in release status.
+A follower can reproduce public landed gain only.
 
 For work/check-trial read the locally supplied signed opening or
 released copy and trial proof as for work/reveal, and the principal's
@@ -1083,7 +1090,9 @@ Before signing growth show the one-unit post-decay work and service
 floor, both loads and panels, minimum positive grant for the next
 ordinal at zero and proposed tips, keyless feasibility, and first
 usable dense limits by resource including after framing and positions.
-Label these arithmetic bounds. Show any missing capital, data, audit
+Label these arithmetic bounds. At landing the 04 charge uses the
+actual preceding prefix. The preview cannot establish eligibility.
+Show any missing capital, data, audit
 coverage or measured hardware throughput separately.
 
 At bounty opening show earliest landing h0+TrialBlocks, the signed

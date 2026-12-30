@@ -317,7 +317,7 @@ fn bootstrap(
             model: parent.release.point.model,
             value: parent.services[0],
         },
-        parent.parent_delivery.panel,
+        parent.parent_delivery.price(),
         parent.budget.live_budget,
         &rules,
         &parent.ledger,

@@ -8,9 +8,9 @@ rules.
 ## What Nacre is
 
 Nacre is a peer-to-peer network that trains one shared open language model in public. The model keeps growing
-with every accepted improvement: that model is the point of the network. Contributors propose edits to
-the model's weights. Every node scores the model with the same deterministic integer scorer, so the whole
-network agrees on whether an edit made the model better. Accepted improvements are paid in NACRE, the network's
+with accepted improvements: that model is the point of the network. Contributors change weights at the same size,
+grow the model when the added capacity pays for itself in measured improvement, or release unused experts. Every node uses the same deterministic
+integer scorer, so the network agrees on the measured change. Accepted improvements are paid in NACRE, the network's
 own coin. Mining secures the chain that records the training: blocks are found with RandomX proof of work, and
 the miner that finds a block is paid for it.
 
@@ -68,7 +68,7 @@ These rules hold in every section of this manual.
   half-life of 210,000 improvements. Once decay falls below the supply-based tail at a rate change, the tail takes
   over permanently. Its rate per improvement is 1% of outstanding supply at the start of the period divided by 52,560.
   The author pool is the gross reward less the producer cut and the fund’s 1%. Check each edit’s share of the pool
-  using its verified gain as a fraction of the block’s total gain. With zero tips, the first improvement can
+  using its verified net gain as a fraction of the block’s total net gain. With zero tips, the first improvement can
   pay 0.00182029 and 0.00151690 NACRE to two authors and 0.25048225 NACRE to the producer. At the peak, a sole
   author gets 43.25 NACRE and the producer gets 6.50 NACRE. Track the first quarter as due at the start of block
   2,017 after landing, after 2,016 review blocks. Track the rest as six installments 4,383 blocks apart. Confirm
@@ -87,7 +87,9 @@ These rules hold in every section of this manual.
   bond, spendable 100 blocks later. Public proof relay carries no separate pay.
 - **Repair author.** Check the proposed repair against every outstanding safety test before requesting approval to
   submit it. The first accepted edit that clears them earns 0.02 NACRE from the safety fund. A standalone repair
-  earns this payment through the fund. An ordinary improvement that clears the tests also earns its ordinary share.
+  must change the model without adding cells or reducing measured quality. It receives zero credit and zero
+  gain even if it sets a new minimum size. An ordinary improvement that clears the tests also earns its ordinary
+  share, with the usual charge if it grows.
   Track the repair installments from the funding block. For the **safety fund**, read its balance and queue using
   the safety status and payments views. The fund receives 1% of gross improvement rewards and pays finder top-ups
   and repairs in queue order as balances permit. Treat queued amounts as pending.
@@ -97,9 +99,9 @@ These rules hold in every section of this manual.
   million billed work and must credit at least two units. In paid mode, an edit registration burns 1,000 units
   plus 100 per declared weight use and 100,000 extra if it changes the model structure.
 - **Upgrade voting.** Check the proposal and request approval before signaling on an edit. Proposals are frozen
-  for the first 52,560 work blocks. A signed signal carries that accepted edit’s verified gain. An edit that leaves
+  for the first 52,560 work blocks. A signed signal carries that accepted edit’s verified net gain. An edit that leaves
   the signal unset still counts toward total gain. Lock-in needs at least 90% support in each of three consecutive
-  2,016-block windows with positive total gain.
+  2,016-block windows with positive total gain. Approved migrations receive no shrink credit or growth charge.
 
 [Full payout rules, amounts and examples](docs/manual.md#roles-and-pay)
 
@@ -352,8 +354,8 @@ start syncing again once the cause is fixed. While the node runs, list account I
 | Restart a cancelled or failed sync job | `nacre --json node sync --data PATH` | `nacre_node_sync` |
 
 `node start` options: `--kind full|serving|archive|light|sampler` (default `full`), `--check sample|all` for
-validating kinds, `--home-router` (or `NACRE_HOME_ROUTER=1`) for home router mode and `--openai-port PORT` for
-the local chat completions endpoint. `mining run` takes none of them. The startup line in `sidecar/startup.log` in
+validating kinds, `--home-router` (or `NACRE_HOME_ROUTER=1`) for home router mode, `--relay` to also relay for
+other nodes in that run and `--openai-port PORT` for the local chat completions endpoint. `mining run` takes none of them. The startup line in `sidecar/startup.log` in
 the data directory says whether peer transport came up.
 
 Read `node status` like this:
@@ -666,6 +668,9 @@ startup error can also return status 3.
 
 ### When the node falls behind
 
+- A node behind NAT or a firewall reaches peers through blind relays by default; such a peer shows `via_relay`
+  true, and `relaying` in `node status` shows the relay mode and counts. Leave the mode alone unless the person
+  asks: `node relay-set --mode 0` turns relays off and can cut a node behind NAT off from its peers.
 - With `no-peer`, check `node peers`, the network connection and `sidecar/startup.log`. Ask the person for a
   peer key from the network definition before using `nacre node peer-add --key KEY`. That command needs its
   own `"node/peer-add"` entry in the CLI grant, which the grant in [Grants](#grants) leaves out. Home router
@@ -950,8 +955,15 @@ Ask the person, and wait for a yes, before each of these (see [Ask the person fi
   IDs), no exam or held-out audit material, and it must have enough clean, broad text.
   `tools/contributor/data/starter.json` holds pinned examples only. Search for datasets yourself or ask the
   person which to use; the steering agent can also search and propose.
-- Method: `gradient` with a small rank on broad text first. Use `grow` when gradient gains stall near the
-  floor, and `weight-space` for small, fast, narrow edits. Repeat what landed, change what failed.
+- Start with `gradient` at a small rank on broad text. Use `weight-space` for narrow edits. Before choosing
+  `grow`, check whether the expected quality gain covers both the added cells and the required gain.
+- The trainer estimates quality gain `D`. For an ordinary edit compare `G = D + C − K` with `4295 + 8 × se`.
+  Only a new minimum size can earn shrink credit `C`. At or below 549,913,472 cells the growth charge `K`
+  is one tick per 5,124 added cells, rounded up. At larger sizes use [the size rule in spec 04](spec/04-edits.md).
+  Check again on the model immediately before the edit lands. The block must also meet demand in total net gain.
+- Check scoring work separately. Registration, landing, slot counts, score bonds and migrations use the same
+  work prices. Registration checks one edit on its anchor and reserves no slot. At landing the live layout,
+  available capacity and other work in the block all matter.
 - Never tune on the exam: a gain the held-out set does not confirm is memorized and is not submitted.
 
 ### Costs and controls
@@ -970,10 +982,13 @@ the choice no longer names is dropped.
 - `contributor/history.jsonl` has one line per attempt. `outcome` is `landed`, `missed`, `not-registered`,
   `gate-failed`, `no-gain`, `out-of-budget`, `refused`, `stale-base`, `interrupted` or `failed`. `why`
   names the reason, and `verdict`, `gain`, `award`, `burn` and `fees` hold the network result.
+  For a single edit's net gain, read `measured.credited-gain` in `nacre work results COMMIT` when available.
 - `state` `paused` with "no approved data source" means the person has not approved a source yet.
   `error` means the node did not answer; check it as in [When the node falls behind](#when-the-node-falls-behind).
-- Many `gate-failed` lines with a small held-out drop mean the data is too narrow. `missed` with
-  `below-required-gain` means the local estimate was optimistic.
+- Many `gate-failed` lines with a small held-out drop can indicate narrow data. For `missed`, check the
+  measurement. With `growth-charge` the gain does not pay for the added size. With `below-required-gain`
+  the remaining gain is positive but falls short of the threshold. Compare the charge, draw and parent
+  with the local estimate before retrying.
 - To stop: `control.json` with `"run": false`, or `systemctl stop nacre-contributor`. A restart resumes from
   the journal.
 

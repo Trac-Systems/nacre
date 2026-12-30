@@ -75,10 +75,11 @@ language models reliably \cite{marasini2026weightbench}. WeightCode reports
 that weight programs carry their gains across independently trained vision
 transformers while copied fixed weight changes do not
 \cite{li2026weightcode}. These results motivate three choices in Nacre. The
-protocol is indifferent to how an edit was produced. An edit is judged only
-by its measured effect on an exam draw fixed after the edit was committed,
-never by inspecting its weights. Its size is a bounded cost to the network,
-not evidence of value.
+protocol is indifferent to how an edit was produced. It measures the change
+on a draw fixed after commitment. It also accounts for the storage that
+later users and validators inherit. Adding capacity costs some of the
+measured gain, while reducing storage below its previous minimum can earn
+credit if quality holds.
 
 Other work improves a shared model by combining contributions. Averaging the
 weights of several fine-tuned models can outperform each of them
@@ -96,7 +97,6 @@ applies its safety rules from genesis. The companion specification fixes
 the byte encodings, arithmetic tables and validation rules. The limitations
 section lists the mechanisms whose evidence is still missing, including the
 gates the founding network launched without, and the risks they leave. Some
-numerical examples come from earlier profiles of the specification, with
-1544-row comparisons, no generated tool jobs and no fund allocation, and
-the text labels them as such. The other examples use the proposed founding
-parameters unless they explicitly refer to a test profile.
+numerical examples come from earlier profiles or the broader test exam.
+The production exam uses 1000 text windows and eight generated safety
+jobs. The text identifies examples that use other profiles.

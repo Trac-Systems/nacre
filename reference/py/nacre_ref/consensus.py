@@ -2,6 +2,7 @@
 from dataclasses import dataclass, field, replace
 import threading
 from typing import ClassVar
+from .catalog import rows as draw_rows
 from .crypto import V6, verify
 from .ledger_leaf import SAFETY_SESSION_ACTIONS
 from .nbe import H, MAX_U64, MAX_U128, NONE, Reader, V1, V2, Z, blob, checked_net, i64, root, option, require, seq, u8, u16, u32, u64, u128
@@ -24,8 +25,8 @@ HEADER_BYTES = 591
 BONDED_HEADER_BYTES = 3997
 MIN_BODY_BYTES = 7
 SAFETY_BODY_BYTES = 9
-SAFETY_ROWS = 1552  # rows of one founding comparison under Pool policy 2
-TEXT_ROWS = 1008    # under the text Pool policy 3: 1000 stored rows and the eight safety jobs
+SAFETY_ROWS = draw_rows(2)
+TEXT_ROWS = draw_rows(3)
 FOUNDING_ROWS = (SAFETY_ROWS, TEXT_ROWS)
 SAFETY_PAIR_BYTES = 84672
 
@@ -330,7 +331,8 @@ class Header:
             _isolated_net(self.net)
         else:
             rows = getattr(self, "draw_rows", SAFETY_ROWS)
-            require(rows in FOUNDING_ROWS and self.item_count % rows == 0, "item count")
+            allowed = FOUNDING_ROWS if rows is None else (rows,)
+            require(any(width in FOUNDING_ROWS and self.item_count % width == 0 for width in allowed), "item count")
         return (self._version + checked_net(self.net) + self.genesis + u64(self.height) + self.parent
                 + u64(self.time_ms) + u64(self.work) + b"".join(ids) + u32(self.tx_count)
                 + self.tx_root + self.witness_root + self.receipt_root + u64(self.item_count)
@@ -606,7 +608,7 @@ class SafetyHeader(Header):
     package_bytes: int = SAFETY_BODY_BYTES
     part_root: bytes = root((V8 + bytes(7),))
     # Not encoded: the installed Pool policy fixes the rows of one comparison, 1552 or 1008 under policy 3.
-    draw_rows: int = field(default=SAFETY_ROWS, compare=False, repr=False)
+    draw_rows: int | None = field(default=SAFETY_ROWS, compare=False, repr=False)
 
     @property
     def core(self):
@@ -686,8 +688,10 @@ class SafetyBody(Body):
                slots=0, segments=PUZZLE["Segments"], header=None, body_limit=68157440, read_item=None,
                rows=SAFETY_ROWS):
         from .admission import AdmissionRules, read_registration_list
+        from .exam import safety_pair_bytes
         from .transactions import ExamLimits, read_signed
 
+        minimum, maximum = safety_pair_bytes(rows)
         r = Reader(raw, body_limit)
         r.version(V8)
         admission_rules = admission_rules or AdmissionRules()
@@ -744,10 +748,10 @@ class SafetyBody(Body):
         for comparison in range(0 if migration else 1, regular + 1):
             start = r.pos
             for position in range(rows):
-                item = read_item(r, comparison, position)
+                item = read_item(r, comparison, position, rows=rows)
                 require(item.comparison == comparison and item.position == position, "item order")
                 items.append(item)
-            require(r.pos - start <= SAFETY_PAIR_BYTES, "item pair length")
+            require(minimum <= r.pos - start <= maximum, "item pair length")
         coverage = r.option(lambda: CoveragePage.read(r))
         r.finish()
         body = replace(body, items=tuple(items), coverage=coverage)

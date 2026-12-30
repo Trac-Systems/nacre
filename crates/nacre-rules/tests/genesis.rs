@@ -140,11 +140,11 @@ fn prepared_genesis_catalog_and_parameter_pins() {
         .unwrap();
     assert_eq!(
         documents.spec_hash(),
-        hash("23f88c4b65e6a48986e2979284ee709a5c88f44ff6dd35b3b177c8974fc3c457"),
+        hash("53cd1313ce22ba140ddb3fdb6ae1f5c85435e334ce73e51f6de5e04782c961e5"),
     );
     assert_eq!(
         documents.formats().hash(),
-        hash("11621547e70cdc70989430a368930dd62c54936ba993f2538fd31eaf2be46200"),
+        hash("1789b2a46e44cd0c65f04fa5f12e5dceef564d3559dd4086baa0045d72e25f18"),
     );
     assert!(
         GenesisBundle::build(
@@ -163,20 +163,20 @@ fn prepared_genesis_catalog_and_parameter_pins() {
             1_800_000_000_000,
             Profile::NacreTiny,
             ParameterTable::private_tiny(),
-            "b41e2254753e8b143813659970c994195213ee7d877e4a2da4f594c74f1f50f0",
+            "e9ae6e1acae25bbaf782ce82eaf57f818acde80db323bb404e9d113ab3dc92b9",
         ),
         (
             Network::Mainnet,
             123,
             Profile::Nacre,
             ParameterTable::default(),
-            "6e2473fd84b6cbfb0bb223399520644a2bb7e694dedab47f67aa378b0a1c4c1f",
+            "5af0cb2bd871ba39bd4cb2f99af303bcd0772eefc1632dd7e403199ad9a9cb5c",
         ),
     ] {
         let bytes = table.encode_to_vec();
-        assert_eq!(table.rows().len(), 174);
-        assert_eq!(bytes.len(), 11_934);
-        assert_eq!(&bytes[..4], &[1, 0, 0xae, 1]);
+        assert_eq!(table.rows().len(), 176);
+        assert_eq!(bytes.len(), 12_084);
+        assert_eq!(&bytes[..4], &[1, 0, 0xb0, 1]);
         assert_eq!(table.hash(), hash(parameters_id));
         assert_eq!(ParameterTable::decode_exact(&bytes).unwrap(), table);
         let derived = GenesisBundle::build(net, time, profile, &documents, &table, pool()).unwrap();
@@ -205,7 +205,7 @@ fn exact_genesis_state_rules_and_format_commitments() {
     let documents = documents();
     assert_eq!(
         documents.spec_hash(),
-        hash("23f88c4b65e6a48986e2979284ee709a5c88f44ff6dd35b3b177c8974fc3c457")
+        hash("53cd1313ce22ba140ddb3fdb6ae1f5c85435e334ce73e51f6de5e04782c961e5")
     );
     let formats = documents.formats();
     check(
@@ -370,7 +370,9 @@ fn mainnet_profile_and_genesis_values_come_from_network_definition() {
 
 #[test]
 fn genesis_reserves_two_worst_panels_a_single_write_and_historical_service() {
-    use nacre_rules::capacity::{CapacityParameters, check_after_decay, shortest_editable_field};
+    use nacre_rules::capacity::{
+        CapacityParameters, Maxima, PanelPrice, check_after_decay, shortest_editable_field,
+    };
     let model = nacre_store::Manifest::genesis(Profile::NacreTiny).unwrap();
     let panel = model.config().worst_panel_work().unwrap();
     let service = model.config().service_work().unwrap();
@@ -383,24 +385,32 @@ fn genesis_reserves_two_worst_panels_a_single_write_and_historical_service() {
                 score_unit,
                 ..capacity
             },
-            panel,
-            service,
+            PanelPrice::plain(panel),
+            Maxima { service, job: 0 },
             field,
             4,
         )
     };
     let envelope = check(required - 1).unwrap();
     assert_eq!(envelope.landing, required);
-    assert!(envelope.check_forward(panel, service, service).is_ok());
-    assert!(envelope.check_forward(panel + 1, service, service).is_err());
+    assert!(
+        envelope
+            .check_forward(PanelPrice::plain(panel), service, service)
+            .is_ok()
+    );
+    assert!(
+        envelope
+            .check_forward(PanelPrice::plain(panel + 1), service, service)
+            .is_err()
+    );
     assert!(
         check_after_decay(
             CapacityParameters {
                 payload_unit: 75,
                 ..capacity
             },
-            panel,
-            service,
+            PanelPrice::plain(panel),
+            Maxima { service, job: 0 },
             field,
             4,
         )

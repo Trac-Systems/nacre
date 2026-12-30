@@ -427,7 +427,7 @@ fn posted_entry(wire: &[u8], pool: nacre_codec::Hash) -> Entry {
     }
     let tokens = List::<u32, 4096>::decode(&mut r).unwrap();
     assert_eq!(tokens.as_slice(), [48; 167]);
-    assert_eq!(u128::decode(&mut r).unwrap(), 2_150_000);
+    assert_eq!(u128::decode(&mut r).unwrap(), 1_001_150);
     assert!(!bool::decode_exact(r.remaining_bytes()).unwrap());
     let family = source.original;
     let sources =

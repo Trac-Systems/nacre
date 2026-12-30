@@ -658,40 +658,36 @@ fn pilot_private_pair_supervisor_restart() {
 
 #[test]
 #[ignore = "requires local UDP and prepared Bare runtime"]
-fn relay_modes_are_unavailable() {
+fn relay_modes_are_acknowledged() {
     #[cfg(unix)]
-    if !local_bind_allowed(&TestDir::new(), "relay_modes_are_unavailable", true) {
+    if !local_bind_allowed(&TestDir::new(), "relay_modes_are_acknowledged", true) {
         return;
     }
     let (_testnet, bootstrap) = testnet();
     let directory = TestDir::new();
-    for (serve, keys) in [(true, vec![]), (false, vec![[7; 32]])] {
-        let mut settings = config(directory.subdir("disabled"), &bootstrap);
-        settings.serve_relay = serve;
-        settings.relays = keys;
-        assert!(
-            matches!(Sidecar::spawn(keeper_config(settings)), Err(error) if error.kind() == io::ErrorKind::Unsupported)
-        );
+    // Each mode starts from the launch environment, and SetRelay replaces
+    // the mode and list of the running child.
+    for (name, mode) in [("client", RelayMode::Client), ("serve", RelayMode::Serve)] {
+        let mut settings = config(directory.subdir(name), &bootstrap);
+        settings.relay_mode = mode;
+        settings.relays = vec![[7; 32]];
+        let sidecar = Sidecar::spawn(settings).unwrap();
+        for mode in [RelayMode::Direct, RelayMode::Client, RelayMode::Serve] {
+            assert_eq!(
+                ack(
+                    &sidecar,
+                    CoreMessage::SetRelay {
+                        mode,
+                        list: RelayKeys::new(vec![[7; 32]; 128]).unwrap()
+                    }
+                ),
+                AckStatus::Queued,
+                "{mode:?}"
+            );
+        }
+        assert_eq!(stats_until(&sidecar, |_| true).relayed, 0);
+        sidecar.shutdown().unwrap();
     }
-    let sidecar = Sidecar::spawn(config(directory.subdir("direct"), &bootstrap)).unwrap();
-    for (mode, expected) in [
-        (RelayMode::Direct, AckStatus::Queued),
-        (RelayMode::Client, AckStatus::Unavailable),
-        (RelayMode::Serve, AckStatus::Unavailable),
-    ] {
-        assert_eq!(
-            ack(
-                &sidecar,
-                CoreMessage::SetRelay {
-                    mode,
-                    list: RelayKeys::new(vec![[7; 32]; 128]).unwrap()
-                }
-            ),
-            expected
-        );
-    }
-    assert_eq!(stats_until(&sidecar, |_| true).relayed, 0);
-    sidecar.shutdown().unwrap();
 }
 
 fn fixture_config(data_dir: PathBuf) -> SidecarConfig {
@@ -1053,7 +1049,7 @@ fn launch_main(
             "NACRE_SIDECAR_DOMAINS_DIGEST",
             "96a296d224f285c67bee93c30f8a309157f0daa35dc5b87e410b78630a09cfc7",
         )
-        .env("NACRE_SIDECAR_SERVE_RELAY", "1")
+        // A relay list without a relay mode leaves the child direct only.
         .env("NACRE_SIDECAR_RELAYS", "08".repeat(32))
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -1174,8 +1170,7 @@ fn main_rejects_second_ready_and_reused_core_handle() {
             encode_core(3, &CoreMessage::Stats).unwrap(),
         ),
     ] {
-        // Main starts with inherited legacy relay options, direct-only config
-        // must still start and acknowledge unavailable relay modes.
+        // Main starts direct only and queues each relay mode change.
         let data_dir = directory.subdir(name);
         let (mut child, mut peer) = launch_main(&data_dir, Some(&bootstrap), false);
         assert_transport_inactive(&data_dir);
@@ -1197,7 +1192,7 @@ fn main_rejects_second_ready_and_reused_core_handle() {
                     }
                 ),
                 SidecarMessage::Ack {
-                    status: AckStatus::Unavailable
+                    status: AckStatus::Queued
                 }
             );
         }

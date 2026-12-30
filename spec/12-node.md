@@ -45,8 +45,8 @@ reuse, plus competing headers, siblings and optional dataset builds.
 Show kind, check mode, sync method, Net, genesis, trusted checkpoint and
 work, skipped checks, verified-through height and ID, selected tip, local
 finality and lag. Separate claimed from verified work. Show block height
-and improvement count. Derive cumulative gain from the branch for analysis
-only. A puzzle, path, depth or peer count cannot establish admission,
+and improvement count. Derive cumulative gain by summing the selected branch
+header gains for analysis only. A puzzle, path, depth or peer count cannot establish admission,
 availability, historical scoring or settlement.
 
 The local light follower uses check mode `none`. Refuse an explicit
@@ -1114,12 +1114,12 @@ derivative. Only inverse mapping back to canonical fp32 and manifest proves loss
   independently. No common index hash across writers before a writer
   profile is pinned. Measure numerical
   drift independently. Follow head every positive N work blocks or at a
-  positive threshold of derived accepted gain from the installed ancestor.
+  positive threshold of accumulated 04 net gain from the installed ancestor.
   Neither changes branch choice. On reorg recompute from the common ancestor. Hot-swap
   only coherent versions between requests, reload changed shapes and pin model, tokenizer,
   export, attention, prefix and draft state until old requests finish.
-- Diff reports blocks, authors, edits, raw gain, regions and tensors on the chosen
-  branch. Separate accumulated sampled skill deltas by policy and pool version from
+- Diff reports blocks, authors, edits, net gain in raw ticks, regions and tensors on the chosen
+  branch. Separate accumulated net gains by policy and pool version from
   endpoint comparisons recomputed on one common panel. Report unavailable history or
   incomparable units explicitly.
 

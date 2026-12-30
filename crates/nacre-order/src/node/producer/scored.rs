@@ -13,7 +13,7 @@ use nacre_codec::VarU64;
 use nacre_ledger::{AcceptedAward, AuthorityContent};
 use nacre_rules::{
     admission::registration_root,
-    capacity::{ScoreEnvelope, score_envelope},
+    capacity::ScoreEnvelope,
     grants::ScoreRows,
     trials::{RevealCore, registration_order_for},
 };
@@ -973,11 +973,10 @@ impl<D: Clone> ScoredParent<'_, D> {
     ) -> Result<ScoreEnvelope> {
         let parent = self.parent;
         let promised = parent.ledger.ledger().promised_bounty_work(height)?;
-        let legacy = score_envelope(
+        let legacy = parent.parent_delivery.envelope(
             parent.rules.order.capacity().score_unit,
             parent.capacity.exponents(),
             effective,
-            parent.parent_delivery.panel,
             parent.parent_delivery.service,
             promised,
         )?;
@@ -1441,6 +1440,8 @@ impl<D: Clone> ScoredParent<'_, D> {
                     parent: parent.release.point.model,
                     children: &[child],
                     repair,
+                    // The block budget is checked again by replay.
+                    afford: &|_| true,
                 };
                 if let crate::node::safety::roster::Checked::Miss(_) =
                     crate::node::safety::roster::check_landing(env, &mut journal, landing)?

@@ -51,7 +51,7 @@ class MemorySwarm extends EventEmitter {
     this.connections = new Set();
     this.topics = new Set();
     this.neighbors = new Set();
-    // The legacy relay options must never install hooks on these objects.
+    // Direct mode 0 must never install relay hooks on these objects.
     this.dht = { connect() { throw new Error('Memory swarm has no DHT'); } };
     this.server = { firewall() { return false; }, _relayConnection() {} };
     this.peers = new Map();
@@ -198,7 +198,7 @@ async function privateTransportChecks(dir, transports, homeRouter) {
         observed.maxParallel === (homeRouter ? 3 : undefined), 'private swarm limits changed');
       check(observed.dhtOptions.randomPunchInterval === (homeRouter ? Infinity : undefined) &&
         observed.dhtOptions.deferRandomPunch === (homeRouter ? true : undefined), 'private DHT router options changed');
-      check(observed.relayThrough === undefined && t.relayStatus(1) === 2 && t.relayStatus(2) === 2 &&
+      check(observed.relayThrough === undefined && await t.setRelay(1, []) === 1 && await t.setRelay(2, []) === 1 &&
         !t.side.relayEnabled && t.stats(0n).relayed === 0, 'private relay enabled');
       await t.start();
       check(t.swarm.topics.size === 1 && t.swarm.topics.has(b4a.toString(topic(domain.route), 'hex')),
@@ -261,9 +261,9 @@ try {
     const dataDir = path.join(dir, String(i));
     fs.mkdirSync(dataDir, { mode: 0o700 });
     provisionFixtureKeys(dataDir);
-    // Supplying both legacy options directly cannot enable blind relay.
+    // A relay list without a relay mode leaves the transport direct only.
     const transport = new Transport({
-      dataDir, domains: [hello], relays: ['07'.repeat(32)], serveRelay: true, nativeSeen: windowsSeenFixture(),
+      dataDir, domains: [hello], relays: ['07'.repeat(32)], nativeSeen: windowsSeenFixture(),
     }, message => {
       events[i].push(decodeSidecar(encodeSidecar(message)));
     }, ({ dhtOptions, keyPair, ...options }) => {
@@ -276,9 +276,8 @@ try {
     const originalConnect = transport.swarm.dht.connect;
     check(!await transport.join('nacre/4/0/blocks'), 'join before start');
     await transport.start();
-    for (const [mode, status] of [[0, 0], [1, 2], [2, 2]]) {
-      check(transport.relayStatus(mode) === status, 'SetRelay Ack ' + mode);
-    }
+    check(await transport.setRelay(0, [b4a.alloc(32, 7)]) === 0 && await transport.setRelay(3, []) === 1, 'SetRelay Ack');
+    await transport.relaying;
     check(transport.ready && !transport.relay && transport.swarm.relayThrough === null &&
       transport.swarm.dht.connect === originalConnect && transport.stats(1n).relayed === 0, 'Relay activated');
   }
@@ -597,7 +596,7 @@ try {
   console.log('Bare home router options passed for both constructors');
   for (const homeRouter of [false, true]) await privateTransportChecks(dir, transports, homeRouter);
   console.log('Bare managed transport signed binary delivery over in-memory Protomux passed');
-  console.log('Legacy relay options remain disabled; direct counters and peer events passed');
+  console.log('Direct mode installs no relay hooks; direct counters and peer events passed');
   console.log('Private swarm options, identity and domain checks, and seed loss passed');
 } finally {
   for (const transport of transports) await transport.close();

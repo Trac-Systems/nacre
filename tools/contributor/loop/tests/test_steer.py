@@ -263,6 +263,14 @@ class DeploymentTest(unittest.TestCase):
         self.assertIn('"methods"', steer.SYSTEM)
         self.assertIn('"method_mix"', steer.SYSTEM)
 
+    def test_growth_refusal_explains_the_missing_evidence(self):
+        reason = "grow requires 3 finished gradient attempts at the current model size"
+        request = dict(REQUEST, methods=["gradient"], grow_blocked=reason)
+        grow = dict(GOOD, plan=dict(GOOD["plan"], method="grow", hyper={"structure": [{"op": "add_layer"}]}))
+        with self.assertRaisesRegex(plans.PlanError, reason):
+            steer.check_envelope(grow, request)
+        self.assertIn(reason, steer.prompt(request))
+
     def test_instructions_and_the_reasoning_effort_reach_every_request(self):
         client = FakeClient([json.dumps(GOOD)])
         steering = steer.Steering(client, max_tokens=900, instructions="Prefer small edits.",

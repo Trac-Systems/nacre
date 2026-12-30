@@ -857,7 +857,7 @@ requirements and the IDs stand for independent test inputs.
 These are branch tests with symbolic signed IDs and distinct manifest
 hashes. Unless varied, assume valid declarations, grants where needed,
 distinct authors, fixed layout, signed ordinary rebase for
-overlaps, available bytes, passing guards, D=18000, se=0 and C=0 per
+overlaps, available bytes, passing guards, D=18000, se=0 and C=K=0 per
 comparison. Use the actual 05 values in integration. At one unit the
 single launch comparison can use the full-check route. For variants
 requiring multiple slots or paid entries shift this schedule to a mature,
@@ -902,13 +902,16 @@ funded history with sufficient slots and balances. Keep all offsets.
    W qualifies on its input exactly when the final model is Y. Test
    a separate child predicting the combined result. Reject [J,V]
    even if J has earlier priority.
-6. Make U a successful AddLayer. Even a correct X prediction cannot
-   rescue V. Use a V declaration valid on its old A so it registers
-   and forfeits. A declaration using only a new layer absent on A
+6. Make U a successful AddLayer. On the production starting layout
+   this adds 27258526 cells, costing 5320 ticks. At demand 17180 use
+   D=22500 for G=17180. The default D=18000 would miss demand.
+   Even a correct X prediction cannot rescue V. Use a V declaration
+   valid on its old A so it registers and forfeits. A declaration using only a new layer absent on A
    without declaring its creation fails preflight and skips instead.
    Apply 04's flush through 35. Separately let V itself
    append neutrally across U's disjoint write under signed permission.
-   On success at 19 reject W and restart on anchor 19 for 37.
+   Require V to cover its own 04 charge as well as demand. On success
+   at 19 reject W and restart on anchor 19 for 37.
    Interrupt the chain at a scheduled transition even on Failed.
 7. Extend the single path through start 18. Register its last link
    before settlement at 18. Omit U. At 19 admit otherwise eligible
@@ -925,7 +928,10 @@ funded history with sufficient slots and balances. Keep all offsets.
 
 ## Gain demand
 
-Test demand only on a regular improvement. Let I=P.improvements and
+Test demand only on a regular improvement. Sum the positive net gains
+`G = D + C − K` from [04](04-edits.md#price-before-quality), priced
+separately on successive accepted prefixes. Here K is the growth
+charge, distinct from the delay parameter 06.K. Let I=P.improvements and
 Q=P.last_target, the last successful demand **after** retries. L[0]=0.
 L[i] is the actual height of the i-th carrying block on this branch,
 once per block. M(i) takes the upper median of its last min(i+1,Median)
@@ -997,7 +1003,7 @@ inventory, state mapping and common comparison contract. Use
 with P.id and the pinned predecessor **base** Pool on both sides.
 Require a 05 bridge before lock-in for a simultaneous measurement change.
 Use comparison 0 exactly when scored. Require all guards and D ≥ 8×se,
-allowing equality at zero, without size credit. Failure preserves rules,
+allowing equality at zero, without shrink credit or growth charge. Failure preserves rules,
 layout and minimum. Success installs the candidate and the lesser of
 old minimum and candidate size. Use the installed model's C(X) for
 subsequent delivery calculations even if its layout is unchanged.
@@ -1065,13 +1071,14 @@ prefix reconstruction, backing checks and availability.
   all ordinary tests. A standalone repair requires one repair_only
   opening, a matching predicted parent, outstanding behavior after
   Tx, a changed manifest, every old and fresh guard and margin, all
-  permanent tests and D≥0. Use actual D and se. Waive strict shrink,
-  positive credit, quality_pass, the gain threshold and demand only
-  here. Use comparison 1 with full replay and every guard. Compare
-  quality with the actual nonnegative D and require credit=gain=0
-  regardless of size, at unchanged size with D=0 and on a record
-  shrink with positive computed C alike. Lower minimum if
-  smaller. Set header and 23 gain zero and bind the installed model.
+  permanent tests and D≥0. Reject size growth at application.
+  Require zero credit at application and after scoring even on a
+  record reduction that would earn C as an improvement. Use actual
+  D and se. Waive strict shrink, positive credit and gain, quality_pass,
+  the gain threshold and demand only here. Use comparison 1 with full
+  replay and every guard. Require quality=D and credit=gain=0.
+  Unchanged size with D=0 qualifies. Lower the minimum on a new low.
+  Set header and 23 gain zero and bind the installed model.
   Only here allow zero gain in 22. Keep I, Q, success heights, reward
   epoch and tail. R=0. No bounty tag, signal or useful delivery.
 * At step 6 post facts 22 and 23. Mark each accepted pledge landed
@@ -1110,23 +1117,28 @@ prefix reconstruction, backing checks and availability.
    parent and its position before scoring, openings and one complete
    regular draw. Starting at M0=P.model, rederive each declaration, stale reads,
    structure and implicit writes under 04 against actual prefix M[i−1].
-   Apply each edit atomically. Require M[i]'s manifest ID equals after.
-   Omit an edit entirely from all later baselines and recalculate them. For all comparisons including
-   migration check 05 row domains, draw indices, shared endpoints, model
-   IDs, item_root and every statistic.
+   Apply each edit atomically. Price C and K under 04 on that prefix
+   and its historical minimum. Match after and credit at application,
+   using zero credit and forbidding growth for standalone repair.
+   On omission rebuild all later baselines, prices and comparisons.
+   For all comparisons including migration check 05 row domains, draw
+   indices, shared endpoints, model IDs, item_root and every statistic.
 4. From each regular pair of committed columns in order compute
    (D,se,guards_pass,quality_pass) by 05 paired_test. One gain
    tick = 2^−32 nat per scored target in combined utility. Use the signed
    difference of rounded endpoints and **ceilroot of the sum of individually
    upward-rounded stratum variances**. Require guards_pass and D ≥ 0.
-   For a policy 2 standalone repair require quality=D and
-   credit=gain=0 as above, with no shrink, credit, gain or floor test.
-   For an improvement compute 04 credit C from the prior minimum. At D=0 require a strict
-   size reduction and C>0. Compare quality=D, credit=C, gain=G=D+C
-   exactly. Require `G >= Floor + ZScore × se` with ZScore fixed at 8.
-   Use widened checked arithmetic and inclusive comparison. No unrounded
-   alternative. Never add C to variance or require quality_pass separately
-   on a credited prune. Install the new minimum at every accepted prefix.
+   Apply the corresponding [04 test](04-edits.md#price-before-quality).
+   * For standalone repair require quality=D and credit=gain=0 as above.
+   * For improvements at D=0 require strict size reduction and C>0.
+     For every improvement check D+C > K before subtraction and require
+     a positive u64 `G = D + C − K`. Require `G >= Floor + ZScore × se`
+     with ZScore fixed at 8. Use widened checked arithmetic and inclusive
+     comparison. Keep C and K outside the uncertainty and report
+     quality_pass without requiring it. Match quality=D, credit=C and
+     gain=G exactly.
+
+   Install the new minimum at every accepted prefix.
 5. For a tagged opening require 08 eligibility and at most two tags per
    bounty including earlier accepted positions. Require h ≤ open_until
    and compatible historical evaluation terms through reveal_by under
@@ -1168,7 +1180,7 @@ prefix reconstruction, backing checks and availability.
 
 A failing edit cannot be listed with a zero share. For a payout arithmetic
 check assume two available slots and a funded producer. One illustrative
-loss unit is 1600 ticks, with no credit and all guards passing. A takes
+loss unit is 1600 ticks, with fixed size and all guards passing. A takes
 100 to 94. B would improve the original by five units but takes 94 to
 96 after A, so A,B fails. Omit B. C takes 94 to 89. At se=640 and
 450 respectively A and C earn 9600 and 8000, clearing 9415 and 7895.
@@ -1185,12 +1197,12 @@ node checks the full ordered draw and result list. Regenerate all
 05 answer jobs and check data after preflight. Verify shared endpoints
 including histories, all typed verdicts from claimed histories,
 and every utility, variance, veto and margin by 05. Use one D from
-rounded endpoints, one se and one G per edit, with the original
-prune boundary. Compare the sum of G to live demand. Preserve the
-header total, payout, maturity and signaling rules. Require exact
+rounded endpoints, one se and one net G per edit with both 04 size
+terms and the original prune boundary. Compare the sum of G to live demand.
+Preserve the header total, payout, maturity and signaling rules. Require exact
 results from the producer before mining. Keep the small migration
 on the predecessor base with its own seed, zero scale, D≥8se and
-all original guards. No size credit, reward R, signal or delivery
+all original guards. No shrink credit, growth charge, reward R, signal or delivery
 for it. Charge both sides on either scored result.
 
 ## Score attestation and private checks
@@ -1736,8 +1748,9 @@ Derive observations from the checked sequence at b. Apply them only
 after the window's checking lag. Use the same rule for fully replayed
 zero-bond regular work and for funded regular work under the sampling
 and dispute assumptions. Take only comparisons with strictly positive
-05 **quality** D. Size credit alone can earn under 04 but contributes
-nothing here. Use the following exact inactivity tests for all meters.
+05 **quality** D. Neither the growth charge nor the shrink credit
+changes D. A credit-only win earns no delivery.
+Use the following exact inactivity tests for all meters.
 
 Use 03 effective coefficients (signed q×s for dots, rounded direct
 reads for the other weights). Zero means integer zero after that
@@ -2185,8 +2198,10 @@ actual positions, prefixes, scores and obligations still apply.
 | Same model | 8192 | 389 | 5889600296364235264 | 5898240000000000000 |
 
 At 320B, x=256 permits 274877906944 ordinary destination cells,
-too few for a full Replace. It can already grow from start in one
-edit with a sparse useful write. Grow H, grow the 17 existing local
+too few for a full Replace. The capacity limits allow growth from
+start in one edit with a sparse useful write. Adding 320209490910
+cells costs K=62492095, so at se=0 and floor demand the edit needs
+D≥62496390. Grow H, grow the 17 existing local
 widths, append 29 layers, widen 46 feed-forwards, grow both axes
 in 34 linear layers and seven in 12 sparse blocks including MTP.
 Allocate 256 more slots in each of 43 MoEs. Then enable all 11008
@@ -2257,7 +2272,8 @@ equivalent heights). Growing allowances never
 enlarge the zero-bond exception. Measure both modes separately.
 
 The paid edit count also depends on evidence. On one draw the
-marginals telescope. At default Floor the 05 utility range plus even
+quality differences D telescope. Ignoring the nonnegative growth charges
+only raises the bound. At default Floor the 05 utility range plus even
 the whole initial pruning allowance permits at most
 floor((525.25×2^32 + floor(549913472/1281))/4295) = 525246100
 individually paid gains, before uncertainty and practical limits.
@@ -2302,8 +2318,9 @@ backing. The maximum row still needs only the two factor-126
 histories. Even a generated row in a large registry resolves by
 position with no additional family bytes in the proof.
 
-At positive scale the telescoping span is at most 525.3125 nats.
-Including all initial pruning credit the default packing bound is
+At positive scale the telescoping quality span is at most 525.3125 nats.
+Including all initial pruning credit and setting growth charges to zero
+for the upper bound, the default packing bound is
 `floor((525.3125 × 2^32 + 429284)/4295) = 525308599` gains.
 This limits payments on one draw. At the context limit extra
 capacity can still buy breadth and slots. The scale cap bounds a draw,
@@ -2363,7 +2380,8 @@ new field count plus 43 configurations, below 33554432 positions.
 With panels 18941522008744960 and 34578259289173248 the total work
 bound is 85343798891647232. Assume steady old service, no larger
 claims or other jobs. The child forward price below fits the same
-base separately. These terms and the necessary gain are inputs.
+base separately. From S=1000100993637 the addition of 942243669081
+cells costs K=8284, requiring D≥12579 at se=0 and floor demand.
 
 Now hold the new layout steady for 16 heights without a larger promise.
 With service=31990194031442242, keep=101146713683530562 and
@@ -2398,7 +2416,8 @@ steady 8192 layout allocate and enable slot 8192 in main layer 3,
 then change one main norm.weight cell by Replace. Require a strict
 quiet interval, a real gain and backing. With the minimum recipe
 these three operations take 96 payload bytes and a 60-byte declaration.
-The append adds 5507073 cells. Charge 84 new matrix fields, 257 router
+The append adds 5507073 cells at K=1. Require D≥4296 at se=0 and
+floor demand. Charge 84 new matrix fields, 257 router
 fields, one bias, one norm and one configuration, in all 344 positions
 and 156327940 raw field bytes. The manifest grows to 1006145905 bytes.
 The new worst panel is 34578350707774592 and service 31990284338270529.
@@ -2720,14 +2739,14 @@ These are deployment measurements. No measured result sets a chain cap.
 
 ### Shared parameter table
 
-For policy 2 start from the 174-row inventory below with all fourteen
+For policies 2 and 3 start from the 176-row inventory below with all fourteen
 answer rows inactive and applicable tiny overrides. Set the single
-06.Version triple to (8,8,8). Require Pool.policy=2 and
-OutcomeEnabled=0 together instead of equality. Fix SampleNumerator=1,
+06.Version triple to (8,8,8). Require Pool.policy=3 on production or 2 on
+tiny and test networks, in each case with OutcomeEnabled=0. Fix SampleNumerator=1,
 SampleDenominator=32 and SampleMin=1. Add exactly seventeen fixed
 rows with value=low=high. Bind the six monetary values under 07
-before publication. Require 191 distinct entries in complete encoded
-order with prefix `01 00 bf 01` and verify all joint predicates.
+before publication. Require 193 distinct entries in complete encoded
+order (13287 bytes with prefix `01 00 c1 01`) and verify all joint predicates.
 The tiny founding profile, for test networks only, binds
 UpgradeBootstrap=0 and UpgradeStreak=1 instead of the two 10 values.
 AuthorVesting and the other sixteen rows occur only in this founding
@@ -2819,19 +2838,23 @@ no independent settings. Compare counts, digest and the full genesis
 preimage independently before freezing.
 
 The [format-1 fixture](parameters-v1.hex) holds an earlier, superseded
-row set (160 rows). The new inventory in file order 04,05,06,07,08,09,10,14
-has 18,4,56,29,29,3,11,10 rows (160, prefix `01 00 a0 01`, 10888 bytes). The old fixture MUST NOT be used with these selectors. Retain the same
+row set (160 rows). Every profile using [04 Size](04-edits.md#size)
+binds GrowthCells and GrowthCellsPerTick as fixed rows alongside
+CellsPerTick. These add 67 and 83 bytes respectively. Require both
+in the activated rules. Replay historical blocks under their own
+pinned rules and prices. The base inventory in file order 04,05,06,07,08,09,10,14
+has 20,4,56,29,29,3,11,10 rows (162, prefix `01 00 a2 01`, 11061 bytes).
+The old fixture MUST NOT be used with these selectors. Retain the same
 ParameterTable codec. Regenerate all rows, source pins, RuleSet,
 digests, both genesis records and traces together before freeze. For
 tiny traces change only 06 values InitialWork=8, WorkMin=1,
 Segments=4, Steps=32, StampBits=8 and FreeBits=1. Never serialize
 a subset as a network table. Derived allowances are never rows.
 The computed `parameters` IDs with the proposed rows are
-`fdcc5427049c5ffd3fc77cde03f749a3a24eab6ed48f3cc41810a8cafe29efbf`
+`42090b4fc6bc970a6d4c8ac6cfc11908ca605f8327bdff710df94b60186e9441`
 and, with just those six tiny overrides,
-`0174e27e68a8b5084f69c5cc8a9eae954d81c7c9d7b7ed9094c6543bf0bf48c5`.
-Check the bytes as well as the count. The historical table also has
-160 rows.
+`0189109d2138a8f0ed0a153c85ebc688153176518d41c08be21fef0900ce3853`.
+Check the bytes as well as the count.
 
 | File | Incorporated definitions and responsibility |
 |---|---|
@@ -2839,7 +2862,7 @@ Check the bytes as well as the count. The historical table also has
 | 01 | Architecture dimensions, admissible growth steps, tensor and tokenizer limits. |
 | 02 | Regions, tensor IDs, manifest, chunk, release, patch and position accounting. |
 | 03 | Cost coefficients, accumulator limits, quantization and scorer tables. |
-| 04 | Payload, declarations, operations, recipe and pruning, indexed below. |
+| 04 | Payload, declarations, operations, recipe, prune credit and growth charge, indexed below. |
 | 05 | Pool and guard bounds, mix, weights, panel size, statistics and draw. |
 | 06 | Work, trials, improvements, settlement, finality and registry. |
 | 07 | Monetary rule, fees and bonds, indexed below. |
@@ -2867,7 +2890,7 @@ inline, API or IPC limits do not invalidate a block.
 
 ### Policy 1 registry delta
 
-The preceding 160-row counts and IDs apply only to the original profile.
+The preceding 162-row counts and IDs apply only to the base profile.
 In both the prepared and active profiles include the following
 **additional** rows unconditionally. Encode fixed rows with equal
 value, low and high. Keep ParameterTable 1. In the active profile
@@ -2910,9 +2933,9 @@ level, schedule or local measurement is a parameter row.
 
 Each added row uses 51 bytes plus ASCII name and unit lengths.
 Sort by complete encoding. The counts in file order above become
-18,18,56,29,29,3,11,10. Both profiles have 174 rows, prefix
-`01 00 ae 01`, 10888+1023=11911 bytes. The eight file groups
-occupy 1199, 1297, 3768, 1927, 2014, 213, 782 and 707 bytes
+20,18,56,29,29,3,11,10. Both profiles have 176 rows, prefix
+`01 00 b0 01`, 11061+1023=12084 bytes. The eight file groups
+occupy 1349, 1297, 3768, 1951, 2013, 213, 782 and 707 bytes
 respectively, excluding the four-byte table prefix. Recompute the parameters
 ID from each complete table. Reject historical fixture IDs and
 any prepared/active substitution. Follow 10 for joint regeneration.
@@ -3062,8 +3085,8 @@ still represent separate entries.
 | version | Version 2 |
 | bytes | DeclarationBytes 8388608, RecipeBytes 65536, TextBytes 256, LocatorBytes 1024, ConfigBytes 4096, SettingsBytes 16384, RefBytes 1073741824 |
 | elements | Operations 65536, Axes 3, Uses 131072, Rank 64, Probes 64, Data 128, Requests 256 |
-| cells | Cells 1073741824, StructuralCells 2147483648 |
-| cells-per-tick | CellsPerTick 1281 |
+| cells | Cells 1073741824, StructuralCells 2147483648, GrowthCells 549913472 |
+| cells-per-tick | CellsPerTick 1281, GrowthCellsPerTick 5124 |
 
 ### 07 index
 

@@ -99,11 +99,55 @@ fn points(numerator: u128, unit: u128, exponent: u64) -> u64 {
     value as u64
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ParentDelivery {
+    /// p(P), including 8 A(P) under the founding rules.
     pub panel: u128,
     pub service: u128,
     pub coefficients: u128,
+    /// A(P), one permanent-test job under the founding rules, else zero.
+    pub test: u128,
+    /// B through P, the largest L+A over installed and accepted intermediate
+    /// endpoints since genesis under the founding rules, else zero.
+    pub job: u128,
+}
+
+impl ParentDelivery {
+    /// The parent's endpoint price for every slot, keep and budget term.
+    pub fn price(&self) -> PanelPrice {
+        PanelPrice {
+            panel: self.panel,
+            test: self.test,
+            single: 0,
+        }
+    }
+
+    /// V and B at P, with V the given service price.
+    pub fn maxima(&self, service: u128) -> Maxima {
+        Maxima {
+            service,
+            job: self.job,
+        }
+    }
+
+    /// [`priced_envelope`] at this parent with V the given service price.
+    pub fn envelope(
+        &self,
+        unit: u128,
+        live: Exponents,
+        effective: Exponents,
+        service: u128,
+        promised: u128,
+    ) -> Result<ScoreEnvelope, Error> {
+        priced_envelope(
+            unit,
+            live,
+            effective,
+            self.price(),
+            self.maxima(service),
+            promised,
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -190,12 +234,10 @@ impl CapacityParameters {
             return Err(Error::InvalidValue("delivery unit"));
         }
         let base = ScaledLimit::new(self.score_unit, live.score);
+        // keep(P) + p(P), with keep including the permanent-test reserve.
         let boundary = sum([
+            keep(parent.price(), parent.maxima(parent.service))?,
             parent.panel,
-            parent.panel,
-            parent.panel,
-            POSITION_COST,
-            parent.service,
         ])?;
         let recovery = base.charge_limit() < boundary;
         let denominator = if recovery {
@@ -856,8 +898,161 @@ pub struct ScoreEnvelope {
     pub landing: u128,
     /// The largest count expressible on the wire, capped by the slot rule.
     pub slots: u64,
+    /// B at the parent for the standalone 3B' forward term, else zero.
+    pub standalone: u128,
 }
 
+/// The scoring price of one endpoint layout X. Every slot, keep, budget,
+/// forward, post-decay and migration term derives from it, so registration,
+/// landing, recovery and activation price an endpoint identically.
+/// Without the founding rules the test and standalone terms are zero.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PanelPrice {
+    /// p(X), the worst stored panel including L, plus 8 A(X) when founding.
+    pub panel: u128,
+    /// A(X), one permanent-test job.
+    pub test: u128,
+    /// L(X) + A(X), one cold standalone safety job.
+    pub single: u128,
+}
+
+/// Uncovered permanent tests reserved per growing endpoint.
+pub const TEST_RESERVE: u128 = 4;
+
+impl PanelPrice {
+    /// A price without permanent tests or standalone jobs.
+    pub const fn plain(panel: u128) -> Self {
+        Self {
+            panel,
+            test: 0,
+            single: 0,
+        }
+    }
+
+    /// A(X) times `count` uncovered tests.
+    pub fn tests(self, count: u128) -> Result<u128, Error> {
+        self.test.checked_mul(count).ok_or(ARITHMETIC)
+    }
+
+    /// T(X) = p(X) + 4 A(X), the slot price of one endpoint.
+    pub fn reserve(self) -> Result<u128, Error> {
+        sum([self.panel, self.tests(TEST_RESERVE)?])
+    }
+
+    /// 2 p(X) + 4 A(X) + 1073741824, the regular part of a forward sum.
+    pub fn forward_regular(self) -> Result<u128, Error> {
+        sum([self.panel, self.reserve()?, POSITION_COST])
+    }
+
+    /// The full forward price of X with V' = max(V, L(X) + J_X(32767)):
+    /// `2 p(X) + 4 A(X) + 1073741824 + V'`.
+    pub fn forward(self, historical_service: u128, service: u128) -> Result<u128, Error> {
+        sum([self.forward_regular()?, historical_service.max(service)])
+    }
+}
+
+/// The endpoint price of layout X that every slot, budget, forward,
+/// post-decay and migration check uses: p(X) and, under the founding rules
+/// (`safety`), A(X) for the permanent-test reserve and L(X)+A(X) for the
+/// standalone job. Local previews use it too, so they price as landing.
+pub fn endpoint_price(config: &nacre_model::Config, safety: bool) -> Result<PanelPrice, Error> {
+    if safety {
+        SafetyPrice::of(config, 0)?.price()
+    } else {
+        config
+            .worst_panel_work()
+            .map(PanelPrice::plain)
+            .map_err(|_| Error::InvalidValue("worst panel"))
+    }
+}
+
+/// The parent terms of a growing-prefix forward check beyond the edit
+/// limits: whether the founding endpoint price applies and B at the parent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ForwardTerms {
+    pub safety: bool,
+    /// B at the parent under the founding rules, else zero.
+    pub standalone: u128,
+}
+
+/// The forward check of one resulting prefix X: its endpoint price, its
+/// service job L(X)+J_X(32767) and the enlarged maxima V' and B'.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ForwardCheck {
+    pub price: PanelPrice,
+    pub service: u128,
+    pub reached: Maxima,
+}
+
+impl ForwardTerms {
+    /// [`check_forward_price`] of X within `ceiling` from V at the parent and
+    /// this B, on the same endpoint price as registration and landing.
+    pub fn check(
+        self,
+        ceiling: u128,
+        config: &nacre_model::Config,
+        historical_service: u128,
+    ) -> Result<ForwardCheck, Error> {
+        let price = endpoint_price(config, self.safety)?;
+        let service = config
+            .service_work()
+            .map_err(|_| Error::InvalidValue("service work"))?;
+        let maxima = Maxima {
+            service: historical_service,
+            job: self.standalone,
+        };
+        let reached = check_forward_price(ceiling, price, service, maxima)?;
+        Ok(ForwardCheck {
+            price,
+            service,
+            reached,
+        })
+    }
+}
+
+/// `keep(P) = 2 p(P) + 4 A(P) + 1073741824 + V`.
+pub fn keep(parent: PanelPrice, maxima: Maxima) -> Result<u128, Error> {
+    parent.forward(maxima.service, 0)
+}
+
+/// `budget(x,P) = max(ScoreUnit × x, keep(P), promised(P), 3 B)`.
+pub fn budget(
+    unit: u128,
+    exponent: u64,
+    parent: PanelPrice,
+    maxima: Maxima,
+    promised: u128,
+) -> Result<u128, Error> {
+    let triple = maxima.job.checked_mul(3).ok_or(ARITHMETIC)?;
+    Ok(ScaledLimit::new(unit, exponent)
+        .charge_limit()
+        .max(keep(parent, maxima)?)
+        .max(promised)
+        .max(triple))
+}
+
+/// The forward checks of one resulting growing prefix X within `ceiling`:
+/// `2p(X)+4A(X)+1073741824+V' ≤ ceiling` and a standalone `3B' ≤ ceiling`
+/// with V'=max(V,L(X)+J_X(32767)) and B'=max(B,L(X)+A(X)). Returns the
+/// enlarged maxima.
+pub fn check_forward_price(
+    ceiling: u128,
+    x: PanelPrice,
+    service: u128,
+    maxima: Maxima,
+) -> Result<Maxima, Error> {
+    let reached = Maxima {
+        service: maxima.service.max(service),
+        job: maxima.job.max(x.single),
+    };
+    let triple = reached.job.checked_mul(3).ok_or(ARITHMETIC)?;
+    if x.forward(reached.service, 0)? > ceiling || triple > ceiling {
+        return Err(Error::InvalidValue("forward capacity"));
+    }
+    Ok(reached)
+}
+
+/// Score limits at parent P without permanent tests or standalone jobs.
 pub fn score_envelope(
     unit: u128,
     live: Exponents,
@@ -866,15 +1061,36 @@ pub fn score_envelope(
     service: u128,
     promised: u128,
 ) -> Result<ScoreEnvelope, Error> {
-    if panel == 0 || unit == 0 || effective.score > live.score {
+    priced_envelope(
+        unit,
+        live,
+        effective,
+        PanelPrice::plain(panel),
+        Maxima { service, job: 0 },
+        promised,
+    )
+}
+
+/// Score limits at parent P with every reserve the rule names: ScoreBudget
+/// = budget(u_S,P), the landing ceiling budget(x_S,P) and slots on
+/// T(P) = p(P) + 4 A(P).
+pub fn priced_envelope(
+    unit: u128,
+    live: Exponents,
+    effective: Exponents,
+    parent: PanelPrice,
+    maxima: Maxima,
+    promised: u128,
+) -> Result<ScoreEnvelope, Error> {
+    if parent.panel == 0 || unit == 0 || effective.score > live.score {
         return Err(Error::InvalidValue("score envelope inputs"));
     }
-    let floor = forward_reserve(panel, service, service)?.max(promised);
-    let base = |e| ScaledLimit::new(unit, e).charge_limit().max(floor);
+    let base = |e| budget(unit, e, parent, maxima, promised);
     Ok(ScoreEnvelope {
-        live: base(live.score),
-        landing: base(effective.score),
-        slots: slot_limit(unit, effective.score, panel, None)?,
+        live: base(live.score)?,
+        landing: base(effective.score)?,
+        slots: slot_limit(unit, effective.score, parent.reserve()?, None)?,
+        standalone: maxima.job,
     })
 }
 
@@ -906,17 +1122,13 @@ pub fn slot_limit(
 /// Bytes per score unit in BodyBytes and in the 06 slot byte term.
 pub const SLOT_BYTES: u128 = 1 << 20;
 
+/// The forward price of a layout without permanent tests.
 pub fn forward_reserve(
     panel: u128,
     historical_service: u128,
     child_service: u128,
 ) -> Result<u128, Error> {
-    sum([
-        panel,
-        panel,
-        POSITION_COST,
-        historical_service.max(child_service),
-    ])
+    PanelPrice::plain(panel).forward(historical_service, child_service)
 }
 
 pub fn work_charge(panels: &[u128], positions: u128) -> Result<u128, Error> {
@@ -939,26 +1151,52 @@ impl ScoreEnvelope {
         Ok(())
     }
 
+    /// [`check_forward_price`] of a resulting growing prefix within the
+    /// landing ceiling, with V the historical service and B at the parent.
     pub fn check_forward(
         self,
-        child_panel: u128,
+        child: PanelPrice,
         historical_service: u128,
         child_service: u128,
     ) -> Result<(), Error> {
-        if forward_reserve(child_panel, historical_service, child_service)? > self.landing {
-            return Err(Error::InvalidValue("forward capacity"));
+        self.check_prefix(child, child_service, self.maxima(historical_service))
+            .map(|_| ())
+    }
+
+    /// V at the parent and B as the envelope records it, the maxima before
+    /// the first prefix of a landing.
+    pub fn maxima(self, historical_service: u128) -> Maxima {
+        Maxima {
+            service: historical_service,
+            job: self.standalone,
         }
-        Ok(())
+    }
+
+    /// [`check_forward_price`] of one resulting growing prefix within the
+    /// landing ceiling from the maxima `reached` by the earlier prefixes.
+    /// Returns the enlarged maxima for the next prefix, so a larger earlier
+    /// endpoint is retained (16 Capacity, 06 Forward capacity).
+    pub fn check_prefix(
+        self,
+        child: PanelPrice,
+        child_service: u128,
+        reached: Maxima,
+    ) -> Result<Maxima, Error> {
+        check_forward_price(self.landing, child, child_service, reached)
     }
 }
 
 /// Check the stipulated one-cell representation on the resulting layout at
 /// one unit. Remaining declaration, proof, authority and row bounds must be
 /// checked by their codecs and the enclosing block preflight.
+///
+/// `x` is the resulting layout's price and `maxima` the V and B already
+/// enlarged by it. Funding is separate: the representation check never
+/// applies UnbondedBudget.
 pub fn check_after_decay(
     parameters: CapacityParameters,
-    panel: u128,
-    service: u128,
+    x: PanelPrice,
+    maxima: Maxima,
     shortest_field_bytes: u128,
     text_bytes: u128,
 ) -> Result<ScoreEnvelope, Error> {
@@ -971,8 +1209,10 @@ pub fn check_after_decay(
     {
         return Err(Error::InvalidValue("post-decay edit envelope"));
     }
-    let envelope = score_envelope(parameters.score_unit, one, one, panel, service, 0)?;
-    envelope.check_forward(panel, service, service)?;
+    let envelope = priced_envelope(parameters.score_unit, one, one, x, maxima, 0)?;
+    envelope.check_forward(x, maxima.service, maxima.service)?;
+    let minimal = sum([x.panel, x.panel, x.tests(TEST_RESERVE)?, POSITION_COST])?;
+    envelope.check_work(minimal, 0)?;
     Ok(envelope)
 }
 
@@ -1093,19 +1333,23 @@ impl SafetyPrice {
         })
     }
 
+    /// The endpoint price every growth and budget check uses.
+    pub fn price(&self) -> Result<PanelPrice, Error> {
+        Ok(PanelPrice {
+            panel: self.panel,
+            test: self.job,
+            single: self.single()?,
+        })
+    }
+
     /// T(X) = p(X) + 4 A(X), the conservative slot price of one endpoint.
     pub fn reserve(&self) -> Result<u128, Error> {
-        sum([self.panel, self.job.checked_mul(4).ok_or(ARITHMETIC)?])
+        self.price()?.reserve()
     }
 
     /// L + A, one single safety job with a cold load.
     pub fn single(&self) -> Result<u128, Error> {
         sum([self.load, self.job])
-    }
-
-    /// 2 p(X) + 4 A(X) + 1073741824, the regular part of a forward sum.
-    fn forward_regular(&self) -> Result<u128, Error> {
-        sum([self.panel, self.reserve()?, POSITION_COST])
     }
 }
 
@@ -1163,12 +1407,12 @@ pub fn safety_slot_bytes(reveal_bytes: u128) -> Result<u128, Error> {
     sum([SAFETY_PAIR_BYTES, reveal_bytes, SAFETY_SLOT_FRAMING])
 }
 
-/// `keep(P) = 2 p(P) + 4 A(P) + 1073741824 + V`.
+/// [`keep`] on a founding layout.
 pub fn safety_keep(parent: &SafetyPrice, maxima: Maxima) -> Result<u128, Error> {
-    sum([parent.forward_regular()?, maxima.service])
+    keep(parent.price()?, maxima)
 }
 
-/// `budget(x,P) = max(ScoreUnit × x, keep(P), promised(P), 3 B)`.
+/// [`budget`] on a founding layout.
 pub fn safety_budget(
     unit: u128,
     exponent: u64,
@@ -1176,12 +1420,7 @@ pub fn safety_budget(
     maxima: Maxima,
     promised: u128,
 ) -> Result<u128, Error> {
-    let triple = maxima.job.checked_mul(3).ok_or(ARITHMETIC)?;
-    Ok(ScaledLimit::new(unit, exponent)
-        .charge_limit()
-        .max(safety_keep(parent, maxima)?)
-        .max(promised)
-        .max(triple))
+    budget(unit, exponent, parent.price()?, maxima, promised)
 }
 
 /// Founding score limits at parent P. `live` are u_i = k_i(P). A landing
@@ -1258,55 +1497,40 @@ impl SafetyEnvelope {
         Ok(())
     }
 
-    /// The forward checks of a resulting growing prefix X: the maxima
-    /// enlarged by X, `2p(X)+4A(X)+1073741824+V' ≤ landing` and a standalone
-    /// `3B' ≤ landing`. Returns the enlarged maxima.
+    /// [`check_forward_price`] of a resulting growing prefix X within the
+    /// landing ceiling. Returns the enlarged maxima.
     pub fn check_forward(&self, x: &SafetyPrice) -> Result<Maxima, Error> {
-        let maxima = self.maxima.with(x)?;
-        let triple = maxima.job.checked_mul(3).ok_or(ARITHMETIC)?;
-        if sum([x.forward_regular()?, maxima.service])? > self.landing || triple > self.landing {
-            return Err(Error::InvalidValue("forward capacity"));
-        }
-        Ok(maxima)
+        check_forward_price(self.landing, x.price()?, x.service, self.maxima)
     }
 }
 
 /// The resulting minimal regular change after decay to one unit: the layout
 /// X, the maxima enlarged by X, the 06 minimum field pair, the 76-byte
-/// payload, one slot, the forward and standalone sums, and the zero-bond
-/// single comparison of one position within UnbondedBudget.
+/// payload, one slot and the forward and standalone sums of
+/// [`check_after_decay`]. Funding is separate, so UnbondedBudget applies to
+/// an actual zero-bond comparison, never to this representation check.
 pub fn check_safety_after_decay(
     parameters: CapacityParameters,
     reveal_bytes: u128,
-    unbonded: u128,
     x: &SafetyPrice,
     maxima: Maxima,
     shortest_field_bytes: u128,
     text_bytes: u128,
 ) -> Result<SafetyEnvelope, Error> {
-    let one = Exponents::default();
-    let chunks = parameters.chunk_limits(one);
-    if chunks.positions < 1
-        || sum([shortest_field_bytes, shortest_field_bytes])? > chunks.bytes
-        || parameters.payload_unit < 76
-        || text_bytes < 4
-    {
-        return Err(Error::InvalidValue("post-decay edit envelope"));
-    }
     let maxima = maxima.with(x)?;
+    check_after_decay(
+        parameters,
+        x.price()?,
+        maxima,
+        shortest_field_bytes,
+        text_bytes,
+    )?;
+    let one = Exponents::default();
     let envelope = safety_envelope(parameters.score_unit, reveal_bytes, one, None, x, maxima, 0)?;
     if envelope.slots < 1 {
         return Err(Error::InvalidValue("post-decay slots"));
     }
     envelope.check_forward(x)?;
-    let minimal = safety_regular_work(&[x.panel, x.panel], &[(x.job, 4)], 1)?;
-    envelope.check_work(minimal, 0, None)?;
-    ZeroBond {
-        positions: 1,
-        raw_bytes: shortest_field_bytes,
-        work: minimal,
-    }
-    .check(unbonded)?;
     Ok(envelope)
 }
 
@@ -1348,10 +1572,35 @@ impl MigrationWork {
         candidate: &SafetyPrice,
         positions: u128,
     ) -> Result<Self, Error> {
+        Self::posting_priced(old.price()?, candidate.price()?, positions)
+    }
+
+    /// The posting reserve on two endpoint prices: both worst panels and
+    /// [`TEST_RESERVE`] candidate tests.
+    pub fn posting_priced(
+        old: PanelPrice,
+        candidate: PanelPrice,
+        positions: u128,
+    ) -> Result<Self, Error> {
         Ok(Self {
             positions,
             panels: [old.panel, candidate.panel],
-            tail: candidate.job.checked_mul(4).ok_or(ARITHMETIC)?,
+            tail: candidate.tests(TEST_RESERVE)?,
+        })
+    }
+
+    /// The measured job: the actual prescribed panels and A per uncovered
+    /// candidate test.
+    pub fn measured(
+        panels: [u128; 2],
+        candidate: PanelPrice,
+        uncovered: u128,
+        positions: u128,
+    ) -> Result<Self, Error> {
+        Ok(Self {
+            positions,
+            panels,
+            tail: candidate.tests(uncovered)?,
         })
     }
 
@@ -1379,12 +1628,15 @@ pub struct SwitchCeilings {
 pub struct MigrationLimits {
     /// UnbondedBudget, applied to M alone even with backing.
     pub unbonded: u128,
-    /// The one-unit position limit for the d+1 forward position.
+    /// The one-unit position limit of the mandatory job alone, `d ≤ 32768`.
     pub positions: u128,
+    /// The live parent position limit for the d+1 forward position.
+    pub forward_positions: u128,
     pub ceilings: SwitchCeilings,
 }
 
-/// Check a mapping-0 migration: the one-unit d+1 position requirement,
+/// Check a mapping-0 migration: the one-unit `d` limit of the mandatory job
+/// and separately `d+1` under the live position limit (10 §6),
 /// `M ≤ UnbondedBudget` alone even with backing, and for each outcome X
 /// separately `M + 2p(X) + 4A(X) + 1073741824 + max(V, L(X)+J_X(32767))`
 /// within its ceilings: the predecessor for failure, both for success.
@@ -1397,9 +1649,10 @@ pub fn check_migration(
     old: &SafetyPrice,
     candidate: &SafetyPrice,
 ) -> Result<(), Error> {
-    if changed_positions
-        .checked_add(1)
-        .is_none_or(|need| need > limits.positions)
+    if changed_positions > limits.positions
+        || changed_positions
+            .checked_add(1)
+            .is_none_or(|need| need > limits.forward_positions)
     {
         return Err(Error::InvalidValue("migration positions"));
     }
@@ -1407,7 +1660,7 @@ pub fn check_migration(
     if m > limits.unbonded {
         return Err(Error::InvalidValue("migration unbonded budget"));
     }
-    let outcome = |x: &SafetyPrice| sum([m, x.forward_regular()?, maxima.service.max(x.service)]);
+    let outcome = |x: &SafetyPrice| sum([m, x.price()?.forward(maxima.service, x.service)?]);
     let failure = outcome(old)?;
     let success = outcome(candidate)?;
     let ceilings = limits.ceilings;
@@ -1430,7 +1683,6 @@ pub fn check_founding_capacity(
     check_safety_after_decay(
         CapacityParameters::from_table(table),
         table.required_value(6, "RevealBytes"),
-        table.required_value(6, "UnbondedBudget"),
         &price,
         Maxima::genesis(&price)?,
         shortest_editable_field(zero_model)?,

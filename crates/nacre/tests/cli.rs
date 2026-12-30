@@ -131,14 +131,25 @@ fn unknown_and_unavailable_commands_fail() {
         1,
         "invalid arguments",
     );
+    // A light node has no transport to relay with.
+    failure(
+        nacre()
+            .args(["node", "start", "--kind", "light", "--relay", "true"])
+            .output()
+            .unwrap(),
+        3,
+        "Command unavailable",
+    );
+    // The relay-only service takes serve, status or key with a data folder.
     for args in [
         &["relay", "start"][..],
-        &["node", "start", "--relay", "true"][..],
+        &["relay", "serve"][..],
+        &["relay", "status", "--port", "1", "--data", "unused"][..],
     ] {
         failure(
             nacre().args(args).output().unwrap(),
-            3,
-            "Command unavailable",
+            1,
+            "Expected relay serve",
         );
     }
     failure(
@@ -661,7 +672,7 @@ fn fixture_verification_reports_completed_checks() {
             "02.json at height 26 has chainwork 208 and closing supply 3757406",
             "01-retry.json at height 26 has chainwork 208 and closing supply 2985802",
         ],
-        "c93b9a0e552289a09fa30cc30a0db1e81a6caf338ffae67a8b9853717980cc47" => {
+        "8a3fd8df999432949c122f8cfecd65c3e2affd7099f0900560f588757ee02704" => {
             assert!(
                 stdout.contains("capacity and delivery summaries"),
                 "{stdout}"

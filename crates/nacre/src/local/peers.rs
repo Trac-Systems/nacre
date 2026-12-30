@@ -8,13 +8,14 @@
 
 use nacre_codec::Hash;
 use nacre_order::node::{At, BranchSnapshot};
+use nacre_p2p::RelayMode;
 
 use super::{
     codec::{OperationCodec, Value},
     daemon::{Node, object},
     head::Intent,
     manifest::schema::Code,
-    network::{self, Domain, LocalView, PeerView},
+    network::{self, Domain, LocalView, PeerView, Relaying},
     registry::Start,
 };
 
@@ -31,15 +32,16 @@ pub(super) fn key(input: &Value) -> Result<Hash, Code> {
     Ok(key)
 }
 
-/// Direct mode 0 with its key list. A defined SetRelay mode 1 or 2 is
-/// unsupported until the 11 §7 vendor gate passes.
-pub(super) fn relay(input: &Value) -> Result<Vec<Hash>, Code> {
-    match input.get("mode").and_then(Value::as_u32) {
-        Some(0) => {}
-        Some(1 | 2) => return Err(Code::Unsupported),
+/// A defined SetRelay mode (0 direct only, 1 client, 2 client and relay)
+/// with the node's own relay keys. The zero key is no relay.
+pub(super) fn relay(input: &Value) -> Result<(RelayMode, Vec<Hash>), Code> {
+    let mode = match input.get("mode").and_then(Value::as_u32) {
+        Some(0) => RelayMode::Direct,
+        Some(1) => RelayMode::Client,
+        Some(2) => RelayMode::Serve,
         _ => return Err(Code::InvalidArgument),
-    }
-    input
+    };
+    let keys = input
         .get("keys")
         .and_then(Value::as_array)
         .ok_or(Code::InvalidArgument)?
@@ -47,9 +49,11 @@ pub(super) fn relay(input: &Value) -> Result<Vec<Hash>, Code> {
         .map(|key| {
             key.as_str()
                 .and_then(network::parse_key)
+                .filter(|key| *key != [0; 32])
                 .ok_or(Code::InvalidArgument)
         })
-        .collect()
+        .collect::<Result<_, _>>()?;
+    Ok((mode, keys))
 }
 
 pub(super) fn peer_add(call: Start<'_>) -> Result<Value, Code> {
@@ -61,10 +65,10 @@ pub(super) fn peer_add(call: Start<'_>) -> Result<Value, Code> {
 }
 
 pub(super) fn relay_set(call: Start<'_>) -> Result<Value, Code> {
-    let (node, Intent::RelaySet(keys), _) = call.into_parts::<Node>()? else {
+    let (node, Intent::RelaySet(mode, keys), _) = call.into_parts::<Node>()? else {
         return Err(Code::Internal);
     };
-    let accepted = node.16.set_relay(0, keys.clone())?;
+    let accepted = node.16.set_relay(*mode, keys.clone())?;
     Ok(object([("accepted", Value::Bool(accepted))]))
 }
 
@@ -73,9 +77,20 @@ pub(super) fn peers(call: Start<'_>) -> Result<Value, Code> {
     list(call, "node/peers", false)
 }
 
-/// Live direct or relayed connections.
+/// Live direct or relayed connections, with the relay mode, list size and
+/// the count reached through a relay.
 pub(super) fn relay_status(call: Start<'_>) -> Result<Value, Code> {
     list(call, "node/relay-status", true)
+}
+
+/// `Relaying`: the mode, the relays it may use and the connected peers
+/// reached through one.
+pub(super) fn relaying_value(relaying: Relaying) -> Value {
+    object([
+        ("mode", Value::Integer(relaying.mode.into())),
+        ("relays", Value::String(relaying.relays.to_string())),
+        ("relayed", Value::String(relaying.relayed.to_string())),
+    ])
 }
 
 /// The public swarm key of this node's transport and the domain it offers.
@@ -126,14 +141,18 @@ fn domain_value(domain: Option<Domain>) -> Value {
 fn list(call: Start<'_>, operation: &str, live: bool) -> Result<Value, Code> {
     let (node, intent, input) = call.into_parts::<Node>()?;
     let intent = intent.read()?;
-    let (revision, peers) = if live {
-        node.16.connections()
+    // The relaying counts come from the same rows as the page.
+    let (revision, peers, relaying) = if live {
+        let (revision, peers, relaying) = node.16.connections_relaying();
+        (revision, peers, Some(relaying))
     } else {
-        node.16.peers()
+        let (revision, peers) = node.16.peers();
+        (revision, peers, None)
     };
     let codec = OperationCodec::new(operation)?;
     let admitted: (BranchSnapshot, At) = (intent.branch, intent.at);
-    node.1
+    let mut value = node
+        .1
         .page_keyed(
             &intent.principal,
             &codec,
@@ -141,7 +160,11 @@ fn list(call: Start<'_>, operation: &str, live: bool) -> Result<Value, Code> {
             admitted,
             |limit, after| page(&peers, revision, limit as usize, after),
         )
-        .map(super::page::Page::into_value)
+        .map(super::page::Page::into_value)?;
+    if let (Some(relaying), Value::Object(fields)) = (relaying, &mut value) {
+        fields.insert("relaying".into(), relaying_value(relaying));
+    }
+    Ok(value)
 }
 
 /// A page cursor position: the next offset and the table revision.
@@ -220,13 +243,23 @@ mod tests {
             set.decode_request(format!(r#"{{"mode":{mode},"keys":{keys}}}"#).as_bytes())
                 .unwrap()
         };
-        assert_eq!(relay(&relay_input(0, "[]")), Ok(vec![]));
         assert_eq!(
-            relay(&relay_input(0, &format!(r#"["{hex}"]"#))),
-            Ok(vec![[7; 32]])
+            relay(&relay_input(0, "[]")),
+            Ok((RelayMode::Direct, vec![]))
         );
-        for mode in [1, 2] {
-            assert_eq!(relay(&relay_input(mode, "[]")), Err(Code::Unsupported));
+        for (number, mode) in [
+            (0, RelayMode::Direct),
+            (1, RelayMode::Client),
+            (2, RelayMode::Serve),
+        ] {
+            assert_eq!(
+                relay(&relay_input(number, &format!(r#"["{hex}"]"#))),
+                Ok((mode, vec![[7; 32]]))
+            );
+            assert_eq!(
+                relay(&relay_input(number, &format!(r#"["{zero}"]"#))),
+                Err(Code::InvalidArgument)
+            );
         }
         // The manifest schema stops undefined modes before the owner.
         assert!(set.decode_request(br#"{"mode":3,"keys":[]}"#).is_err());
@@ -316,6 +349,49 @@ mod tests {
         let reply = encoded(
             &listed,
             &object([("items", Value::Array(items)), ("next_cursor", Value::Null)]),
+        );
+        // The live connections page also carries the relay counts.
+        let live = OperationCodec::new("node/relay-status").unwrap();
+        let relayed = PeerView {
+            via_relay: true,
+            ..view(12, true)
+        };
+        let (items, _) = page(&[relayed], 1, 20, None).unwrap();
+        let relaying = relaying_value(Relaying {
+            mode: 1,
+            relays: 2,
+            relayed: 1,
+        });
+        let status = encoded(
+            &live,
+            &object([
+                ("items", Value::Array(items)),
+                ("next_cursor", Value::Null),
+                ("relaying", relaying.clone()),
+            ]),
+        );
+        assert_eq!(
+            status["relaying"],
+            serde_json::json!({"mode": 1, "relays": "2", "relayed": "1"})
+        );
+        assert_eq!(status["items"][0]["via_relay"], true);
+        assert!(
+            live.encode_result(&object([
+                ("items", Value::Array(Vec::new())),
+                ("next_cursor", Value::Null),
+                ("relaying", object([("mode", Value::Integer(1))])),
+            ]))
+            .is_err()
+        );
+        // Other pages carry no relay counts.
+        assert!(
+            listed
+                .encode_result(&object([
+                    ("items", Value::Array(Vec::new())),
+                    ("next_cursor", Value::Null),
+                    ("relaying", relaying),
+                ]))
+                .is_err()
         );
         assert_eq!(
             reply["items"],

@@ -3,7 +3,7 @@
 \subsection{Issuance by height}
 
 Every checked block after genesis issues a fixed block payment to its
-producer, 100000 base units in the founding table, a value that no public
+producer, 25000000 base units in the founding table, a value that no public
 test network calibrated before launch. Only a block with an accepted regular improvement also draws
 from the reward schedule. Let \(t\) be its improvement ordinal, the number
 of such blocks on the branch including this one, \(R_t\) the gross
@@ -37,14 +37,14 @@ the chain recalculates the rate at each opening even if burns reduce it to
 zero. The divisor counts 52560 improvements, a nominal year at one
 improvement per 600-second block. The one percent annual parameter applies
 to successive opening supplies. The tail has no fixed supply cap. Block
-payments add a further 52.56 NACRE per 52560 work blocks before burns,
+payments add a further 13140 NACRE per 52560 work blocks before burns,
 whether or not the model improves. A longer calendar gap creates no
 catch-up issuance.
 
 The specification checks the schedule on a fixed path with one improvement
-every twelve work blocks and no burns or tips. On that path epoch 434 opens
-at ordinal 887905 with 1468699284441248 units. Its decay rate of 278457314
-is below its tail rate of 279432892, giving the first tail payment in that
+every twelve work blocks and no burns or tips. On that path epoch 411 opens
+at ordinal 841537 with 1706096466270848 units. Its decay rate of 324508482
+is below its tail rate of 324599784, giving the first tail payment in that
 calculation. An actual branch's opening supplies, and therefore its number
 of blocks between improvements, determine its own switch.
 
@@ -56,13 +56,16 @@ founding profile also withholds a safety fund allocation
 \(d=\lfloor\rho R_t\rfloor\) for the fund share \(\rho\). The producer and
 the author pool receive
 \begin{equation}
- \text{producer}=100000+c+T,\qquad A=R_t-c-d .
+ \text{producer}=25000000+c+T,\qquad A=R_t-c-d .
 \end{equation}
-A block without an improvement pays its producer \(100000+T\) and has no
+A block without an improvement pays its producer \(25000000+T\) and has no
 author pool. Earlier profiles use \(d=0\). The cut is taken once per block,
 and a producer who is also an author receives both components.
 
-For ordered gains \(G_i\) with sum \(G\), take the integer quotient and
+Each accepted improvement supplies its net gain \(G_i=D_i+C_i-K_i\).
+The size adjustment affects the share weight once. It changes neither
+the gross reward nor the author's coin balance directly. For ordered net
+gains with sum \(G\), take the integer quotient and
 remainder of \(AG_i\) by \(G\). To avoid overflowing the product, write
 \(A=qG+r\) with \(0\leq r<G\). The initial payment \(a_i\) and residual
 numerator \(b_i\) are
@@ -77,22 +80,23 @@ gain can earn zero base units.
 
 In the illustrative first improvement of the consensus section,
 \(G=17600\), \(R_1=385802\) and there are no tips. The producer receives
-\(100000+48225=148225\). With \(d=0\), as in earlier profiles, the author
+\(25000000+48225=25048225\). With \(d=0\), as in earlier profiles, the author
 pool of 337577 units gives floors 184132 and 153444 with residuals 16000
 and 1600, so the awards are 184133 and 153444. Under the founding profile
-with the disposable default fund share of one percent, \(d=3858\) and the
+with a fund share of one percent, \(d=3858\) and the
 pool of 333719 units gives floors 182028 and 151690 with residuals 9600 and
-8000, so the awards are 182029 and 151690. The founding fund share is bound
-before genesis between 0.25 and 2 percent, which changes these amounts. No
-award is spendable at the landing height.
+8000, so the awards are 182029 and 151690. No award is spendable at
+the landing height.
 
 \subsection{Reservation costs and tips}
 
 For trials starting at heights through 100 or with trial index \(j\geq3\),
 commitments must use the additional stamp work and pay zero fee. Otherwise
 a declaration with \(n\) explicit uses costs \(1000+100n\) base units plus
-100000 if structural. At registration the network burns this amount once
-for every admitted reservation, including one that never opens. Skipped
+100000 once if structural, regardless of the number of steps. A zero-fee
+trial still charges for growth in gain ticks. At registration the network
+burns the coin fee once for every admitted reservation, including one
+that never opens. Skipped
 registrations consume stamp work without a ledger debit. A registered fee
 is not refunded on silence, omission or an empty trial, while the founding
 author pledge returns at the height after the landing unless the edit is
@@ -126,7 +130,7 @@ The direct exposure \(X\) covers the block payment, the gross reward and the
 tips that a false block could pay out. The required score bond \(B_\ast\)
 is
 \begin{equation}
- X=100000+R_t+T,\qquad B_\ast=\max(1000000,2X),
+ X=25000000+R_t+T,\qquad B_\ast=\max(1000000,2X),
 \end{equation}
 with \(R_t=0\) for a migration or standalone repair. A block without
 scored rows carries no bond. To use sampling the producer must back a
@@ -136,9 +140,11 @@ The grant's owner must be the producer, and it must hold \(B_\ast\) free in
 the parent and again after the block's transactions. The bond then moves
 into a lock that returns at the start of \(h+25\). No spendable debit,
 current award or other lock funds it. Without a backing grant the bond is zero,
-and every validator replays the block's single comparison in full. Even if
-one account earns all direct awards of the first improvement, their 485802
-units fall short of the minimum bond.
+and every validator replays the block's single comparison in full. The
+same scoring prices apply with either bond, with an additional one-unit
+work test at zero bond. Standalone repairs always require full replay.
+The first improvement with zero tips exposes 25385802 units and requires
+50771604 units for backing.
 
 The mining signature also authorizes collection for a proven false item
 after the invalid branch has been undone. A successful replacement filing
@@ -152,7 +158,7 @@ selected transition. These include base fees, admitted reservation fees,
 name charges and the destroyed portions of penalties and seizures. The
 closing supply is
 \begin{equation}
- S'=(S-D_b)+100000+R_t .
+ S'=(S-D_b)+25000000+R_t .
 \end{equation}
 Count spendable balances, immature credits, the unpaid remainder of each
 author lot, the safety fund balance, locked pledges and reporter principal,

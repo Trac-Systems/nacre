@@ -39,6 +39,8 @@ const PARENT: ParentDelivery = ParentDelivery {
     panel: 131_437_182_843_904,
     service: 16_339_945_549_728,
     coefficients: 197_897_824,
+    test: 0,
+    job: 0,
 };
 
 #[derive(Deserialize)]

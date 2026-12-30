@@ -38,11 +38,11 @@ use crate::local::{
 const WAIT: Duration = Duration::from_secs(90);
 const PAYOUT: Hash = [0x5a; 32];
 
-fn sidecar_source() -> PathBuf {
+pub(super) fn sidecar_source() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sidecar")
 }
 
-fn bare() -> PathBuf {
+pub(super) fn bare() -> PathBuf {
     PathBuf::from(std::env::var_os("NACRE_TEST_BARE").expect("pinned Bare executable required"))
 }
 
@@ -88,10 +88,10 @@ pub(super) fn testnet() -> (Helper, Vec<String>) {
 }
 
 /// A short private directory for one sidecar store and its sockets.
-struct Store(PathBuf);
+pub(super) struct Store(pub(super) PathBuf);
 
 impl Store {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let mut nonce = [0; 8];
         getrandom::fill(&mut nonce).unwrap();
         let path = Path::new("/tmp").join(format!("nacre-rl-{:016x}", u64::from_ne_bytes(nonce)));
@@ -109,7 +109,7 @@ impl Drop for Store {
 /// One node's transport: its sidecar store, the serving owner and the
 /// relay owner, as the daemon starts them.
 pub(super) struct Transport {
-    network: crate::local::network::Network,
+    pub(super) network: crate::local::network::Network,
     server: Option<serve::Worker>,
     relay: Option<relay::Worker>,
     _store: Store,
@@ -135,6 +135,16 @@ pub(super) fn domain(node: &Node) -> Hello {
 }
 
 pub(super) fn attach(admission: &Arc<Admission<Node>>, bootstrap: &[String]) -> Transport {
+    attach_with(admission, bootstrap, |_| {})
+}
+
+/// As [`attach`], after `configure` adjusts the sidecar, for example its
+/// entry script or relay mode.
+pub(super) fn attach_with(
+    admission: &Arc<Admission<Node>>,
+    bootstrap: &[String],
+    configure: impl FnOnce(&mut SidecarConfig),
+) -> Transport {
     let store = Store::new();
     let (network, hello) = admission
         .update(|_, node| (node.16.clone(), domain(node)))
@@ -152,7 +162,8 @@ pub(super) fn attach(admission: &Arc<Admission<Node>>, bootstrap: &[String]) -> 
     config.domains = vec![hello.clone()];
     config.local_only = true;
     config.bootstrap = Some(bootstrap.to_vec());
-    let sidecar = Sidecar::spawn(config).unwrap();
+    configure(&mut config);
+    let sidecar = started(Sidecar::spawn(config).unwrap());
     network.attach(sidecar, hello.clone()).unwrap();
     let server = serve::Worker::start(admission, &network, hello.route).unwrap();
     let relay = relay::Worker::start(admission, &network).unwrap();
@@ -162,6 +173,13 @@ pub(super) fn attach(admission: &Arc<Admission<Node>>, bootstrap: &[String]) -> 
         relay: Some(relay),
         _store: store,
     }
+}
+
+/// The sidecar once its child created the transport identity, as the
+/// daemon waits for the transport before it attaches it.
+pub(super) fn started(sidecar: Sidecar) -> Sidecar {
+    eventually("the transport identity", || sidecar.swarm_key().is_ok());
+    sidecar
 }
 
 fn eventually(what: &str, mut done: impl FnMut() -> bool) {

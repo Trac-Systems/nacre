@@ -95,3 +95,11 @@ export function loadTransportKeys(dataDir) {
     throw error;
   }
 }
+
+// The relay-only service has one identity: the swarm key its clients dial.
+// It is created on first start, owner-only, and kept across restarts.
+export function loadSwarmKey(dataDir) {
+  const directory = path.join(dataDir, 'keys');
+  privateDirectory(directory);
+  return loadPair(directory, 'swarm.key');
+}

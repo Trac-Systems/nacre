@@ -179,14 +179,14 @@ class ProfileStaging(TestCase):
 
     def test_exact_profiles_and_genesis(self):
         self.assertEqual(self.unapproved.parent.id.hex(), TINY_GENESIS)
-        self.assertEqual(self.net.parent.id.hex(), "d62d5abce1cd9ec90c269e6c552f5ee4dd03d8ae3218f322f86dc8e636947827")
+        self.assertEqual(self.net.parent.id.hex(), "e3b1ef962a76d69af8ae9ba68799550a3487f12c3f4c3659709f6b2940251daf")
         for enabled, puzzle, digest in (
                 (False, None, parameters.DEFAULT_ID), (False, parameters.PUZZLE, parameters.TINY_ID),
-                (True, None, "9b1a16ad879046755794c7ebd7c90fd5c84ee7e9c882fe0c1aef3ff54b81d1aa"),
-                (True, parameters.PUZZLE, "f250336782781c3055f382320c14ae64e5751115338a7ee596ba6edbbeb11742")):
+                (True, None, "3afa1b25ebbb047cb9dfad2b7a373a38c6a436269538890c17b8cf87c2441921"),
+                (True, parameters.PUZZLE, "e8f28e0f87c6aa81c139276e3fb172c3b7ad14eb8c555132390797b1d9d67f14")):
             raw = parameters.table(puzzle=puzzle, active=enabled)
-            self.assertEqual((len(raw), raw[:4], H("parameters", raw).hex()), (11934, b"\x01\0\xae\x01", digest))
-            self.assertEqual(len(parameters.decode(raw)), 174)
+            self.assertEqual((len(raw), raw[:4], H("parameters", raw).hex()), (12084, b"\x01\0\xb0\x01", digest))
+            self.assertEqual(len(parameters.decode(raw)), 176)
         p = self.net.parent
         pool = staging._active(self.net, p.book)[30, self.net.pool]
         for model, score in ((p.model, SCORER), (Model(PRODUCTION), SCORER2)):
@@ -200,10 +200,10 @@ class ProfileStaging(TestCase):
 
     def test_parameter_shape_and_profile_neighbors(self):
         raw = parameters.table()
-        for count in (173, 174, 175):
+        for count in (175, 176, 177):
             with self.subTest(count=count):
                 changed = raw[:2] + varint(count) + raw[4:]
-                if count == 174:
+                if count == 176:
                     self.assertEqual(parameters.decode(changed), parameters.decode(raw))
                 else:
                     with self.assertRaisesRegex(ValueError, "parameter row count|length"):
@@ -310,11 +310,11 @@ class ProfileStaging(TestCase):
         rebuilt = path_visits(staging._active(self.net, p.book) | objects, rid, prior=p.rules,
                               bridge=bridge, evidence=report)
         self.assertEqual(checked.visits, rebuilt)
-        self.assertEqual(checked.stage_usage, (24_331_912, 7_341, 7_360))
+        self.assertEqual(checked.stage_usage, (24_337_275, 7_341, 7_360))
         ordered = b"".join(u8(kind) + digest + u64(length) for (kind, digest), length in checked.visits)
         self.assertEqual(len(ordered), 300_981)
         self.assertEqual(H("upgrade-spec", ordered).hex(),
-                         "dd3701aa14ab579e67b10b0233de01f96241823751ccda74b0faf50ec0450e34")
+                         "82236112cad0517c30bae74e5374e6f950e1fe621e83b4d437d71ecca9f43467")
         self.assertEqual(tuple(postings.stage.attempted.items()), rebuilt)
         self.assertEqual(checked.stage_usage, tuple(postings.stage.totals))
         with patch.object(staging.CatalogTraversal, "visit", side_effect=AssertionError("duplicate traversal")):

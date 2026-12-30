@@ -553,7 +553,7 @@ impl Chain {
             SettlementState,
         };
         use nacre_rules::{ParameterTable, SafetyMoney};
-        // The real founding table (16): Version 8, answers disabled, 191 rows.
+        // The real founding table (16): Version 8, answers disabled, 193 rows.
         let table = ParameterTable::founding(SafetyMoney::default()).unwrap();
         let terms = SettlementParameters::from_checked_table(&table.encode_to_vec()).unwrap();
         assert_eq!(terms.safety(), Some(&SafetyTerms::FOUNDING));

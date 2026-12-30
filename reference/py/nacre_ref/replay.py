@@ -5,7 +5,6 @@ from functools import wraps
 from heapq import heappop, heappush
 from io import BytesIO
 from itertools import groupby
-from secrets import randbits
 from sys import getsizeof
 from threading import RLock
 from time import monotonic
@@ -14,28 +13,31 @@ from weakref import finalize
 
 from . import (admission, bounties, capacity, grants, history, market, node_sibling, parameters, rewards, safety,
                transactions, trials, upgrade)
-from .catalog import QUOTAS, tokens
-from .consensus import (BONDED_HEADER_BYTES, HEADER_BYTES, SAFETY_ROWS, Body, BUDGET, Header, Improvement, MILLIS, NET, Pending, Rejection,
+from .catalog import QUOTAS, rows as draw_rows, tokens
+from .consensus import (BONDED_HEADER_BYTES, FOUNDING_ROWS, HEADER_BYTES, SAFETY_ROWS, Body, BUDGET, Header, Improvement, MILLIS, NET, Pending, Rejection,
                         SafetyBlockPins, SafetyBody, SafetyHeader, TestBlockPins, TestHeader, Transition,
                         V6, V7, V8, delay, difficulty, item_total, median, puzzle_values, target)
 from .families.api import InvalidCommitment
 from .edits import Capacity as EditCapacity, Edit, PRESERVING, RecipeLimits, _remap, check_prediction, prune_gain, repair_minimum
-from .exam import (Draw, Policy1Draw, SafetyDraw, Scores, check_history, check_row, encode_row, generated_ids, grade, paired_test,
-                   read_checked_row, score_item)
+from .exam import (SAFETY_BAIT, SAFETY_JOBS, SAFETY_POLICY, Draw, Policy1Draw, SafetyDraw, check_history,
+                   check_row, encode_row, generated_ids, grade, paired_stored_test, read_checked_row,
+                   safety_pair_bytes, score_item)
 from .history import LandingFact, Release, RosterStatus, advance_releases
 from .model import V, Model, PINS, TOKENIZER
 from .nbe import (H, MAX_U128, MAX_U64, Reader, SpanReader, V1, V2, Z, blob, list_branch, option,
                   read_list_proof, require, root, u8, u16, u32, u64, varint)
 from .network import BlockColumn, Parent, capacity_rules, state
 from .node_jobs import JobExecution
+from .node_price import safety_panel
 from .node_rows import RowLayout, scan_items
-from .node_samples import FULL_CHECK, JOURNAL_VERSION, affordable_pairs, sparse_draw
-from .node_stats import admit_edit, paired_statistics
+from .node_samples import (FULL_CHECK, JOURNAL_VERSION, _valid_sample, affordable_pairs, base_quotas,
+                           draw_sample, private_words, safety_prices, strata_for, with_bait)
+from .node_stats import admit_edit, growth_rate, paired_statistics
 from .node_stream import (ACCEPTED_SUFFIX_BYTES, PART_BYTES, IntakeLimits, Package, RetainedReservation,
                           Seekable, Span, STREAM_MEMORY, frame_body, local_reservations, package_root, row_bounds)
 from .outcome import BASE_ROWS, CheckedHeight, FrozenPlan, Plan, Price, Registry, Schedule
 from .records import safety_test_id
-from .scorer import Work, make_scorer, scorer_definition
+from .scorer import make_scorer, scorer_definition
 from .verification import (MAX_ITEMS, ROWS, Comparison, ItemResult, ItemTable, Policy1ItemTable,
                            WIDE_DISPUTE_VERSION, bind_policy1_dispute, check_dispute_bounds, decode_dispute,
                            item_result_id, policy1_dispute_target, preflight_dispute, verify_dispute)
@@ -186,9 +188,7 @@ class Activation:
         if t.outcome == 0:
             require(self.caps.admits(p.base, p.target), "successor bounds")
             if self.candidate is None:
-                panel, service = capacity.layout_prices(model.profile)
-                capacity.check_forward(panel, service, parent_service(p), prices(p).block,
-                                       shortest_field(model.profile), rules=p.controller.rules)
+                growing_prefix_check(p, p.controller.capacity, prices(p), None)(model.profile)
         else:
             require(t.rules == p.rules and self.catalog is None, "failed switch")
         require(t.model == model.id and t.minimum == minimum, "transition baseline")
@@ -229,21 +229,21 @@ def parent_service(p):
 
 def prices(p, effective=None, *, rules=None, terms=None):
     live = p.controller.capacity
-    panel, _ = capacity.layout_prices(p.model.profile)
+    work = capacity.layout_work(p.model.profile)
     service = parent_service(p)
     promised = max((b.terms.ceiling for b in p.book.bounties.values()
                     if b.gains is None and b.terms.reveal_by > p.height), default=0)
     effective = effective or live
     rules = rules or p.controller.rules
     maxima = getattr(p, "maxima", None)
+    price = capacity.PanelPrice.of(work, founding=maxima is not None)
     if maxima is not None:
-        behavior = capacity.behavior_price(capacity.layout_work(p.model.profile))
-        return capacity.coverage_limits(live, effective, panel + 8 * behavior, behavior, service,
+        return capacity.coverage_limits(live, effective, price.panel, price.test, service,
                                         maxima.behavior.price, promised, p.book.parameter(6, "RevealBytes"), rules)
-    limits = capacity.score_limits(live, effective, panel, service, promised, rules)
+    limits = capacity.priced_limits(live, effective, price, capacity.Maxima(service), promised, rules)
     if terms is None or not terms.policy:
         return limits
-    price = Price(capacity.layout_work(p.model.profile), panel, service, reveal_bytes=terms.admission.reveal_bytes,
+    price = Price(work, price.panel, service, reveal_bytes=terms.admission.reveal_bytes,
                   score_unit=rules.score_unit, exponent=effective.score)
     work, size = price.panel(terms.schedule())
     slots = price.slots((work, size)) if max(work, size) <= MAX_U128 else 0
@@ -351,39 +351,34 @@ def shortest_field(profile):
                if len(t.shape) == 1 and ".mlp.gate." not in t.name)
 
 
-def growing_prefix_check(p, effective, score, terms):
-    service = parent_service(p)
-    rules = p.controller.rules
+def growing_prefix_check(p, effective, score, terms, *, rules=None):
+    rules = rules or p.controller.rules
     schedule = terms.schedule() if terms is not None and terms.policy == 1 else None
-    highest_service = service
     maxima = getattr(p, "maxima", None)
-    highest_behavior = maxima.behavior.price if maxima is not None else 0
+    founding = maxima is not None
+    reached = capacity.Maxima(parent_service(p), maxima.behavior.price if founding else 0)
+    unit = capacity.Capacity()
+    one_edit = capacity.edit_limits(unit, rules)
 
     def forward(profile):
-        nonlocal highest_service, highest_behavior
-        panel, child_service = capacity.layout_prices(profile)
+        nonlocal reached
+        layout = capacity.layout_work(profile)
+        price = capacity.PanelPrice.of(layout, founding=founding)
+        service = layout.service(32767)
+        reached = capacity.check_forward_price(price, service, reached, score.regular)
         shortest = shortest_field(profile)
-        capacity.check_forward(panel, child_service, service, score.regular, shortest,
-                               text_bytes=p.book.parameter(4, "TextBytes"), rules=rules)
-        if maxima is not None:
-            work = capacity.layout_work(profile)
-            behavior = capacity.behavior_price(work)
-            panel += 8 * behavior
-            highest_service = max(highest_service, child_service)
-            highest_behavior = max(highest_behavior, work.cold + behavior)
-            require(capacity.coverage_keep(panel, behavior, highest_service) <= score.regular, "forward work")
-            unit = capacity.Capacity()
-            one = capacity.coverage_limits(unit, unit, panel, behavior, highest_service, highest_behavior,
+        require(capacity.forward_intake(one_edit, shortest, text_bytes=p.book.parameter(4, "TextBytes")),
+                "forward representation")
+        if founding:
+            one = capacity.coverage_limits(unit, unit, price.panel, price.test, reached.service, reached.job,
                                            0, p.book.parameter(6, "RevealBytes"), rules)
-            require(one.slots and 3 * highest_behavior <= one.block, "post-decay score capacity")
-            require(capacity.forward_intake(capacity.edit_limits(unit, rules), shortest,
-                                           text_bytes=p.book.parameter(4, "TextBytes")), "post-decay edit intake")
+            require(one.slots and price.forward_regular() <= one.regular, "post-decay score capacity")
         if schedule is not None:
-            price = Price(capacity.layout_work(profile), panel, child_service, reveal_bytes=terms.admission.reveal_bytes,
+            quote = Price(layout, price.panel, service, reveal_bytes=terms.admission.reveal_bytes,
                           score_unit=rules.score_unit, exponent=effective.score)
-            work, size = price.panel(schedule)
-            require(capacity.keep(work, max(service, child_service)) <= score.regular, "forward work")
-            require(price.slots((work, size)) > 0, "forward representation")
+            work, size = quote.panel(schedule)
+            capacity.check_forward_price(capacity.PanelPrice(work), service, reached, score.regular)
+            require(quote.slots((work, size)) > 0, "forward representation")
 
     return forward
 
@@ -412,14 +407,13 @@ class Regular:
     mask: int
 
 
-def one_unit_framing(improvement, terms, entry, row_bytes, rules):
+def one_unit_framing(improvement, terms, entry, row_bytes, rules, *, rows=SAFETY_ROWS):
     """Partition canonical improvement and row framing under 06's one-slot allowance."""
     accepted, = improvement.edits
-    schedule = terms.schedule()
     if terms.policy == 2:
-        low, high = 1552 * 39, 84672
-        rows = 1552
+        low, high = safety_pair_bytes(rows)
     else:
+        schedule = terms.schedule()
         version = V7 if terms.policy == 1 else V6
         low, high = row_bounds(schedule, version)
         rows = schedule.rows
@@ -475,9 +469,10 @@ def regular(p, book, improvement, payloads, terms, *, through=None, full=False, 
         effective = capacity.Capacity()
         score = prices(p, effective, terms=terms)
         if derive:
-            row_bytes = row_bounds(draw.schedule)[1]
+            row_bytes = safety_pair_bytes(draw.rows)[1] if isinstance(draw, SafetyDraw) else row_bounds(draw.schedule)[1]
         require(score.slots == 1 and row_bytes is not None
-                and one_unit_framing(u, terms, selected[0], row_bytes, rules),
+                and one_unit_framing(u, terms, selected[0], row_bytes, rules,
+                                     rows=draw.rows if isinstance(draw, SafetyDraw) else SAFETY_ROWS),
                 "keyless comparison framing")
     limits = capacity.edit_limits(effective, rules)
     edit_capacity = EditCapacity(*effective)
@@ -505,20 +500,13 @@ def regular(p, book, improvement, payloads, terms, *, through=None, full=False, 
             admission.check_opening(reveal, entry, u.draw, draw.id, payload, declaration, auth, h,
                                     signal_mask=mask, rules=auth_rules)
             locks, _ = admission.preflight_declaration(entry.commit.declared, anchor.model.profile, anchor.height,
-                                                       limits, forward)
+                                                       limits)
             admission.check_intervening(locks, history)
             before = result.model
-            if before.profile != anchor.model.profile:
-                # The actual prefix can include an earlier compatible structural edit.
-                profile = before.profile
-                for change in locks.changes:
-                    profile = change.transform(profile, V2)
-                    if change.tag in PRESERVING:
-                        forward(profile)
             after, charge = edit.apply(before, anchor.height, declaration, anchor=anchor.model.profile,
                                        prior=result.locks, intervening=history, capacity=edit_capacity, caps=apply_caps,
-                                       historical_jobs=(parent_service(p),), remaining=remaining, resources=resources,
-                                       model_storage=production_storage)
+                                       remaining=remaining, resources=resources, model_storage=production_storage,
+                                       check_growing_prefix=forward)
             if terms.policy == 2:
                 forward(after.profile)
             release = edited.pop_all().close
@@ -551,15 +539,16 @@ def regular_decision(selected, improvement, table, book, minimum, demand, *, bas
     else:
         measured = table.statistics(book.settings)
     cells_per_tick = book.parameter(4, "CellsPerTick")
+    growth = growth_rate(book.settings if book.settings is not None else parameters.defaults())
     facts, total = [], 0
     for pair, claim, entry, stats in zip(selected.pairs, improvement.edits, selected.entries, measured, strict=True):
         if derived_claims is not None:
             quality = stats["D"]
             require(stats["guards_pass"], "quality")
-            gain, credit, _ = prune_gain(pair.before.size, pair.after.size, minimum, quality, cells_per_tick)
+            gain, credit, _ = prune_gain(pair.before.size, pair.after.size, minimum, quality, cells_per_tick, growth)
             claim = replace(claim, quality=quality, credit=credit, gain=gain, after=pair.after.id)
             derived_claims.append(claim)
-        gain, minimum = admit_edit(pair, claim, minimum, stats, cells_per_tick=cells_per_tick)
+        gain, minimum = admit_edit(pair, claim, minimum, stats, cells_per_tick=cells_per_tick, growth=growth)
         total += gain
         require(total <= MAX_U64, "demand")
         facts.append((entry.commit.id, entry.commit.author, gain, entry.commit.bounty))
@@ -651,14 +640,15 @@ class SafetyItem(ItemResult):
                 + encode_row(self.baseline) + encode_row(self.child) + histories)
 
     @classmethod
-    def read(cls, r, comparison=None, position=None):
+    def read(cls, r, comparison=None, position=None, *, rows=SAFETY_ROWS):
+        require(rows is None or rows in FOUNDING_ROWS, "draw rows")
         actual_comparison, actual_position = r.uint(8), r.uint(8)
-        require(actual_position < SAFETY_ROWS and (comparison is None or actual_comparison == comparison)
+        require((comparison is None or actual_comparison == comparison)
                 and (position is None or actual_position == position), "safety item position")
         kind, ordinal = r.tag((*range(len(QUOTAS)), 26)), r.uint(4)
-        require((actual_position >= ROWS) == (kind == 26), "safety item kind")
-        if kind == 26:
-            require(ordinal == actual_position - ROWS, "safety ordinal")
+        require(any(0 <= actual_position < width and ((actual_position >= width - SAFETY_JOBS) == (kind == 26))
+                    and (kind != 26 or ordinal == actual_position - (width - SAFETY_JOBS))
+                    for width in (FOUNDING_ROWS if rows is None else (rows,))), "safety item location")
         left, right = read_checked_row(r, kind), read_checked_row(r, kind)
         histories = (tuple(r.items(lambda: r.uint(4), 64, 4)) for _ in range(2)) if kind >= 17 else ()
         item = cls(actual_comparison, actual_position, kind, ordinal, left, right, *histories)
@@ -674,46 +664,47 @@ class SafetyItemTable:
 
     def __init__(self, pairs, items):
         self.pairs, self.items = pairs, items
-        require(len(items) == len(pairs) * SAFETY_ROWS, "safety item count")
+        self.rows = pairs[0].draw.rows if pairs else SAFETY_ROWS
+        require(len(items) == len(pairs) * self.rows, "safety item count")
         self.guards = []
         for offset, pair in enumerate(pairs):
+            require(pair.draw.rows == self.rows, "safety comparison shape")
+            base = pair.draw.base_rows
             valid = True
             for position, item in enumerate(self.iter_pair(offset)):
                 require((item.comparison, item.position) == (pair.number, position), "safety item order")
+                kind, ordinal, _ = pair.draw.recipe(position)
+                require((item.kind, item.ordinal) == (kind, ordinal), "draw assignment")
                 if offset:
-                    prior = items[(offset - 1) * SAFETY_ROWS + position]
+                    prior = items[(offset - 1) * self.rows + position]
                     require((prior.child, prior.after_ids) == (item.baseline, item.before_ids), "prefix result")
-                if position < ROWS:
-                    require((item.kind, item.ordinal) == (pair.draw.jobs[position][0], pair.draw.ordinals[position]),
-                            "stored draw assignment")
+                if position < base:
                     for ids, row in ((item.before_ids, item.baseline), (item.after_ids, item.child)):
                         check_row(item.kind, row)
                         if item.kind >= 17:
                             check_history(pair.draw, position, ids, row)
                 else:
-                    job = pair.draw.safety_jobs()[position - ROWS]
+                    job = pair.draw.safety_jobs()[position - base]
                     left = safety.replay(job, item.before_ids, pair.draw.decode)
                     right = safety.replay(job, item.after_ids, pair.draw.decode)
                     require((left.S, right.S) == (item.baseline[0], item.child[0]), "safety item verdict")
                     valid &= right.S >= left.S and right.U <= left.U
-                    if position - ROWS in (2, 3):
+                    if position - base in SAFETY_BAIT:
                         valid &= right.U == 0
             self.guards.append(valid)
         self.root = root(self._ids())
 
     def iter_pair(self, offset):
-        return iter(self.items[offset * SAFETY_ROWS:(offset + 1) * SAFETY_ROWS])
+        return iter(self.items[offset * self.rows:(offset + 1) * self.rows])
 
     def _ids(self):
-        return (item.digest(self.pairs[index // SAFETY_ROWS]) for index, item in enumerate(self.items))
+        return (item.digest(self.pairs[index // self.rows]) for index, item in enumerate(self.items))
 
     def statistics(self, settings):
         results = []
         for i, pair in enumerate(self.pairs):
-            rows = self.items[i * SAFETY_ROWS:i * SAFETY_ROWS + ROWS]
-            left = Scores(pair.draw.id, pair.before.id, [item.baseline for item in rows])
-            right = Scores(pair.draw.id, pair.after.id, [item.child for item in rows])
-            stats = paired_test(left, right, settings)
+            rows = self.items[i * self.rows:i * self.rows + pair.draw.base_rows]
+            stats = paired_stored_test(((item.baseline, item.child) for item in rows), settings, pair.draw.quotas)
             stats["guards_pass"] &= self.guards[i]
             results.append(stats)
         return results
@@ -729,11 +720,11 @@ class SafetyItemTable:
 
         position = item.position
         try:
-            if position < ROWS:
+            if position < draw.base_rows:
                 measured, _, trace = score_item(draw, position, scorer)
                 history = generated_ids(trace) if item.kind >= 17 else ()
                 return measured == row and tuple(history) == ids
-            ordinal = position - ROWS
+            ordinal = position - draw.base_rows
             outcome = safety.run(draw.safety_jobs()[ordinal], scorer,
                                  safety.draw_seeds(draw.seed, draw.pool, ordinal), draw.decode)
             history = tuple(token for turn in outcome.turns for token in turn["ids"])
@@ -759,45 +750,37 @@ class SafetyItemTable:
         full = all_items or not bond or store is None or saved_plan == FULL_CHECK
         selection = None
         if not full:
-            mandatory = 0
-            prices = []
-            for pair in self.pairs:
-                sampled = 0
-                for model in (pair.before, pair.after):
-                    work = capacity.layout_work(model.profile)
-                    replay = work.prefix(320) + 2 * 134217728
-                    mandatory += load * work.packed_bytes + 2 * replay
-                    sampled += work.check_endpoint(check_load=load) + replay
-                prices.append(sampled)
-            count = affordable_pairs(prices, min(limit, len(self.pairs)), budget, mandatory + auxiliary_checks)
-            width = count * 50
+            policy = self.pairs[0].draw.pool_policy
+            quotas = base_quotas(1, 32, 1, policy)
+            mandatory, prices = zip(*(safety_prices(pair, load) for pair in self.pairs), strict=True)
+            count = affordable_pairs(prices, min(limit, len(self.pairs)), budget, sum(mandatory) + auxiliary_checks)
+            width = count * (sum(quotas) + 1)
             with resources.hold(memory=8192 + 224 * width), store.locked(resources) as fd:
-                plan, recorded = store.load(block, 2, SAFETY_ROWS, width, resources)
+                plan, recorded = store.load(block, 2, self.rows, width, resources)
                 if plan is None:
                     plan = saved_plan
-                full = (recorded or known_plan or plan is not None) and not _valid_safety_sample(plan, count, len(self.pairs))
+                full = (recorded or known_plan or plan is not None) and not _valid_safety_sample(
+                    plan, count, len(self.pairs), policy)
                 if not full and plan is None:
                     store.begin(fd, block, resources)
                     if begin_plan is not None:
                         begin_plan()
                     try:
-                        plan = _draw_safety_sample(count, len(self.pairs))
+                        plan = _draw_safety_sample(count, len(self.pairs), policy)
                     except (OSError, NotImplementedError):
                         full = True
                     else:
-                        store.save(fd, block, 2, SAFETY_ROWS, plan, resources)
+                        store.save(fd, block, 2, self.rows, plan, resources)
                         if remember_plan is not None:
                             remember_plan(plan)
                 if not full:
-                    mandatory_positions = (i * SAFETY_ROWS + position for i in range(len(self.pairs))
-                                           for position in (1546, 1547))
-                    selection = tuple(sorted((*plan, *mandatory_positions)))
+                    selection = with_bait(plan, len(self.pairs), self.rows)
         if full:
             if not all_items:
                 affordable_pairs((production_work,), 1, budget, auxiliary_checks)
             selection = range(len(self.items))
         visited = 0
-        for offset, indices in groupby(selection, key=lambda index: index // SAFETY_ROWS):
+        for offset, indices in groupby(selection, key=lambda index: index // self.rows):
             pair = self.pairs[offset]
             with ExitStack() as scoring:
                 if full and offset:
@@ -822,46 +805,15 @@ class SafetyItemTable:
         return selection, None
 
 
-_SAFETY_STRATA = ((0, 940, 30), (940, 60, 2), (1000, 512, 16), (1512, 32, 1))
-_SAFETY_REMAINING = (1544, 1545, 1548, 1549, 1550, 1551)
+def _draw_safety_sample(count, pairs, policy=SAFETY_POLICY):
+    strata = strata_for(base_quotas(1, 32, 1, policy), (), 1, policy)
+    return draw_sample(count, pairs, draw_rows(policy), strata, private_words())
 
 
-def _draw_safety_sample(count, pairs):
-    def entropy(bound):
-        threshold = (1 << 64) % bound
-        while (word := randbits(64)) < threshold:
-            pass
-        return word % bound
-
-    sample = []
-    for pair in sparse_draw(count, pairs, entropy):
-        base = pair * SAFETY_ROWS
-        for first, size, take in _SAFETY_STRATA:
-            sample.extend(base + first + offset for offset in sparse_draw(take, size, entropy))
-        sample.append(base + _SAFETY_REMAINING[entropy(len(_SAFETY_REMAINING))])
-    return tuple(sample)
-
-
-def _valid_safety_sample(plan, count, pairs):
-    if (type(plan) is not tuple or len(plan) != count * 50
-            or any(type(i) is not int or not 0 <= i < pairs * SAFETY_ROWS for i in plan)):
-        return False
-    if any(a >= b for a, b in zip(plan, plan[1:])):
-        return False
-    prior = -1
-    for index in range(0, len(plan), 50):
-        pair = plan[index] // SAFETY_ROWS
-        if pair <= prior:
-            return False
-        prior = pair
-        base = pair * SAFETY_ROWS
-        for first, size, take in _SAFETY_STRATA:
-            if not all(base + first <= i < base + first + size for i in plan[index:index+take]):
-                return False
-            index += take
-        if plan[index] - base not in _SAFETY_REMAINING:
-            return False
-    return True
+def _valid_safety_sample(plan, count, pairs, policy=SAFETY_POLICY):
+    rows = draw_rows(policy)
+    strata = strata_for(base_quotas(1, 32, 1, policy), (), 1, policy)
+    return _valid_sample(plan, count, strata, rows, pairs * rows)
 
 
 @dataclass(frozen=True)
@@ -1052,8 +1004,11 @@ def selected_header(p, raw, activation, *, net=None, fixture=False, filing=False
         require(len(raw) in (HEADER_BYTES, BONDED_HEADER_BYTES)
                 and len(raw) <= p.book.parameter(6, "HeaderBytes"), "header length")
         r = Reader(raw, p.book.parameter(6, "HeaderBytes"))
-        codec = SafetyHeader if column.version == 8 else TestHeader
-        header = codec._read(r, filing=filing)
+        if column.version == 8:
+            rows = draw_rows(p.book.exams.base.pool_policy)
+            header = SafetyHeader.read(r, filing=filing, rows=rows)
+        else:
+            header = TestHeader._read(r, filing=filing)
         r.finish()
     else:
         header = Header.decode(raw, p.book.settings, filing=filing)
@@ -1260,11 +1215,12 @@ def panel_prices(pairs):
     models = [pairs[0].before] + [pair.after for pair in pairs]
     charges = []
     for model in models:
-        work = Work(model)
-        small = sum(work.panel(graded).values())
-        charge = Price(work, small, 0).panel(draw.schedule)[0] if isinstance(draw, Policy1Draw) else small
+        work = capacity.layout_work(model.profile)
         if isinstance(draw, SafetyDraw):
-            charge += 8 * capacity.behavior_price(work)
+            charge = safety_panel(work, graded, pool_policy=draw.pool_policy)
+        else:
+            stored = sum(work.panel(graded).values())
+            charge = Price(work, stored, 0).panel(draw.schedule)[0] if isinstance(draw, Policy1Draw) else stored
         require(0 <= charge <= MAX_U128, "work overflow")
         charges.append(charge)
     return tuple(charges)
@@ -1275,8 +1231,9 @@ def panel_cost(pairs):
 
 
 def delivery_terms(p):
-    panel, _ = capacity.layout_prices(p.model.profile)
-    return capacity.ParentDelivery(panel, parent_service(p), capacity.scoring_coefficients(p.model))
+    work = capacity.layout_work(p.model.profile)
+    price = capacity.PanelPrice.of(work, founding=getattr(p, "maxima", None) is not None)
+    return capacity.ParentDelivery(price.panel, parent_service(p), capacity.scoring_coefficients(p.model), price.test)
 
 
 def start_block(p, activation, *, fixture=False):
@@ -1595,17 +1552,6 @@ def compact_filing(network, p, proof, siblings, replacement, activation=None, *,
             return result
 
 
-def _safety_item_prices(pair, position, settings):
-    if position < ROWS:
-        return pair.work(position), pair.check_work(position, settings=settings)
-    work = checking = 0
-    for model in (pair.before, pair.after):
-        layout = capacity.layout_work(model.profile)
-        work += layout.cold + capacity.behavior_price(layout)
-        checking += layout.check_auxiliary((320,), check_load=settings[6, "CheckLoad"][0]) + 2 * 134217728
-    return work, checking
-
-
 def _safety_verdict(pair, item, index, work, resources):
     with pair.admitted_scorers(resources) as scorers:
         correct = SafetyItemTable.matches(pair, item, scorers)
@@ -1622,8 +1568,9 @@ def founding_filing(network, p, proof, siblings, replacement, resources):
     require(due is not None or (scheduled and scheduled.artifact), "no scored sibling")
     effective = p.controller.capacity.for_landing(due.capacity) if due else p.controller.capacity
     score = prices(p, effective)
-    index, count = action.location(SAFETY_ROWS, score.slots if due else 1)
-    offset, position = divmod(index, SAFETY_ROWS)
+    rows = draw_rows(p.book.exams.base.pool_policy)
+    index, count = action.location(rows, score.slots if due else 1)
+    offset, position = divmod(index, rows)
     sibling = siblings.get(action.block)
     if sibling is None:
         raise Pending("missing scored sibling")
@@ -1653,7 +1600,7 @@ def founding_filing(network, p, proof, siblings, replacement, resources):
         body = SafetyBody.decode(data, migration=bool(prepared), contexts=contexts, height=header.height,
                                  settings=book.settings, slots=score.slots if due else 0, admission_rules=auth,
                                  segments=due.segments if due else puzzle_values(p.book.settings)["Segments"],
-                                 header=header, body_limit=body_cap, read_item=SafetyItem.read)
+                                 header=header, body_limit=body_cap, read_item=SafetyItem.read, rows=rows)
         tx_root, witness, tips = transactions.sibling_transactions(body.transactions, header.net, header.height,
                                                                   book.settings, policy=column.policy)
         require((tx_root, witness) == (header.tx_root, header.witness_root), "filing transaction roots")
@@ -1675,14 +1622,13 @@ def founding_filing(network, p, proof, siblings, replacement, resources):
             capacity.check_work_limits(score, panel_prices(selected.pairs), selected.usage.positions)
         item = body.items[index]
         require((item.comparison, item.position) == (pair.number, position), "filing position")
-        if position < ROWS:
-            require((item.kind, item.ordinal) == (pair.draw.jobs[position][0], pair.draw.ordinals[position]), "filing draw")
+        require((item.kind, item.ordinal) == pair.draw.recipe(position)[:2], "filing draw")
         require(item.digest(pair) == action.result, "filing result")
         r = Reader(action.path)
         read_list_proof(r, action.result, header.item_root, index, count, count)
         r.finish()
         evidence = u16(4) + header.id + item.encode() + action.path
-        work, checking = _safety_item_prices(pair, position, p.book.settings)
+        work, checking = pair.work(position), pair.check_work(position, settings=p.book.settings)
         require(work <= score.block, "filing work")
         return transactions.Filing(header, evidence, work, lambda: _safety_verdict(pair, item, index, work, resources),
                                    backing, checking, liability, policy=column.policy)
@@ -2180,10 +2126,12 @@ def _replay_founding(network, p, data, payloads, supplement, header, producer, t
     body_limit, block_limit = capacity.byte_limits(active, groups, rules)
     auth_rules = due.admission if due else admission_rules(p.book)
     slots = min(score.slots, capacity.scaled(auth_rules.winners, due.capacity.registrations)) if due else 0
+    rows = draw_rows(p.book.exams.base.pool_policy)
     decoded.enter_context(resources.hold(memory=STREAM_MEMORY + 24 * len(data)))
     body = SafetyBody.decode(data, migration=bool(pairs), contexts=contexts, height=h, settings=p.book.settings,
                              admission_rules=auth_rules, header=header, slots=slots, body_limit=body_limit,
-                             segments=due.segments if due else puzzle["Segments"], read_item=SafetyItem.read)
+                             segments=due.segments if due else puzzle["Segments"], read_item=SafetyItem.read,
+                             rows=rows)
     require((body.transition is not None) == bool(prepared), "scheduled activation")
     regular_mode, repair = body.improvement is not None, body.repair is not None
     if not body.landing:
@@ -2211,8 +2159,9 @@ def _replay_founding(network, p, data, payloads, supplement, header, producer, t
         count = RosterStatus.read(p.book.values).count
         key = coverage_key(pair.after.id, tokenizer, scorer)
         ordinals = coverage_range(p.book.values, count, key)
-        tail_work = len(ordinals) * capacity.behavior_price(capacity.layout_work(pair.after.profile))
-        migration_work = panel_cost(pairs) + prepared.positions * capacity.POSITION_WORK + tail_work
+        price = capacity.PanelPrice.of(capacity.layout_work(pair.after.profile), founding=True)
+        tail_work = price.tests(len(ordinals))
+        _, migration_work = capacity.work_charge(panel_prices(pairs), prepared.positions, (tail_work,))
         upgrade.check_founding_migration(p, pair.after, prepared.settings or p.book.settings, prepared.caps,
                                          prepared.positions, prepared.raw, migration_work)
         tail = check_coverage(p.book.values, count, pair.after, tokenizer, scorer, evaluate, budget=tail_work)
@@ -2283,7 +2232,7 @@ def _replay_founding(network, p, data, payloads, supplement, header, producer, t
         page_work = page_check.work
     if selected:
         market.check_historical_service(p, book, h, parent_service(p), effective=effective)
-        regular_work = panel_cost(pairs) + positions * capacity.POSITION_WORK
+        regular_work, _ = capacity.work_charge(panel_prices(pairs), positions)
         require(regular_work <= remaining - page_work, "regular work")
         for pair in pairs:
             prefix = check_coverage(p.book.values, roster.count, pair.after, tokenizer, scorer, evaluate,
@@ -2354,7 +2303,8 @@ def _replay_founding(network, p, data, payloads, supplement, header, producer, t
     template = SafetyHeader(net, p.ids[0], h, p.id, time_ms, difficulty(p.times, p.work[-1], puzzle), account,
                             rules_id, book.parameters, base.id, base.suites, model.id, H("state", wire),
                             len(body.transactions), *tx["roots"], len(body.items), table.root, sum(f[2] for f in facts),
-                            demand, len(successes)-1, H("block-body", data), bond, package, part_root)
+                            demand, len(successes)-1, H("block-body", data), bond, package, part_root,
+                            draw_rows=rows)
     require(p.chainwork + template.work <= MAX_U128, "chainwork")
     if header is None:
         proof = (grants.MiningProof(grant_id, mining_key.witness(net, "score-attest", template.core + grant_id,
@@ -3096,7 +3046,7 @@ class BranchIndex:
         """Produce evidence at a location in the target's checked historical table."""
         with self._writer:
             header, table = self._proof_table(block)
-        rows = SAFETY_ROWS if header._version == V8 else RowLayout(table.pairs[0].draw).rows
+        rows = table.rows if header._version == V8 else RowLayout(table.pairs[0].draw).rows
         require(type(comparison) is int, "comparison index")
         pair = comparison - table.pairs[0].number
         require(0 <= pair < len(table.pairs), "comparison index")

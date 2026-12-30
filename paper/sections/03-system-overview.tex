@@ -17,8 +17,10 @@ first two heights of a trial. The identifier of a later block supplies the
 input to a delayed draw. Once the draw is known, authors may open their
 commitments, and the producer of the trial's single landing block may
 include an ordered selection of the openings. For each chosen edit the
-producer publishes the new model identifier and paired exam results. A
-validator reconstructs the accepted models, checks the commitments,
+producer publishes the new model identifier and paired exam results.
+The size change is measured against the model left by the preceding
+accepted edit, starting with the block's parent. A validator reconstructs
+the accepted models, checks the commitments,
 recomputes the decisions and tests the item results under the applicable
 verification rule. Contributors need neither an appointment as producer nor
 custody of a user's funds.
@@ -38,33 +40,40 @@ seconds. Trials, transaction deadlines, maturity, the review window,
 vesting, finality, voting windows and activation all count work heights.
 The improvement count advances only on a block with an accepted regular
 improvement and selects the reward from the issuance schedule. During a
-drought heights continue to advance and payments continue to settle, while
-the model and the reward schedule stand still.
+drought heights continue to advance and payments continue to settle.
+Standalone repairs and approved migrations can change the model without
+advancing the reward schedule.
 
 A gain tick is a unit of utility, \(2^{-32}\) nat per scored target on the
 combined scale. It has no time dimension. Scoring work is accounted in units
 priced as multiply-accumulates. Transaction work has a separate meter.
-Amounts use integer base units, with \(10^8\) per NACRE. A gain determines a
-share of an improvement block's author pool and the weight of its author's
+Amounts use integer base units, with \(10^8\) per NACRE. For an ordinary
+improvement the net gain \(G=D+C-K\) combines the measured quality change
+\(D\), credit \(C\) for a new minimum size and the charge \(K\) for growth.
+It determines a share of the block's author pool and the weight of the author's
 proposal signals. It adds no weight to a branch and carries no fixed
 exchange rate into coins.
 
 \subsection{Changing the test}
 
-Changes to validity rules, rule data and architecture go through published
-proposals. Nodes check the referenced inventory before admission. A proposal
-must be expressible and checkable under the predecessor's staging rules. The
+An edit can expand the model along axes already defined in the rules.
+Changes to those rules, their data or the architecture beyond those axes
+go through published proposals. Nodes check the referenced inventory
+before admission. A proposal must be expressible and checkable under the
+predecessor's staging rules. The
 issuance function and reward table are immutable in this process. A change
 of measurement scale would require an explicit comparison bridge, for which
 this version has no enabled format.
 
-Posting a proposal locks 10000000000 base units of principal in addition to
-fees and storage. Authors signal in signed openings. Each proposal has a
+Proposals open after the first 52560 work blocks. Posting one locks
+10000000000 base units of principal in addition to fees and storage.
+Authors signal in signed openings. Each proposal has a
 signal bit. During a complete voting window of 2016 work blocks, each
-accepted edit adds its gain to every active vote's denominator. Setting a
+accepted improvement adds its net gain to every active vote's denominator. Setting a
 bit also adds that gain to the corresponding numerator. With positive total
-gain, support of at least \(10\%\) qualifies for a principal refund and at
-least \(90\%\) qualifies for lock-in. Among qualifiers the largest
+gain, support of at least \(10\%\) qualifies for a principal refund.
+Lock-in requires at least \(90\%\) support in each of three consecutive
+windows with positive total gain. Among qualifiers the largest
 supporting gain wins, with the least proposal identifier breaking a tie.
 Superseded proposals receive refunds. A proposal that times out forfeits any
 unrefunded principal. One full window separates lock from activation. A
@@ -77,7 +86,8 @@ compatibility with the actual parent records a failed transition under the
 old rules. A migration that reaches scoring must compare the candidate with
 that parent on a common migration panel, pass every guard and show quality
 gain of at least eight standard errors. At zero uncertainty, equal quality
-suffices. Size credit plays no part. Success replaces the baseline,
+suffices. An approved migration has no growth charge or shrink credit.
+It still has to fit the scoring budget. Success replaces the baseline,
 retaining the lesser of the previous size minimum and the candidate size.
-The comparison earns no gain, vote or subsidy. Ordinary edits must still
-qualify at that height.
+The comparison earns no gain, vote or subsidy. Fresh trials begin on the
+next block.

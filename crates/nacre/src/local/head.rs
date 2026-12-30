@@ -88,7 +88,7 @@ pub(super) enum Intent {
     /// A manual 11 transport key for AddPeer.
     PeerAdd(Hash),
     /// Direct mode 0 and its key list.
-    RelaySet(Vec<Hash>),
+    RelaySet(nacre_p2p::RelayMode, Vec<Hash>),
     /// The daemon follow job. Trusted boundaries are not admitted here.
     Sync,
     /// Provider controls and request consent (spec 14 §§6.1–6.3).
@@ -131,7 +131,7 @@ impl Intent {
             | Self::Diagnostics(_)
             | Self::Export(_)
             | Self::PeerAdd(_)
-            | Self::RelaySet(_)
+            | Self::RelaySet(..)
             | Self::Sync
             | Self::Wallet(_)
             | Self::Stop
@@ -381,12 +381,13 @@ impl Policy for Node {
             return Ok(Some(intent));
         }
         if scoped {
-            // Transport controls carry no work or spend reservation. A refused
-            // relay mode returns before any transport effect.
+            // Transport controls carry no work or spend reservation. An
+            // undefined relay mode or key returns before any transport effect.
             match check.operation {
                 "node/peer-add" => return Ok(Some(Intent::PeerAdd(peers::key(check.input)?))),
                 "node/relay-set" => {
-                    return Ok(Some(Intent::RelaySet(peers::relay(check.input)?)));
+                    let (mode, keys) = peers::relay(check.input)?;
+                    return Ok(Some(Intent::RelaySet(mode, keys)));
                 }
                 // A local preparation stores the principal's protected
                 // salt and payload and spends nothing (spec 13 §2).

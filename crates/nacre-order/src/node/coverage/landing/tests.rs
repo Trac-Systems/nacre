@@ -215,6 +215,7 @@ impl Founding {
                 size: 1000,
                 candidate_size: 1000,
                 credit: 0,
+                charge: 0,
                 before,
                 after,
             },

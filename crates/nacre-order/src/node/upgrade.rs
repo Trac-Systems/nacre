@@ -3104,12 +3104,13 @@ impl Environment {
                     "migration coverage shortfall",
                 )?;
             }
+            // Worst panels and four candidate tests, as at measurement.
             let safety = baseline.exams.active().is_safety();
-            preflight.check_pair(
-                items::worst_panel_cost(old.config(), safety)?
-                    .checked_add(items::worst_panel_cost(candidate.config(), safety)?)
-                    .ok_or(crate::ARITHMETIC)?,
-            )?;
+            preflight.check(nacre_rules::capacity::MigrationWork::posting_priced(
+                items::panel_price(old.config(), safety)?,
+                items::panel_price(candidate.config(), safety)?,
+                preflight.charge.positions()?,
+            )?)?;
         }
         book.post(proposal, stage, &baseline.rules.order)
     }
@@ -4089,10 +4090,11 @@ fn migration_pair_work(
     safety: bool,
     [before, after]: [&Manifest; 2],
     jobs: &[scoring::Job],
-) -> Result<u128> {
-    items::panel_cost(before, jobs, safety)?
-        .checked_add(items::panel_cost(after, jobs, safety)?)
-        .ok_or(crate::ARITHMETIC.into())
+) -> Result<[u128; 2]> {
+    Ok([
+        items::panel_cost(before, jobs, safety)?,
+        items::panel_cost(after, jobs, safety)?,
+    ])
 }
 
 #[cfg(test)]
@@ -4100,11 +4102,13 @@ fn migration_pair_work(
 fn measured_migration_prices_safety_on_both_layouts() {
     let model = Manifest::genesis(nacre_model::Profile::Nacre).unwrap();
     let models = [&model, &model];
-    let stored = migration_pair_work(false, models, &[]).unwrap();
-    assert_eq!(
-        migration_pair_work(true, models, &[]).unwrap() - stored,
-        14_747_089_272_832,
-    );
+    let pair = |safety| {
+        migration_pair_work(safety, models, &[])
+            .unwrap()
+            .iter()
+            .sum::<u128>()
+    };
+    assert_eq!(pair(true) - pair(false), 14_747_089_272_832);
 }
 
 fn check_successor_deadlines(rules: &OrderParameters, height: u64) -> Result<()> {
@@ -4186,7 +4190,7 @@ pub(super) fn forward_room<D>(
     bytes: u128,
 ) -> Result<u128> {
     use nacre_rules::capacity::{
-        check_after_decay, forward_reserve, score_envelope, shortest_editable_field,
+        Maxima, PanelPrice, check_after_decay, check_forward_price, shortest_editable_field,
     };
     let exponents = parent.capacity.exponents();
     let capacity = rules.order.capacity();
@@ -4199,11 +4203,10 @@ pub(super) fn forward_room<D>(
             .checked_add(1)
             .ok_or(crate::ARITHMETIC)?,
     )?;
-    let envelope = score_envelope(
+    let envelope = price.envelope(
         capacity.score_unit,
         exponents,
         exponents,
-        price.panel,
         historical,
         promised,
     )?;
@@ -4213,14 +4216,17 @@ pub(super) fn forward_room<D>(
         .config()
         .service_work()
         .map_err(nacre_store::Error::from)?;
-    let small = items::worst_panel_cost(model.config(), rules.terms.safety().is_some())?;
+    let small = items::panel_price(model.config(), rules.terms.safety().is_some())?;
     check_after_decay(
         capacity,
         small,
-        if super::stable::protects_stable(rules) {
-            historical.max(job)
-        } else {
-            job
+        Maxima {
+            service: if super::stable::protects_stable(rules) {
+                historical.max(job)
+            } else {
+                job
+            },
+            job: price.job.max(small.single),
         },
         shortest,
         rules.limits.text_bytes,
@@ -4237,7 +4243,7 @@ pub(super) fn forward_room<D>(
             priced.limits(exponents, historical, promised)?.slots != 0,
             "scheduled comparison bytes",
         )?;
-        priced.worst()
+        PanelPrice::plain(priced.worst())
     } else {
         small
     };
@@ -4248,10 +4254,11 @@ pub(super) fn forward_room<D>(
                 .is_some_and(|total| total <= limits.bytes),
         "forward capacity",
     )?;
-    let reserve = forward_reserve(worst, historical, job)?;
+    check_forward_price(envelope.live, worst, job, price.maxima(historical))
+        .map_err(|_| Failure::Invalid("forward capacity"))?;
     envelope
         .live
-        .checked_sub(reserve)
+        .checked_sub(worst.forward(historical, job)?)
         .ok_or(Failure::Invalid("forward capacity"))
 }
 
@@ -4557,8 +4564,20 @@ impl Environment {
                 })
                 .collect::<Result<Vec<_>>>()
                 .map_err(|error| self.input_error(error))?;
-            let pair = migration_pair_work(draw.is_safety(), [old, candidate], &jobs)?;
-            let work = match preflight.check_pair(pair) {
+            let panels = migration_pair_work(draw.is_safety(), [old, candidate], &jobs)?;
+            // The actual panels and A per uncovered candidate test.
+            let uncovered = if p.rules.table.is_founding() {
+                super::safety::roster::migration_uncovered(p.ledger.ledger(), candidate)?
+            } else {
+                0
+            };
+            let measured = nacre_rules::capacity::MigrationWork::measured(
+                panels,
+                items::panel_price(candidate.config(), draw.is_safety())?,
+                u128::from(uncovered),
+                preflight.charge.positions()?,
+            )?;
+            let work = match preflight.check(measured) {
                 Ok(work) => work,
                 Err(Failure::Invalid(_)) => return Ok(Some(failed())),
                 Err(error) => return Err(error),
@@ -5592,6 +5611,37 @@ pub mod founding {
             writes.propose(key, 6);
             coverage.commit(&writes);
             (roster, coverage, key)
+        }
+
+        /// An approved migration is measured without the 04 growth charge:
+        /// its comparison carries no size, so a candidate that doubles the
+        /// launch model installs at D = se = 0, where an ordinary edit would
+        /// owe K = 107322.
+        #[test]
+        fn growth_migration_is_not_charged() {
+            let launch = 549_913_472;
+            let charge = nacre_edit::GrowthRate::default()
+                .charge(launch, 2 * launch)
+                .unwrap();
+            assert_eq!(charge, 107_322);
+            let (roster, coverage, key) = setup(10, true);
+            let mut passing = roster.clone();
+            let outcome = measure(
+                &mut passing,
+                &coverage,
+                key,
+                10,
+                || {
+                    Ok(Comparison {
+                        quality: 0,
+                        se: 0,
+                        guards_pass: true,
+                    })
+                },
+                &mut Runner(BTreeSet::new(), 0),
+            )
+            .unwrap();
+            assert!(matches!(outcome, Outcome::Installed { .. }));
         }
 
         #[test]

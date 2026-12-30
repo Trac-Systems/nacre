@@ -62,6 +62,8 @@ fn delivery(manifest: &Manifest) -> ParentDelivery {
         panel: manifest.config().worst_panel_work().unwrap(),
         service: manifest.config().service_work().unwrap(),
         coefficients: manifest.stats().parameters,
+        test: 0,
+        job: 0,
     }
 }
 
@@ -425,6 +427,7 @@ fn checks_every_growing_intermediate_and_exact_forward_reserve() {
                 live: ceiling,
                 landing: ceiling,
                 slots: 1,
+                standalone: 0,
             };
             let checked =
                 limits::check_growth(&rules, &schedule, config, effective, envelope, service);

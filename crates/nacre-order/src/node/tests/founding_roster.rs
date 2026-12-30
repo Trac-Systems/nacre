@@ -279,6 +279,81 @@ fn standalone_repair_clears_the_episode_on_every_node() {
     assert_eq!(third.tip().ledger.state(), chain.b.tip().ledger.state());
 }
 
+#[test]
+fn standalone_repair_replay_refuses_an_active_proposal_signal() {
+    use super::founding_upgrade::{founding_proposal, stage_founding_predecessor};
+    use super::upgrades::proposal_action;
+
+    let _work = crate::work::test_work();
+    let _funds = fixture_funds(30_000_000_000);
+    let _scripts = Scripts;
+    let (mut chain, _, finding) = faulted();
+    let (bundle, _) = founding_bundle(&chain.table);
+    let base = chain.table.value(7, "CommitBase").unwrap();
+    let next = chain
+        .table
+        .with_values(&[(7, "CommitBase", base + 1)])
+        .unwrap();
+    let [proposal, peer] =
+        [(&chain.a, &chain.dirs[0]), (&chain.b, &chain.dirs[1])].map(|(node, dir)| {
+            stage_founding_predecessor(node, &bundle, &dir.0);
+            founding_proposal(node, &bundle, &next, "Change CommitBase")
+        });
+    assert_eq!(proposal, peer);
+    let height = chain.a.tip().ledger.height() + 1;
+    let post = signed_tx3(&chain.a, 1, height, 500_000, &[&proposal_action(&proposal)]);
+    let (_, posted) = chain.advance(&[post]);
+    assert_eq!(posted.receipts[0].outcome, nacre_ledger::Outcome::Success);
+    // Start the posted vote window before the repair's anchor in this fixture.
+    for node in [&mut chain.a, &mut chain.b] {
+        let id = node.tip().release.block_id;
+        let entry = node.nodes.get_mut(&id).unwrap();
+        Arc::make_mut(&mut entry.state)
+            .upgrades
+            .starts(proposal.start);
+        node.published.tip = Arc::clone(&entry.state);
+    }
+
+    let repair = PledgedEdit::with(&chain.a, &[1, 1], 1.0, true);
+    chain.register(&repair);
+    let inputs = chain.landing(&repair);
+    let pin = chain.b.read(Select::Head).unwrap();
+    assert_eq!(pin.training_signal_mask(repair.start).unwrap(), 1);
+    let key = pin.order.next_work_key().unwrap();
+    script_any(&finding.safe);
+    let valid = FoundingNet::prepare_on(&chain.a, &inputs).unwrap().unwrap();
+
+    let signed = pledged_reveal_with_signals(&chain.a, &repair, inputs.draw, 1);
+    assert_eq!(signed.len(), inputs.reveal.len());
+    let mut invalid = valid.clone();
+    let offset = invalid
+        .body
+        .windows(inputs.reveal.len())
+        .position(|bytes| bytes == inputs.reveal)
+        .unwrap();
+    invalid.body[offset..offset + signed.len()].copy_from_slice(&signed);
+    let envelope = HeaderEnvelope::decode_framed(&invalid.header).unwrap();
+    let mut header = envelope.fields().clone();
+    header.body_id = h(HashContext::BlockBody, &invalid.body);
+    let package = [invalid.body.as_slice(), &repair.raw].concat();
+    assert_eq!(header.package_bytes, package.len() as u64);
+    header.part_root = nacre_codec::merkle_root_iter(package.chunks(1 << 20));
+    invalid.header = HeaderEnvelope::new(envelope.version(), header).encode_to_vec();
+    let replayed = chain.b.stage(super::founding_network::mine(invalid, &key));
+    assert!(
+        matches!(replayed, Err(Failure::Invalid("standalone repair signals"))),
+        "{replayed:?}"
+    );
+    chain.stage(valid);
+    let tip = chain.b.tip();
+    let ledger = tip.ledger.ledger();
+    assert_eq!(
+        ledger.accepted_commit(repair.id).unwrap().unwrap().height,
+        inputs.height
+    );
+    assert_eq!(ledger.behavior().unwrap().open_since, None);
+}
+
 /// The owner copies a serving node offers for one retained input: header,
 /// body, edit payloads, and for a coverage page the target Manifest and the
 /// Chunk records its supplement holds, not the supplement itself.

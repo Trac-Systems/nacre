@@ -74,7 +74,7 @@ use nacre_rules::{
         AdmissionError, EnrollmentContext, RegistrationStart, ResourceCharge, admit_prefix_for,
         check_registration_root,
     },
-    capacity::{DeliveryValues, ScaledLimit, ScoreEnvelope, score_envelope},
+    capacity::{DeliveryValues, Maxima, ScaledLimit, ScoreEnvelope},
     trials::{RevealBinding, TrainingVersion, TrialDraw, TrialError, verify_trial_draw},
 };
 use std::cell::Cell;
@@ -92,6 +92,9 @@ pub(super) struct Window {
     /// Policy-1 terms frozen on A. Every branch clone shares this one
     /// immutable value. None under policy 0.
     outcome: Option<Arc<FrozenTrial>>,
+    /// The score limits at A for registration forward checks, None when
+    /// the frozen policy-1 terms price growth.
+    registration: Option<ScoreEnvelope>,
 }
 
 struct Entry {
@@ -142,6 +145,7 @@ impl Window {
         snapshot: &Ledger,
     ) -> Result<Self> {
         let t = trial.heights;
+        let registration = Self::opening_envelope(rules, terms, parent)?;
         let limits = Self::opening_limits(rules, terms, parent)?;
         Ok(Self {
             snapshot: snapshot.clone(),
@@ -160,6 +164,7 @@ impl Window {
             limits,
             service_history: parent.service_history.clone(),
             outcome: None,
+            registration: Some(registration),
         })
     }
 
@@ -274,6 +279,7 @@ impl Window {
             entries: BTreeMap::new(),
             started,
             outcome: Some(frozen),
+            registration: None,
         })
     }
 
@@ -283,26 +289,49 @@ impl Window {
         self.outcome.as_ref()
     }
 
+    /// Score limits at A = P for a registration preflight on the frozen
+    /// exponents, with every reserve of A's endpoint price.
+    pub(super) fn opening_envelope<D>(
+        rules: &Rules,
+        terms: RegistrationStart,
+        parent: &Snapshot<D>,
+    ) -> Result<ScoreEnvelope> {
+        Self::registration_envelope(
+            rules,
+            parent.parent_delivery,
+            terms.frozen,
+            parent
+                .ledger
+                .ledger()
+                .promised_bounty_work(terms.heights.start)?,
+        )
+    }
+
+    /// The registration limits on A's delivery price at k(A), the same
+    /// envelope a landing on P = A computes.
+    pub(super) fn registration_envelope(
+        rules: &Rules,
+        anchor: nacre_rules::capacity::ParentDelivery,
+        frozen: Exponents,
+        promised: u128,
+    ) -> Result<ScoreEnvelope> {
+        Ok(anchor.envelope(
+            rules.order.capacity().score_unit,
+            frozen,
+            frozen,
+            anchor.service,
+            promised,
+        )?)
+    }
+
     pub(super) fn opening_limits<D>(
         rules: &Rules,
         terms: RegistrationStart,
         parent: &Snapshot<D>,
     ) -> Result<nacre_edit::Limits> {
         let mut limits = rules.scaled_limits(terms.frozen);
-        let price = parent.parent_delivery;
-        let envelope = score_envelope(
-            rules.order.capacity().score_unit,
-            terms.frozen,
-            terms.frozen,
-            price.panel,
-            price.service,
-            parent
-                .ledger
-                .ledger()
-                .promised_bounty_work(terms.heights.start)?,
-        )?;
-        limits.score_budget = envelope.live;
-        limits.historical_job_work = price.service;
+        limits.score_budget = Self::opening_envelope(rules, terms, parent)?.live;
+        limits.historical_job_work = parent.parent_delivery.service;
         Ok(limits)
     }
 
@@ -339,7 +368,20 @@ impl Window {
         declaration: &Declaration,
     ) -> Result<CheckedDeclaration> {
         let Some(frozen) = self.outcome() else {
-            return Ok(declaration.check_manifest(manifest, self.context, &self.limits)?);
+            let checked = declaration.check_manifest(manifest, self.context, &self.limits)?;
+            // The resulting prefix on A, priced as at landing.
+            if let Some(envelope) = self.registration
+                && let Some(config) =
+                    declaration.growing_layout(manifest, self.context, &self.limits)?
+            {
+                check_growing_prefix(
+                    rules,
+                    envelope,
+                    &config,
+                    envelope.maxima(self.limits.historical_job_work),
+                )?;
+            }
+            return Ok(checked);
         };
         let capacity = frozen.capacity();
         let service = self.limits.historical_job_work;
@@ -766,6 +808,16 @@ impl Window {
         let candidate = prefix
             .apply_with_growth(&admitted, &payload, frozen.map(|_| &check_growth as _))
             .map_err(|error| env.edit_error(error))?;
+        if frozen.is_none() && !declaration.changes.is_empty() {
+            // The same full endpoint price and maxima as the landing, so a
+            // preview never passes growth that landing refuses.
+            check_growing_prefix(
+                rules,
+                envelope,
+                candidate.manifest().config(),
+                envelope.maxima(parent.parent_delivery.service),
+            )?;
+        }
         env.admit_loose_changes(
             candidate.manifest(),
             candidate
@@ -948,6 +1000,8 @@ impl Window {
         let mut prices = Vec::with_capacity(selected.len());
         let mut staged_journal = journal.clone();
         let maximum_forward = Cell::new(0);
+        // V' and B' reached by the earlier growing prefixes of this landing.
+        let mut reached = envelope.maxima(context.parent.parent_delivery.service);
         let check_growth = |config: &nacre_store::Config| {
             let frozen = frozen.expect("policy-1 growth");
             let work = outcome_limits::check_growth(
@@ -1008,10 +1062,15 @@ impl Window {
                     .check_for(binding, context.draw, context.draw.draw, version)
                     .map_err(AdmissionError::from)?;
             }
-            require(
-                e.opening.signals & !context.signal_mask == 0,
-                "inactive proposal signals",
-            )?;
+            if u.repair {
+                founding::check_repair_signals(e.opening.signals)
+                    .map_err(|miss| Failure::Invalid(miss.0))?;
+            } else {
+                require(
+                    e.opening.signals & !context.signal_mask == 0,
+                    "inactive proposal signals",
+                )?;
+            }
             let admitted = locks
                 .admit(entry.checked.clone())?
                 .ok_or(Failure::Invalid("selected declaration conflict"))?;
@@ -1020,16 +1079,22 @@ impl Window {
                 .map_err(|error| context.env.edit_error(error))?;
             // Application and price only. The credit and next low are
             // priced on the actual preceding accepted prefix and depend on no
-            // quality, so the claimed model and credit are compared here. The
-            // claimed quality and gain are decided after scoring, over the
-            // measured statistics and this same price (items::Panel::check).
+            // quality, so the claimed model and credit are compared here: C,
+            // and zero for a standalone repair whatever C is. The claimed
+            // quality and gain are decided after scoring, over the measured
+            // statistics and this same price (items::Panel::check).
             let price = candidate.price();
+            if u.repair {
+                // A standalone repair keeps or lowers the size.
+                require(!price.grows(), nacre_edit::REPAIR_GROWTH)?;
+            }
             if speculative {
                 require(entry.signed.bounty().is_none(), "tagged edit")?;
             } else {
+                let credit = if u.repair { 0 } else { price.credit.credit };
                 require(
                     candidate.manifest().model_hash() == e.after
-                        && (context.through.is_some() || price.credit.credit == e.credit),
+                        && (context.through.is_some() || credit == e.credit),
                     "accepted edit",
                 )?;
             }
@@ -1037,14 +1102,11 @@ impl Window {
                 structural = true;
                 preserving |= service::preserving(entry.checked.declaration());
                 if frozen.is_none() {
-                    let config = candidate.manifest().config();
-                    let next_panel =
-                        items::worst_panel_cost(config, rules.terms.safety().is_some())?;
-                    let next_service = config.service_work().map_err(nacre_store::Error::from)?;
-                    envelope.check_forward(
-                        next_panel,
-                        context.parent.parent_delivery.service,
-                        next_service,
+                    reached = check_growing_prefix(
+                        rules,
+                        envelope,
+                        candidate.manifest().config(),
+                        reached,
                     )?;
                 }
             }
@@ -1192,10 +1254,28 @@ fn landing_edit_limits<D>(
     effective: Exponents,
     envelope: ScoreEnvelope,
 ) -> nacre_edit::Limits {
-    let mut limits = parent.rules.scaled_limits(effective);
+    landing_limits(
+        &parent.rules,
+        parent.parent_delivery.service,
+        effective,
+        envelope,
+    )
+}
+
+/// [`landing_edit_limits`] from V at the parent, shared with the local
+/// landing read. The score budget is the landing ceiling. A promised bounty
+/// is a floor of that budget, and only performed jobs consume work, so it
+/// never reduces the ceiling (16 Capacity).
+pub(super) fn landing_limits(
+    rules: &Rules,
+    historical_service: u128,
+    effective: Exponents,
+    envelope: ScoreEnvelope,
+) -> nacre_edit::Limits {
+    let mut limits = rules.scaled_limits(effective);
     limits.edits = u128::from(envelope.slots);
     limits.score_budget = envelope.landing;
-    limits.historical_job_work = parent.parent_delivery.service;
+    limits.historical_job_work = historical_service;
     limits
 }
 
@@ -1227,6 +1307,39 @@ pub(super) struct Applied {
     pub prices: Vec<nacre_edit::EditPrice>,
     outcome: Option<Arc<FrozenTrial>>,
     maximum_forward: u128,
+}
+
+/// The forward checks of one resulting growing prefix X within the
+/// envelope's landing ceiling, on the same endpoint price at registration
+/// and landing: `2p(X)+4A(X)+1073741824+V'` and the standalone 3B', with
+/// V' and B' enlarged from the maxima `reached` by the earlier prefixes.
+/// Returns the maxima to carry to the next prefix.
+pub(super) fn check_growing_prefix(
+    rules: &Rules,
+    envelope: ScoreEnvelope,
+    config: &nacre_model::Config,
+    reached: Maxima,
+) -> Result<Maxima> {
+    let price = items::panel_price(config, rules.terms.safety().is_some())?;
+    let service = config.service_work().map_err(nacre_store::Error::from)?;
+    Ok(envelope.check_prefix(price, service, reached)?)
+}
+
+/// V' and B' after reaching X for the post-decay check of X.
+pub(super) fn post_decay_maxima(
+    rules: &Rules,
+    parent: nacre_rules::capacity::ParentDelivery,
+    x: nacre_rules::capacity::PanelPrice,
+    service: u128,
+) -> nacre_rules::capacity::Maxima {
+    nacre_rules::capacity::Maxima {
+        service: if super::stable::protects_stable(rules) {
+            parent.service.max(service)
+        } else {
+            service
+        },
+        job: parent.job.max(x.single),
+    }
 }
 
 pub(super) fn within_one_unit<D>(
@@ -1269,30 +1382,25 @@ pub(super) fn within_one_unit<D>(
     }
     let manifest = result.prefix.manifest();
     let config = manifest.config();
-    let child_panel = items::worst_panel_cost(config, rules.terms.safety().is_some())?;
+    let child_price = items::panel_price(config, rules.terms.safety().is_some())?;
     let child_service = config.service_work().map_err(nacre_store::Error::from)?;
-    let one_unit = score_envelope(
+    let one_unit = price.envelope(
         capacity.score_unit,
         limit,
         limit,
-        price.panel,
         price.service,
         promised_bounty,
     )?;
     let forward_fit = nacre_rules::capacity::check_after_decay(
         capacity,
-        child_panel,
-        if super::stable::protects_stable(rules) {
-            price.service.max(child_service)
-        } else {
-            child_service
-        },
+        child_price,
+        post_decay_maxima(rules, price, child_price, child_service),
         nacre_rules::capacity::shortest_editable_field(manifest)?,
         rules.limits.text_bytes,
     )
     .is_ok()
         && one_unit
-            .check_forward(child_panel, price.service, child_service)
+            .check_forward(child_price, price.service, child_service)
             .is_ok();
     let fits = encoded_comparison < (1 << 20)
         && result.largest_record <= rules.registrations.record_bytes
@@ -1363,6 +1471,8 @@ pub mod founding {
         pub candidate_size: u128,
         /// The 04 prune credit C on the actual preceding record.
         pub credit: u64,
+        /// The 04 growth charge K of S′ over S.
+        pub charge: u64,
         pub before: Hash,
         pub after: Hash,
     }
@@ -1385,6 +1495,13 @@ pub mod founding {
     /// A miss the producer omits. Listing it makes the block invalid.
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
     pub struct Miss(pub &'static str);
+
+    pub(super) fn check_repair_signals(signals: u32) -> Result<(), Miss> {
+        if signals != 0 {
+            return Err(Miss("standalone repair signals"));
+        }
+        Ok(())
+    }
 
     /// `expected=Some(M)` is checked only at position zero against the
     /// actual parent model. A prediction grants no rebase permission.
@@ -1422,17 +1539,21 @@ pub mod founding {
                 if signed.repair_only {
                     return Err(Miss("repair opening in an improvement"));
                 }
-                if !measured.quality_pass {
-                    return Err(Miss("quality"));
-                }
+                // quality_pass is reported, never required: a credited
+                // prune passes on G alone (04 Kinds and prune credit).
                 let shrinks = measured.candidate_size < measured.size;
                 if measured.quality == 0 && (!shrinks || measured.credit == 0) {
                     return Err(Miss("zero quality without strict shrink and credit"));
                 }
-                let gain = (measured.quality as u128) + u128::from(measured.credit);
+                // K is compared before the subtraction.
+                let gross = (measured.quality as u128) + u128::from(measured.credit);
+                if gross <= u128::from(measured.charge) {
+                    return Err(Miss(nacre_edit::UNPAID_GROWTH));
+                }
+                let gain = gross - u128::from(measured.charge);
                 let floor = u128::from(thresholds.floor)
                     + u128::from(thresholds.z) * u128::from(measured.se);
-                if gain == 0 || gain < floor {
+                if gain < floor {
                     return Err(Miss("gain below the uncertainty floor"));
                 }
                 Ok(Accepted {
@@ -1443,15 +1564,15 @@ pub mod founding {
                 })
             }
             Mode::Repair => {
-                if !signed.repair_only
-                    || signed.expected != Some(parent)
-                    || signed.bounty
-                    || signed.signals != 0
-                {
+                if !signed.repair_only || signed.expected != Some(parent) || signed.bounty {
                     return Err(Miss("standalone repair terms"));
                 }
+                check_repair_signals(signed.signals)?;
                 if position != 0 || !outstanding || measured.after == measured.before {
                     return Err(Miss("standalone repair precondition"));
+                }
+                if measured.candidate_size > measured.size {
+                    return Err(Miss(nacre_edit::REPAIR_GROWTH));
                 }
                 // Strict shrink, positive credit, quality_pass, the floor and
                 // block demand are waived here alone. D=0 at equal size qualifies.
@@ -1700,6 +1821,7 @@ pub mod founding {
                 size: 1000,
                 candidate_size: 1000,
                 credit: 0,
+                charge: 0,
                 before: P,
                 after: [2; 32],
             }
@@ -1759,8 +1881,8 @@ pub mod founding {
             assert_eq!(open.status().open_since, None);
             // The producer still gets BlockPay plus tips, no cut.
             assert_eq!(
-                producer_amount(100_000, 385_802, 7, effects.rewarded),
-                Some(100_007)
+                producer_amount(nacre_rewards::BLOCK_PAY, 385_802, 7, effects.rewarded),
+                Some(25_000_007)
             );
 
             // Each listed mutation is invalid.
@@ -1868,28 +1990,89 @@ pub mod founding {
             let mut flat_ordinary = ordinary(2, P);
             flat_ordinary.measured.quality = 0;
             flat_ordinary.measured.credit = 5_000;
-            assert!(
-                settle(
-                    Context {
-                        demand: 0,
-                        ..context(Mode::Ordinary)
-                    },
-                    &[flat_ordinary],
-                    &mut roster(false)
-                )
-                .is_err()
+            let free = Context {
+                demand: 0,
+                ..context(Mode::Ordinary)
+            };
+            assert_eq!(
+                settle(free, &[flat_ordinary], &mut roster(false)),
+                Err(Miss("zero quality without strict shrink and credit"))
             );
             flat_ordinary.measured.candidate_size = 999;
-            assert!(
-                settle(
-                    Context {
-                        demand: 0,
-                        ..context(Mode::Ordinary)
-                    },
-                    &[flat_ordinary],
-                    &mut roster(false)
-                )
-                .is_ok()
+            let effects = settle(free, &[flat_ordinary], &mut roster(false)).unwrap();
+            assert_eq!((effects.gain, effects.minimum), (5_000, 999));
+            flat_ordinary.measured.credit = 0;
+            assert!(settle(free, &[flat_ordinary], &mut roster(false)).is_err());
+        }
+
+        /// A prune passes on G = D + C without quality_pass (D = 0 included),
+        /// and growth pays its charge K out of D + C.
+        #[test]
+        fn prune_without_quality_pass_and_growth_charge() {
+            let ordinary = |quality, size, candidate_size, credit, charge| Listed {
+                signed: Signed {
+                    repair_only: false,
+                    expected: None,
+                    ..repair_terms()
+                },
+                measured: Measured {
+                    quality,
+                    se: 0,
+                    quality_pass: false,
+                    size,
+                    candidate_size,
+                    credit,
+                    charge,
+                    ..flat()
+                },
+            };
+            let demand = |demand| Context {
+                demand,
+                ..context(Mode::Ordinary)
+            };
+            // Seven releases at the starting minimum with D = se = 0, the
+            // guards passing and demand 4295: C = 4300 lands on G alone,
+            // without quality_pass, as in live replay.
+            let launch = 549_913_472;
+            let prune = ordinary(0, launch, launch - 5_508_615, 4300, 0);
+            let effects = settle(demand(4295), &[prune], &mut roster(false)).unwrap();
+            assert_eq!((effects.accepted[0].credit, effects.gain), (4300, 4300));
+            // The same prune with D = 1 lands on D + C.
+            let prune = ordinary(1, launch, launch - 5_508_615, 4300, 0);
+            let effects = settle(demand(4295), &[prune], &mut roster(false)).unwrap();
+            assert_eq!(
+                (
+                    effects.accepted[0].credit,
+                    effects.gain,
+                    effects.improvements
+                ),
+                (4300, 4301, 1)
+            );
+            // Growth with a small gain is refused; with enough it pays D − K.
+            let small = ordinary(5_000, 1000, 2000, 0, 1_000);
+            let unpaid = ordinary(1_000, 1000, 2000, 0, 1_000);
+            assert_eq!(
+                settle(demand(0), &[unpaid], &mut roster(false)),
+                Err(Miss(nacre_edit::UNPAID_GROWTH))
+            );
+            let paid = ordinary(6_000, 1000, 2000, 0, 1_000);
+            let effects = settle(demand(4295), &[paid], &mut roster(false)).unwrap();
+            assert_eq!(effects.gain, 5_000);
+            assert_eq!(
+                settle(demand(4295), &[small], &mut roster(false)),
+                Err(Miss("gain below the uncertainty floor"))
+            );
+            // A standalone repair that grows is refused.
+            let grown = Listed {
+                signed: repair_terms(),
+                measured: Measured {
+                    candidate_size: 1001,
+                    ..flat()
+                },
+            };
+            assert_eq!(
+                settle(context(Mode::Repair), &[grown], &mut roster(true)),
+                Err(Miss(nacre_edit::REPAIR_GROWTH))
             );
         }
 

@@ -518,7 +518,7 @@ mod integration_gate {
         if live_definitions {
             let row = &discrepancies[0];
             assert_eq!(row["id"], "r2-live-definitions");
-            assert_eq!(row["expected"], 24_331_912);
+            assert_eq!(row["expected"], 24_337_275);
             // The fixture reads current definitions where replay pins frozen copies.
             let changed: Vec<&str> = DEFINITION_FILES
                 .iter()

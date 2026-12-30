@@ -26,6 +26,35 @@ fn record(data: &Root, observer: Generation, worker: Generation) -> Record {
 }
 
 #[test]
+fn launch_arguments_keep_the_relay_option() {
+    for relay in [false, true] {
+        let fields = daemon::object([
+            ("kind", Value::String("full".into())),
+            ("relay", Value::Bool(relay)),
+        ]);
+        let started = Options::from_fields(&fields).unwrap();
+        let worker = options(
+            OsStr::new(started.kind),
+            OsStr::new(started.check_label()),
+            OsStr::new(home_router_arg(started)),
+            OsStr::new(relay_arg(started)),
+        )
+        .unwrap();
+        let worker = Options::from_fields(&worker).unwrap();
+        assert_eq!((worker.relay, worker.home_router), (relay, false));
+    }
+    assert!(
+        options(
+            OsStr::new("full"),
+            OsStr::new("sample"),
+            OsStr::new("0"),
+            OsStr::new("2")
+        )
+        .is_err()
+    );
+}
+
+#[test]
 fn ready_pipe_distinguishes_one_extra_missing_and_closed() {
     for frame in [&[READY][..], &[0], &[READY, READY]] {
         let (mut reader, mut writer) = sidecar_storage_pair().unwrap();

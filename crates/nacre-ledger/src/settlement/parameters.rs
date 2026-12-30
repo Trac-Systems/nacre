@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 
 /// The founding safety money terms of a founding table (16 Founding
 /// amounts), read through the founding selector itself: the complete
-/// 191-row schema with every money row bound once. There is no optional,
+/// 193-row schema with every money row bound once. There is no optional,
 /// partial or ranged money row and no runtime fallback.
 fn founding_safety(bytes: &[u8], finality: u64) -> Result<SafetyTerms, Error> {
     let terms = ParameterTable::decode_founding(bytes)?
@@ -145,8 +145,8 @@ impl SettlementParameters {
             u64::try_from(value(file, name)?)
                 .map_err(|_| Error::InvalidValue("settlement parameter width"))
         };
-        // The 06 Version selects the schema: the 174-row plain table, or
-        // the 191-row founding table, which alone carries the safety money.
+        // The 06 Version selects the schema: the 176-row plain table, or
+        // the 193-row founding table, which alone carries the safety money.
         let founding = value(6, "Version")? == FOUNDING_VERSION;
         let added = if founding {
             FOUNDING_ADDITIONS.len()

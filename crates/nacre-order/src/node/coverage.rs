@@ -1016,6 +1016,24 @@ pub enum Tail {
     Checked { pass: bool, proposed: Proposed },
 }
 
+/// The price of [`tail`] before anything executes: `None` for a shortfall,
+/// else A per uncovered test. The count is known from the parent coverage.
+pub fn tail_work(
+    roster: &Roster,
+    parent: &impl Prefixes,
+    key: &CoverageKey,
+    job: u128,
+) -> Result<Option<u128>> {
+    let count = roster.len();
+    let uncovered = count - parent.prefix(key, count)?;
+    if uncovered > COVERAGE_PAGE {
+        return Ok(None);
+    }
+    job.checked_mul(u128::from(uncovered))
+        .map(Some)
+        .ok_or(Failure::Invalid("tail work"))
+}
+
 /// `coverage.tail`: on every validator run all uncovered tests k..N−1 on the
 /// loaded child. A simultaneous page cannot help this landing.
 pub fn tail(
@@ -1304,9 +1322,18 @@ mod tests {
         };
         assert_eq!(runner.ordinals(&roster), [8, 9, 10, 11]);
         assert_eq!(proposed.through, 12);
+        // The same price is known before anything runs.
+        assert_eq!(
+            tail_work(&roster, &coverage, &key(1), PRICE.job).unwrap(),
+            Some(proposed.work)
+        );
         // A thirteenth distinct test omits the landing with five remaining,
         // and runs nothing. A page at the same height cannot help.
         let (_, undo) = roster.append(entry(synthetic(12), 201), false).unwrap();
+        assert_eq!(
+            tail_work(&roster, &coverage, &key(1), PRICE.job).unwrap(),
+            None
+        );
         let mut runner = Runner::default();
         assert_eq!(
             tail(&roster, &coverage, key(1), PRICE.job, &mut runner).unwrap(),

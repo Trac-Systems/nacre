@@ -5,9 +5,7 @@ use crate::node::policy1::price::{PriceTerms, ScheduledPrice};
 use nacre_rules::outcome::{FamilyClass, Schedule};
 use nacre_rules::{
     admission::Registration,
-    capacity::{
-        CapacityParameters, ScoreDeliveryTerms, ScoreEnvelope, forward_reserve, score_envelope,
-    },
+    capacity::{CapacityParameters, ScoreDeliveryTerms, ScoreEnvelope},
     grants::{GrantExposure, GrantSnapshot, MiningGrantStatus, mining_grant_status},
 };
 use nacre_scorer::cost::{OUTCOME_BUILD, OUTCOME_CHECK, WorkCost};
@@ -180,19 +178,17 @@ impl<D> ReadPin<'_, D> {
             )
         } else {
             (
-                score_envelope(
+                anchor.parent_delivery.envelope(
                     anchor.rules.order.capacity().score_unit,
                     frozen,
                     frozen,
-                    anchor.parent_delivery.panel,
                     anchor.parent_delivery.service,
                     registration_promised,
                 )?,
-                score_envelope(
+                parent.parent_delivery.envelope(
                     parameters.score_unit,
                     live,
                     effective,
-                    parent.parent_delivery.panel,
                     parent.parent_delivery.service,
                     landing_promised,
                 )?,
@@ -573,7 +569,9 @@ impl<D> ReadPin<'_, D> {
                     Err(error) => return Err(error),
                 })
             },
-            forward: forward_reserve(parent_price.panel, parent_price.service, state.services[0])?,
+            forward: parent_price
+                .price()
+                .forward(parent_price.service, state.services[0])?,
             protected_service: parent_price.service,
             delivery: state.delivery,
             registered: state.registered.len(),

@@ -1021,6 +1021,41 @@ fn the_selection_names_ids_roles_and_planners_but_no_route() {
     );
 }
 
+/// A full model list makes a selection longer than generic text may be; it
+/// prints whole, as the reply of a teacher or contributor job does, while the
+/// other agent operations keep the generic text bound.
+#[test]
+fn a_full_selection_and_model_replies_print_as_documents() {
+    use crate::failure::{Output, write_success_text};
+
+    let entries: Vec<_> = (0..MAX_MODELS)
+        .map(|index| {
+            json!({"id": format!("{index:02}{}", "m".repeat(MAX_ID_BYTES - 2)),
+                   "roles": ["interactive", "contributor", "teacher"], "max_in_flight": 8})
+        })
+        .collect();
+    let models =
+        models::tests::models(&json!({"version": 1, "endpoint": ENDPOINT, "models": entries}));
+    let text = selection(Some(&models), "auto");
+    assert!(text.len() > 4096, "{}", text.len());
+    let operation = |name: &str| output(&[name, "--data", "/data"].map(OsString::from));
+    let mut printed = Vec::new();
+    write_success_text(&mut printed, &text, operation("models")).unwrap();
+    let envelope: Value = serde_json::from_slice(&printed).unwrap();
+    assert_eq!(envelope["data"]["text"], text.as_str());
+    assert_eq!(operation("teacher"), Output::Document);
+    assert_eq!(operation("contributor"), Output::Document);
+    for name in [
+        "recipe",
+        "check-post",
+        "check-pool",
+        "pack-history",
+        "fingerprint",
+    ] {
+        assert_eq!(operation(name), Output::Text, "{name}");
+    }
+}
+
 #[test]
 fn a_changed_list_refuses_the_reservation_of_a_job_checked_against_the_old_one() {
     let tree = TestTree::new();

@@ -79,6 +79,7 @@ DEFAULTS = {
     # optional minimum share per group of them over the recent attempts.
     "methods": None,
     "method_mix": None,
+    "grow_min_attempts": plans.GROW_MIN_ATTEMPTS,
 }
 
 
@@ -107,7 +108,8 @@ def make_config(raw, base="."):
     memory = config["caps"].get("memory_gb")
     if isinstance(memory, bool) or not isinstance(memory, (int, float)) or not memory > 0:
         raise ConfigError("caps.memory_gb is the trainer's memory cap in GB; choose it for this machine")
-    for key, low, high in (("evaluate_seq_len", 2, 2048), ("evaluate_windows", 1, 100000)):
+    for key, low, high in (("evaluate_seq_len", 2, 2048), ("evaluate_windows", 1, 100000),
+                           ("grow_min_attempts", 1, plans.GROW_MIN_ATTEMPTS_MAX)):
         value = config[key]
         if type(value) is not int or not low <= value <= high:
             raise ConfigError("%s must be an integer in %d..%d" % (key, low, high))
@@ -290,6 +292,7 @@ class Daemon:
         self.state_path = os.path.join(self.work, "state.json")
         self.state = store.read_json(self.state_path, None) or {"cycle": 0, "training": None,
                                                                 "submission": None, "blocks": []}
+        self.state.setdefault("growth_scale", 1.0)
         self.procs = {}
         self.watch_stopped = set()
         self.search = search if search is not None else (registry.Search() if config["search"] else None)
@@ -427,6 +430,15 @@ class Daemon:
                 store.write_atomic(path, b"".join(keep), mode=0o644)
         except FileNotFoundError:
             pass
+
+    def planning_history(self):
+        history = self.history(None)
+        pending = self.state.get("submission")
+        if pending and not any(entry.get("cycle") == pending["cycle"] for entry in history):
+            entry = self.history_entry(pending, False, None)
+            entry["outcome"] = "submitted"
+            history.append(entry)
+        return history
 
     def write_status(self):
         training = self.state.get("training") or {}
@@ -683,38 +695,44 @@ class Daemon:
             deadlines = []
         layout = nodes.offsets(deadlines)
         digest = self.model_digest()
+        grow_blocked = plans.grow_block_reason(self.planning_history(), inspection, self.config["grow_min_attempts"])
         # The mix counts its whole window, which may be longer than the status history.
-        mix = plans.mix_view(self.history(None), self.config["methods"], self.config["method_mix"])
+        mix = plans.mix_view(self.history(None), self.config["methods"], self.config["method_mix"],
+                             grow_blocked=bool(grow_blocked))
         training = {"cycle": cycle, "phase": "planning", "dir": directory, "target_start": target,
                     "window": window, "model": digest, "layout": layout, "inspection": inspection is not None,
                     "started": self.clock(), "pid": None, "paused": False, "paused_seconds": 0.0,
-                    "methods": plans.round_methods(self.config["methods"], mix)}
-        if control["steering"] == "off":
+                    "model_size": plans.model_size(inspection), "method_mix": mix}
+        training["methods"] = self.round_methods(training, grow_blocked)
+        if control["steering"] == "off" or not training["methods"]:
             training["plan_deadline"] = self.clock()
             training["request"] = None
         else:
             request = self.steer_request(cycle, inspection, approved, target, window, control,
-                                         training["methods"], mix)
+                                         training["methods"], mix, grow_blocked)
             training["request"] = request
             training["plan_deadline"] = self.clock() + wait
         self.state["training"] = training
         store.write_json(os.path.join(directory, "inspection.json"), inspection or {})
         self.record("cycle", cycle=cycle, target_start=target, window=store.iso(window),
                     block_seconds=round(self.block_seconds(), 1), steering=control["steering"],
-                    methods=training["methods"])
+                    methods=training["methods"], grow_blocked=grow_blocked)
 
-    def round_methods(self, training):
-        """The methods this attempt may use: those chosen when its cycle
-        started, never more than the config allows now."""
-        chosen = training.get("methods")
+    def round_methods(self, training, grow_blocked=None):
+        """The methods this attempt may use under its mix and the current config."""
         allowed = self.config["methods"]
-        if isinstance(chosen, list):
-            chosen = [m for m in allowed if m in chosen]
-        return chosen or list(allowed)
+        mix = training.get("method_mix")
+        due = mix.get("due") if mix else None
+        if "method_mix" not in training:
+            due = training.get("methods")
+        due = [m for m in (due or []) if m in allowed]
+        return plans.round_methods(allowed, {"due": due}, grow_blocked=bool(grow_blocked))
 
-    def steer_request(self, cycle, inspection, approved, target, window, control, methods=None, mix=None):
+    def steer_request(self, cycle, inspection, approved, target, window, control, methods, mix, grow_blocked):
         ident = "c%06d-%s" % (cycle, hashlib.sha256(os.urandom(16)).hexdigest()[:12])
         history = self.history(40)
+        if inspection is not None:
+            inspection = {key: value for key, value in inspection.items() if key != "growth_layout"}
         request = {
             "version": 1, "id": ident, "cycle": cycle, "created": int(self.clock() * 1000),
             "deadline": int((self.clock() + self.config["plan_wait_seconds"]) * 1000),
@@ -724,11 +742,12 @@ class Daemon:
             "budget": {"caps": self.config["caps"], "memory_cap_gb": self.memory_cap(),
                        "target_start": target, "window_opens": int(window * 1000),
                        "head": self.head["height"], "block_seconds": round(self.block_seconds(), 1)},
-            "methods": list(methods or self.config["methods"]),
+            "methods": methods,
             "method_mix": mix,
+            "grow_blocked": grow_blocked,
             "hyper_bounds": {method: bounds for method, bounds in
                              (self.config["hyper_bounds"] or plans.HYPER_BOUNDS).items()
-                             if method in (methods or self.config["methods"])},
+                             if method in methods},
             "regions": plans.region_names(inspection),
             "sources": {ident_: {k: entry.get(k) for k in ("name", "license", "size_bytes", "origin",
                                                             "provenance_note")}
@@ -737,6 +756,46 @@ class Daemon:
         }
         store.write_json(os.path.join(self.config["steer"]["outbox"], "request-%s.json" % ident), request)
         return ident
+
+    def fit_growth(self, training, plan, source):
+        original = plan["hyper"]["structure"]
+        scale = self.state["growth_scale"]
+        args = ["fit-growth", "--inspection", os.path.join(training["dir"], "inspection.json"),
+                "--scale", str(scale)]
+        if source == "steering":
+            args += ["--structure", json.dumps(original)]
+        result = self.trainer_json(args, training["dir"], "fit-growth", timeout=60)
+        if not isinstance(result, dict):
+            raise plans.PlanError("the trainer could not size the planned growth")
+        if isinstance(result.get("reason"), str):
+            raise plans.PlanError(result["reason"][:300])
+        growth = {key: result.get(key) for key in ("added_cells", "charge")}
+        if any(type(value) is not int or value < 0 for value in growth.values()):
+            raise plans.PlanError("the trainer did not return valid growth costs")
+        minimum = result.get("minimum_scale")
+        if type(minimum) not in (int, float) or not 0 < minimum <= 1:
+            raise plans.PlanError("the trainer did not return a valid minimum growth scale")
+        hyper = plans.check_hyper("grow", {**plan["hyper"], "structure": result.get("structure")},
+                                  self.config["hyper_bounds"] or plans.HYPER_BOUNDS)
+        training["growth_minimum_scale"] = minimum
+        if hyper["structure"] != original:
+            self.record("plan-shrunk", cycle=training["cycle"], method="grow", growth=growth,
+                        scale=scale, changes={"structure": {"from": original, "to": hyper["structure"]}})
+        return {**plan, "hyper": hyper, "growth": growth}
+
+    def adjust_growth_scale(self, item, reason, *, refused=False):
+        plan = item["plan"]
+        if plan["method"] != "grow" or plan.get("growth", {}).get("added_cells", 1) == 0:
+            return
+        previous = self.state["growth_scale"]
+        if refused:
+            minimum = item.get("growth_minimum_scale", previous / 2)
+            scale = max(previous / 2, min(previous, minimum))
+        else:
+            scale = min(1.0, previous * 2)
+        if scale != previous:
+            self.state["growth_scale"] = scale
+            self.record("growth-scale", cycle=item["cycle"], previous=previous, scale=scale, reason=reason)
 
     def take_plan(self, training):
         """True once the attempt has a plan; False while waiting or after the cycle ended."""
@@ -774,8 +833,11 @@ class Daemon:
             self.finish_training(training, "refused", "no approved data source has a prepared training shard")
             return False
         inspection = store.read_json(os.path.join(training["dir"], "inspection.json"), {})
+        training["model_size"] = plans.model_size(inspection)
+        history = self.planning_history()
+        grow_blocked = plans.grow_block_reason(history, inspection, self.config["grow_min_attempts"])
         caps = self.attempt_caps(training)
-        methods = self.round_methods(training)
+        methods = self.round_methods(training, grow_blocked)
         source = "default"
         steering = {"model": None, "request_ids": []}
         chosen = None
@@ -791,7 +853,8 @@ class Daemon:
                 chosen = plans.validate(reply.get("plan"), sources=approved, caps=caps,
                                         regions=plans.region_names(inspection),
                                         bounds=self.config["hyper_bounds"],
-                                        assist_models=(model,) if model else (), methods=methods)
+                                        assist_models=(model,) if model else (), methods=methods,
+                                        grow_blocked=grow_blocked)
                 source = "steering"
                 steering = {"model": model,
                             "request_ids": [i for i in steer.get("request_ids", []) if isinstance(i, str)][:64]}
@@ -799,19 +862,57 @@ class Daemon:
                 self.record("plan-refused", cycle=training["cycle"], reason=str(error))
         elif reply is not None:
             self.record("plan-refused", cycle=training["cycle"], reason="reply names another request")
-        if chosen is None:
+        skipped_methods = set()
+        while True:
+            if chosen is None:
+                try:
+                    if not methods:
+                        raise plans.PlanError(grow_blocked)
+                    chosen = plans.validate(
+                        plans.default_plan(training["cycle"], history, self.default_sources(approved, training),
+                                           inspection, caps, methods,
+                                           grow_min_attempts=self.config["grow_min_attempts"]),
+                        sources=approved, caps=caps, regions=plans.region_names(inspection),
+                        bounds=self.config["hyper_bounds"], methods=methods)
+                except plans.PlanError as error:
+                    # A refused fallback ends the cycle instead of failing every poll.
+                    self.record("plan-refused", cycle=training["cycle"], reason="default plan: %s" % error)
+                    self.finish_training(training, "refused", "the default plan was refused: %s" % str(error)[:300])
+                    return False
+            # A control change while gathering inputs can lower the launch cap.
+            chosen["budget"]["memory_gb"] = min(chosen["budget"]["memory_gb"], self.memory_cap())
             try:
-                chosen = plans.validate(
-                    plans.default_plan(training["cycle"], self.history(), self.default_sources(approved, training),
-                                       inspection, caps, methods),
-                    sources=approved, caps=caps, regions=plans.region_names(inspection),
-                    bounds=self.config["hyper_bounds"], methods=methods)
+                if chosen["method"] == "grow":
+                    chosen = self.fit_growth(training, chosen, source)
+                chosen, changes = plans.fit_weight_space(chosen, inspection, self.config["hyper_bounds"])
             except plans.PlanError as error:
-                # A refused fallback ends the cycle instead of failing every poll.
-                self.record("plan-refused", cycle=training["cycle"], reason="default plan: %s" % error)
-                self.finish_training(training, "refused", "the default plan was refused: %s" % str(error)[:300])
-                return False
+                method = chosen["method"]
+                if method == "grow" and source == "steering":
+                    self.record("plan-refused", cycle=training["cycle"], method=method, reason=str(error))
+                else:
+                    self.record("method-skipped", cycle=training["cycle"], method=method, reason=str(error))
+                    skipped_methods.add(method)
+                    if method == "grow":
+                        grow_blocked = str(error)
+                    methods = [m for m in self.round_methods(training, grow_blocked) if m not in skipped_methods] or [
+                        m for m in plans.round_methods(self.config["methods"], None, grow_blocked=bool(grow_blocked))
+                        if m not in skipped_methods]
+                    if not methods:
+                        self.finish_training(training, "out-of-budget", "%s. No other eligible method" % error)
+                        return False
+                chosen = None
+                source = "default"
+                steering = {"model": None, "request_ids": []}
+                continue
+            if changes:
+                self.record("plan-shrunk", cycle=training["cycle"], method="weight-space", changes=changes,
+                            memory_gb=chosen["budget"]["memory_gb"])
+            break
         training["plan"] = chosen
+        mix = training.get("method_mix")
+        due = mix.get("due") if mix else None
+        if grow_blocked and due and "grow" in due and "gradient" not in due and chosen["method"] == "gradient":
+            training["mix_method"] = "grow"
         try:
             chosen["assist"] = self.with_teacher_assist(chosen)
         except plans.PlanError as error:
@@ -821,7 +922,8 @@ class Daemon:
         training["steering"] = steering
         store.write_json(os.path.join(training["dir"], "plan.json"), chosen)
         self.record("plan", cycle=training["cycle"], source=source, method=chosen["method"],
-                    sources=[d["source"] for d in chosen["data"]], plan=chosen)
+                    sources=[d["source"] for d in chosen["data"]], plan=chosen,
+                    **({"growth": chosen["growth"]} if "growth" in chosen else {}))
         return True
 
     def default_sources(self, approved, training):
@@ -1042,7 +1144,9 @@ class Daemon:
             training["phase"] = "training"
             plan = dict(training["plan"])
             caps = self.attempt_caps(training)
-            plan["budget"] = {name: min(plan["budget"][name], caps[name]) for name in plans.BUDGET_FIELDS}
+            plan["budget"] = {**plan["budget"],
+                              "seconds": min(plan["budget"]["seconds"], caps["seconds"]),
+                              "steps": min(plan["budget"]["steps"], caps["steps"])}
             training["plan"] = plan
             store.write_json(os.path.join(training["dir"], "plan.json"), plan)
             try:
@@ -1138,9 +1242,24 @@ class Daemon:
                 return
             passed, reasons, figures = gate.decide(reply, self.config["evaluate_fields"], self.config["margin"])
             training["figures"] = figures
+            training["gate_passed"] = passed
             self.record("gate", cycle=training["cycle"], passed=passed, reasons=reasons, figures=figures)
+            if training["plan"]["method"] == "grow" and figures["valid"]:
+                self.adjust_growth_scale(training, "the grown candidate passed the local check")
+                training["local_check_passed"] = True
             if not passed:
-                self.finish_training(training, "gate-failed", "; ".join(reasons))
+                fields = {**gate.FIELDS, **self.config["evaluate_fields"]}
+                detail = gate.pick(reply, fields["detail"])
+                charge_refused = (training["plan"]["method"] == "grow"
+                                  and gate.pick(reply, fields["valid"]) is False
+                                  and gate.pick(reply, fields["skipped"]) is not True
+                                  and isinstance(detail, str) and plans.GROW_CHARGE_REFUSAL in detail.lower())
+                if charge_refused:
+                    self.adjust_growth_scale(training, "the local check refused growth because "
+                                             + plans.GROW_CHARGE_REFUSAL, refused=True)
+                    self.finish_training(training, "no-gain", plans.GROW_CHARGE_REFUSAL)
+                else:
+                    self.finish_training(training, "gate-failed", "; ".join(reasons))
                 return
             training["phase"] = "ready"
             training["ready_at"] = self.clock()
@@ -1158,6 +1277,9 @@ class Daemon:
                 "cycle": training["cycle"], "phase": "build", "dir": training["dir"], "plan": training["plan"],
                 "plan_source": training["plan_source"], "steering": training["steering"],
                 "figures": training["figures"], "model": training["model"], "commit_attempts": 0,
+                "model_size": training.get("model_size"), "gate_passed": True,
+                "local_check_passed": training.get("local_check_passed", False),
+                "mix_method": training.get("mix_method", training["plan"]["method"]),
             }
             self.state["training"] = None
             self.record("submit", cycle=training["cycle"])
@@ -1178,6 +1300,8 @@ class Daemon:
             "trial": ({"anchor": deadline["anchor"], "start": int(deadline["start"]),
                        "last": int(deadline["last"])} if deadline else None),
             "method": plan.get("method"), "data": plan.get("data"), "rationale": plan.get("rationale"),
+            "model_size": item.get("model_size"), "gate_passed": item.get("gate_passed"),
+            "mix_method": item.get("mix_method", plan.get("method")),
             "plan_source": item.get("plan_source"),
             "steering_model": (item.get("steering") or {}).get("model"),
             "exam_gain": figures.get("gain"), "floor": figures.get("floor"),
@@ -1188,6 +1312,7 @@ class Daemon:
             "fees": network.get("fees") if network.get("fees") is not None else item.get("fee"),
             "commit": item.get("commit"),
             "outcome": item.get("outcome"),
+            **({"growth": plan["growth"]} if "growth" in plan else {}),
         }
 
     def finish_training(self, training, outcome, why):
@@ -1300,6 +1425,8 @@ class Daemon:
 
     def finish_submission(self, submission, submitted, why, verdict=None, network=None, outcome=None):
         submission["outcome"] = outcome or ("missed" if submitted else "not-registered")
+        if outcome == "landed" and not submission.get("local_check_passed"):
+            self.adjust_growth_scale(submission, "the grown candidate landed")
         self.append_history(self.history_entry(submission, submitted, why, verdict, network))
         self.record("verdict", cycle=submission["cycle"], outcome=submission["outcome"], verdict=verdict,
                     why=why, network=network or {})

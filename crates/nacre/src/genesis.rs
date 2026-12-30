@@ -186,15 +186,15 @@ impl From<nacre_codec::Error> for Error {
 }
 
 // A new network starts on the prepared profile (10 §2, OutcomeEnabled=0).
-// 06's policy 1 registry delta gives both the launch and tiny tables 174
-// rows in 11934 bytes. The 160-row, 10888-byte counts are the original
+// 06's policy 1 registry delta and the 04 growth rows give both the launch and tiny tables 176
+// rows in 12084 bytes. The 160-row, 10888-byte counts are the original
 // profile's and are refused here.
-const TABLE_BYTES: u64 = 11_934;
-const TABLE_ROWS: u64 = 174;
-// The founding catalog selects its own 191-row table in 13137 bytes. A
+const TABLE_BYTES: u64 = 12_084;
+const TABLE_ROWS: u64 = 176;
+// The founding catalog selects its own 193-row table in 13287 bytes. A
 // plain definition never takes it, nor a plain table with founding rows.
-const FOUNDING_TABLE_BYTES: u64 = 13_137;
-const FOUNDING_TABLE_ROWS: u64 = 191;
+const FOUNDING_TABLE_BYTES: u64 = 13_287;
+const FOUNDING_TABLE_ROWS: u64 = 193;
 const DOCUMENT_MAX: u64 = MAX_DOCUMENT_BYTES as u64;
 const TOKENIZER_BYTES: u64 = TokenizerBundle::MIN_ENCODED_LEN as u64;
 
@@ -396,7 +396,7 @@ fn parameters(raw: &[u8], pins: &Pins<'_>) -> Result<ParameterTable, Error> {
 }
 
 /// The exact founding table of the rules crate for this profile: the
-/// 191-row founding shape with the operator's bound money values, the tiny
+/// 193-row founding shape with the operator's bound money values, the tiny
 /// overrides or the calibrated InitialWork, and nothing else.
 fn founding_parameters(raw: &[u8], pins: &Pins<'_>) -> Result<ParameterTable, Error> {
     check_length(

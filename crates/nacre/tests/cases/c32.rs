@@ -71,7 +71,7 @@ fn direct_controls(fixture: &mut Fixture<'_>, inventory: &Value) -> Outcome {
         "node/sync",
         "node/transport",
     ];
-    // The MCP principal may read and select direct mode only.
+    // The MCP principal may read and select a relay mode.
     fixture.grants(
         &operator,
         &[
@@ -93,15 +93,27 @@ fn direct_controls(fixture: &mut Fixture<'_>, inventory: &Value) -> Outcome {
     let mut mcp = fixture.mcp();
 
     // No connection and no saved keys (no transport off Windows): both
-    // reads are empty pages. A scoped MCP call waits for a person's
-    // approval.
+    // reads are empty pages. The live page also shows the default relay
+    // mode 1 with the built-in relay list and no relayed peer. A scoped
+    // MCP call waits for a person's approval.
     let empty = ok(json!({"items":[],"next_cursor":null}));
     let approval = error("human-action-required");
     for operation in READS {
         let call = Call::new(operation, json!({}));
-        assert_eq!(call.cli(fixture, 0), empty, "{operation}");
+        let reply = call.cli(fixture, 0);
+        if *operation == "node/relay-status" {
+            let relaying = &reply["data"]["relaying"];
+            assert_eq!(relaying["mode"], 1, "{reply}");
+            assert_eq!(relaying["relayed"], "0", "{reply}");
+            assert!(text(&relaying["relays"]).parse::<u32>().unwrap() >= 1, "{reply}");
+            let mut page = reply.clone();
+            page["data"].as_object_mut().unwrap().remove("relaying");
+            assert_eq!(page, empty, "{operation}");
+        } else {
+            assert_eq!(reply, empty, "{operation}");
+        }
         assert_eq!(call.mcp(&mut mcp), approval, "{operation}");
-        call.http(&bound, handle, 200, &empty);
+        call.http(&bound, handle, 200, &reply);
     }
 
     // The local identity: without a transport there is no key and no
@@ -125,9 +137,8 @@ fn direct_controls(fixture: &mut Fixture<'_>, inventory: &Value) -> Outcome {
         assert_eq!(data["domain"]["split"], Value::Null, "{identity}");
     }
 
-    // Direct mode needs the transport: the CLI exit, HTTP status and reply
-    // of a transport effect. Modes 1 and 2 are unsupported before any
-    // effect on the CLI and HTTP; the MCP call waits for approval first.
+    // Every relay mode needs the transport: the CLI exit, HTTP status and
+    // reply of a transport effect. The MCP call waits for approval first.
     #[cfg(unix)]
     let (exit, status, effect) = (
         3,
@@ -136,16 +147,18 @@ fn direct_controls(fixture: &mut Fixture<'_>, inventory: &Value) -> Outcome {
     );
     #[cfg(windows)]
     let (exit, status, effect) = (0, 200, ok(json!({"accepted":true})));
-    let direct = Call::new("node/relay-set", json!({"mode":0,"keys":[]}));
-    assert_eq!(direct.cli(fixture, exit), effect);
-    assert_eq!(direct.mcp(&mut mcp), approval);
-    direct.http(&bound, handle, status, &effect);
-    for mode in [1, 2] {
+    for mode in [0, 1, 2] {
         let relay = Call::new("node/relay-set", json!({"mode":mode,"keys":[]}));
-        assert_eq!(relay.cli(fixture, 3), error("unsupported"), "mode {mode}");
+        assert_eq!(relay.cli(fixture, exit), effect, "mode {mode}");
         assert_eq!(relay.mcp(&mut mcp), approval, "mode {mode}");
-        relay.http(&bound, handle, 409, &error("unsupported"));
+        relay.http(&bound, handle, status, &effect);
     }
+    let zero = Call::new(
+        "node/relay-set",
+        json!({"mode":1,"keys":["00".repeat(32)]}),
+    );
+    assert_eq!(zero.cli(fixture, 3), error("invalid-argument"));
+    zero.http(&bound, handle, 400, &error("invalid-argument"));
     let undefined = Call::new("node/relay-set", json!({"mode":3,"keys":[]}));
     assert_eq!(undefined.mcp(&mut mcp), error("invalid-argument"));
     undefined.http(&bound, handle, 400, &error("invalid-argument"));

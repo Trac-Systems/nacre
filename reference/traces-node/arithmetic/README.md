@@ -11,7 +11,7 @@ claiming that a model emitted them. The demand clocks are simulated.
 | Input | SHA-256 |
 | --- | --- |
 | [statistics.jsonl](statistics.jsonl) | `44896ca6a1195d0a4364ce4ddff851f7d7c8db295ad7274b6ca4e294cd6b84b5` |
-| [settlement.json](settlement.json) | `7f79af7ecc84cd68bd14a5d1da14a6df826438b53a7395b8d070f3986ec03fa1` |
+| [settlement.json](settlement.json) | `15f6c1eb31b5ea922a580b25dffc0af15ccdd5a52d81b0fb6a637ad96a9acb0e` |
 
 ## Row expansion
 

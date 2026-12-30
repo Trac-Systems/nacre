@@ -150,6 +150,7 @@ pub(super) fn follower(light: &Light) -> Value {
             dashboard: Dashboard::read(&light.data, None),
             openai_port: None,
             relay: None,
+            relaying: None,
         }
         .value();
     }
@@ -191,6 +192,7 @@ pub(super) fn follower(light: &Light) -> Value {
         dashboard: Dashboard::read(&light.data, None),
         openai_port: None,
         relay: None,
+        relaying: None,
     }
     .value()
 }
@@ -431,6 +433,7 @@ fn project(
         dashboard: Dashboard::read(&node.2, node.13.models()),
         openai_port: node.15.openai_port,
         relay: node.16.relay_counts(),
+        relaying: Some(node.16.relaying()),
     }
     .value())
 }
@@ -490,6 +493,9 @@ struct Status<'a> {
     openai_port: Option<u16>,
     /// Pending signed items while a transport runs (11 §2.2).
     relay: Option<super::relay::Counts>,
+    /// The blind relay mode, list size and peers reached through a relay,
+    /// on a node with a transport (11 §7).
+    relaying: Option<super::network::Relaying>,
 }
 
 impl Status<'_> {
@@ -607,6 +613,12 @@ impl Status<'_> {
                     ("included", number(relay.included)),
                     ("relayed", number(relay.relayed)),
                 ]),
+            );
+        }
+        if let (Some(relaying), Value::Object(fields)) = (self.relaying, &mut value) {
+            fields.insert(
+                "relaying".to_owned(),
+                super::peers::relaying_value(relaying),
             );
         }
         value
@@ -747,6 +759,11 @@ mod tests {
                 dashboard: Dashboard::default(),
                 openai_port: None,
                 relay: None,
+                relaying: Some(super::super::network::Relaying {
+                    mode: 2,
+                    relays: 3,
+                    relayed: 1,
+                }),
                 sources: Some([
                     source("archive-a", response.clone(), Value::Null),
                     source("archive-b", Value::Null, text("unavailable")),
@@ -778,6 +795,11 @@ mod tests {
                 .contains("claims beyond")
         );
         assert_eq!(status["skipped"].as_array().unwrap().len(), 16);
+        // The blind relay mode, list size and relayed peers (11 §7).
+        assert_eq!(
+            status["relaying"],
+            json!({"mode": 2, "relays": "3", "relayed": "1"})
+        );
         assert_eq!(status["sources"].as_array().unwrap().len(), 3);
         assert_eq!(status["sources"][1]["error"], "unavailable");
         assert_eq!(status["work"]["mode"], "skipped");
@@ -849,6 +871,7 @@ mod tests {
                 dashboard: Dashboard::default(),
                 openai_port: None,
                 relay: None,
+                relaying: None,
             }
             .value()
         };

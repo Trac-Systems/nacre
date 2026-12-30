@@ -13,7 +13,7 @@ from unittest.mock import patch
 from reference.py.nacre_ref import rewards
 from reference.py.nacre_ref.catalog import QUOTAS, View
 from reference.py.nacre_ref.consensus import Accepted, Pending, target
-from reference.py.nacre_ref.edits import RELEASE, Change, Edit, credit, prune_gain
+from reference.py.nacre_ref.edits import GROWTH_CELLS, RELEASE, Change, Edit, credit, prune_gain
 from reference.py.nacre_ref.exam import (Draw, Policy1Draw, Scores, _base_utility, _ceil_ratio, _i64, _paired_result,
                                          _signed_magnitude, _standard_error, _u128, evaluate, paired_test)
 from reference.py.nacre_ref.model import TINY, Model
@@ -478,8 +478,12 @@ class Arithmetic(TestCase):
                         result = prune_gain(*sizes, 1)
                     except ValueError as error:
                         saved = max(0, sizes[2] - sizes[1])
-                        self.assertGreater(saved//1281, MAX_U64)
-                        self.assertEqual(str(error), "prune credit")
+                        if str(error) == "growth charge":
+                            # Growth wider than u128 in K's exact terms, beyond the 2^75 manifest bound.
+                            self.assertGreater((sizes[1] - sizes[0]) * GROWTH_CELLS, MAX_U128)
+                        else:
+                            self.assertGreater(saved//1281, MAX_U64)
+                            self.assertEqual(str(error), "prune credit")
                     else:
                         self.assertEqual(result, (1, 0, min(sizes[1:])))
                 else:
@@ -510,11 +514,13 @@ class Arithmetic(TestCase):
                 with self.assertRaisesRegex(ValueError, "quality gain"):
                     prune_gain(2, 1, 2, quality, 1)
 
+        # Growth pays K = ceil(added / 5124) below GrowthCells: 25620 and 29463 cells.
         before = low = 100*1281
-        for size, ticks, record in ((120, 0, 100), (100, 0, 100), (97, 3, 97), (120, 0, 97), (97, 0, 97)):
+        for size, ticks, charge, record in ((120, 0, 5, 100), (100, 0, 0, 100), (97, 3, 0, 97), (120, 0, 6, 97),
+                                            (97, 0, 0, 97)):
             after = size*1281
             gain, measured, low = prune_gain(before, after, low, 4295)
-            self.assertEqual((gain, measured, low), (4295+ticks, ticks, record*1281))
+            self.assertEqual((gain, measured, low), (4295+ticks-charge, ticks, record*1281))
             before = after
         self.assertEqual(prune_gain(120*1281, 97*1281, 100*1281, 4295), (4298, 3, 97*1281))
         self.assertEqual(prune_gain(100*1281, 100*1281-1, 100*1281, 4295), (4295, 0, 100*1281-1))

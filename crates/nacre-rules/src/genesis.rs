@@ -176,8 +176,11 @@ impl GenesisBundle {
             .map_err(nacre_store::Error::from)?;
         crate::capacity::check_after_decay(
             crate::capacity::CapacityParameters::from_table(parameters),
-            panel,
-            config.service_work().map_err(nacre_store::Error::from)?,
+            crate::capacity::PanelPrice::plain(panel),
+            crate::capacity::Maxima {
+                service: config.service_work().map_err(nacre_store::Error::from)?,
+                job: 0,
+            },
             crate::capacity::shortest_editable_field(&zero_model)?,
             parameters.required_value(4, "TextBytes"),
         )?;

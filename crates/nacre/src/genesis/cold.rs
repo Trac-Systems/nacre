@@ -1949,7 +1949,7 @@ mod disk {
     }
 
     /// The founding catalog on network 1: the cold load takes the founding
-    /// definition with the exact 191-row table, Pool 4 policy 2 and the
+    /// definition with the exact 193-row table, Pool 4 policy 2 and the
     /// production model profile, opens the archive on the founding rules,
     /// and refuses a plain table under the founding documents.
     #[cfg(test)]
@@ -2165,7 +2165,7 @@ mod disk {
         assert!(
             error
                 .to_string()
-                .contains("parameters.nbe has length 11934"),
+                .contains("parameters.nbe has length 12084"),
             "{error}"
         );
         assert!(!b.join("archive/chain").exists());

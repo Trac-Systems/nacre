@@ -466,10 +466,12 @@
     {
      "path": "crates/nacre-order/src/node/tests/suite/credited_decision.rs",
      "tests": [
+      "python_reference_growth_charge_on_random_sizes",
       "python_reference_b11_and_v2_prefix_agree_on_every_vector",
       "policy0_oracle_is_kept_on_real_rows",
       "strict_shrink_both_zero_credit_cases_and_negative_quality",
       "quality_only_failure_is_saved_by_credit_with_exact_gain",
+      "growth_pays_its_charge_out_of_the_gain",
       "low_water_mark_holds_across_growth",
       "provisional_omission_and_the_actual_preceding_record",
       "live_aggregate_demand",
@@ -2050,6 +2052,21 @@
    "path": "crates/nacre-order/src/node/tests/suite/active_freeze.rs",
    "tests": [
     "ordinary_active_starts_freeze_the_installed_plan"
+   ],
+   "compiled": [
+    "crates/nacre-order/src/node/tests/suite.rs"
+   ]
+  },
+  {
+   "path": "crates/nacre-order/src/node/tests/suite/budget_paths.rs",
+   "tests": [
+    "registration_refuses_dense_widening_to_221184",
+    "landing_refuses_dense_widening_to_212992",
+    "score_multiplier_two_allows_one_slot_at_dense_348160",
+    "zero_bond_counts_the_uncovered_test_at_41_positions",
+    "migration_to_dense_22528_is_refused_at_posting",
+    "post_decay_helper_passes_dense_22528",
+    "registration_and_landing_price_a_candidate_identically"
    ],
    "compiled": [
     "crates/nacre-order/src/node/tests/suite.rs"

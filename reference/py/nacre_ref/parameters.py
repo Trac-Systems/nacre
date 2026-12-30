@@ -7,7 +7,7 @@ from .trace_paths import definition_document as document
 
 SPEC = Path(__file__).resolve().parents[3] / "spec"
 PUZZLE = dict(InitialWork=8, WorkMin=1, Segments=4, Steps=32, StampBits=8, FreeBits=1)
-COUNTS = {4: 18, 5: 18, 6: 56, 7: 29, 8: 29, 9: 3, 10: 11, 14: 10}
+COUNTS = {4: 20, 5: 18, 6: 56, 7: 29, 8: 29, 9: 3, 10: 11, 14: 10}
 WORK_FIELDS = ("Median", "BlockDrift", "BlockMillis", "WorkWindow", "InitialWork", "WorkMin", "WorkMax")
 
 
@@ -83,12 +83,16 @@ ENABLEMENT_ROWS = frozenset((OUTCOME_FLAG, BLOCK_VERSION))
 VESTING_FLAG = (7, "AuthorVesting")
 
 
+# The two 04 growth charge rows; the 160-row legacy schema predates them.
+GROWTH_ROWS = frozenset(((4, "GrowthCells"), (4, "GrowthCellsPerTick")))
+
+
 @cache
 def schema(active=False, legacy=False):
     rows = inventory(active=active)
     if legacy:
         rows = {key: value for key, value in rows.items()
-                if key[0] != 5 or not key[1].startswith("Outcome")}
+                if (key[0] != 5 or not key[1].startswith("Outcome")) and key not in GROWTH_ROWS}
     return MappingProxyType(rows)
 
 
@@ -100,13 +104,13 @@ def author_vesting(settings):
 def decode(data, *, legacy=False, founding=False):
     """Validate a table under the schema selected by its authenticated origin.
 
-    legacy: the 160-row schema without answer rows. founding: the 191-row
-    16 founding profile. Otherwise the 174-row prepared or active table."""
+    legacy: the 160-row schema without answer or growth rows. founding: the 193-row
+    16 founding profile. Otherwise the 176-row prepared or active table."""
     r = Reader(data, 2097152)
     r.version()
     require(not (legacy and founding), "parameter selector")
-    count = 191 if founding else 160 if legacy else 174
-    require(founding or len(data) == (10911 if legacy else 11934), "parameter table shape")
+    count = 193 if founding else 160 if legacy else 176
+    require(founding or len(data) == (10911 if legacy else 12084), "parameter table shape")
     require(r.count(count, 53) == count, "parameter row count")
     result = {}
     previous = b""
@@ -132,8 +136,8 @@ def decode(data, *, legacy=False, founding=False):
     return result
 
 
-DEFAULT_ID = "6e2473fd84b6cbfb0bb223399520644a2bb7e694dedab47f67aa378b0a1c4c1f"
-TINY_ID = "b41e2254753e8b143813659970c994195213ee7d877e4a2da4f594c74f1f50f0"
+DEFAULT_ID = "5af0cb2bd871ba39bd4cb2f99af303bcd0772eefc1632dd7e403199ad9a9cb5c"
+TINY_ID = "e9ae6e1acae25bbaf782ce82eaf57f818acde80db323bb404e9d113ab3dc92b9"
 
 
 def validate(settings):
@@ -239,7 +243,7 @@ def founding_settings(*, tiny=False, money):
         additions.update({key: (value, additions[key][1]) for key, value in TINY_UPGRADE_TERMS.items()})
     for key, (value, unit) in additions.items():
         settings[key] = (value, value, value, unit)
-    require(len(settings) == 191, "founding parameter count")
+    require(len(settings) == 193, "founding parameter count")
     validate(settings)
     return settings
 
@@ -252,7 +256,7 @@ def table(*, puzzle=None, active=False):
     settings = inventory(active=active)
     records = encoded_rows(settings)
     default = V1 + seq(records, 8192)
-    require(len(default) == 11934 and default[:4] == bytes.fromhex("0100ae01"), "06 parameter table shape")
+    require(len(default) == 12084 and default[:4] == bytes.fromhex("0100b001"), "06 parameter table shape")
     if not active:
         require(H("parameters", default).hex() == DEFAULT_ID, "06 parameter fixture mismatch")
     if puzzle:

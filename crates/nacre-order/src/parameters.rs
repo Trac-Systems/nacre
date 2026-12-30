@@ -190,6 +190,21 @@ impl OrderParameters {
             .expect("complete parameter inventory")
     }
 
+    /// 04 GrowthCells and GrowthCellsPerTick of these rules. The legacy
+    /// schema predates both rows and charges no growth.
+    pub(crate) fn growth(&self) -> nacre_edit::GrowthRate {
+        match (
+            self.table.value(4, "GrowthCells"),
+            self.table.value(4, "GrowthCellsPerTick"),
+        ) {
+            (Some(cells), Some(cells_per_tick)) => nacre_edit::GrowthRate {
+                cells,
+                cells_per_tick,
+            },
+            _ => nacre_edit::GrowthRate::NONE,
+        }
+    }
+
     pub(crate) fn get(&self, name: &str) -> u64 {
         narrow(self.value(6, name)).expect("06 order parameter fits u64")
     }

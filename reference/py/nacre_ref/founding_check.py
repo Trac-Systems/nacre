@@ -56,7 +56,7 @@ MAX_CATALOG_OBJECTS = 262144
 MAX_CATALOG_BYTES = 1024 * 1024 * 1024
 MAX_DOCUMENT = 1048576
 MAX_INVENTORY = 64 << 20  # 262144 object entries at about 232 bytes each, plus the other members
-TABLE_BYTES = 13137
+TABLE_BYTES = 13287
 GENESIS_BYTES = 274
 FOUNDING_FORMAT = 10
 REPORT_START = "\n\n## Exam catalog report\n\n```json\n"
@@ -245,7 +245,7 @@ def report_roots(spec):
 
 def check_table(raw, profile):
     check(len(raw) == TABLE_BYTES, f"parameters.nbe has {len(raw)} bytes, expected {TABLE_BYTES}")
-    check(raw[:4] == bytes.fromhex("0100bf01"), "parameters.nbe is not a 191-row version 1 table")
+    check(raw[:4] == bytes.fromhex("0100c101"), "parameters.nbe is not a 193-row version 1 table")
     settings = parameters.decode(raw, founding=True)
     money = {key: settings[7, key][0] for key in parameters.MONEY_BOUNDS}
     tiny = profile is TINY

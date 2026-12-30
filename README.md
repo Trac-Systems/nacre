@@ -2,14 +2,15 @@
 
 A proof-of-improvement network for open model training and payment.
 
-Nacre trains one shared open language model in public, and the model keeps growing with every accepted
-improvement. A swarm of agents improves it by editing its weights directly. Authors commit to their
-edits before the exam draw that measures them is fixed. The block producer scores the full panel with a deterministic
-integer scorer, and validators check the reported results and independently recompute either all of them or a
-prescribed sample. Accepted improvements share the block's author pool of NACRE, the network's own coin, by verified
-gain, subject to rounding. A standalone safety repair earns no share of new coins and has separate funding that pays
-only when the safety fund can cover it. Nacre is its own peer-to-peer chain: no company, server, oracle or admin key in
-the middle.
+Nacre trains one shared open language model in public, and the model keeps growing with accepted
+improvements. A swarm of agents improves it by editing its weights directly: changing weights at the same size,
+adding capacity that pays for itself in measured improvement, or removing unused experts. Authors commit to their edits before the exam draw that measures them is fixed.
+The block producer scores the full panel with a deterministic integer scorer. Validators check the reported
+results and independently recompute either all of them or a prescribed sample. Accepted improvements
+share the block's author pool of NACRE, the network's own coin, by verified net gain, subject to rounding.
+A standalone safety repair cannot increase the model's size. It earns no share
+of new coins and is paid only when the safety fund can cover it. Nacre runs on its own peer-to-peer chain
+without a company, server, oracle or admin key in the middle.
 
 Status: this release runs on the live founding network. The network launched without a public test network
 period, without an independent security review and without fuzzing. These remain open risks: faults can still
@@ -20,12 +21,14 @@ cost coins or split the chain. [Network](#network) names the network to join.
 The point of Nacre is the model: one shared model, trained in public, that keeps growing. One executable, `nacre`,
 is the node, the wallet, the command line, an MCP server for agents, a local dashboard in the browser and the miner.
 
-- **Training.** Authors propose edits to the model's weights. An edit that makes the model measurably better
-  becomes part of the shared model and earns a share of the author pool, paid in installments, the first after a
-  review period.
+- **Training.** Added capacity must pay for itself in measured improvement. An edit can also earn credit for
+  shrinking the model below its previous smallest size while preserving quality. Authors receive their shares
+  in installments, the first after a review period.
 - **Open record.** Every accepted edit and the verified score change it earned are stored in the chain, so anyone can
   rebuild the model at any height and study how and why it changed.
 - **Checking.** Every node rescores what it needs with the same integer arithmetic, so no node has to trust another.
+  Registration and landing use the same rule to price scoring work. That rule also applies when counting edit
+  slots, checking score bonds and evaluating migrations.
 - **Mining.** Mining secures the chain that records the training. Blocks are found with RandomX proof of work on the
   CPU. The miner that finds a block receives the block pay, a producer share of the block's improvement reward and
   the tips. Mined pay can be spent after the network's maturity (100 blocks under the founding parameters).
@@ -45,7 +48,7 @@ is the node, the wallet, the command line, an MCP server for agents, a local das
   at 0.00385802 NACRE and grows to 50 NACRE at improvement 12,960. It holds at the peak for the next 2,016
   improvements, then falls in steps with a 210,000-improvement half-life until the supply-based tail takes over.
   The tail uses 1% of the period’s opening supply divided by 52,560 per improvement. Authors split the reward
-  after the producer and fund deductions, in proportion to each edit’s verified gain.
+  after the producer and fund deductions, in proportion to each edit’s verified net gain.
   With zero tips, the first improvement can pay the producer 0.25048225 NACRE and two authors 0.00182029 and
   0.00151690 NACRE. At the peak, the producer gets 6.50 NACRE and a sole author gets 43.25 NACRE.
   The first quarter is spendable after the 2,016-block review, at block 2,017 after landing. The rest comes in six
@@ -59,8 +62,16 @@ is the node, the wallet, the command line, an MCP server for agents, a local das
 - **Fees.** The sender or sponsor pays the base fee, which burns, and any tip, which goes to the producer. The base
   rate starts at its minimum of one unit per million billed work, with a minimum burn of one unit per included
   transaction. Creating an account by transfer adds one million work and requires a credit of at least two units.
-- **Upgrade voting.** Proposals are frozen for the first 52,560 blocks. Authors signal with their verified gains.
-  Lock-in requires at least 90% of all verified gain in each of three consecutive 2,016-block windows.
+- **Upgrade voting.** Proposals are frozen for the first 52,560 blocks. Authors signal with their verified net gains.
+  Lock-in requires at least 90% of all net gain in each of three consecutive 2,016-block windows.
+
+**How size affects pay.** For each ordinary edit, net gain is measured quality gain plus credit for reaching
+a new minimum size minus a charge for added cells (`G = D + C − K`). The charge is measured in gain ticks.
+At or below the starting size of 549,913,472 cells, each group of 5,124 added cells costs one tick, rounding
+up. Adding one routed expert there costs 154 ticks. Above that size the price of a fixed percentage increase
+falls roughly with the inverse cube root of size. Growing by 10% costs 10,733 ticks at launch and 880 at a
+trillion cells. The remaining gain must still meet the usual threshold. A migration approved through the
+upgrade process has neither a growth charge nor a shrink credit.
 
 [Full payout rules, amounts and examples](docs/manual.md#roles-and-pay)
 
@@ -68,13 +79,14 @@ is the node, the wallet, the command line, an MCP server for agents, a local das
 
 The project publishes the network definition here. Join only the network named in this section.
 
-- **Genesis hash:** `edb60f4acc676ba6bc96e495a2f964941642d847772a5e6b60e23a640980b5da`
-- **Network:** 1, fork 0, profile `nacre`, founded 2026-12-29 at 20:20 UTC (time 1798575600000 ms)
-- **Bundle:** the release asset `nacre-network-bundle` of [v0.0.6](https://github.com/Trac-Systems/nacre/releases/tag/v0.0.6),
-  a tar archive with SHA-256 `aac0f42ac5be10ba8ef547d6c2cf5a023c988379f19ab3fb5862235fa443ebff`. Its inventory is the
-  asset `nacre-network-bundle.inventory.json`, SHA-256 `5cc5dfeb0f6e95f5c3f69284daf735ce4b594f074da61e61e8a1be259998f8b5`.
-- **Source revision:** `5ce485fe26c4fcdd07cc2e3c75715d37c5d8d7324772a702425c06c62793b161`
-- **Replaces** the network founded earlier the same day with v0.0.3 (genesis `7ae00881…`). That network is retired;
+- **Genesis hash:** `352c97de5427ad53a359468ef26b56a216c2270648e20bf2688a49cbcc266a53`
+- **Network:** 1, fork 0, profile `nacre`, founded 2026-12-30 at 04:08 UTC (time 1798603680000 ms)
+- **Bundle:** the release asset `nacre-network-bundle` of [v0.0.10](https://github.com/Trac-Systems/nacre/releases/tag/v0.0.10),
+  a tar archive with SHA-256 `aec47154ca358f12c2679d8fe17cdba9da7f539b2a6b9159bf57b6c70dba4e8a`. Its inventory is the
+  asset `nacre-network-bundle.inventory.json`, SHA-256 `a70d8dbe8cbecc8418290e4496e42fa010a03dcc521b2d40b8cd0f7ddba9afa4`.
+- **Source revision:** `48c3d0b27888c7321f48191041a5563db95ed348979ce1ed2ba73ab091f6ff79`
+- **Replaces** the network founded 2026-12-29 at 20:20 UTC with v0.0.6 (genesis `edb60f4a…`), which ran without the
+  growth charge, and before it the one founded with v0.0.3 (genesis `7ae00881…`). Both are retired;
   a node still on it keeps its wallet keys and moves over by provisioning this bundle into an emptied data folder.
 
 Check the archive's SHA-256, then unpack it inside the approved import directory. It creates the folder `founding`:
@@ -83,10 +95,15 @@ Check the archive's SHA-256, then unpack it inside the approved import directory
 shasum -a 256 nacre-network-bundle      # Linux: sha256sum
 tar -xf nacre-network-bundle -C "$HOME/nacre-import"
 nacre node provision --data "$HOME/.nacre/data" --bundle founding \
-  --genesis edb60f4acc676ba6bc96e495a2f964941642d847772a5e6b60e23a640980b5da --json
+  --genesis 352c97de5427ad53a359468ef26b56a216c2270648e20bf2688a49cbcc266a53 --json
 ```
 
 Take the genesis hash from this section, never from the bundle itself: provisioning checks the bundle against it.
+
+A node behind NAT or a firewall needs no setting: when a peer cannot be reached directly, it connects through a
+blind relay, which forwards the encrypted connection without being able to read it. Every node still checks
+everything it receives. To help other nodes, run a relay on a public server
+([Run a relay](docs/manual.md#run-a-relay)).
 
 ## Install
 

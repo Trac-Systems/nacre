@@ -150,6 +150,7 @@ pub(crate) mod readiness;
 mod recovered;
 mod registry;
 mod relay;
+pub(crate) mod relay_service;
 mod resources;
 mod retention;
 pub(crate) mod roots;

@@ -19,7 +19,10 @@ pub enum LandingRefusal {
     NegativeGain,
     /// D is zero without a strict size reduction and positive prune credit.
     NoGain,
-    /// The credited gain G = D + C is below Floor + ZScore x se.
+    /// D + C does not exceed the growth charge K: the gain does not pay for
+    /// the added size.
+    UnpaidGrowth,
+    /// The credited gain G = D + C - K is below Floor + ZScore x se.
     BelowRequiredGain,
     /// The block's summed gain is below the 06 demand.
     BelowDemand,
@@ -31,6 +34,7 @@ impl LandingRefusal {
             Self::Guard => "guard",
             Self::NegativeGain => "negative-gain",
             Self::NoGain => "no-gain",
+            Self::UnpaidGrowth => "unpaid-growth",
             Self::BelowRequiredGain => "below-required-gain",
             Self::BelowDemand => "below-demand",
         }
@@ -60,7 +64,8 @@ pub struct LandingDecision {
     pub guards_pass: bool,
     /// The 04 prune credit C.
     pub credit: u64,
-    /// G = D + C, once the guards and the sign and size rules hold.
+    /// G = D + C - K, once the guards and the sign, size and growth charge
+    /// rules hold.
     pub credited_gain: Option<u64>,
     /// The 06 demand on the block's summed gain.
     pub demand: u64,
@@ -118,6 +123,7 @@ impl LandingDecision {
                 Some(Refusal::NegativeGain) => LandingRefusal::NegativeGain,
                 // A reported decision never carries GainWidth: it has no G.
                 Some(Refusal::NoGain | Refusal::GainWidth) => LandingRefusal::NoGain,
+                Some(Refusal::UnpaidGrowth) => LandingRefusal::UnpaidGrowth,
                 Some(Refusal::BelowRequiredGain) => LandingRefusal::BelowRequiredGain,
                 None => LandingRefusal::BelowDemand,
             },

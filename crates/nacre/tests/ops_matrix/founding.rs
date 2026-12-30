@@ -1,5 +1,5 @@
 //! A disposable founding network rehearsed from zero on a private loopback
-//! DHT. One tiny founding definition (the 191-row table with the bound
+//! DHT. One tiny founding definition (the 193-row table with the bound
 //! money values, Pool 4 and every format at version 10)
 //! is derived from the repository sources. Four ledger nodes take part: a
 //! producing archive A in this process that builds every block through the
@@ -1572,8 +1572,8 @@ fn pins(network: &mut Network, notes: &mut Notes) {
             "{name}"
         );
         let table = definition.table.encode_to_vec();
-        assert_eq!(table.len(), 13_137, "{name}");
-        assert_eq!(table[..4], [0x01, 0x00, 0xbf, 0x01], "{name}");
+        assert_eq!(table.len(), 13_287, "{name}");
+        assert_eq!(table[..4], [0x01, 0x00, 0xc1, 0x01], "{name}");
         assert_eq!(definition.table.value(6, "Version"), Some(8), "{name}");
         assert!(!definition.table.outcome_enabled(), "{name}");
         assert_eq!(definition.pool[..2], [4, 0], "{name}: Pool 4");
@@ -1610,8 +1610,8 @@ fn pins(network: &mut Network, notes: &mut Notes) {
         "84cd47cb982a7e378fd9f75e7e85181cf44ffdce3034bebff9b3c3fef0ec1288"
     );
     notes.pass(
-        "tiny and production founding definitions derived: 16 formats at version 10, 191-row \
-         table of 13137 bytes from 01 00 bf 01, Version 8 without answers, Pool 4, genesis 274 \
+        "tiny and production founding definitions derived: 16 formats at version 10, 193-row \
+         table of 13287 bytes from 01 00 c1 01, Version 8 without answers, Pool 4, genesis 274 \
          and State 131 bytes, empty ledger and zero supply",
     );
     // Each profile separately through the offline generator, its export

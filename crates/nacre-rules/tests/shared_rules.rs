@@ -76,6 +76,8 @@ fn parent(value: &JsonValue) -> ParentDelivery {
         panel,
         service,
         coefficients,
+        test: 0,
+        job: 0,
     }
 }
 
@@ -710,6 +712,8 @@ fn launch_delivery() -> ParentDelivery {
         panel: LAUNCH_PANEL,
         service: LAUNCH_SERVICE,
         coefficients: 197_897_824,
+        test: 0,
+        job: 0,
     }
 }
 

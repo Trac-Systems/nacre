@@ -21,7 +21,7 @@ def safety_job(work):
 
     One derived job on one endpoint, with no discount for stops, caches or failure.
     """
-    return _checked_work(work.generation(SAFETY_PROMPT_IDS, SAFETY_OUTPUT_IDS) + SAFETY_BUILD + SAFETY_CHECK)
+    return capacity.behavior_price(work)
 
 
 def safety_check(work):
@@ -35,44 +35,43 @@ def mandatory_side(work, *, check_load=500):
     return _checked_work(check_load * work.packed_bytes + 2 * safety_check(work))
 
 
-def sample_side(work, *, check_load=500):
-    """K + 30 J(160) + 2 J(2048) + 16 J(256) + J(8256) + C(X): one sampled endpoint of a pair."""
-    return _checked_work(work.check_endpoint((30, 2, 16, 1), check_load=check_load) + safety_check(work))
+def sample_side(work, *, check_load=500, quotas=(30, 2, 16, 1)):
+    """One sampled endpoint of a pair, with the stored quotas and one safety row."""
+    return _checked_work(work.check_endpoint(quotas, check_load=check_load) + safety_check(work))
 
 
-def safety_panel(work, graded_lengths=None):
-    """The policy 0 panel plus 8A, at the maximum or with actual stored graded prefixes."""
-    return _checked_work(sum(work.panel(graded_lengths).values()) + SAFETY_JOBS * safety_job(work))
+def safety_panel(work, graded_lengths=None, *, pool_policy=0):
+    """Stored work for the selected quotas, plus the eight safety jobs."""
+    stored = sum(work.panel(graded_lengths, pool_policy=pool_policy).values())
+    return _checked_work(stored + SAFETY_JOBS * safety_job(work))
 
 
 def safety_layout_prices(profile):
     """capacity.layout_prices with 8A in the panel, for every 06 check that takes a layout's panel."""
-    panel, service = capacity.layout_prices(profile)
-    return _checked_work(panel + SAFETY_JOBS * safety_job(capacity.layout_work(profile))), service
+    work = capacity.layout_work(profile)
+    return capacity.PanelPrice.of(work, founding=True).panel, work.service(32767)
 
 
 class SafetyPrice:
-    """Policy 2 reservations on one layout. Safety is mandatory, unpaid and priced even at zero scale."""
+    """Founding reservations on one layout."""
 
     def __init__(self, work, *, effective=capacity.Capacity(), reveal_bytes=65536, rules=capacity.CapacityRules()):
         require(type(reveal_bytes) is int and 0 <= reveal_bytes <= MAX_U64, "reveal reserve")
         self.work = work
         self.effective = effective
         self.rules = rules
-        self.job = safety_job(work)
-        self.small = safety_panel(work)
+        self.price = capacity.PanelPrice.of(work, founding=True)
+        self.job = self.price.test
+        self.small = self.price.panel
         self.bytes = SAFETY_PAIR_BYTES[1] + reveal_bytes + ACCEPTED_SUFFIX_BYTES
 
-    def limits(self, live, historical_service, promised=0):
-        """The policy 0 budgets with 8A in every panel, and comparison bytes in the slot bound."""
-        base = capacity.score_limits(live, self.effective, self.small, historical_service, promised, self.rules)
-        return replace(base, slots=self.slots())
+    def limits(self, live, historical_service, promised=0, *, historical_behavior=0):
+        maxima = capacity.Maxima(historical_service, max(historical_behavior, self.price.single))
+        return capacity.priced_limits(live, self.effective, self.price, maxima, promised, self.rules,
+                                     comparison_bytes=self.bytes)
 
     def slots(self):
-        """The policy 1 slot rule on the panel with 8A and the policy 2 comparison bytes."""
-        power = 1 << min(self.effective.score, 192)
-        return min(power, max(1, self.rules.score_unit * power // self.small - 1),
-                   1048576 * power // self.bytes, MAX_U64)
+        return capacity.slot_limit(self.rules.score_unit, self.effective.score, self.price.reserve(), self.bytes)
 
     def actual(self, graded_lengths):
         return safety_panel(self.work, graded_lengths)

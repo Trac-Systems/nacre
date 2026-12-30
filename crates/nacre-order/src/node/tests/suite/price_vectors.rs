@@ -15,8 +15,8 @@ use nacre_model::{AttentionShape, Config, ExpertSlot, FeedForward, GrowthAxis};
 use nacre_rules::{
     ParameterTable,
     capacity::{
-        CapacityParameters, Delivery, Exponents, POSITION_COST, ParentDelivery, check_after_decay,
-        forward_reserve, score_envelope, work_charge,
+        CapacityParameters, Delivery, Exponents, Maxima, POSITION_COST, PanelPrice, ParentDelivery,
+        check_after_decay, forward_reserve, score_envelope, work_charge,
     },
     outcome::{Difficulty, FACTORS, FamilyClass, PanelCost, Plan, Price, Registry, Schedule},
 };
@@ -569,15 +569,24 @@ fn scale_limits_forward_reserve_and_delivery_points() {
         };
         assert_eq!(
             ceiling
-                .check_forward(panel.work, service, service - 1)
+                .check_forward(PanelPrice::plain(panel.work), service, service - 1)
                 .is_ok(),
             delta >= 0
         );
     }
     let large = config("large");
     let base_large = large.worst_panel_work().unwrap();
-    let decay =
-        check_after_decay(params, base_large, large.service_work().unwrap(), 12, 4).unwrap();
+    let decay = check_after_decay(
+        params,
+        PanelPrice::plain(base_large),
+        Maxima {
+            service: large.service_work().unwrap(),
+            job: 0,
+        },
+        12,
+        4,
+    )
+    .unwrap();
     assert_eq!(
         decay.landing,
         forward_reserve(base_large, large.service_work().unwrap(), 0).unwrap()
@@ -585,7 +594,7 @@ fn scale_limits_forward_reserve_and_delivery_points() {
     assert!(
         decay
             .check_forward(
-                price(&large, 512).panel(&scheduled).unwrap().work,
+                PanelPrice::plain(price(&large, 512).panel(&scheduled).unwrap().work),
                 large.service_work().unwrap(),
                 0
             )
@@ -597,6 +606,8 @@ fn scale_limits_forward_reserve_and_delivery_points() {
         panel: base_panel,
         service,
         coefficients: v.coefficients,
+        test: 0,
+        job: 0,
     };
     let retrieval = schedule(4, 2, "all").retrieval_positions();
     assert_eq!(v.stored_positions + retrieval, v.with_retrieval);

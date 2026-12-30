@@ -131,8 +131,8 @@ fn set(rows: &mut [ParameterRow], file: u8, name: &str, triple: (u128, u128, u12
 fn reject_partial_founder() {
     let table = ParameterTable::founding(SafetyMoney::default()).unwrap();
     let wire = table.encode_to_vec();
-    assert_eq!(&wire[..4], &[1, 0, 0xbf, 1]);
-    assert_eq!(table.rows().len(), 191);
+    assert_eq!(&wire[..4], &[1, 0, 0xc1, 1]);
+    assert_eq!(table.rows().len(), 193);
     assert!(table.is_founding());
     assert_eq!(ParameterTable::decode_founding(&wire).unwrap(), table);
     // The prepared decoder never selects the founding schema from the bytes.
@@ -375,7 +375,7 @@ fn reject_partial_founder() {
     assert_ne!(tiny.rules.scorer, bundle.rules.scorer);
     assert_ne!(tiny.genesis.hash(), bundle.genesis.hash());
     assert_eq!(tiny_table.value(6, "Steps"), Some(32));
-    assert_eq!(tiny_table.rows().len(), 191);
+    assert_eq!(tiny_table.rows().len(), 193);
 }
 
 /// A founding genesis accepts only the starting inventory of its own model
@@ -393,7 +393,7 @@ fn founding_table_matches_its_profile() {
         (production.value(6, "Steps"), tiny.value(6, "Steps")),
         (Some(16_777_216), Some(32))
     );
-    assert_eq!((production.rows().len(), tiny.rows().len()), (191, 191));
+    assert_eq!((production.rows().len(), tiny.rows().len()), (193, 193));
     for (table, model, accepted) in [
         (&tiny, Profile::NacreTiny, true),
         (&production, Profile::NacreTiny, false),
@@ -529,6 +529,7 @@ fn post_decay_and_one_over() {
         let limits = MigrationLimits {
             unbonded,
             positions: 32_768,
+            forward_positions: 32_768,
             ceilings,
         };
         check_migration(work, 1, limits, genesis, &x, &x)
@@ -543,35 +544,16 @@ fn post_decay_and_one_over() {
     // After decay to one unit with that layout and enlarged maxima.
     let parameters = CapacityParameters::from_table(&table);
     let field = nacre_rules::capacity::shortest_editable_field(&zero).unwrap();
-    let decayed =
-        check_safety_after_decay(parameters, reveal, unbonded, &x, genesis, field, 256).unwrap();
+    let decayed = check_safety_after_decay(parameters, reveal, &x, genesis, field, 256).unwrap();
     assert_eq!(decayed.slots, 1);
     assert_eq!(decayed.maxima, genesis);
-    assert!(check_safety_after_decay(parameters, reveal, unbonded, &x, genesis, field, 3).is_err());
+    assert!(check_safety_after_decay(parameters, reveal, &x, genesis, field, 3).is_err());
     let mut narrow = parameters;
     narrow.payload_unit = 75;
-    assert!(check_safety_after_decay(narrow, reveal, unbonded, &x, genesis, field, 256).is_err());
+    assert!(check_safety_after_decay(narrow, reveal, &x, genesis, field, 256).is_err());
     let bytes = parameters.chunk_limits(Exponents::default()).bytes;
-    assert!(
-        check_safety_after_decay(parameters, reveal, unbonded, &x, genesis, bytes / 2, 256).is_ok()
-    );
-    assert!(
-        check_safety_after_decay(
-            parameters,
-            reveal,
-            unbonded,
-            &x,
-            genesis,
-            bytes / 2 + 1,
-            256
-        )
-        .is_err()
-    );
-    let minimal = 2 * x.panel + 4 * x.job + (1 << 30);
-    assert!(check_safety_after_decay(parameters, reveal, minimal, &x, genesis, field, 256).is_ok());
-    assert!(
-        check_safety_after_decay(parameters, reveal, minimal - 1, &x, genesis, field, 256).is_err()
-    );
+    assert!(check_safety_after_decay(parameters, reveal, &x, genesis, bytes / 2, 256).is_ok());
+    assert!(check_safety_after_decay(parameters, reveal, &x, genesis, bytes / 2 + 1, 256).is_err());
 
     // The zero-bond envelope: positions, raw bytes and production work.
     let at = ZeroBond {
@@ -616,6 +598,7 @@ fn post_decay_and_one_over() {
     let open = |unbonded| MigrationLimits {
         unbonded,
         positions: 32_768,
+        forward_positions: 32_768,
         ceilings: wide_open,
     };
     assert!(check_migration(small, 32_767, open(m), maxima, &old, &new).is_ok());
@@ -665,4 +648,74 @@ fn post_decay_and_one_over() {
     assert!(cheap_check(at_failure.predecessor, cheap_success).is_ok());
     assert!(cheap_check(failure - 1, cheap_success).is_err());
     assert!(cheap_check(failure, cheap_success - 1).is_err());
+}
+
+/// 10 §6: the one-unit `d ≤ 32768` of the mandatory job and the `d+1` forward
+/// position under the live limits are separate checks. The review's
+/// launch-shaped candidate changes one dense 0 gate projection field at
+/// dense 0 width 4,096 and MTP width 42,240: exactly 32,768 replacement
+/// positions, accepted at position multiplier 2.
+#[test]
+fn migration_accepts_the_exact_one_unit_endpoint() {
+    const T: u128 = 1_000_000_000_000;
+    let milli = |work: u128| (work + T / 2000) / (T / 1000);
+    let table = ParameterTable::founding(SafetyMoney::default()).unwrap();
+    let mut config = nacre_store::Manifest::genesis(Profile::Nacre)
+        .unwrap()
+        .config()
+        .clone();
+    let launch_service = config.service_work().unwrap();
+    for (feed_forward, new) in [
+        (&mut config.layers[0].feed_forward, 4_096),
+        (&mut config.mtp.feed_forward, 42_240),
+    ] {
+        match feed_forward {
+            nacre_model::FeedForward::Dense { width }
+            | nacre_model::FeedForward::Moe { width, .. } => *width = new,
+        }
+    }
+    let x = SafetyPrice::of(&config, 0).unwrap();
+    let price = x.price().unwrap();
+    // M on the actual policy 3 panels with no uncovered tests: the review's
+    // 226.751T, split across the two panels beside 32,768 positions.
+    let panels = 226_751 * T / 1000 - 32_768 * (1 << 30);
+    let work =
+        MigrationWork::measured([panels / 2, panels - panels / 2], price, 0, 32_768).unwrap();
+    let m = work.total().unwrap();
+    assert_eq!(m, 226_751 * T / 1000);
+    assert!(m <= table.value(6, "UnbondedBudget").unwrap());
+    let maxima = Maxima {
+        service: launch_service,
+        job: x.single().unwrap(),
+    };
+    let outcome = m + price.forward(maxima.service, x.service).unwrap();
+    assert_eq!(milli(outcome), 633_564);
+    let ceilings = SwitchCeilings {
+        predecessor: 720 * T,
+        successor: 720 * T,
+    };
+    let limits = MigrationLimits {
+        unbonded: table.value(6, "UnbondedBudget").unwrap(),
+        positions: 32_768,
+        forward_positions: 65_536,
+        ceilings,
+    };
+    // d = 32768 at the one-unit limit, d+1 = 32769 ≤ 65536.
+    assert_eq!(
+        check_migration(work, 32_768, limits, maxima, &x, &x),
+        Ok(())
+    );
+    assert_eq!(
+        check_migration(work, 32_769, limits, maxima, &x, &x),
+        Err(Error::InvalidValue("migration positions"))
+    );
+    // At position multiplier 1 the d+1 forward position no longer fits.
+    let one = MigrationLimits {
+        forward_positions: 32_768,
+        ..limits
+    };
+    assert_eq!(
+        check_migration(work, 32_768, one, maxima, &x, &x),
+        Err(Error::InvalidValue("migration positions"))
+    );
 }

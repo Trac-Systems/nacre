@@ -132,7 +132,9 @@ Keep settled registration debits here and reconstruct live
 exclusions and region locks under 06.
 Write permanent fact 22 for each accepted position (zero-based), 23 for
 every block from height 1 (gain may be zero) and 24 at settlement of a bounty.
-Keep 22 even at zero author share. Only a policy 2 standalone repair
+For ordinary improvements write each verified 04 net gain D+C−K in
+22 and their sum in 23. Keep 22 even at zero author share.
+Only a standalone repair under 16
 permits zero gain in 22. For that repair bind the installed model
 and zero gain in 23 under [16 Edit and repair acceptance](16-safety.md#edit-and-repair-acceptance).
 Resolve genesis facts directly from Genesis.
@@ -1116,8 +1118,8 @@ both sides of every tag, loads included, ≤declared ceiling and within 06 aggre
 Charge prescribed raw work when run even on later revert. Use 03 score under the pinned
 contract and 05 raw units. Utility is negative nearest-even mean raw loss across **all**
 targets (sum losses then divide by 128 × job count). Store signed after minus before per
-tag and revealed=true once. No size credit or change to block gain. Keep published test
-bytes in signed history.
+tag and revealed=true once. No shrink credit, growth charge or change to block gain.
+Keep published test bytes in signed history.
 
 Settle after successful reveal or at h>reveal_by. On reveal split among positive differences
 at least min_gain by 07 largest remainder with tag order breaking ties. If none qualify

@@ -70,15 +70,17 @@ the embedding, the final norm and the head (and may add structure); the trainer 
 all-zero trainable tensors from small random values. Weight-space needs nonzero
 activations and returns exit 4 on the zero model.
 
-Growth is function preserving before training: Widen appends zero `down_proj` columns
-and random `gate`/`up` rows; Allocate adds a disabled slot (Enable is the scored step);
-AddLayer appends a bypassed zero layer, and with ClearBypass the new layer starts with
+The network initializes new cells to positive zero. Allocate adds a disabled slot
+and AddLayer appends a bypassed layer. Enable and ClearBypass can change predictions.
+The trainer starts a widened layer with zero `down_proj` columns and random
+`gate`/`up` rows. With ClearBypass the new layer starts with
 mixing near the identity and its output gate near zero. Grow (production only) follows
 the spec 01 coordinate map on all eleven axes (checked bit for bit against
 `Weights::grow` in `tests/test_grow.py`); new coordinates that only read still-zero
 channels start random (for example new input columns, new heads' query/key/value rows,
 new key channels), the side that writes them stays zero, and new gains on exposed
-channels stay zero, so the function is unchanged until training.
+channels stay zero. The exported edit must include a bit-changing ordinary write
+after a neutral expansion. The network scores and prices the whole edit once.
 
 ## Data
 
@@ -108,10 +110,25 @@ logs; the data references travel in `recipe.json`.
 `evaluate` prints `heldout` {loss_before, loss_after, tokens, gain_per_token} (int8
 emulation), `check_local` {valid, detail, at, seconds} from the exact `work check-local`
 (`{"valid": false, "skipped": true}` with `--no-exact`), `exact` (job IDs and the raw
-verdict) and `gain` {estimated, floor, required, se} in 2^-32 ticks: an estimate of the
-spec 05 acceptance test with held-out windows standing in for loss families,
-estimated D = mean(summed gain)/128, se = s/sqrt(1000), required = Floor (4295) + 8 se.
-The block demand is not known locally and is not reported.
+verdict) and `gain` {estimated, floor, required, se}. One tick is 2⁻³² nat per
+target. The trainer uses held-out windows in place of loss families to estimate
+quality gain D. It divides each summed loss reduction by 128, expresses it in
+ticks and takes the mean. It estimates `se` as the sample standard deviation
+divided by √1000 and reports `required` from `4295 + 8 × se`. These estimates
+exclude the size adjustment and the block's demand.
+
+For an ordinary improvement the network compares **net gain** `G = D + C − K`
+with that threshold on the actual draw. Credit C is one tick per full 1,281 cells
+saved below the previous record low. For `grow`, count all newly allocated cells,
+even disabled slots, zeros and draft weights. At or below 549,913,472 cells,
+`K = ceil(added / 5124)`. Above that size the charge for a fixed percentage
+increase falls roughly with the inverse cube root of size. Use the
+[integer rule in spec 04](../../../spec/04-edits.md) on the model immediately
+before the edit. Adding one initial routed expert costs 154 ticks, so at zero
+standard error the edit needs at least 4,449 quality ticks to clear the floor.
+If the gain does not pay for the added size, reduce the expansion or train further.
+Standalone safety repairs cannot add cells and receive zero credit and net gain.
+An approved migration has no growth charge or shrink credit.
 
 ## Forward semantics and parity
 
@@ -129,6 +146,11 @@ unit divisors. Per-position parity against the CPU scorer and its tolerances are
 CUDA gets `set_per_process_memory_fraction`, and the measured peak after the first step
 is checked again. `seconds` and `steps` end training; the edit is built from the state
 reached. A CUDA out-of-memory error also exits 3.
+
+The network budgets scoring work separately from these local training costs.
+Registration, landing, slot counts, score bonds and migrations use one scoring
+price rule. Registration checks the declared layout alone. Landing checks the
+live sequence and block totals. Recheck capacity if the parent changes.
 
 ## CUDA
 

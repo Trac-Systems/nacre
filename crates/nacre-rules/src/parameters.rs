@@ -36,15 +36,21 @@ fn outcome_row(file: u8, name: &str) -> bool {
     file == 5 && name.starts_with("Outcome")
 }
 
+/// A row the 160-row legacy schema predates: the answer rows and the two
+/// 04 growth charge rows.
+fn after_legacy(file: u8, name: &str) -> bool {
+    outcome_row(file, name) || (file == 4 && matches!(name, "GrowthCells" | "GrowthCellsPerTick"))
+}
+
 /// The row schema selected by an authenticated definition. A table never
 /// selects its own schema from an untrusted hint.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Schema {
-    /// The 160-row inventory without answer rows.
+    /// The 160-row inventory without answer rows or growth charge rows.
     Legacy,
-    /// The 174-row inventory, with the prepared or active 06 Version.
+    /// The 176-row inventory, with the prepared or active 06 Version.
     Prepared,
-    /// The 191-row founding safety inventory with 06 Version (8,8,8).
+    /// The 193-row founding safety inventory with 06 Version (8,8,8).
     Founding,
 }
 
@@ -53,7 +59,7 @@ impl Schema {
         let base = PARAMETER_DEFINITIONS
             .iter()
             .copied()
-            .filter(move |def| self != Self::Legacy || !outcome_row(def.file, def.name));
+            .filter(move |def| self != Self::Legacy || !after_legacy(def.file, def.name));
         let additions = FOUNDING_ADDITIONS
             .iter()
             .copied()
@@ -331,7 +337,7 @@ impl ParameterTable {
         }
     }
 
-    /// Construct the 191-row founding safety table from the 174-row inventory,
+    /// Construct the 193-row founding safety table from the 176-row inventory,
     /// 06 Version (8,8,8), the seventeen fixed additions and the bound money.
     pub fn founding(money: SafetyMoney) -> Result<Self, Error> {
         money.check()?;
@@ -368,7 +374,7 @@ impl ParameterTable {
     }
 
     /// Require exactly the starting founding inventory of one genesis model
-    /// profile: the 174-row inventory with the six tiny overrides only on
+    /// profile: the 176-row inventory with the six tiny overrides only on
     /// the tiny profile, Version (8,8,8), the fixed additions and this
     /// table's own six money terms. Schema, ranges and joint predicates alone
     /// admit the other profile's puzzle values as well.

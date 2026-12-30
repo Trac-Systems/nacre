@@ -4,9 +4,9 @@ Two producers can see the same openings in opposite orders. If each could
 also choose its own draw, neither a reservation nor the measured advantage
 of one proposal over the other would have a common reference. Nacre records
 registrations, draw inputs, openings and payments on one proof-of-work
-chain. The chain with the most accumulated work is selected. Gain decides
-whether a block may carry an improvement and how its reward is divided,
-never which history wins.
+chain. The chain with the most accumulated work is selected. Net gain
+determines whether a block meets improvement demand, how the author pool
+is divided and how much weight each upgrade signal carries.
 
 \subsection{The work chain}
 
@@ -95,8 +95,9 @@ parent model, declaration, fee, author pledge, repair flag and work stamp.
 The hidden digest binds a fresh secret salt and the precise payload
 identifier to the version, network, anchor, start, trial and author. A
 distinct payer must authorize sponsorship. The author also signs the
-pledge with a separate master signature, which no sponsor, delegate,
-session or mining key can supply. At opening the author signs the
+pledge separately under master authority or an eligible session with
+permission 47. A sponsor, delegate or mining key cannot pledge on the
+author's behalf. At opening the author signs the
 registered commitment identifier, context, draw identifier, salt, payload
 identifier, encoded length and proposal signals. Any peer can forward the
 opening without acquiring its reward rights.
@@ -110,16 +111,18 @@ checks each against the start's snapshot and again at the visit. It skips a
 failing candidate or one whose author is already registered in any live
 trial. On success it registers the commitment, locks the pledge and burns
 the fee. A skip has no effect, and identical hidden fields or payloads
-under different authors reserve nothing. Every registration is for one
-assigned exam. The author must land the exact authorized opening at \(b\)
+under different authors reserve nothing. Registration reserves the author's
+turn for one exam. It reserves neither a region nor scoring capacity.
+The author must land the exact authorized opening at \(b\)
 or forfeit the attempt with its stamp, fee and priority.
 
 For the landing trial the registered records are ordered by registration
 height, then by the ascending hash of the version, network, anchor, trial,
 seed and core identifier, with the core identifier breaking ties. The
 accepted list must be a strictly increasing subsequence of that order, with
-unique authors, pairwise compatible regions and at most eight commitments
-at one unit of capacity. A signed expected parent applies only at the first
+unique authors and pairwise compatible regions. At one unit of each resource
+up to eight commitments can register for a trial but only one edit can land.
+A signed expected parent applies only at the first
 accepted position and must equal the parent model. The header commits to
 the ordered identifiers of the accepted commitments, and the body commits
 to every registration, including skipped bytes.
@@ -132,13 +135,14 @@ It may omit a harmful or unavailable edit or the entire batch. Every listed
 edit must pass. Settlement first applies due events and the block's
 registrations, then executes its transactions, then applies the listed
 edits to the actual parent in order. The block binds the transaction
-receipts, successive model identifiers, gains, final state and the
+receipts, successive model identifiers, net gains, final state and the
 producer's score bond and its authorization. Validators check the entire
 transition privately before installing any of it.
 
-Consider an illustrative first improvement with no size credit and all
-guards passing. In units worth 1600 gain ticks each, the first edit reduces
-loss from 100 to 94. A second would reduce the original loss by five, yet
+For a payout example assume two slots, a funded bond, unchanged size
+and passing guards. Both size terms vanish. In units worth 1600 gain
+ticks each, the first edit reduces loss from 100 to 94. A second would
+reduce the original loss by five, yet
 raises 94 to 96. The producer omits it. A third takes 94 to 89. At standard
 errors 640 and 450, the two selected gains 9600 and 8000 exceed their
 thresholds of 9415 and 7895. Together they reach 17600, above the initial
@@ -146,23 +150,73 @@ target of 17180. The first edit alone would fail to make an improvement.
 This calculation illustrates the dependence of payment on the selected
 prefix. The rewards section divides the resulting reward.
 
-A separate budget prices the full panel on the baseline and on every
-selected child, including loads, hashing and worst-case generations. Storage
-charges cover declared destinations and all positions affected by a change
-of layout, plus distinct copy sources and changes to layer configurations.
-Charges add across edits even if changes cancel. Each charged position adds
-\(2^{30}\) units. Migration, bounty and dispute jobs add their prescribed
-costs even when a scored action reverts. The total must fit
-12600000000000000 raw work units. Other limits include 4096 charged
-positions, 4294967296 charged chunk bytes and 134217728 payload bytes per
-block. A growing model must leave room for two worst-case panel evaluations
-and a minimal change, with additional headroom for protected historical
-claims. Neither cached execution nor private sampling reduces consensus
-charges.
+\subsection{One price for scoring work}
+
+Registration, landing, slot counts, bond checks and migration all use the
+work rule of specifications~03, 06 and 16. The same layout and jobs have
+the same price at each stage. Registration checks each declaration alone
+on its anchor. At landing the effective multiplier for each resource is
+the lesser of its anchor and live values. Recheck the actual sequence
+and block totals. A changed parent, lower capacity or competing work can
+still affect inclusion.
+
+Let \(p(X)\) be the reserved panel price for layout \(X\), including
+loading, manifest hashing and all eight generated safety jobs. Let
+\(A(X)\) price one such job on an already loaded model. With effective
+score multiplier \(x\), base work \(b_x=720000000000000\,x\), parent \(P\)
+and \(E=84672+65536+56\) reserved bytes per comparison at defaults,
+the slot count is
+\begin{equation}
+ \min\left(x,\max\left(1,\left\lfloor
+ \frac{b_x}{p(P)+4A(P)}\right\rfloor-1\right),
+ \left\lfloor\frac{2^{20}x}{E}\right\rfloor\right).
+\end{equation}
+The four extra jobs allow for uncovered permanent tests. To compute the
+budget let \(V\) be the largest price of a 32767-input service job with
+load over installed releases. Let \(B\) be the largest price of a single
+safety job with load over installed and accepted intermediate models.
+Write \(F_P\) for the largest unexpired, unsettled and unrevealed bounty
+work commitment, zero if none. The budget is
+\begin{equation}
+ \mathcal{B}(x,P)=\max\{b_x,\ 2p(P)+4A(P)+2^{30}+V,\ F_P,\ 3B\}.
+\end{equation}
+These reserves can raise the budget without adding slots.
+
+For a nonempty landing charge the actual panel once on the baseline and
+once per accepted child, plus \(A(X)\) per uncovered test on each child
+and \(2^{30}\) per charged position. Positions include destinations,
+reshaped or remapped fields, distinct copy sources and configuration
+changes. Global width growth can exempt proven unchanged vocabulary tiles.
+Changes do not cancel across edits. At one unit the limits are 32768
+positions, \(2^{34}\) raw field bytes and \(2^{32}\) payload bytes.
+Check regular work against \(\mathcal{B}(x,P)\). Add coverage pages,
+evidence, migrations, bounties and disputes and check the total against
+\(\mathcal{B}(u,P)\) at the live score multiplier \(u\),
+including work performed on failure. Caching, early stops and sampling
+give no discount.
+
+For each growing result \(X\), include the new layout in both maxima,
+retaining larger earlier values. Two reserved panels on \(X\), four
+permanent tests, one position and the updated service reserve must fit
+the applicable parent budget. A minimal
+edit must also fit after all multipliers fall to one on the new layout.
+Preserve separate capacity for historical claims and evidence. These
+checks reserve future room without billing it as work performed today.
+
+At zero bond the single comparison must also fit the one-unit limits
+and 300000000000000 work units, including both panels, uncovered tests
+and positions. A migration must fit that work limit even with backing.
+At posting use worst panels and four candidate tests, then at measurement
+use the prescribed panels and actual uncovered tests. Check the attempted
+work plus future room separately for success and failure, applying both
+sets of limits on success and the predecessor's on failure. Charge a
+measured failure in full.
 
 \subsection{Demand and retries}
 
-Demand is tested only on a regular improvement. Let \(I\) be the parent's
+Demand is tested only on a regular improvement. The header records the
+sum of \(G_i=D_i+C_i-K_i\) over accepted improvements. A standalone
+repair cannot increase size and records zero gain. Let \(I\) be the parent's
 improvement count, \(Q\) its last demand and \(M(i)\) the upper median of
 the heights of up to 11 improvement blocks ending with the \(i\)-th. Set
 \(T=17180\) while \(I=0\) and \(T=Q\) while \(0<I<144+11\). Thereafter let
@@ -189,15 +243,15 @@ improvement pays no improvement reward.
 \subsection{Split verification}
 
 The producer scores all items, including guards, and reproduces every row
-on both endpoints before mining. Under the founding profile each comparison
-has 1552 rows, the 1544 positions of the drawn exam followed by eight
-generated tool jobs at positions 1544 through 1551. Each committed result
+on both endpoints before mining. In production each comparison has 1008
+rows, the 1000 drawn text windows followed by eight generated safety jobs
+at positions 1000 through 1007. Each committed result
 contains a comparison number, position, kind, ordinal and both score rows
 with their component checks, and for generated jobs both complete
 histories. Its digest binds the draw and both manifest identifiers. A
 Merkle root authenticates the ordered list of digests. With \(n\) accepted
 edits and \(m\in\{0,1\}\) measured migration comparisons there are
-\(1552(n+m)\) rows. Comparison zero, when present, is the migration, even on
+\(1008(n+m)\) rows. Comparison zero, when present, is the migration, even on
 a measured failure. Regular comparisons start at one. A validator checks
 all domains, counts and indices and requires each intermediate child column
 to equal the following baseline byte for byte. It derives every statistic
@@ -207,8 +261,9 @@ What varies is how many rows the validator independently regenerates.
 Producers, full audits, blocks without a score bond and standalone repairs
 replay every row on both sides. A block without a bond may carry only one
 comparison, within a smaller work ceiling. On every comparison of a backed
-block, including a measured migration failure, every validator checks each
-causal identifier of the two bait jobs at positions 1546 and 1547 on both
+block eligible for sampling, including a measured migration failure,
+every validator checks each causal identifier of the two bait jobs at
+positions 1002 and 1003 on both
 sides. It reserves this mandatory work for all comparisons together with
 all auxiliary jobs, then prices each comparison as two sampled sides,
 without sharing an endpoint. It takes the largest \(q\leq\min(m+n,4)\) for
@@ -223,10 +278,10 @@ taking
 \begin{equation}
  s_g=\min(N_g,\max(1,\lceil N_g/32\rceil))
 \end{equation}
-positions. The 940 short loss, 60 long loss, 512 graded and 32 generation
-positions and the six remaining generated jobs thus receive 30, 2, 16, 1
-and 1 checks, or 50 positions per sampled comparison besides the two bait
-jobs. Randomness must be fresh and private, independent across candidates,
+positions. The 932 short loss windows, 68 long windows and six remaining
+generated jobs receive 30, 3 and 1 checks, respectively, or 34 positions
+per sampled comparison besides the two bait jobs. Randomness must be
+fresh and private, independent across candidates,
 comparisons and groups. Using a public seed would let the producer predict
 the checks. The validator stores its choices privately by mined block and
 reuses them after a restart. It cannot reroll a detected failure. If private
@@ -240,7 +295,7 @@ pages and other auxiliary jobs retain their full checks.
 A mismatch is grounds for immediate rejection and relay. Anyone can supply
 the mined block identifier, the disputed result and its Merkle path. For
 comparison \(i\) and zero-based position \(p\), the index is
-\(1552(i+m-1)+p\). The verifier authenticates the mined ancestry, trial or
+\(1008(i+m-1)+p\) in production. The verifier authenticates the mined ancestry, trial or
 migration, delay, pool view, draw, two models, list count, position and
 exact result bytes. With those inputs it runs one item on each side under
 the historical rules. Any difference, even a component that leaves the
@@ -263,8 +318,9 @@ A timely proven mismatch removes the block and its entire suffix, even on a
 node whose private sample passed. Rejection needs no balance, transaction
 inclusion or producer consent. Financial collection is a separate action on
 a replacement at the same height, parent and network. A funded external
-account using master authority can submit a compact filing as the first
-transaction, with zero tip and valid through that height only. The
+account using master authority or a session with permission 55 can submit
+a compact filing as the first transaction, with zero tip and valid
+through that height only. The
 replacement has room for at most one such filing. The target must be a
 sibling whose positive bond is backed by a mining grant in the common
 parent. A verifier authenticates that sibling's header, work, grant and

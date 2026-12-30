@@ -4,7 +4,7 @@ from typing import Callable
 from . import bounties, grants, market, payments, safety, upgrade
 from .fees import base_fee, fee_rate, reserve as fee_reserve
 from .authority import ChangeAuthority, eligible_session
-from .consensus import BUDGET, Header, Pending, _isolated_net, rule_values
+from .consensus import BUDGET, FOUNDING_ROWS, Header, Pending, _isolated_net, rule_values
 from .crypto import (SAFETY_POLICY, read_key, read_proof, read_rule, safety_claim_digest, transaction_version,
                      validate_rule, verify_rule, verify_session)
 from .families.api import InvalidCommitment
@@ -21,7 +21,6 @@ FILING_SIBLINGS = 64
 FILING_BYTES = 2133
 SAFETY_SIGNED_BYTES = 65536
 LANDING_BYTES = 2304
-SAFETY_ROWS = 1552
 
 
 @dataclass(frozen=True)
@@ -550,18 +549,21 @@ class EvidenceContext:
         path = Reader(landing.path)
         path.version()
         index, count = path.uint(8), path.uint(8)
-        require(index == target.position * SAFETY_ROWS and count % SAFETY_ROWS == 0, "landing path location")
+        require(any(index == target.position * rows and count % rows == 0 for rows in FOUNDING_ROWS),
+                "landing path location")
         pair = self.pair(target, landing.encode())
         if pair is None:
             raise Pending("checked landing")
         require(pair.ordinary and pair.target == target and (pair.author, pair.gain) == (author, gain)
                 and (gain > 0 or pair.standalone_repair) and 0 <= target.position < pair.accepted_count
                 and (pair.before.id, pair.after.id) == (target.before, target.after), "checked landing identity")
-        require(count == pair.item_count == SAFETY_ROWS * pair.accepted_count and ordinal == pair.first_ordinal,
+        rows, remainder = divmod(pair.item_count, pair.accepted_count)
+        require(rows in FOUNDING_ROWS and not remainder and count == pair.item_count
+                and index == target.position * rows and ordinal == pair.first_ordinal,
                 "landing row origin")
         item = H("exam-result", u16(4) + target.draw + target.before + target.after + landing.row)
         path = Reader(landing.path)
-        read_list_proof(path, item, pair.item_root, target.position * SAFETY_ROWS, pair.item_count, MAX_U64)
+        read_list_proof(path, item, pair.item_root, index, pair.item_count, MAX_U64)
         path.finish()
         return pair
 

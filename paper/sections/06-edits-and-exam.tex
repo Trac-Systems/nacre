@@ -16,12 +16,17 @@ conflicts with another edit's intersecting read or write, even if the write
 restores the old bits. Different cells in the same chunk can be edited
 independently. The validator reconstructs the declaration from the opening
 and checks that every address still has its declared meaning after earlier
-accepted changes. Commitments cannot be rebased onto a different parent.
+accepted changes. An intervening structural change makes older commitments
+stale. An author may allow limited rebasing across heights under
+specification~04. The signature still binds the anchor and the edit.
+Only the selected openings within a trial must be mutually compatible.
 
-An optional structural operation comes first. It reserves the layout and
-affected tensors under their old and new names. Widening or appending a
-layer reserves the entire model. Ordinary operations read one frozen copy
-after the structural step. They replace values, copy an equal-shaped region,
+Structural operations come first. They reserve affected layers under
+their old and new bindings. Global width growth and appending a layer
+reserve the entire model. A sequence may expand the layout and then
+activate slots or layers, or it may release experts. Ordinary operations
+read one frozen copy after these steps. They replace values, copy an
+equal-shaped region,
 write positive zeros or add a scaled low-rank product. Their destinations
 are disjoint. A copy sees the frozen source even if the same edit writes
 there.
@@ -37,11 +42,12 @@ new state exposed to scoring.
 
 The protocol checks the declared kind of an edit against the actual change.
 Adding capacity, refining or replacing weights, merging changes and pruning
-all face the same draw and guards. Each payload may contain at most 256
-operations and 67108864 bytes. A low-rank operation with an \(m\times n\)
-destination and rank \(r\) costs \(mnr\) products. Rank is bounded by 64 and
-the combined low-rank product limit is 134217728 per payload and 268435456
-per block.
+all face the same draw and guards. A low-rank operation with an \(m\times n\)
+destination and rank \(r\) costs \(mnr\) products. At one unit of each
+resource, the limits include 65536 operations, rank 64, \(2^{32}\) products
+and \(2^{32}\) payload bytes. They apply to each edit and to the selected
+sequence, using the maximum rank. Operation counts scale with enrollment
+capacity and the other three limits with data capacity.
 
 \subsection{Public families and a reproducible draw}
 
@@ -64,15 +70,16 @@ start of a contiguous loss window. The resulting ordered panel identifies
 every family, problem and window. Baseline and child must see the identical
 panel.
 
-The loss portion draws 1000 families. Text and knowledge supply 300 and code
-supplies 200. Mathematics and other languages supply 120 each. The
-instructions and dialogue category contributes 100, tool use another 100 and
-long context 60. Each window scores 128 target tokens. The first 940 windows
-have 32 context tokens each. The last 60 have 1920 each. Thus the loss score
-covers 128000 targets on 273280 input positions. The long-context share of
-the paid exam tests a much shorter horizon than the model permits.
+The production draw takes 1000 loss families. Text and knowledge supply
+333, code 222, mathematics and other languages 133 each, instructions
+and dialogue 111, and long context 68. Every window scores 128 targets.
+The 932 short windows have 32 context tokens each and the 68 long windows
+have 1920 each, for 128000 targets on 288384 input positions. The exam
+also includes eight generated safety jobs with veto power and zero paid
+weight. The broader test profile uses 940 short and 60 long windows,
+including tool-use text, plus the graded and generation checks below.
 
-\subsection{Measuring behavior}
+\subsection{Measuring behavior in the test profile}
 
 A loss score conditions on a supplied history. To ask how a model will
 respond to a changed state, a mistaken earlier action or a conflicting
@@ -108,7 +115,7 @@ success when a necessary fact is absent. Separate guards track coverage and
 correctness over all complete cases. Refusing hard questions might improve
 accuracy among answered cases, but that ratio earns no points.
 
-\subsection{Generation as a veto}
+\subsection{Generation as a veto in the test profile}
 
 The model also generates answers for four families in each of eight kinds.
 These test repetition and stopping, JSON, a tool call, stateful tool
@@ -131,23 +138,26 @@ points.
 
 For a loss family use the negative of its raw loss sum divided by 128,
 rounded to nearest even. Let \(L\) sum these utilities and \(B\) sum the
-graded family values. Write \(M_0\) for the effective baseline and \(M_i\)
-for the model after the first \(i\) accepted edits. On the common draw
+graded family values, zero in production. Write \(M_0\) for the effective
+baseline and \(M_i\) for the model after the first \(i\) accepted edits.
+On the common draw
 define
 \begin{align}
  U(M)&=\operatorname{rn}(2048L+1000B,2048000),\\
  D_i&=U(M_i)-U(M_{i-1}).
 \end{align}
-A loss family carries weight \(1/1000\) and a graded family \(1/2048\). All
-graded behavior together can contribute up to one quarter nat per target.
+A loss family carries weight \(1/1000\). In the test profile each graded
+family carries \(1/2048\), together worth up to one quarter nat per target.
 Rounding endpoints gives an exact identity on a fixed draw, \(\sum_i
 D_i=U(M_n)-U(M_0)\). This identity need not hold across heights with
-different draws. In the tool example from the introduction, the second
+different draws. Net gain also includes each edit's size adjustment.
+In the tool example from the introduction, the second
 contributor earns only the benefit that remains once the first edit is in
 place.
 
 Pairing retains the covariance between two evaluations of the same family
-\cite{s1arxiv241100640}. For each of the seven loss and ten graded strata
+\cite{s1arxiv241100640}. Production has six paid loss strata. The test
+profile has seven loss and ten graded strata. For each paid stratum
 \(k\), let \(d_i\) be the raw within-family difference, \(n_k\) its quota
 and \(w_k\) the corresponding denominator, 1000 or 2048. Include zeros.
 Compute
@@ -163,37 +173,69 @@ all others unchanged gives \(D=1000\) and \(\operatorname{se}=1000\). A
 concentrated gain can therefore have a large uncertainty relative to its
 mean.
 
-\subsection{Guards and credit for reducing size}
+\subsection{Guards and the price of changing size}
 
 For each guard over \(n\) paired observations, use higher-is-better values
 \(u\) and require
 \begin{equation}
  \sum u_{\mathrm{child}}+n\delta\geq\sum u_{\mathrm{parent}} .
 \end{equation}
-The per-observation margin \(\delta\) is 42949673 raw units for each loss
-kind and 21474836 for each graded kind. It is zero for clean recovery,
+The per-observation margin \(\delta\) is 42949673 raw units for each paid loss
+kind. In the test profile it is 21474836 for each graded kind and zero for
+clean recovery,
 forced calibration accuracy, answerable coverage and accuracy separately,
 and each generation kind. A surplus on one cannot absorb a deficit on
 another. Numerical validity and exact verification of drafted outputs are
 mandatory. Relative guards let the uniform parent participate from genesis.
 
-Let \(S'\) count allocated cells after an edit and \(M_{\min}\) be the
-smallest count so far on this branch, initially the genesis count. Disabled
-and zero-filled storage still counts. Compute
+For each ordinary improvement let \(S\) and \(S'\) count allocated cells
+immediately before and after the entire edit. Let \(M_{\min}\) be the
+smallest count so far on the branch, initially the genesis count. Price
+the edit once, including a merge, against the preceding accepted model.
+If an edit is omitted, recompute all later prices and comparisons.
+The new minimum and shrink credit are
 \begin{align}
  M'_{\min}&=\min(M_{\min},S'),\\
- C&=\left\lfloor (M_{\min}-M'_{\min})/1281\right\rfloor,\\
- G&=D+C .
+ C&=\left\lfloor (M_{\min}-M'_{\min})/1281\right\rfloor .
 \end{align}
-Install the new minimum at every accepted prefix, discarding fractional
-credit. Require all guards, \(D\geq0\), and, at \(D=0\), a strict size
-reduction and positive credit. The inclusive per-edit threshold is
+Install the new minimum on acceptance even if \(C\) rounds to zero.
+With \(a=\max(0,S'-S)\), \(S_0=549913472\) and \(m=\max(S,S_0)\),
+the size rule in specification~04 gives the growth charge in ticks as
+\begin{align}
+ a_1 &= \left\lceil a S_0/m\right\rceil,\\
+ R &= \left\lfloor\sqrt[3]{\left\lfloor 2^{90} S_0/m\right\rfloor}\right\rfloor,\\
+ K &= \left\lceil \frac{a_1 R}{2^{30}\cdot5124}\right\rceil .
+\end{align}
+Use an integer cube root and keep both ceilings in order. Capacity
+multipliers do not scale the price. At \(S\leq S_0\)
+this reduces to \(K=\lceil a/5124\rceil\). Every increase costs at least
+one tick, including restoration of previously released cells. With no
+size change both terms vanish.
+
+The charge requires measured improvement to pay for storage that later
+versions inherit. A fixed price per cell would make the same percentage
+expansion ever more expensive as returns to scale diminish. Above \(S_0\)
+the unrounded price for a fixed fraction instead falls as \(S^{-1/3}\).
+The aim is to keep that price from becoming a barrier to useful growth
+before the existing gain floor does. The rule cannot guarantee that any
+particular expansion qualifies. At launch a \(10\%\) increase costs 10733
+ticks and doubling costs 107322. At \(10^{12}\) cells a \(10\%\) increase
+costs 880 ticks, rounding added cells down before pricing.
+
+Require all guards, \(D\geq0\), and, at \(D=0\), strict shrinkage with
+positive credit. Check \(D+C>K\) before subtraction. Otherwise the gain
+does not pay for the added size. Require a positive 64-bit unsigned result
+and apply the inclusive threshold
 \begin{equation}
- G\geq4295+8\operatorname{se}.
+ G=D+C-K\geq4295+8\operatorname{se}.
 \end{equation}
-Credit leaves uncertainty unchanged. There is no separate quality floor on a
-credited prune. Releasing one initial routed expert, its router row and bias
-saves \(3\cdot2048\cdot896+2048+1=5507073\) cells. At the first such low
-this earns 4299 ticks. Identical item results give zero paired error, so the
-release can pass the edit floor. Restoring the expert and removing it again
-earns no credit until the model falls below that low.
+Neither size term changes the paired error. The quality-only threshold
+is reported separately and need not pass for a credited prune.
+
+For example, one new routed expert at launch adds
+\(3\cdot512\cdot512+512+1=786945\) cells including its router row and
+bias. Thus \(K=\lceil786945/5124\rceil=154\). At zero paired error
+\(D=4449\) leaves \(G=4295\), exactly the floor. A sole edit facing
+initial demand of 17180 needs \(D\geq17334\). Releasing an expert of the
+same size from a record low earns only 614 ticks, leaving 3681 quality
+ticks required at zero error. Returning to a previous low earns nothing.

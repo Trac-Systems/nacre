@@ -48,7 +48,8 @@ are u64. Other wire indices are u32. Test bounds before
 allocation, decoding large arrays or materializing growth. Every malformed
 field, invalid conversion, integer overflow, out-of-bounds result, excess or
 unrecognized variant fails the edit. There is no truncation. All integer
-division here is unsigned floor division. Limits below apply **together**.
+division here is unsigned floor division unless a ceiling is specified.
+Limits below apply **together**.
 
 ## Region
 
@@ -298,7 +299,8 @@ Reject any transition outside 01. Each Allocate, Widen, AddLayer and Grow MUST
 preserve function. If any occur, require at least one ordinary write
 in the edit that changes bits relative to the initialized snapshot.
 One such write suffices for the entire neutral list. An independent
-repair in this payload can supply the measured gain. Release, Enable and ClearBypass can change function.
+write in this ordinary improvement can supply the gain needed to pay
+for growth. Release, Enable and ClearBypass can change function.
 Score the entire final transformation as one comparison, including
 where there are zero ordinary destinations. Only the neutral prefix
 is claimed equivalent. Prove it by composing 01's exact embeddings.
@@ -447,7 +449,7 @@ training or exam content. Enforce this boundary
 in the workbench and publishing process. Scripted arithmetic writes in
 05's isolated fixture replay are test vectors only. Never submit them as contributions.
 
-## Kinds and prune credit
+## Kinds and size pricing
 
 The author chooses an applicable kind. Validators MUST enforce that kind's
 predicate against the actual pre/post states. Kind gives no additional
@@ -467,98 +469,165 @@ ordinary operations with Grow. Release requires
 Merge or Prune. Zero of either sign compares as zero for the Add test. Kinds can describe overlapping intents.
 Payment depends only on the following measured quantities.
 
-**Size** `S` is the checked `u128` sum of independently stored, allocated
+### Size
+
+Size is the checked `u128` sum of independently stored, allocated
 model parameter cells in 01, each counted once, including zeros, frozen
 parameter values, allocated masked slots and retained router entries. Count
 tied owners once and independent equal tensors separately. Exclude absent
 slots, implicit coordinates outside h, alignment bytes, derived constants, masks, caches and export copies.
 A Release removes 3hF + h + 1 cells including the router row and bias.
 Clearing a cell without releasing storage saves nothing.
-The genesis minimum `M` is genesis S, 549913472 on production even at zero.
+The genesis minimum is the genesis size, 549913472 on production even at zero.
 
-For each accepted prefix let `S'` be the candidate size. In unsigned `u128`
-compute
+Let `S` and `M` be the size and historical minimum of the actual
+preceding accepted prefix, starting with the parent of the block.
+Let `S'` be the size after the entire candidate edit. Price once per
+edit, including a Merge, regardless of the number of operations or
+how many new cells affect scoring. Use the activated 04 parameters
+bound by 06. Neither the trial anchor nor the block's initial size
+fixes the price of a later edit.
+
+For an ordinary improvement compute the shrink credit `C`, growth
+charge `K` and next minimum `M'` in checked unsigned `u128`.
+Here K and R are local to the size calculation, independent of the
+06 delay and 07 reward. No capacity multiplier scales these prices.
 
 ```text
-saved = M - min(M, S')
-C     = saved div CellsPerTick
 M'    = min(M, S')
+saved = M - M'
+C     = saved div CellsPerTick
+
+added = S' - min(S, S')
+m     = max(S, GrowthCells)
+A1    = ceil(added × GrowthCells / m)
+R     = icbrt((2^90 × GrowthCells) div m)
+K     = ceil(A1 × R / (2^30 × GrowthCellsPerTick))
 ```
 
-One gain tick is one 05 raw Q32.32 unit (2^−32 nat per scored target).
-Discard fractional credit after each edit. Check C fits
-`u64`. Use the old minimum for this edit, install M' only on acceptance,
-including when C rounds to zero. Track the minimum through **every** accepted
-edit, including merges and edits paid for quality. At a migration take the
-smaller of the prior minimum and new S, without issuing credit. Commit M in
-06. Growth incurs no quality or gain penalty. Its reservation, storage
-and verification work remain subject to 02, 03, 06 and 07.
+Here `div` rounds down. For each ceiling take the quotient plus one
+iff the remainder is nonzero. Keep both ceilings in order. For integer
+x, `icbrt(x)` is the unique integer R with R³ ≤ x < (R+1)³. Use exact
+integer operations. The 02 manifest holds a 32-byte digest for every
+field of at most 65536 cells in fewer than 2^64 bytes, so each size is
+below 2^75. Thus the first numerator for growth is below 2^105, the
+cube-root input numerator below 2^120 and 1 ≤ R ≤ 2^30.
 
-Let `D:i64` be the signed paired quality gain of 05 (positive for lower
-combined loss). Reject `D < 0` even if C would cover the loss. For `D = 0`
-require a strict size reduction and positive C. With D nonnegative compute
-`G = u128(D) + C`, requiring a positive `u64` result. Add C as a constant
-to the mean only, leaving the measured paired uncertainty unchanged. Use G
-for the inclusive 06 test G ≥ Floor + 8×se, improvement demand, 07
-payout and 10 gain signaling. Only work counts for branch weight.
-All guards still apply. A pure behavior improvement can earn with
-unchanged text loss. A smaller model
-with identical scored outputs has zero paired variance and still must meet
-the floor and contribute toward improvement demand. Never require 05
-quality_pass separately on a credited prune.
+One tick is one 05 raw Q32.32 unit (2^−32 nat per scored target).
+Require C to fit u64. Discard each remainder after pricing. Install M'
+on acceptance even if C rounds to zero or quality alone would suffice.
+Commit the resulting minimum in 06.
+Growth has C=0, shrink has K=0 and unchanged size has both zero.
+Every positive addition costs at least one tick, including regrowth
+below a previous size. Existing reservation, storage, verification
+and delivery rules still apply.
 
-These quality, credit, gain and demand tests apply only to ordinary
-improvements. A policy 2 standalone repair under
-[16 edit and repair acceptance](16-safety.md#edit-and-repair-acceptance)
-still updates the minimum to M' on acceptance but earns no size credit.
-Compare its claimed quality with the actual nonnegative D and require
-claimed credit and gain zero regardless of size, both at unchanged size
-with D = 0 and on a record shrink whose computed C is positive. Keep
-every guard and the full replay. Waive strict shrink, positive credit
-and gain, quality_pass, Floor + 8×se and demand.
+At S ≤ GrowthCells, A1=added and R=2^30. The charge is one tick per
+started 5124 added cells, a quarter of the default shrink-credit rate
+before rounding. Above that size, for a given fractional expansion,
+the unrounded charge falls with the inverse cube root of S. This
+approximates diminishing quality returns. It gives no guarantee that
+a useful edit clears the gain threshold.
 
-Price before quality. Apply each listed edit to the actual preceding
-accepted prefix and price it there: S, the record minimum, S′, C with
-no carried remainder and the next minimum. Application checks only the
-claimed after model and credit, against C for an improvement and against
-zero for a standalone repair, and installs the candidate provisionally,
-so the next edit applies and prices on it. After scoring decide acceptance
-of an improvement once over the measured statistics and that price, in this order: guards
-pass, D ≥ 0, at D = 0 both S′ < S and C > 0 as separate tests, a positive
-checked u64 G = D + C, then the inclusive G ≥ Floor + 8×se with C outside
-the uncertainty. Report 05 quality_pass without requiring it. Then compare
-the claimed quality, credit and gain exactly. Decide a standalone repair
-in this order: guards pass, D ≥ 0, then claimed quality = D and claimed
-credit = gain = 0, with no shrink, gain, floor or demand test. A wrong claimed quality or
-gain with the right credit fails at this decision and still invalidates
-the block. A refused candidate leaves the minimum and the gain sum
-unchanged, and the next candidate is priced on the same record. Sum G
-widened and narrow once. The sum must equal header.gain and meet P's live,
-retry-adjusted demand. A standalone repair block instead has header.gain
-zero and no demand test. Policy 0 rows carry no record minimum. Validate
-S and S′ of the consecutive panel models and the credit already matched
-at application. A policy 1 landing carries the application's prices, each
-on the record the previous admitted edit left.
+### Price before quality
 
-At launch a first record-low release saves 786432 + 513 = 786945
-cells. At CellsPerTick=1281, C=614 with remainder 411. At se=0 it
-needs at least D=3681 to clear Floor=4295. Seven such releases in one legal list
-save 5508615 cells for 4300 ticks on the starting minimum. Test the
-final state once, including all guards and demand. Returning to the same
-low earns zero. Even a 5507073-cell release at h=2048, F=896 earns no
-credit while S′ stays above the historical minimum. Tiny gives
-floor(785/1281)=0. An equal-size ordinary repair earns on D alone under the same
-floor, uncertainty, guards and block demand. A guard-only change at
-D=0 cannot qualify as an improvement. A policy 2 standalone repair at
-unchanged size and D=0 is accepted with zero credit and gain, as in
-[16 landing vectors](16-safety-vectors.md#landing). MTP-only growth cannot improve main scores by itself.
+Apply each listed edit to the actual preceding accepted prefix.
+Check the claimed after hash and credit at application. For an
+improvement compare credit with C. Keep S, M, S', C, K and M' for
+the comparison and install the candidate and M' provisionally. K is
+derived locally and adds no field to the claim. After scoring, test
+each ordinary improvement in order.
 
-For example, in units of CellsPerTick, start at S = M = 100. A paying
-improvement expanding to 120 leaves M at 100. Returning to 100 earns zero
-size ticks. Going to 97 earns three, including if done directly from 120.
-Restoring 120 and shrinking to 97 again earns zero. The sum of credited cells
-can never exceed the fall in the minimum. A fixed-size model starting with
-no releasable slots cannot earn size credit until it sets a true new low.
+1. Require all guards to pass.
+2. Require the signed 05 paired quality gain `D:i64` to be nonnegative.
+3. At D=0 require both S' < S and C > 0. There is no separate cleanup
+   route for a prune.
+4. Form `u128(D) + C` and compare with K **before** subtracting.
+   If the sum is at most K, refuse with the reason
+   “the gain does not pay for the added size”. Otherwise require the
+   difference `G = D + C − K` to fit a positive u64. Keep K wide
+   through this comparison.
+5. Require `G ≥ Floor + 8×se` inclusively in widened arithmetic.
+   Neither C nor K enters the paired uncertainty. Report 05
+   quality_pass on D alone. Never require that flag separately, even
+   when checking a credited prune under the permanent tests.
+6. Match the claims exactly to quality=D, credit=C and gain=G.
+
+Use net G for the 06 header and improvement demand, 07 author
+shares and 10 gain votes. Sum the accepted G values in u128 and
+narrow once to u64. Require equality with header.gain and meet P's
+live retry-adjusted demand. A pure behavior improvement can earn
+on unchanged text loss. Useful delivery still tests positive D under
+06 and only work counts for branch weight.
+
+For a [16 standalone repair](16-safety.md#edit-and-repair-acceptance)
+refuse S' > S at application. Compare the claimed credit with **zero**
+at application, including on a new low that would earn C as an
+improvement. Install M'=min(M,S') on acceptance. Require full replay,
+all guards, D ≥ 0, then quality=D and credit=gain=0. Allow unchanged
+size and D=0 together. Waive the ordinary strict shrink, positive
+credit and gain, floor and demand tests. Require header.gain=0.
+An ordinary edit clearing the same tests uses ordinary pricing.
+A migration approved under 10 incurs no K and earns no C. Only on
+success set the minimum to the lesser of M and the installed size.
+
+A wrong claim or a listed refusal invalidates the block. When omitting
+a candidate leave the minimum and gain sum unchanged and rebuild
+every dependent prefix, price and comparison. Policy 0 rows carry no
+record minimum. Validate S and S' of the consecutive panel models
+and use the price checked at application. A policy 1 landing likewise
+uses each price on the record the previous accepted edit left.
+
+### Size examples
+
+Use the proposed values below. Fractional examples round the number
+of added cells down before pricing.
+
+| S | Expansion | Added cells | A1 | R | K (ticks) |
+|---:|---|---:|---:|---:|---:|
+| 549913472 | 1% | 5499134 | 5499134 | 1073741824 | 1074 |
+| 549913472 | 10% | 54991347 | 54991347 | 1073741824 | 10733 |
+| 549913472 | Double | 549913472 | 549913472 | 1073741824 | 107322 |
+| 549913472 | 2^31 cells | 2147483648 | 2147483648 | 1073741824 | 419103 |
+| 549913472 | One launch expert | 786945 | 786945 | 1073741824 | 154 |
+| 5499134720 | 10% | 549913472 | 54991348 | 498386806 | 4982 |
+| 1000000000000 | 10% | 100000000000 | 54991348 | 87969337 | 880 |
+
+Check rounding separately from shape legality. At S=5499134720,
+110390 added cells give A1=11039 and K=1. One more cell gives
+A1=11040 and K=2. Combining the ceilings would incorrectly charge
+one tick. At S=8×GrowthCells, R=536870912 exactly. Increasing S
+by one gives R=536870911.
+
+For one launch expert, D=154 fails before subtraction. D=4448
+gives G=4294 and misses Floor=4295 at se=0. D=4449 gives G=4295,
+enough at floor demand with all other tests passing. A sole edit at
+demand 17180 needs D≥17334. A disabled or MTP-only addition costs
+the same as an equal active addition and supplies no main gain by
+itself. If that first expert lands, a disjoint 811008-cell widening
+on S=550700417 costs 158 ticks. Omit the first edit and the same
+widening costs 159.
+
+A first record-low release saves 786432 + 513 = 786945 cells.
+At CellsPerTick=1281, C=614 with remainder 411. At se=0 it needs
+D≥3681 to clear Floor. As a standalone repair the same reduction
+must claim zero credit and gain and lowers M by 786945.
+Seven such releases in one legal ordinary list save 5508615 cells
+for C=4300 on the starting minimum. At D=se=0 and demand 4295
+accept G=4300 with passing guards and all other checks satisfied,
+even though quality_pass is false. Test the final state once.
+An equal-size ordinary repair earns on D alone. A guard-only change
+at D=0 cannot qualify as an improvement. See the
+[16 landing vectors](16-safety-vectors.md#landing).
+
+Returning to a previous low earns zero credit. Even a 5507073-cell
+release at h=2048, F=896 earns no credit while S' stays above M.
+Tiny gives floor(785/1281)=0. In units of 1281 cells, start at
+S=M=100. Expanding to 120 costs five ticks and leaves M at 100.
+Returning to 100 earns zero. Going to 97 earns three, including if
+done directly from 120. Restoring 120 from 97 costs six. Shrinking
+to 97 again earns zero. Total credited cells cannot exceed the fall
+in the minimum.
 
 ## Parameters
 
@@ -587,6 +656,8 @@ ranges apply to rule sets. A fixed value is its own range.
 | SettingsBytes | 16384 | 1–65536 | bytes per settings |
 | RefBytes | 1073741824 | 1–4294967296 | bytes per external digest input |
 | CellsPerTick | 1281 | 1–4294967296 | new historical minimum cells per gain tick |
+| GrowthCells | 549913472 | fixed | cells at or below which the growth rate is constant |
+| GrowthCellsPerTick | 5124 | fixed | added cells per tick at or below GrowthCells |
 
 Per-unit settings are proposed fixed **coefficients**. Multiply by 06's
 x_D for Cells, StructuralCells and Rank, x_R for Operations, Uses
@@ -656,4 +727,5 @@ rectangle or quantizer ripple. Streaming comparison is sufficient.
   including the largest that can fit each envelope. Check symbolic
   footprints, memory, application time and terminal overflow separately.
 - On the running network measure the reward and signaling weight of removable inactive
-  capacity at the CellsPerTick price. Keep the historical minimum and reject quality loss.
+  capacity at the CellsPerTick price and of additions under the growth charge.
+  Keep the historical minimum and reject quality loss.

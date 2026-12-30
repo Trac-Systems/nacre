@@ -131,6 +131,15 @@ SAFETY_FILING_BYTES = 2 + 32 + 32 + LIST_PROOF_BYTES                 # 2,133
 SAFETY_PAGE_ROWS = 31
 
 
+def safety_pair_bytes(rows):
+    """Canonical row-byte bounds for one founding comparison."""
+    if rows == SAFETY_ROWS:
+        return SAFETY_PAIR_BYTES
+    require(rows == draw_rows(3), "draw rows")
+    loss = stored_rows(3) * 39
+    return loss + SAFETY_JOBS * 49, loss + SAFETY_JOBS * SAFETY_ROW_BYTES
+
+
 class SafetyDraw:
     """Draw 3: Draw 1's stored selections unchanged, then eight logical kind-26 jobs.
 
@@ -801,7 +810,7 @@ def evaluate(draw, model, *, definition=None):
     result = Scores(draw.id, model.id, rows, histories, graded_diagnostics, SAFETY_SCORES if safety else V1,
                     draw.pool_policy if safety else SAFETY_POLICY)
     work = Work(model)
-    price = work.panel(graded)
+    price = work.panel(graded, pool_policy=draw.pool_policy if safety else 0)
     if safety:
         price["safety"] = SAFETY_JOBS * work.safety()
         require(sum(price.values()) <= MAX_U128, "panel work overflow")
@@ -916,8 +925,12 @@ def paired_test(parent, child, settings=None):
     for scores in (parent, child):
         for _ in scores._checked_rows():
             pass
-    rows = zip(parent.rows, child.rows)
-    loss, behavior, guards, variances = _stored_statistics(lambda _: next(rows), settings)
+    return paired_stored_test(zip(parent.rows, child.rows), settings)
+
+
+def paired_stored_test(rows, settings, table=QUOTAS):
+    rows = iter(rows)
+    loss, behavior, guards, variances = _stored_statistics(lambda _: next(rows), settings, table)
     endpoints = tuple(_i64(rn(_base_utility(a, b), UTILITY_DIVISOR), "endpoint width")
                       for a, b in zip(loss, behavior))
     before, after = (dict(L=a, B=b, U=value) for a, b, value in zip(loss, behavior, endpoints))

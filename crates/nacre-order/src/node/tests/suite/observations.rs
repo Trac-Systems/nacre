@@ -241,7 +241,7 @@ mod observations {
             let before = 1 + u128::from(gain) * cells;
             let credit = nacre_edit::prune_credit(before, 1, cells).unwrap();
             assert_eq!(
-                nacre_edit::credited_gain(stats.quality, before, 1, credit.credit).unwrap(),
+                nacre_edit::credited_gain(stats.quality, before, 1, credit.credit, 0).unwrap(),
                 gain
             );
 
@@ -368,6 +368,8 @@ mod observations {
             panel: 1_007_113_458_991_104,
             service: 20_000_000_000_000,
             coefficients: COEFFICIENTS,
+            test: 0,
+            job: 0,
         };
         for (retrieval, scale, level, exponent, positions, points, base_points) in [
             (true, 4, 2, 7, 5_647_232, 364_579_364, 26_104_540),

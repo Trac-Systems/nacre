@@ -4,7 +4,7 @@
 
 An external account's identifier is the hash of its initial authorization
 rule. A first voluntary NACRE transfer to a new account must credit at least
-200000 base units. Protocol credits can create an account with less. A
+two base units. Protocol credits can create an account with less. A
 credit alone never installs a signing rule. The first transaction the
 account authorizes must supply the matching rule, which the ledger installs
 on inclusion. Later rotation preserves the identifier and all 16 independent
@@ -34,7 +34,7 @@ hash. A singleton commits directly to the key and value digest. An absence
 proof terminates at an empty subtree or a different leaf on the matching
 prefix. The verifier checks the requested key, rebuilds the root and
 authenticates the complete state against the selected header. For state that
-requires a deposit, the initial rate is 1000 base units per byte of key and
+requires a deposit, the initial rate is one base unit per byte of key and
 encoded value. Some objects prepay space for later entries. The rate stays
 with the record, and deletion returns the deposit to its original funder.
 
@@ -72,11 +72,13 @@ data leaves validation pending.
 
 A congestion-sensitive base fee is burned at settlement \cite{eip1559}. For
 parent rate \(B\), signed unit limit \(l\), billed units \(u\) and total tip
-\(t\), the payer reserves \(Bl+t\). Settlement burns \(Bu\), places \(t\) in
-tip escrow and returns \(B(l-u)\). The tip is paid once on included failure
+\(t\), write \(f(x)=\lceil Bx/10^6\rceil\). The payer reserves \(f(l)+t\).
+Settlement burns \(f(u)\), places \(t\) in tip escrow and returns
+\(f(l)-f(u)\). The tip is paid once on included failure
 as well. Intrinsic work is 1000 units plus 16 per encoded signed byte.
 Dispatch, batch outputs and state writes incur additional charges. Scoring
-actions must also fit the independent scoring budget.
+actions also consume the block's scoring budget at the common work prices,
+even when the action reverts after scoring.
 
 Each transaction may declare at most 8000000 billed units. A block admits
 at most 8192 transactions, including any direct score filing, and 16777216
@@ -107,10 +109,12 @@ Public item proofs need no transaction.
 A sponsor can also fund an objective bounty by committing to a bounded loss
 test, minimum gain, work ceiling and deadlines. At most two accepted edits
 may tag it. Each tag pins the actual preceding and following models and the
-rules. The declared test ceiling may use at most a tenth of the block
-scoring budget across all tags. After tagging closes, anyone can publish the
+rules. The declared test ceiling may use at most a tenth of the scoring
+budget at funding. It stays fixed across all tags. After tagging closes,
+anyone can publish the
 committed test of 1 to 16 jobs with at most 4096 token identifiers in total.
-Each job scores its final 128 targets. The reveal deadline is at most 16
+Each job scores its final 128 targets. At the founding settings the first
+possible tag is 18 heights after funding and the latest reveal is 34
 heights after funding. The escrow pays authors in proportion to qualifying
 reductions in mean loss across all targets. If nobody qualifies the sponsor
 receives a refund. Without a timely reveal the tags share equally, with an

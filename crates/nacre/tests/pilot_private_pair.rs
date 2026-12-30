@@ -824,7 +824,10 @@ mod unix {
             |c| c.bootstrap = Some(vec!["127.0.0.2:1".into()]),
             InvalidInput,
         );
-        probe(|c| c.serve_relay = true, io::ErrorKind::Unsupported);
+        probe(
+            |c| c.relay_mode = nacre_p2p::RelayMode::Serve,
+            io::ErrorKind::Unsupported,
+        );
         probe(
             |c| c.domains[0].kinds = List::new(vec![6, 5]).unwrap(),
             InvalidInput,

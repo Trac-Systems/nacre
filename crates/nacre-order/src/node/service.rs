@@ -3,7 +3,7 @@ use super::{capacity::maxima::Source, *};
 use nacre_crypto::{KemPublicKey, SigningPurpose};
 use nacre_ledger::{AccountSigningContext, AuthorityContent, LedgerKey, LedgerLeaf, Signer, Stake};
 use nacre_model::Profile;
-use nacre_rules::capacity::POSITION_COST;
+use nacre_rules::capacity::PanelPrice;
 
 type KemScope = (u32, u32, Hash, u64);
 
@@ -186,7 +186,8 @@ impl ProofBounds {
 pub(super) struct Point {
     pub profile: Profile,
     work: u128,
-    panel: u128,
+    /// p(S) and A(S) of the anchor layout.
+    price: PanelPrice,
     budget: u128,
     stakes: BTreeMap<Hash, Stake>,
     proof: ProofBounds,
@@ -206,7 +207,7 @@ impl Point {
     pub fn new(
         profile: Profile,
         installed: Source,
-        panel: u128,
+        price: PanelPrice,
         budget: u128,
         rules: &Rules,
         ledger: &SettledLedger,
@@ -214,7 +215,7 @@ impl Point {
         Ok(Self {
             profile,
             work: installed.value,
-            panel,
+            price,
             budget,
             stakes: ledger.ledger().eligible_service_stakes(ledger.height())?,
             proof: ProofBounds::new(rules),
@@ -331,11 +332,8 @@ fn protected_work(
         if !eligible {
             continue;
         }
-        let reserve = anchor
-            .panel
-            .checked_mul(2)
-            .and_then(|panel| panel.checked_add(POSITION_COST))
-            .ok_or(crate::ARITHMETIC)?;
+        // 2 p(S) + 4 A(S) + 1073741824 beside the protected job.
+        let reserve = anchor.price.forward_regular()?;
         let stable = anchor
             .stable
             .then_some((anchor.profile, anchor.history_work.value));
@@ -412,7 +410,7 @@ mod tests {
                 Arc::new(Point {
                     profile: Profile::NacreTiny,
                     work,
-                    panel: config.worst_panel_work().unwrap(),
+                    price: PanelPrice::plain(config.worst_panel_work().unwrap()),
                     budget: rules.order.capacity().score_unit,
                     stakes: stakes(&mut oracle),
                     proof: ProofBounds::new(&rules),
@@ -473,7 +471,7 @@ mod tests {
         let point = |height, model, work, budget, stable| Point {
             profile: Profile::NacreTiny,
             work,
-            panel,
+            price: PanelPrice::plain(panel),
             budget,
             stakes: BTreeMap::from([([6; 32], stake.clone())]),
             proof: ProofBounds::new(&rules),
@@ -484,7 +482,7 @@ mod tests {
             },
             stable,
         };
-        let reserve = 2 * panel + POSITION_COST;
+        let reserve = 2 * panel + nacre_rules::capacity::POSITION_COST;
         let budget = reserve + 4 * work;
         // An old release with a larger job is no longer recent, yet a
         // protected anchor keeps it through the branch maximum.

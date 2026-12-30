@@ -51,6 +51,8 @@ pub struct Limits {
     pub settings_bytes: u128,
     pub ref_bytes: u128,
     pub cells_per_tick: u128,
+    /// 04 GrowthCells and GrowthCellsPerTick, the growth charge rate.
+    pub growth: GrowthRate,
     pub chunks: BudgetLimits,
     pub winners: u128,
     pub declared_uses: u128,
@@ -88,6 +90,7 @@ impl Default for Limits {
             settings_bytes: 16_384,
             ref_bytes: 1_073_741_824,
             cells_per_tick: 1281,
+            growth: GrowthRate::default(),
             chunks: BudgetLimits::default(),
             winners: 8,
             declared_uses: 262_144,
@@ -197,6 +200,10 @@ impl Limits {
             if !(min..=max).contains(&value) {
                 return Err(Error::Invalid("rule parameter range"));
             }
+        }
+        // The two fixed 04 growth rows, or rules that predate them.
+        if self.growth != GrowthRate::NONE && self.growth != GrowthRate::default() {
+            return Err(Error::Invalid("rule parameter range"));
         }
         Ok(())
     }

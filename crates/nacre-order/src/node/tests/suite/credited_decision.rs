@@ -7,7 +7,9 @@
 use serde::Deserialize;
 
 use nacre_codec::{Error, Hash, List};
-use nacre_edit::{EditPrice, credited_gain, prune_credit};
+use nacre_edit::{
+    EditPrice, GrowthRate, REPAIR_GROWTH, UNPAID_GROWTH, credited_gain, prune_credit,
+};
 use nacre_exam::QUOTAS;
 use nacre_model::{Block, Config};
 use nacre_rules::ParameterTable;
@@ -55,7 +57,7 @@ fn measured(quality: i64, se: u64, guards_pass: bool) -> Measured {
 }
 
 fn price(size: u128, minimum: u128, after: u128) -> EditPrice {
-    EditPrice::new(size, minimum, after, T).unwrap()
+    EditPrice::new(size, minimum, after, T, GrowthRate::default()).unwrap()
 }
 
 fn claim(quality: i64, credit: u64, gain: u64) -> Claim {
@@ -107,12 +109,16 @@ fn b11(
     let params = rules();
     let (quality, guards_pass) = (m.quality, m.guards_pass);
     let credit = prune_credit(minimum, sizes[1], cells_per_tick)?;
+    let charge = GrowthRate::default().charge(sizes[0], sizes[1])?;
     let required = params.value(6, "Floor") + params.value(6, "ZScore") * u128::from(m.se);
     let credited = if guards_pass
         && quality >= 0
         && (quality != 0 || (sizes[1] < sizes[0] && credit.credit > 0))
     {
-        Some(credited_gain(quality, sizes[0], sizes[1], credit.credit)?)
+        match credited_gain(quality, sizes[0], sizes[1], credit.credit, charge) {
+            Err(nacre_edit::Error::Invalid(UNPAID_GROWTH)) => None,
+            gain => Some(gain?),
+        }
     } else {
         None
     };
@@ -221,6 +227,8 @@ struct Python {
     z_score: u128,
     cases: Vec<Case>,
     walk: Vec<[u128; 4]>,
+    /// (S, S', K) for 1000 seeded pairs below 2^75.
+    charges: Vec<(u128, u128, u64)>,
 }
 
 #[derive(Deserialize)]
@@ -248,6 +256,28 @@ fn python_stage(stage: &str) -> &str {
         "gain width" => "gross gain",
         other => other,
     }
+}
+
+/// Rust and the Python reference give the same 04 growth charge K for 1000
+/// seeded (S, S') pairs below the 2^75 manifest bound, through the shared
+/// price and the activated rules of the order crate.
+#[test]
+fn python_reference_growth_charge_on_random_sizes() {
+    let python: Python = serde_json::from_str(PYTHON).unwrap();
+    let rate = rules().growth();
+    assert_eq!(rate, GrowthRate::default());
+    assert_eq!(python.charges.len(), 1000);
+    let (mut grown, mut above) = (0, 0);
+    for &(size, after, charge) in &python.charges {
+        assert!(size < 1 << 75 && after < 1 << 75);
+        assert_eq!(rate.charge(size, after).unwrap(), charge, "{size} {after}");
+        let price = EditPrice::new(size, size.min(after), after, T, rate).unwrap();
+        assert_eq!(price.charge, charge);
+        assert_eq!(charge > 0, after > size);
+        grown += usize::from(after > size);
+        above += usize::from(after > size && size > rate.cells);
+    }
+    assert!(grown > 400 && above > 100, "{grown} {above}");
 }
 
 #[test]
@@ -304,7 +334,8 @@ fn python_reference_b11_and_v2_prefix_agree_on_every_vector() {
 
         // The arithmetic oracle and the credited decision agree on every vector.
         // Both match Python's verdict for the valid claim (measured D, priced C, D + C).
-        let Ok(price) = EditPrice::new(size, minimum, after, case.tick) else {
+        let Ok(price) = EditPrice::new(size, minimum, after, case.tick, GrowthRate::default())
+        else {
             continue;
         };
         let decision = decide(m, price.into());
@@ -349,16 +380,16 @@ fn python_reference_b11_and_v2_prefix_agree_on_every_vector() {
     }
     assert!(accepted > 200 && refused > 800, "{accepted} {refused}");
 
-    // The 04 walk 100→120→100→97→120→97, in CellsPerTick units.
+    // The 04 walk 100→120→100→97→120→97, in CellsPerTick units, at D = 4301.
     let mut prefix = Credited::new(100 * T, 100 * T, &defaults).unwrap();
     for &[after, credit, gain, low] in &python.walk {
         let price = prefix.price(after).unwrap();
         assert_eq!(u128::from(price.credit.credit), credit);
         assert_eq!(
             prefix.admit(
-                measured(4295, 0, true),
+                measured(4301, 0, true),
                 price,
-                claim(4295, price.credit.credit, gain as u64),
+                claim(4301, price.credit.credit, gain as u64),
                 AFTER
             ),
             Ok(gain as u64)
@@ -441,10 +472,11 @@ fn policy0_oracle_is_kept_on_real_rows() {
         assert!(seen.contains(&want), "{want:?} in {seen:?}");
     }
 
-    // Two pairs: the second is priced on the record the first left.
+    // Two pairs: the second is priced on the record the first left. The
+    // first grows by 128100 cells and pays K = 128100 / 5124 = 25.
     let record = minimum - 11 * T;
     for (first, aggregate, passes) in [(12_869, 17_180, true), (12_868, 17_179, false)] {
-        let mut panel = const_loss(1, first + 4301, 4301);
+        let mut panel = const_loss(1, first + 25 + 4301, 4301);
         panel.extend(quality_4300_se_2(2));
         let sizes = [minimum, minimum + 100 * T, record];
         let (decisions, accepted) = evaluate(&panel, &sizes, minimum, 17_180);
@@ -507,6 +539,7 @@ fn strict_shrink_both_zero_credit_cases_and_negative_quality() {
                 size,
                 candidate_size: after,
                 credit: 5000,
+                charge: 0,
             },
         );
         assert_eq!(decision.refusal, Some(Refusal::NoGain));
@@ -515,6 +548,7 @@ fn strict_shrink_both_zero_credit_cases_and_negative_quality() {
         size: m,
         candidate_size: m - 1,
         credit,
+        charge: 0,
     };
     assert_eq!(decide(zero, shrink(0)).refusal, Some(Refusal::NoGain));
     assert_eq!(decide(zero, shrink(4295)).gain(), Some(4295));
@@ -599,6 +633,7 @@ fn quality_only_failure_is_saved_by_credit_with_exact_gain() {
                 size: 2,
                 candidate_size: 1,
                 credit,
+                charge: 0,
             },
         );
         assert_eq!(decision.refusal, refusal);
@@ -619,9 +654,18 @@ fn quality_only_failure_is_saved_by_credit_with_exact_gain() {
         validate(&rows, [&tiny, &tiny], (4300, 11, 4311)).unwrap(),
         4311
     );
+    // Growth below GrowthCells pays K = ceil(added / 5124) out of D + C.
+    let charge = GrowthRate::default()
+        .charge(tiny.stats().parameters, grown.stats().parameters)
+        .unwrap();
+    assert_eq!(charge, 1);
     assert_eq!(
-        validate(&rows, [&tiny, &grown], (4300, 12, 4312)).unwrap(),
-        4312
+        validate(&rows, [&tiny, &grown], (4300, 12, 4311)).unwrap(),
+        4311
+    );
+    assert_eq!(
+        invalid(validate(&rows, [&tiny, &grown], (4300, 12, 4312))),
+        "gain and credit"
     );
     assert_eq!(
         invalid(validate(&rows, [&tiny, &tiny], (4300, 10, 4310))),
@@ -654,6 +698,64 @@ fn quality_only_failure_is_saved_by_credit_with_exact_gain() {
         invalid(validate(&vetoed(1), [&tiny, &tiny], (4295, 0, 4295))),
         "quality"
     );
+    // A standalone repair claims D with zero credit and gain. It may not
+    // grow whatever D is, and a record-shrinking repair lands on the zero
+    // claim although the release would earn C as an ordinary edit.
+    let repair = |rows: &[Item], models: [&Manifest; 2], claim| {
+        items::paired_repair(rows, models, claim, &params)
+    };
+    for (rows, quality) in [(&zero, 0), (&rows, 4300)] {
+        assert!(matches!(
+            repair(rows, [&tiny, &grown], (quality, 0, 0)),
+            Err(Failure::Invalid(REPAIR_GROWTH))
+        ));
+    }
+    repair(&zero, [&grown, released], (0, 0, 0)).unwrap();
+    assert!(repair(&zero, [&grown, released], (0, 4295, 0)).is_err());
+    assert!(repair(&zero, [&tiny, &tiny], (0, 0, 0)).is_err());
+}
+
+/// A growth edit that adds +10% at launch size on a small real gain made
+/// elsewhere is refused with its own reason; the same growth with enough
+/// gain lands and is paid D − K. Quality and credit stay D and C.
+#[test]
+fn growth_pays_its_charge_out_of_the_gain() {
+    let launch = 549_913_472;
+    let params = rules();
+    let prefix = Credited::new(launch, launch, &params).unwrap();
+    let p = prefix.price(launch + 54_991_347).unwrap();
+    assert_eq!((p.charge, p.credit.credit), (10_733, 0));
+    for quality in [4296, 10_733] {
+        let small = prefix
+            .clone()
+            .decide(measured(quality, 0, true), p)
+            .unwrap();
+        assert_eq!(
+            (small.refusal, small.credited),
+            (Some(Refusal::UnpaidGrowth), None)
+        );
+        assert_eq!(small.check(quality, 0, 0), Err(UNPAID_GROWTH));
+    }
+    // One tick over K is a positive G, still below the floor.
+    let under = prefix.clone().decide(measured(10_734, 0, true), p).unwrap();
+    assert_eq!(
+        (under.refusal, under.credited),
+        (Some(Refusal::BelowRequiredGain), Some(1))
+    );
+    let mut landed = prefix.clone();
+    let paid = landed.decide(measured(15_028, 0, true), p).unwrap();
+    assert_eq!((paid.refusal, paid.gain()), (None, Some(4295)));
+    assert_eq!(paid.check(15_028, 0, 4295), Ok(4295));
+    assert_eq!(paid.check(15_028, 0, 15_028), Err("gain and credit"));
+    assert_eq!(landed.gain().unwrap(), 4295);
+    // One launch expert costs 154 ticks.
+    let expert = prefix.price(launch + 786_945).unwrap();
+    assert_eq!(expert.charge, 154);
+    let decision = prefix
+        .clone()
+        .decide(measured(4449, 0, true), expert)
+        .unwrap();
+    assert_eq!(decision.gain(), Some(4295));
 }
 
 #[test]
@@ -677,18 +779,19 @@ fn low_water_mark_holds_across_growth() {
         );
     }
     let mut prefix = Credited::new(start, start, &params).unwrap();
-    let quality = measured(4295, 0, true);
-    for (after, credit, low) in [
-        (120, 0, 100),
-        (100, 0, 100),
-        (97, 3, 97),
-        (120, 0, 97),
-        (97, 0, 97),
+    // D = 4301 pays the larger growth charge, K = 6 for 29463 cells.
+    let quality = measured(4301, 0, true);
+    for (after, credit, charge, low) in [
+        (120, 0, 5, 100),
+        (100, 0, 0, 100),
+        (97, 3, 0, 97),
+        (120, 0, 6, 97),
+        (97, 0, 0, 97),
     ] {
         let p = prefix.price(after * T).unwrap();
-        assert_eq!(p.credit.credit, credit);
+        assert_eq!((p.credit.credit, p.charge), (credit, charge));
         let decision = prefix.decide(quality, p).unwrap();
-        assert_eq!(decision.gain(), Some(4295 + credit));
+        assert_eq!(decision.gain(), Some(4301 + credit - charge));
         assert_eq!(
             prefix.record(),
             Record {
@@ -697,15 +800,35 @@ fn low_water_mark_holds_across_growth() {
             }
         );
     }
-    // ΣC never exceeds the fall in the minimum.
-    assert_eq!(prefix.gain().unwrap(), 5 * 4295 + 3);
+    // ΣC never exceeds the fall in the minimum; both growths pay K.
+    assert_eq!(prefix.gain().unwrap(), 5 * 4301 + 3 - 5 - 6);
+    // At D = 4295 the first growth is below the floor: 4295 - 5 = 4290.
+    let mut short = Credited::new(start, start, &params).unwrap();
+    let p = short.price(120 * T).unwrap();
+    let decision = short.decide(measured(4295, 0, true), p).unwrap();
+    assert_eq!(
+        (decision.refusal, decision.credited),
+        (Some(Refusal::BelowRequiredGain), Some(4290))
+    );
+    // A small gain that does not cover K is refused with its own reason.
+    let p = short.price(start + 25 * 5124).unwrap();
+    assert_eq!(p.charge, 25);
+    for quality in [1, 25] {
+        let decision = short.decide(measured(quality, 0, true), p).unwrap();
+        assert_eq!(decision.refusal, Some(Refusal::UnpaidGrowth));
+        assert_eq!(
+            decision.check(quality, 0, 0),
+            Err(UNPAID_GROWTH),
+            "D={quality}"
+        );
+    }
     // Going to 97 directly from 120 earns the same three.
     assert_eq!(price(120 * T, 100 * T, 97 * T).credit.credit, 3);
     // A quality win just below the low installs it even though C rounds to
     // zero, and no remainder carries into the next edit.
     let mut prefix = Credited::new(start, start, &params).unwrap();
     let p = prefix.price(start - 1).unwrap();
-    assert_eq!(prefix.decide(quality, p).unwrap().gain(), Some(4295));
+    assert_eq!(prefix.decide(quality, p).unwrap().gain(), Some(4301));
     assert_eq!(prefix.record().minimum, start - 1);
     assert_eq!(prefix.price(97 * T).unwrap().credit.credit, 2);
     // Launch: 786945 cells give 614 ticks with remainder 411; seven give 4300.
@@ -721,7 +844,7 @@ fn low_water_mark_holds_across_growth() {
     let sizes: Vec<_> = [100, 120, 100, 97, 120, 97].map(|s| s * T).to_vec();
     let mut panel = Vec::new();
     for comparison in 1..=5 {
-        panel.extend(const_loss(comparison, 4295, 0));
+        panel.extend(const_loss(comparison, 4301, 0));
     }
     let (decisions, accepted) = evaluate(&panel, &sizes, start, 1);
     assert_eq!(
@@ -730,17 +853,17 @@ fn low_water_mark_holds_across_growth() {
             .map(|d| (d.credit, d.qualifying_gain))
             .collect::<Vec<_>>(),
         [
+            (0, Some(4296)),
+            (0, Some(4301)),
+            (3, Some(4304)),
             (0, Some(4295)),
-            (0, Some(4295)),
-            (3, Some(4298)),
-            (0, Some(4295)),
-            (0, Some(4295))
+            (0, Some(4301))
         ]
     );
     assert_eq!(
         accepted,
         Some(pair::AcceptedGain {
-            gain: 5 * 4295 + 3,
+            gain: 5 * 4301 + 3 - 5 - 6,
             minimum: 97 * T
         })
     );
@@ -945,21 +1068,34 @@ fn policy1_landing_joins_prices_statistics_and_claims() {
         },
         Claim {
             after: [3; 32],
-            ..claim(4300, 0, 4300)
+            ..claim(4300, 0, 4294)
         },
     ];
-    let targets = (4298 + 4300, 4298 + 4300);
-    // The second edit grows and earns no credit, so it fails the floor alone.
+    let targets = (4298 + 4294, 4298 + 4294);
+    // The second edit grows by 29463 cells and earns no credit, so its
+    // G = D - K = 4300 - 6 fails the floor alone; D + C is the wrong claim.
+    assert_eq!(second.charge, 6);
     assert_eq!(
         admit_landing(start, &prices, &stats, &claims, &params, targets),
         Err("quality")
     );
-    let stats = [stats[0], statistics(binding(2, 3), measured(4311, 2, true))];
+    let unpriced = [
+        claims[0],
+        Claim {
+            after: [3; 32],
+            ..claim(4300, 0, 4300)
+        },
+    ];
+    assert_eq!(
+        admit_landing(start, &prices, &stats, &unpriced, &params, targets),
+        Err("gain and credit")
+    );
+    let stats = [stats[0], statistics(binding(2, 3), measured(4317, 2, true))];
     let claims = [
         claims[0],
         Claim {
             after: [3; 32],
-            ..claim(4311, 0, 4311)
+            ..claim(4317, 0, 4311)
         },
     ];
     let targets = (17_180, 4298 + 4311);
@@ -984,7 +1120,7 @@ fn policy1_landing_joins_prices_statistics_and_claims() {
         admit_landing(start, &stale, &stats, &claims, &params, targets),
         Err("prefix record")
     );
-    let broken = [stats[0], statistics(binding(4, 3), measured(4311, 2, true))];
+    let broken = [stats[0], statistics(binding(4, 3), measured(4317, 2, true))];
     assert_eq!(
         admit_landing(start, &prices, &broken, &claims, &params, targets),
         Err("prefix model")
@@ -1119,7 +1255,7 @@ fn producer_claims_through_the_one_decision() {
             &params,
             |_| {},
         );
-        let price = match EditPrice::new(size, minimum, after, case.tick) {
+        let price = match EditPrice::new(size, minimum, after, case.tick, GrowthRate::default()) {
             Ok(price) => price,
             Err(nacre_edit::Error::Limit("prune credit")) => {
                 assert!(
@@ -1263,6 +1399,7 @@ fn explanation_is_the_decisions_own_values_and_order() {
                         Some(Refusal::Guard) => Some(LandingRefusal::Guard),
                         Some(Refusal::NegativeGain) => Some(LandingRefusal::NegativeGain),
                         Some(Refusal::NoGain) => Some(LandingRefusal::NoGain),
+                        Some(Refusal::UnpaidGrowth) => Some(LandingRefusal::UnpaidGrowth),
                         Some(Refusal::BelowRequiredGain) => Some(LandingRefusal::BelowRequiredGain),
                         Some(Refusal::GainWidth) => unreachable!("no G at this size"),
                         None if decision.gain() < Some(demand) => Some(LandingRefusal::BelowDemand),

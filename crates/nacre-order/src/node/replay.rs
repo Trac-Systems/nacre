@@ -498,11 +498,10 @@ pub(super) fn score_envelope<D>(
     effective: Exponents,
     promised_bounty: u128,
 ) -> Result<ScoreEnvelope> {
-    Ok(nacre_rules::capacity::score_envelope(
+    Ok(parent.parent_delivery.envelope(
         parent.rules.order.capacity().score_unit,
         live,
         effective,
-        parent.parent_delivery.panel,
         parent.service_price(&parent.rules)?,
         promised_bounty,
     )?)
@@ -988,11 +987,10 @@ impl Environment {
         let selected = activation.as_mut().and_then(|a| a.selected.take());
         let DecodePath { active, rules, .. } = path;
         if selected.is_some() {
-            let successor = nacre_rules::capacity::score_envelope(
+            let successor = parent.parent_delivery.envelope(
                 rules.order.capacity().score_unit,
                 live_capacity,
                 effective,
-                parent.parent_delivery.panel,
                 parent.service_price(&rules)?,
                 promised_bounty,
             )?;
@@ -1266,7 +1264,8 @@ impl Environment {
                 upgrade::founding::Outcome::MeasuredFailure { work }
                 | upgrade::founding::Outcome::Installed { work, .. } => *work,
             };
-            bill.charge(Auxiliary::MigrationTests, Evaluation { work, check: 0 })?;
+            // Every validator executes the measured tests itself.
+            bill.charge(Auxiliary::MigrationTests, Evaluation { work, check: work })?;
         }
         let mut verdict = None;
         let mut filing_inputs = Vec::new();
@@ -1365,11 +1364,12 @@ impl Environment {
                         bill.remaining(),
                     )?;
                     match filed.dispatched {
+                        // The performed 59 jobs are mandatory local checks.
                         Dispatched::Done(_) => bill.charge(
                             Auxiliary::Safety,
                             Evaluation {
                                 work: filed.work,
-                                check: 0,
+                                check: filed.work,
                             },
                         )?,
                         Dispatched::Pending => return Err(Failure::Pending),
@@ -1455,7 +1455,8 @@ impl Environment {
             };
             let supplement = coverage::read_supplement(&parent_model, page, raw, room)?;
             let work = safety::roster::check_page(self, &mut journal, page, &supplement)?;
-            bill.charge(Auxiliary::CoveragePage, Evaluation { work, check: 0 })?;
+            // A listed page is a mandatory local check.
+            bill.charge(Auxiliary::CoveragePage, Evaluation { work, check: work })?;
         }
         if founding && let (Some(result), Some(u)) = (&applied, &improvement) {
             let children: Vec<_> = u
@@ -1472,10 +1473,19 @@ impl Environment {
                 .models
                 .first()
                 .ok_or(Failure::Invalid("landing endpoints"))?;
+            // The regular and total budgets and, without backing, the
+            // zero-bond comparison work, checked before any test runs. A
+            // rowless block has no zero-bond comparison to bound.
+            let panel_work = panel.as_ref().map_or(0, |p| p.work);
+            let compared = panel.as_ref().is_some_and(|p| p.comparisons() > 0);
+            let unbonded = (compared && header.bond == 0 && header.score_auth.is_none())
+                .then_some(rules.terms.mining.unbonded_budget);
+            let afford = |work: u128| bill.affords_tests(work, panel_work, unbonded);
             let landing = safety::roster::Landing {
                 parent: before.model_hash(),
                 children: &children,
                 repair: u.repair,
+                afford: &afford,
             };
             match safety::roster::check_landing(self, &mut journal, landing)? {
                 safety::roster::Checked::Passed { work, .. } => bill.charge_tests(work)?,
@@ -1558,7 +1568,8 @@ impl Environment {
             nacre_rules::grants::ScoreShape {
                 comparisons,
                 within_one_unit,
-                full_check_work: panel.as_ref().map_or(0, |p| p.work),
+                // The zero-bond comparison includes its uncovered tests.
+                full_check_work: bill.comparison_work(panel.as_ref().map_or(0, |p| p.work))?,
             },
             header.bond,
             header.score_auth.is_some(),
@@ -1764,10 +1775,27 @@ impl Environment {
             .transpose()
             .map_err(nacre_store::Error::from)?
             .unwrap_or(parent.services[0]);
-        let child_panel = config
-            .map(|cfg| items::worst_panel_cost(cfg, rules.terms.safety().is_some()))
-            .transpose()?
-            .unwrap_or(parent.parent_delivery.panel);
+        let founding_prices = rules.terms.safety().is_some();
+        let child_price = config
+            .map(|cfg| items::panel_price(cfg, founding_prices))
+            .transpose()?;
+        let child_panel = child_price.map_or(parent.parent_delivery.panel, |price| price.panel);
+        let child_test = child_price.map_or(parent.parent_delivery.test, |price| price.test);
+        // B over installed and accepted intermediate endpoints, with the
+        // endpoint that reached it.
+        let job_source = if founding_prices {
+            standalone_source(
+                parent.job_source,
+                height,
+                applied
+                    .iter()
+                    .flat_map(|result| result.models.iter().skip(1))
+                    .chain(installed_model.iter()),
+            )?
+        } else {
+            parent.job_source
+        };
+        let standalone = parent.parent_delivery.job.max(job_source.value);
         let services = service::append(child_job, &parent.services);
         let service_point = Arc::new(
             service::Point::new(
@@ -1777,7 +1805,7 @@ impl Environment {
                     model,
                     value: child_job,
                 },
-                child_panel,
+                child_price.unwrap_or(parent.parent_delivery.price()),
                 envelope.live,
                 &rules,
                 &closed.settled,
@@ -1915,7 +1943,10 @@ impl Environment {
                 panel: child_panel,
                 service,
                 coefficients,
+                test: child_test,
+                job: standalone,
             },
+            job_source,
             services,
             service_history,
             eligibility,
@@ -2075,6 +2106,26 @@ impl<D: Clone> ProposalContext<'_, D> {
         }
         Ok(())
     }
+}
+
+/// B after the accepted endpoints of one height in order, with the endpoint
+/// that reached it: height, model and value. A tie keeps the earlier source.
+pub(super) fn standalone_source<'a>(
+    mut source: super::capacity::maxima::Source,
+    height: u64,
+    endpoints: impl IntoIterator<Item = &'a Manifest>,
+) -> Result<super::capacity::maxima::Source> {
+    for endpoint in endpoints {
+        let single = items::panel_price(endpoint.config(), true)?.single;
+        if single > source.value {
+            source = super::capacity::maxima::Source {
+                height,
+                model: endpoint.model_hash(),
+                value: single,
+            };
+        }
+    }
+    Ok(source)
 }
 
 pub(super) fn posting_result(

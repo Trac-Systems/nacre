@@ -81,8 +81,8 @@ class Selectors(WireCase):
                 name = ("active" if active else "prepared") + ("_tiny" if tiny else "_default")
                 fields = ref.parameter_fields(docs, active=active, tiny=tiny)
                 rows = ref.parameter_rows(fields)
-                raw = b"\x01\x00\xae\x01" + b"".join(rows)
-                self.assertEqual((len(raw), len(set(rows))), (11934, 174))
+                raw = b"\x01\x00\xb0\x01" + b"".join(rows)
+                self.assertEqual((len(raw), len(set(rows))), (12084, 176))
                 self.assertWire(parameters.table(active=active, puzzle=ref.TINY if tiny else None), raw)
                 self.assertEqual(digest("parameters", raw).hex(), PINS["parameters"][name])
                 self.assertEqual(parameters.decode(raw), fields)
@@ -119,17 +119,17 @@ class Selectors(WireCase):
                 changed = dict(active)
                 key = 6, name
                 changed[key] = (value, *changed[key][1:])
-                raw = b"\x01\x00\xae\x01" + b"".join(ref.parameter_rows(changed))
+                raw = b"\x01\x00\xb0\x01" + b"".join(ref.parameter_rows(changed))
                 if value == target:
                     self.assertEqual(parameters.decode(raw), active)
                 else:
                     with self.assertRaisesRegex(ValueError, "parameter range|outcome sample settings"):
                         parameters.decode(raw)
 
-        valid = b"\x01\x00\xae\x01" + b"".join(ref.parameter_rows(prepared))
-        for count in (173, 174, 175):
+        valid = b"\x01\x00\xb0\x01" + b"".join(ref.parameter_rows(prepared))
+        for count in (175, 176, 177):
             raw = rewrite(valid, 2, ref.leb(count))
-            if count == 174:
+            if count == 176:
                 self.assertEqual(parameters.decode(raw), prepared)
             else:
                 with self.assertRaisesRegex(ValueError, "parameter row count|length"):

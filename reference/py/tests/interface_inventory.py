@@ -185,9 +185,10 @@ SCHEMAS = MappingProxyType({
         'pending:Deadline|null,warning:Text,work:WorkStatus,sources:[ArchiveSource,3],scoring:ScoringStatus|null,'
         'genesis?:H,finality_conflict?:FinalityConflict|null,following?:B,follow_reason?:Label|null,'
         'installed_model?:H|null,installed_at?:At|null,resources?:LiveResources,training_profiles?:[Label,4],'
-        'openai?:OpenAiStatus,relay?:RelayStatus}'
+        'openai?:OpenAiStatus,relay?:RelayStatus,relaying?:Relaying}'
     ),
     "RelayStatus": '{sent:N,included:N,relayed:N}',
+    "Relaying": '{mode:U,relays:N,relayed:N}',
     "FinalityConflict": '{kind:Label,selected:At,alternative:At,common_ancestor:At,fault:At|null}',
     "LiveResources": '{resident_bytes:N|null,disk_used_bytes:N|null,graphics_bytes:N|null}',
     "SessionSelector": '{account:H,key_id:U}',

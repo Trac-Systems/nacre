@@ -67,16 +67,16 @@ fn authenticate_all_traces_and_install_patches() {
             Archive::Current => (
                 9016,
                 64,
-                8597,
+                8598,
                 84,
                 298,
                 72,
                 [7349, 444, 458, 765],
                 [
-                    "49362988ddc224e8c1e25261d49d7534e4f35f8bee1f24385656e5edca232c8d",
-                    "08b715d71353646e15f2cbd48c277420455abaf4620edfd892868c9c38553694",
-                    "019e7b85ba3c0e211515de8c2d77e34e36d62bc85f8aabd951eb147ac38f8e49",
-                    "0f90afd5f9ba427097c406f752ae6274caa50e0611522b6e71fc8c470434ca43",
+                    "3d22ed6954c21220bc6e97c4caae40921fa2e59889a34764843905929310cd7f",
+                    "c932c8c217cca0bf580bda26b272b2cb18ad951cba0bb0199504bbcf407b64ac",
+                    "f1749224056e26ff9443ca1a3ded4da2e9cb05596beca4ae32d231dac7873afd",
+                    "a48110f57b187e2adfe0c64c7856f516bbaa3b13fbb23e5a6c54dd4873e293dd",
                 ],
             ),
         };

@@ -1,6 +1,7 @@
-//! Closed profiles: VM actions, relay modes 1 and 2 and the
-//! service paths that need the disabled private profile return unsupported
-//! before any effect, also inside a batch and in imported transaction bytes.
+//! Closed profiles: VM actions and the service paths that need the
+//! disabled private profile return unsupported before any effect, also
+//! inside a batch and in imported transaction bytes. A light node has no
+//! transport, so `--relay` is unsupported for it.
 //! An approved principal sees unsupported. A principal outside the scope is
 //! denied first. Generic human guards stay human-action-required.
 
@@ -30,7 +31,6 @@ const SCOPE: &[&str] = &[
     "jobs/import",
     "jobs/list",
     "jobs/status",
-    "node/relay-set",
     "serve/check-external",
     "serve/dispute",
     "serve/paid-check",
@@ -99,11 +99,6 @@ fn closed(at: &Value) -> Vec<(&'static str, Value)> {
             "serve/paid-check",
             json!({"evidence":reference("DisputeEvidence"),"payment":reference("SignedTx"),
                    "checker":ABSENT,"disclose":false,"budget":budget()}),
-        ),
-        ("node/relay-set", json!({"mode":1,"keys":[]})),
-        (
-            "node/relay-set",
-            json!({"mode":2,"keys":[hash_text([7; 32])]}),
         ),
     ]
 }
@@ -180,24 +175,25 @@ fn vm_tx(at: &Value) -> Vec<u8> {
     core
 }
 
-/// The relay gate holds before any daemon or launch job exists.
+/// A light node has no transport to relay with: `--relay` is refused
+/// before any daemon or launch job exists.
 fn relay_start(fixture: &Fixture<'_>) {
-    let start = fixture.cli_json(&["node", "start", "--relay"], 3);
+    let start = fixture.cli_json(&["node", "start", "--kind", "light", "--relay"], 3);
     assert_eq!(code(&start), "unsupported", "{start}");
-    // The relay service entry takes no data root.
+    // The relay-only service has no start command.
     let output = fixture
         .cli_command()
         .args(["--json", "relay", "start"])
         .output()
         .unwrap();
-    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
     let relay: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(code(&relay), "unsupported", "{relay}");
+    assert_eq!(code(&relay), "invalid-argument", "{relay}");
     let data = fixture.data();
     let jobs = data.join("launch-jobs");
     let policy = fixture.config().join("mcp-launch.json");
     let mut mcp = fixture.mcp();
-    let relay = r#"{"relay":true}"#;
+    let relay = r#"{"kind":"light","relay":true}"#;
     // Without launch permission the MCP principal is denied first.
     let denied = mcp.call("nacre_node_start", relay);
     assert_eq!(code(&denied["structuredContent"]), "permission-denied");

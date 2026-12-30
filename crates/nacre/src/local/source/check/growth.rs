@@ -1,6 +1,6 @@
 //! Arithmetic for reviewing a growth payload before signing.
 
-use nacre_rules::capacity::Exponents;
+use nacre_rules::capacity::{Exponents, PanelPrice};
 use nacre_store::Manifest;
 
 use super::*;
@@ -24,13 +24,12 @@ impl Projection {
     pub(super) fn new(
         before: &Manifest,
         after: &Manifest,
-        (panel_before, panel_after, service_after): (u128, u128, u128),
+        (panel_before, price_after, service_after): (u128, PanelPrice, u128),
         charge: &ResourceCharge,
         terms: &Terms,
     ) -> Assessment<Self> {
-        let post_decay_work = forward_reserve(panel_after, service_after, service_after)
-            .map_err(|_| Refusal::Invalid("post-decay work arithmetic"))?;
-        let post_decay_pair_work = post_decay_work - service_after;
+        let panel_after = price_after.panel;
+        let (post_decay_pair_work, post_decay_work) = post_decay(price_after, service_after)?;
         let post_decay_budget = terms.capacity.score_unit.max(post_decay_work);
         let load = |manifest: &Manifest| {
             let stats = manifest.stats();
@@ -138,6 +137,21 @@ impl Projection {
     }
 }
 
+/// The post-decay pair and forward work of X on the shared endpoint price:
+/// each panel includes 8 A(X) under the founding rules, and the forward sum
+/// adds the 4 A(X) test reserve. The pair is two panels and one position,
+/// before any uncovered test.
+fn post_decay(price: PanelPrice, service: u128) -> Assessment<(u128, u128)> {
+    let arithmetic = || Refusal::Invalid("post-decay work arithmetic");
+    let work = price.forward(service, service).map_err(|_| arithmetic())?;
+    let pair = price
+        .panel
+        .checked_mul(2)
+        .and_then(|pair| pair.checked_add(POSITION_COST))
+        .ok_or_else(arithmetic)?;
+    Ok((pair, work))
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Dense {
     cells: u128,
@@ -217,4 +231,109 @@ fn var_bytes(value: u128) -> u128 {
 
 fn exponent(required: u128, unit: u128) -> u64 {
     (u128::BITS - required.div_ceil(unit).saturating_sub(1).leading_zeros()).into()
+}
+
+#[cfg(test)]
+mod tests {
+    //! The local preview prices a grown layout as registration and landing
+    //! do (16 Capacity, 06 Forward capacity). Layouts are the production
+    //! founding layout with the stated dense widths.
+
+    use nacre_model::{Config, FeedForward, Profile};
+    use nacre_rules::{
+        ParameterTable, SafetyMoney,
+        capacity::{CapacityParameters, ForwardTerms, PanelPrice, endpoint_price},
+    };
+    use nacre_store::{Manifest, ShapeMap};
+
+    use super::*;
+
+    const T: u128 = 1_000_000_000_000;
+
+    fn dense(width: usize) -> Config {
+        let mut config = Manifest::genesis(Profile::Nacre).unwrap().config().clone();
+        let FeedForward::Dense { width: current } = &mut config.layers[0].feed_forward else {
+            panic!("dense layer");
+        };
+        *current = width;
+        config
+    }
+
+    fn milli(work: u128) -> u128 {
+        (work + T / 2000) / (T / 1000)
+    }
+
+    fn price(config: &Config) -> PanelPrice {
+        endpoint_price(config, true).unwrap()
+    }
+
+    /// The production founding capacity, V and B at the launch parent.
+    fn parent(score_budget: u128) -> (CapacityParameters, Limits, ForwardTerms) {
+        let table = ParameterTable::founding(SafetyMoney::default()).unwrap();
+        let launch = Manifest::genesis(Profile::Nacre).unwrap();
+        let live = Limits {
+            score_budget,
+            historical_job_work: launch.config().service_work().unwrap(),
+            ..Limits::default()
+        };
+        let forward = ForwardTerms {
+            safety: true,
+            standalone: price(launch.config()).single,
+        };
+        (CapacityParameters::from_table(&table), live, forward)
+    }
+
+    fn check(width: usize, score_budget: u128) -> Assessment<()> {
+        let (capacity, live, forward) = parent(score_budget);
+        check_grown_layout(
+            &ShapeMap::new(dense(width)).unwrap(),
+            capacity,
+            &live,
+            forward,
+        )
+    }
+
+    #[test]
+    fn local_check_refuses_the_221184_widening_that_landing_refuses() {
+        let x = dense(221_184);
+        let (_, live, _) = parent(720 * T);
+        let v = live.historical_job_work;
+        let stored = 2 * x.worst_panel_work().unwrap()
+            + nacre_rules::capacity::POSITION_COST
+            + v.max(x.service_work().unwrap());
+        assert_eq!(milli(stored), 695_084);
+        let full = price(&x).forward(v, x.service_work().unwrap()).unwrap();
+        assert_eq!(milli(full), 742_884);
+        assert_eq!(
+            check(221_184, 720 * T),
+            Err(Refusal::Invalid("forward service reserve"))
+        );
+    }
+
+    #[test]
+    fn an_idle_bounty_promise_does_not_block_the_208896_widening() {
+        let x = dense(208_896);
+        let (_, live, _) = parent(720 * T);
+        let full = price(&x)
+            .forward(live.historical_job_work, x.service_work().unwrap())
+            .unwrap();
+        assert_eq!(milli(full), 717_975);
+        // The landing ceiling fits; the ceiling reduced by a 72T promise did not.
+        assert_eq!(check(208_896, 720 * T), Ok(()));
+        assert_eq!(
+            check(208_896, 648 * T),
+            Err(Refusal::Invalid("forward service reserve"))
+        );
+    }
+
+    #[test]
+    fn post_decay_pair_includes_eight_tests_per_panel() {
+        let x = dense(16_384);
+        let service = x.service_work().unwrap();
+        let stored = 2 * x.worst_panel_work().unwrap() + nacre_rules::capacity::POSITION_COST;
+        assert_eq!(milli(stored), 289_867);
+        let (pair, work) = post_decay(price(&x), service).unwrap();
+        assert_eq!(milli(pair), 306_202);
+        assert_eq!(work, pair + 4 * price(&x).test + service);
+    }
 }

@@ -937,7 +937,7 @@ fn founding_production_profile_on_network_one_matches_in_both_verifiers() {
     );
     assert_eq!(
         line(&report, "G "),
-        "e18a74b6e8d8d3ca0ffb4f4c71cff7d68e36b6ed90e85dae5e72de825158882c"
+        "aa5e13052e4a604fdcbd3de9a1825cd532e94f6fd441ba6870a2fcc55b1f8228"
     );
     let python_report = text(&python(&bundle, &inventory, &[]));
     assert_eq!(python_report, report);

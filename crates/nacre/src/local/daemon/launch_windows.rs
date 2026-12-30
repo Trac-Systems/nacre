@@ -729,26 +729,32 @@ fn home_router_arg(options: Options) -> &'static str {
     if options.home_router { "1" } else { "0" }
 }
 
-fn options(kind: &OsStr, check: &OsStr, home: &OsStr) -> Result<Value, Failure> {
+/// Blind relay mode 2 for this run (`--relay`).
+fn relay_arg(options: Options) -> &'static str {
+    if options.relay { "1" } else { "0" }
+}
+
+fn options(kind: &OsStr, check: &OsStr, home: &OsStr, relay: &OsStr) -> Result<Value, Failure> {
     let kind = kind.to_str().ok_or(Code::InvalidArgument)?;
     let check = check
         .to_str()
         .filter(|check| matches!(*check, "sample" | "all"))
         .ok_or(Code::InvalidArgument)?;
-    let home_router = match home.to_str() {
-        Some("0") => false,
-        Some("1") => true,
-        _ => return Err(Code::InvalidArgument.into()),
+    let flag = |arg: &OsStr| match arg.to_str() {
+        Some("0") => Ok(false),
+        Some("1") => Ok(true),
+        _ => Err(Failure::from(Code::InvalidArgument)),
     };
     Ok(daemon::object([
         ("kind", Value::String(kind.into())),
         ("check", Value::String(check.into())),
-        ("home_router", Value::Bool(home_router)),
+        ("home_router", Value::Bool(flag(home)?)),
+        ("relay", Value::Bool(flag(relay)?)),
     ]))
 }
 
 pub(crate) fn internal(args: &[OsString]) -> Option<ExitCode> {
-    let [cmd, id, path, kind, check, home] = args else {
+    let [cmd, id, path, kind, check, home, relay] = args else {
         return None;
     };
     if cmd != OBSERVE && cmd != WORKER {
@@ -759,7 +765,7 @@ pub(crate) fn internal(args: &[OsString]) -> Option<ExitCode> {
             .to_str()
             .filter(|id| valid_id(id))
             .ok_or(Code::InvalidArgument)?;
-        let fields = options(kind, check, home)?;
+        let fields = options(kind, check, home, relay)?;
         let pipe = std::io::stdin()
             .as_handle()
             .try_clone_to_owned()
@@ -824,6 +830,7 @@ fn observe(id: &str, path: &Path, fields: Value, client: &mut File) -> Result<()
         OsStr::new(options.kind),
         OsStr::new(options.check_label()),
         OsStr::new(home_router_arg(options)),
+        OsStr::new(relay_arg(options)),
     ];
     launch.arguments = &arguments;
     launch.directory = exe.parent();

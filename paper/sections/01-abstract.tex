@@ -6,18 +6,21 @@ edit against the model left by earlier accepted edits. Authors commit to
 changes before a draw from a public exam pool. A RandomX proof-of-work chain
 records commitments, fixes the input to the draw and settles transactions
 in every block, and the chain with the most accumulated work wins. The
-producer of a trial's landing block applies selected edits in order. Each
-must pass regression and generated safety checks and meet a gain threshold
-that rises with the uncertainty of the paired comparison. Reducing the model
-below its previous minimum size can also earn credit if measured quality
-holds. Every block pays its producer a fixed amount and its tips. A block
+producer of a trial's landing block applies selected edits in order. All
+must pass regression and safety checks. For an ordinary improvement we
+subtract a charge for added cells or credit a reduction below the previous
+minimum size, with no loss of measured quality allowed. Net gain must meet
+a threshold that rises with the uncertainty of the paired comparison.
+A standalone safety repair can qualify at unchanged quality but cannot
+increase the model's size. Its paid gain is always zero.
+Every block pays its producer a fixed amount and its tips. A block
 with accepted improvements also issues a scheduled reward, divided among
-its authors after a producer cut and a safety fund allocation.
+its authors by net gain after a producer cut and a safety fund allocation.
 
 A deterministic integer evaluator makes a single disputed result
 reproducible. Producers score every item. Validators recompute the decision
 from all committed results and independently recheck either every row or,
-on a block backed by a score bond, mandatory generated checks and a private
+on an eligible block backed by a score bond, mandatory checks and a private
 sample of comparisons limited by their own checking capacity. A timely
 proof of one error invalidates the block and its descendants. We derive the
 probability of missing a false item and the conditions under which bond

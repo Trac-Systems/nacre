@@ -60,6 +60,7 @@ mod catalog;
 mod cold;
 #[path = "report.rs"]
 mod decision;
+mod default_relays;
 mod failure;
 #[path = "genesis.rs"]
 mod genesis;
@@ -150,7 +151,9 @@ static ALLOCATOR: nacre_host::alloc::CountingAllocator = nacre_host::alloc::Coun
 const USAGE: &str = "Usage:
   nacre [--json] [--data PATH] GROUP METHOD [OPTIONS]
   nacre [--data PATH] mcp
-  nacre [--json] node start --data PATH [--kind KIND] [--check sample|all] [--home-router] [--openai-port PORT]
+  nacre [--json] node start --data PATH [--kind KIND] [--check sample|all] [--home-router] [--relay] [--openai-port PORT]
+  nacre [--json] relay serve --data DIR [--port PORT]
+  nacre [--json] relay (status | key) --data DIR
   nacre [--json] [--data PATH] chat key [--rotate]
   nacre [--json] agent --agent-file MEMBER [--data PATH]
   nacre [--json] --version
@@ -264,10 +267,21 @@ fn run(args: &[OsString], json: bool) -> ExitCode {
     if let Some(exit) = local::openai::cli::command(args, json) {
         return exit;
     }
+    if let Some(exit) = local::relay_service::command(args, json) {
+        return exit;
+    }
     match run_local(args) {
-        Some(Ok(text)) => failure::success(&text, json),
+        Some(Ok(text)) => failure::success_as(&text, json, output(args)),
         Some(Err(error)) => error.report(json),
         None => local::cli::run(args, json),
+    }
+}
+
+/// How the text of a local command prints with `--json`.
+fn output(args: &[OsString]) -> failure::Output {
+    match args {
+        [command, rest @ ..] if command == "agent" => local::agent::output(rest),
+        _ => failure::Output::Text,
     }
 }
 
@@ -296,7 +310,6 @@ fn run_local(args: &[OsString]) -> Option<Result<String, Failure>> {
             };
             verify_fixtures(root).map_err(|_| Failure::FixtureUnverified)
         }
-        (Some("relay"), Some("start")) if args.len() == 2 => Err(Failure::Unsupported),
         #[cfg(not(test))]
         (Some("exam"), Some("import" | "build" | "stage")) | (Some("genesis"), Some("check")) => {
             operator::run(&args[1..])

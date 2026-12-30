@@ -2,6 +2,7 @@
 """Real-size trainer for contributors.
 
   trainer.py inspect  --node DATA
+  trainer.py fit-growth --inspection FILE --scale FRACTION
   trainer.py attempt  --node DATA --plan PLAN.json --out DIR
   trainer.py evaluate --node DATA --payload DIR/edit-payload.nbe --heldout HELDOUT
 
@@ -20,12 +21,13 @@ sys.path.insert(0, HERE)
 import apply as applying  # noqa: E402
 import data as datasets  # noqa: E402
 import edit  # noqa: E402
+import growth  # noqa: E402
 import layout  # noqa: E402
 import methods  # noqa: E402
 import node as nodes  # noqa: E402
 from data import Refused  # noqa: E402
 
-PLAN_FIELDS = {"method", "regions", "data", "budget", "hyper", "seed", "rationale", "assist"}
+PLAN_FIELDS = {"method", "regions", "data", "budget", "hyper", "seed", "rationale", "assist", "growth"}
 HYPER_FIELDS = {
     "gradient": {"lr", "batch", "seq_len", "quant", "clip", "weight_decay", "warmup", "init_std", "export", "rank",
                  "device", "validation_windows", "vocab_rows"},
@@ -92,11 +94,13 @@ def describe(model):
             entry["next_slot"] = max(s for s, _ in ff["slots"]) + 1
         blocks.append(entry)
     table = layout.tensor_table(config)
-    cells = sum(int(__import__("numpy").prod(s)) for _, s in table)
+    cells = growth.cells(model)
     zero = sum(int((model.tensors[n] == 0).all()) for n, _ in table)
     return {
         "profile": config.profile, "H": config.H, "N": config.N, "V": config.V, "tensors": len(table),
         "parameters": cells, "all_zero_tensors": zero, "zero_model": zero == len(table), "blocks": blocks,
+        "growth_layout": config.to_json(),
+        "weight_space_memory": methods.weight_space_memory(config, table),
         "capacity": {
             "add_layer": {"next_index": config.N, "attention": "sparse" if config.N % 4 == 3 else "linear"},
             "widen_stride": 16,
@@ -110,6 +114,24 @@ def describe(model):
 def cmd_inspect(args):
     model, source = load_model(args)
     print(json.dumps({"ok": True, "source": source, **describe(model)}, indent=1))
+
+
+def cmd_fit_growth(args):
+    try:
+        with open(args.inspection) as handle:
+            inspection = json.load(handle)
+        config = layout.Config.from_json(inspection["growth_layout"])
+        config.V = inspection["V"]
+        model = growth.shape_model(config)
+        if growth.cells(model) != inspection["parameters"]:
+            raise ValueError("the inspected layout and cell count differ")
+        structure = None
+        if args.structure is not None:
+            structure = methods.plan_structure(model, json.loads(args.structure))
+        result = growth.fit(model, structure, args.scale)
+    except (OSError, ValueError, KeyError, IndexError, TypeError, RuntimeError) as error:
+        result = {"reason": "the growth layout could not be sized: %s" % error}
+    print(json.dumps(result))
 
 
 def load_plan(path):
@@ -211,6 +233,13 @@ def cmd_attempt(args):
         optimizer = "adamw"
     elif method == "grow":
         structure = methods.plan_structure(model, hyper.get("structure"))
+        if "growth" in plan:
+            try:
+                measured = growth.measure(growth.shape_model(model.config), structure)
+            except (ValueError, KeyError, IndexError, RuntimeError):
+                raise Refused("the current layout does not support the planned growth") from None
+            if measured != plan["growth"]:
+                raise Refused("the current layout changes the planned growth cell count or charge")
         neutral, grown, new_capacity = methods.grow(model, structure, float(hyper.get("init_std", 0.02)), seed)
         selection = methods.select(grown, plan.get("regions", [])) if plan.get("regions") else {}
         trained, run = methods.gradient_train(grown, selection, mixture, hyper, budget, device,
@@ -320,6 +349,11 @@ def estimate_gain(before, after):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
+    fit = sub.add_parser("fit-growth")
+    fit.add_argument("--inspection", required=True)
+    fit.add_argument("--scale", required=True, type=float)
+    fit.add_argument("--structure")
+    fit.add_argument("--nacre")
     for name in ("inspect", "attempt", "evaluate"):
         p = sub.add_parser(name)
         p.add_argument("--node", required=True, help="node data directory")
@@ -344,7 +378,8 @@ def main():
                            help="set this payload as the principal's build_payload in training/policy.json")
     args = parser.parse_args()
     try:
-        {"inspect": cmd_inspect, "attempt": cmd_attempt, "evaluate": cmd_evaluate}[args.command](args)
+        {"inspect": cmd_inspect, "fit-growth": cmd_fit_growth,
+         "attempt": cmd_attempt, "evaluate": cmd_evaluate}[args.command](args)
     except Refused as error:
         fail(2, str(error))
     except methods.OutOfBudget as error:

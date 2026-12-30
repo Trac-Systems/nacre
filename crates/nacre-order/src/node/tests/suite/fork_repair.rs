@@ -458,6 +458,8 @@ mod fork_repair {
             panel: config.worst_panel_work().unwrap(),
             service: config.service_work().unwrap(),
             coefficients: 1,
+            test: 0,
+            job: 0,
         };
         let price = |k| Price::new(&config, parent.service, 65_536, params.score_unit, k).unwrap();
         let initial = Difficulty::new(Plan::new(&registry, 2, vec![0; 32]).unwrap(), 433);

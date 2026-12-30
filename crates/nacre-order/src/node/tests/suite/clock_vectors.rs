@@ -25,6 +25,8 @@ const PARENT: ParentDelivery = ParentDelivery {
     panel: 131_437_182_843_904,
     service: 16_339_945_549_728,
     coefficients: 197_897_824,
+    test: 0,
+    job: 0,
 };
 const REVEAL_BYTES: u128 = 65_536;
 const BASELINE: u64 = 404_352;

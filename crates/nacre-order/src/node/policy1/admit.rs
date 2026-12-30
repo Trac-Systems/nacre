@@ -5,17 +5,19 @@
 //! engine applies each listed edit to the actual preceding accepted prefix
 //! and prices it there ([`EditPrice`]): S, the record low, S′, the credit
 //! `C = (low − min(low, S′)) div CellsPerTick` with no carried remainder and
-//! the next low. The application compares the claimed model and credit,
-//! which depend on nothing else.
+//! the next low, and the growth charge K for `added = S′ − min(S, S′)`
+//! ([`nacre_edit::growth_charge`]). The application compares the claimed
+//! model and credit, which depend on nothing else.
 //!
 //! Final acceptance comes after the comparison is scored. [`decide`] is the
 //! one decision over the measured statistics of either policy and that
 //! price: guards_pass, then D ≥ 0, then at D = 0 **both** S′ < S and C > 0,
-//! then a positive checked u64 `G = D + C`, then the inclusive
-//! `G ≥ Floor + 8se` with C outside the uncertainty. quality_pass is
-//! reported and never required on its own, so a credited edit can pass on
-//! G alone. [`Decision::check`] then compares Accepted.quality, credit and
-//! gain exactly.
+//! then `D + C > K` compared wide, then a positive checked u64
+//! `G = D + C − K`, then the inclusive `G ≥ Floor + 8se` with C and K
+//! outside the uncertainty.
+//! quality_pass is reported and never required on its own, so a credited
+//! edit can pass on G alone. [`Decision::check`] then compares
+//! Accepted.quality, credit and gain exactly.
 //!
 //! [`Credited`] runs those decisions over one landing in order. Each edit is
 //! priced on the record the previous *accepted* edit left, which installs
@@ -86,6 +88,8 @@ pub(crate) struct Priced {
     pub candidate_size: u128,
     /// C on the preceding record low.
     pub credit: u64,
+    /// K for the cells added over S, relative to S.
+    pub charge: u64,
 }
 
 impl From<EditPrice> for Priced {
@@ -94,6 +98,7 @@ impl From<EditPrice> for Priced {
             size: price.size,
             candidate_size: price.candidate_size,
             credit: price.credit.credit,
+            charge: price.charge,
         }
     }
 }
@@ -107,7 +112,9 @@ pub(crate) enum Refusal {
     NegativeGain,
     /// D = 0 without both S′ < S and C > 0.
     NoGain,
-    /// D + C does not fit a u64.
+    /// D + C ≤ K: [`nacre_edit::UNPAID_GROWTH`].
+    UnpaidGrowth,
+    /// D + C − K does not fit a u64.
     GainWidth,
     /// G < Floor + ZScore × se.
     BelowRequiredGain,
@@ -120,7 +127,8 @@ impl Refusal {
     /// statistics and G. G is reported only past the guard, sign and size
     /// stages, and no reported decision carries [`Refusal::GainWidth`] (both
     /// policies' callers fail on it instead), so a missing G after the sign
-    /// test is [`Refusal::NoGain`].
+    /// test is [`Refusal::NoGain`] at D = 0 and [`Refusal::UnpaidGrowth`] at
+    /// D > 0.
     pub(crate) fn reported(measured: Measured, credited: Option<u64>) -> Option<Self> {
         if !measured.guards_pass {
             return Some(Self::Guard);
@@ -129,7 +137,8 @@ impl Refusal {
             return Some(Self::NegativeGain);
         }
         match credited {
-            None => Some(Self::NoGain),
+            None if measured.quality == 0 => Some(Self::NoGain),
+            None => Some(Self::UnpaidGrowth),
             Some(gain) => {
                 (u128::from(gain) < measured.threshold).then_some(Self::BelowRequiredGain)
             }
@@ -142,7 +151,8 @@ impl Refusal {
 pub(crate) struct Decision {
     pub measured: Measured,
     pub price: Priced,
-    /// G = D + C once the guards, sign, size and width rules hold.
+    /// G = D + C − K once the guards, sign, size, charge and width rules
+    /// hold.
     pub credited: Option<u64>,
     pub refusal: Option<Refusal>,
 }
@@ -166,9 +176,14 @@ pub(crate) fn decide(measured: Measured, price: Priced) -> Decision {
     if quality == 0 && !(price.candidate_size < price.size && price.credit > 0) {
         return refused(Refusal::NoGain);
     }
-    // Widened: D ≤ i64::MAX and C ≤ u64::MAX cannot wrap a u128. The sign
-    // and size rules above make G positive.
-    let Ok(gain) = u64::try_from(quality as u128 + u128::from(price.credit)) else {
+    // Widened: D ≤ i64::MAX and C ≤ u64::MAX cannot wrap a u128, and K is
+    // compared before the subtraction. The sign and size rules above make
+    // D + C positive.
+    let gross = quality as u128 + u128::from(price.credit);
+    if gross <= u128::from(price.charge) {
+        return refused(Refusal::UnpaidGrowth);
+    }
+    let Ok(gain) = u64::try_from(gross - u128::from(price.charge)) else {
         return refused(Refusal::GainWidth);
     };
     Decision {
@@ -192,6 +207,7 @@ impl Decision {
         }
         match self.refusal {
             Some(Refusal::NegativeGain | Refusal::NoGain) => return Err("quality gain"),
+            Some(Refusal::UnpaidGrowth) => return Err(nacre_edit::UNPAID_GROWTH),
             Some(Refusal::GainWidth) => return Err("gain width"),
             _ => {}
         }
@@ -220,6 +236,7 @@ pub(crate) struct Record {
 pub(crate) struct Credited {
     record: Record,
     cells_per_tick: u128,
+    growth: nacre_edit::GrowthRate,
     /// Widened, narrowed once at the end.
     total: u128,
     accepted: u64,
@@ -233,6 +250,7 @@ impl Credited {
         Ok(Self {
             record: Record { size, minimum },
             cells_per_tick: rules.value(4, "CellsPerTick"),
+            growth: rules.growth(),
             total: 0,
             accepted: 0,
         })
@@ -253,6 +271,7 @@ impl Credited {
             self.record.minimum,
             candidate_size,
             self.cells_per_tick,
+            self.growth,
         )
     }
 

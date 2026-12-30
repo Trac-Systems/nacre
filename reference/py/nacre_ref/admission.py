@@ -382,8 +382,8 @@ def read_registration_records(reader, count, contexts, height, *, rules=Admissio
     return tuple(records)
 
 
-def preflight_declaration(declared, profile, anchor_height, limits, check_growing_prefix):
-    """Check one shaped declaration, independent of all other candidates."""
+def preflight_declaration(declared, profile, anchor_height, limits, check_growing_prefix=None):
+    """Check the anchor-relative declaration and optionally price registration growth."""
     require(declared.height == anchor_height, "declaration anchor")
     changes = declared.changes
     _check_sequence(changes, V2)
@@ -396,7 +396,7 @@ def preflight_declaration(declared, profile, anchor_height, limits, check_growin
     for change in changes:
         new = change.transform(new, V2)
         new.bounds
-        if change.tag in PRESERVING:
+        if check_growing_prefix is not None and change.tag in PRESERVING:
             check_growing_prefix(new)
 
     uses = []

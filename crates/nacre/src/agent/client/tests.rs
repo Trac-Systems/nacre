@@ -867,3 +867,96 @@ fn a_refused_connection_is_unsent_and_frees_the_list_wide_place() {
     // The unsent request is asked again with its own key.
     assert_eq!(admit(&first).unwrap(), key);
 }
+
+/// Replies shaped like a teacher run: batches of six prompts at 2048 tokens,
+/// answers at 4096 tokens with the reasoning text a service may return beside
+/// the content, the same written with `\u` escapes, and the largest reply the
+/// loop's own token bound allows. Each reaches the caller whole as the result
+/// of `nacre --json agent teacher`. As generic text only the prompt batch
+/// fits: an answer was refused as too large after its request completed.
+#[test]
+fn teacher_replies_of_a_full_run_print_whole() {
+    use crate::failure::{Output, write_success_text};
+    use crate::local::manifest::schema::JSON_BYTES;
+    use std::ffi::OsString;
+
+    fn completion(id: &str, content: &str, reasoning: &str) -> String {
+        serde_json::json!({
+            "id": id, "object": "chat.completion", "model": MODEL_A,
+            "choices": [{"index": 0, "finish_reason": "stop", "message": {
+                "role": "assistant", "content": content, "reasoning_content": reasoning}}],
+            "usage": {"prompt_tokens": 900, "completion_tokens": 4096, "total_tokens": 4996},
+        })
+        .to_string()
+    }
+    let prompt = "My landlord wrote that the rent goes up next month, \"effective \
+                  immediately\". Is that allowed, and what should I write back?\n";
+    let prompts = serde_json::to_string(&vec![json_prompt(&prompt.repeat(3)); 6]).unwrap();
+    let turn = r#"{"role": "assistant", "content": "First:\n1. Read the \"notice\" clause.\n2. Reply."}, "#;
+    let conversation = turn.repeat(16_000 / turn.len());
+    let code = "fn parse(line: &str) -> Result<u32, String> {\n    \
+                line.trim().parse().map_err(|e| format!(\"bad {line:?}: {e}\"))\n}\n";
+    let rust = format!("```rust\n{}```\n", code.repeat(24_000 / code.len()));
+    let wide = "\u{1F600}".repeat(4096);
+    // 1 MiB of quotes and backslashes, each escaped twice on the way out.
+    let large = "\"\\".repeat(1 << 19);
+    let cases = [
+        ("prompts", completion("req-prompts", &prompts, "")),
+        (
+            "conversation",
+            completion(
+                "req-chat",
+                &conversation,
+                &"Weigh the notice period. ".repeat(320),
+            ),
+        ),
+        (
+            "rust",
+            completion("req-rust", &rust, &"Check the borrows first. ".repeat(320)),
+        ),
+        (
+            "escaped",
+            completion("req-wide", &wide, &wide).replace('\u{1F600}', r"\ud83d\ude00"),
+        ),
+        ("large", completion("req-large", &large, &large)),
+    ];
+    let task = job("teacher-run", MODEL_A, "batch", false);
+    let output = crate::local::agent::output(&["teacher", "--data", "/data"].map(OsString::from));
+    for (name, body) in cases {
+        let delivery = fake_endpoint(
+            &task,
+            &route(None, &[]),
+            &response(200, "application/json", "", &body),
+            |_, _| {},
+        );
+        assert!(
+            matches!(delivery.outcome, Outcome::Completed { .. }),
+            "{name}"
+        );
+        let reply = delivery.response.unwrap();
+        assert_eq!(reply, body);
+        let mut printed = Vec::new();
+        let written = write_success_text(&mut printed, &reply, output);
+        assert!(
+            written.is_ok(),
+            "{name}: a reply of {} bytes is refused: {:?}",
+            reply.len(),
+            written.map_err(|error| error.kind())
+        );
+        assert!(printed.len() <= JSON_BYTES);
+        let envelope: serde_json::Value = serde_json::from_slice(&printed).unwrap();
+        assert_eq!(envelope["ok"], true);
+        assert_eq!(envelope["data"]["text"], reply.as_str());
+        let generic = write_success_text(&mut Vec::new(), &reply, Output::Text);
+        assert_eq!(
+            generic.is_ok(),
+            name == "prompts",
+            "{name}: {} bytes",
+            reply.len()
+        );
+    }
+}
+
+fn json_prompt(text: &str) -> serde_json::Value {
+    serde_json::json!({ "prompt": text })
+}

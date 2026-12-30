@@ -200,11 +200,12 @@ Standalone repair has R=cut=d=0, exposure BlockPay+tips and no ordinary
 share. An ordinary clearing edit retains its share as well as a separate
 repair order. The earlier arithmetic examples use d=0.
 
-On Some use only the ordered accepted records in 06. For each, the signed quality
-delta and historical-minimum credit have already passed 04–06. Each
-`g[i]:u64` is that record's verified positive G, with exactly one tick
-per full 04.CellsPerTick newly saved below the historical minimum and no
-second conversion. Let
+On Some use only the ordered accepted improvements in 06. Each
+`g[i]:u64` is that record's verified positive net gain `D + C − K`
+under [04](04-edits.md#price-before-quality). The credit C for a new
+historical minimum and the growth charge K have already been applied.
+Use these weights directly in the split, with no second deduction.
+Let
 `G = sum(g[i])`, checked to fit `u64` and equal header gain.
 Require G>0 on Some. On None require header gain zero and skip the split.
 One gain tick is 2^−32 nat per scored target in 05 combined utility.
@@ -212,7 +213,9 @@ At the 04.CellsPerTick price of 1281 cells per tick an initial record-low nacre
 expert release including its packed router row and bias earns
 floor(786945/1281)=614 ticks. At zero SE it needs at least 3681
 quality ticks to clear Floor=4295, before block demand.
-Regrowth and a return to the same minimum earn no credit. Early gains
+Regrowth and a return to the same minimum earn no credit. Adding
+one such expert at launch costs 154 ticks, so D=4449 gives the
+minimum share weight 4295 at zero SE. Early gains
 can be of order 10^10 ticks. Only the ordinal and monetary state set R.
 Gain apportions the author pool. Only work selects the branch.
 
@@ -250,7 +253,7 @@ gets 25048225 including the 48225 cut.
 
 ### Policy 1 answer payments
 
-Use the same split on the single verified G from 05 and 06. A net gain
+Use the same split on the single verified net G from 04–06. A net gain
 on generated answers can pay with flat loss. It has no separate award, fee,
 escrow, training claim or fixed coin price. Evaluate both endpoints on
 the frozen draw. Zero-weight guards can still veto the whole edit.
@@ -262,7 +265,7 @@ level, catalog or scale alone earns nothing.
 
 For the 05 retrieval-only 33-win change at r=1 with all families
 enabled take G=4325376 and a second qualifying loss-only marginal
-G=2162688, no credit, enough backing,
+G=2162688, C=K=0 for both, enough backing,
 slots and demand met. At Peak with zero tips the producer receives
 650000000. Divide 4375000000 in ratio 2:1. Floors 2916666666 and
 1458333333 leave one unit for the larger remainder. Pay 2916666667

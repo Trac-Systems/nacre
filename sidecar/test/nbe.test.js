@@ -21,7 +21,7 @@ const emptyBlock = gossip(b4a.from([6, 0, 0, 0, 0, 0, 0]));
 const get = { request: 13n, kind: 6, id: emptyBlock.subarray(13, 45), offset: 0n, length: 7 };
 const data = { get, total: 7n, content: emptyBlock.subarray(-7) };
 const inv = { network: 4, fork: 0, kind: 6, id: get.id, length: 7n };
-for (const [kind, lengths] of [[31, [112780, 112783, 112819]], [32, [11934, 13137]]]) {
+for (const [kind, lengths] of [[31, [112780, 112783, 112819]], [32, [12084, 13287]]]) {
   for (const length of lengths) {
     const item = { ...inv, kind, length: BigInt(length) };
     const packet = { type: 'Inv', inv: item };

@@ -26,15 +26,15 @@ fn full_default_and_private_inventory_matches_independent_reference() {
     let expected = include_str!("fixtures/default-parameters.hex");
     let bytes = table.encode_to_vec();
     assert_eq!(bytes, hex(expected));
-    assert_eq!(bytes.len(), 11_934);
-    assert_eq!(&bytes[..4], &[1, 0, 0xae, 1]);
+    assert_eq!(bytes.len(), 12_084);
+    assert_eq!(&bytes[..4], &[1, 0, 0xb0, 1]);
     assert_eq!(
         table.hash().as_slice(),
-        hex("6e2473fd84b6cbfb0bb223399520644a2bb7e694dedab47f67aa378b0a1c4c1f")
+        hex("5af0cb2bd871ba39bd4cb2f99af303bcd0772eefc1632dd7e403199ad9a9cb5c")
     );
     assert_eq!(ParameterTable::decode_exact(&bytes).unwrap(), table);
-    assert_eq!(PARAMETER_DEFINITIONS.len(), 174);
-    assert_eq!(table.rows().len(), 174);
+    assert_eq!(PARAMETER_DEFINITIONS.len(), 176);
+    assert_eq!(table.rows().len(), 176);
 
     let mut lines = expected.lines();
     assert_eq!(hex(lines.next().unwrap()), &bytes[..4]);
@@ -47,7 +47,7 @@ fn full_default_and_private_inventory_matches_independent_reference() {
     assert_eq!(
         counts,
         BTreeMap::from([
-            (4, 18),
+            (4, 20),
             (5, 18),
             (6, 56),
             (7, 29),
@@ -67,7 +67,7 @@ fn full_default_and_private_inventory_matches_independent_reference() {
     assert_eq!(private.encode_to_vec(), expected_private);
     assert_eq!(
         private.hash().as_slice(),
-        hex("b41e2254753e8b143813659970c994195213ee7d877e4a2da4f594c74f1f50f0")
+        hex("e9ae6e1acae25bbaf782ce82eaf57f818acde80db323bb404e9d113ab3dc92b9")
     );
     assert_eq!(
         ParameterTable::decode_exact(expected_private).unwrap(),
@@ -112,8 +112,8 @@ fn python_subtable_diagnostics_use_complete_nbe_order() {
     for (file, length, digest) in [
         (
             4,
-            1202,
-            "4c100549c6e51bddb8ed8d34e04ea7d4b9ec9302e883f12a288c877da81e9f64",
+            1352,
+            "e28b0cb9d31aa04a30a98727e750bceff2fcd0b5570a6b6baaafe5061cfe8ca6",
         ),
         (
             5,
@@ -154,11 +154,11 @@ fn python_subtable_diagnostics_use_complete_nbe_order() {
         .cloned()
         .collect::<Vec<_>>();
     let wire = encode_rows(&partial);
-    assert_eq!(wire.len(), 8218);
-    assert_eq!(&wire[..3], &[1, 0, 0x79]);
+    assert_eq!(wire.len(), 8368);
+    assert_eq!(&wire[..3], &[1, 0, 0x7b]);
     assert_eq!(
         h(HashContext::Parameters, &wire).as_slice(),
-        hex("ebe863500ee384a1e80ec5ac1cfc9057d400b6b642c1ebe89ff053fdb5a534a3")
+        hex("ec7a499ad8166751038a01eb426b8503aecfdcd9b57fec3a48576201d0049bea")
     );
     assert!(ParameterTable::decode_exact(&wire).is_err());
 }
@@ -212,7 +212,7 @@ fn reject_wrong_inventory_and_noncanonical_wire() {
     assert!(ParameterTable::decode_exact(&wire).is_err());
     wire[0] = 1;
     wire[3] = 0x81;
-    wire.insert(4, 0); // overlong 174
+    wire.insert(4, 0); // overlong 176
     assert!(ParameterTable::decode_exact(&wire).is_err());
     let mut wire = table.encode_to_vec();
     wire.push(0);
@@ -377,11 +377,11 @@ fn prepared_and_active_profiles_match_the_python_wire() {
     assert!(active.outcome_enabled());
     let wire = active.encode_to_vec();
     assert_eq!(wire, hex(include_str!("fixtures/active-parameters.hex")));
-    assert_eq!(wire.len(), 11_934);
-    assert_eq!(&wire[..4], &[1, 0, 0xae, 1]);
+    assert_eq!(wire.len(), 12_084);
+    assert_eq!(&wire[..4], &[1, 0, 0xb0, 1]);
     assert_eq!(
         active.hash().as_slice(),
-        hex("9b1a16ad879046755794c7ebd7c90fd5c84ee7e9c882fe0c1aef3ff54b81d1aa")
+        hex("3afa1b25ebbb047cb9dfad2b7a373a38c6a436269538890c17b8cf87c2441921")
     );
     assert_eq!(ParameterTable::decode_exact(&wire).unwrap(), active);
     assert_eq!(
@@ -406,7 +406,7 @@ fn prepared_and_active_profiles_match_the_python_wire() {
         .unwrap();
     assert_eq!(
         tiny_active.hash().as_slice(),
-        hex("f250336782781c3055f382320c14ae64e5751115338a7ee596ba6edbbeb11742")
+        hex("e8f28e0f87c6aa81c139276e3fb172c3b7ad14eb8c555132390797b1d9d67f14")
     );
     assert!(prepared.with_values(&[(5, "OutcomeEnabled", 1)]).is_err());
     assert!(active.with_values(&[(5, "OutcomeEnabled", 0)]).is_err());
@@ -476,7 +476,7 @@ fn first_enablement_keeps_all_unrelated_values() {
 }
 
 /// Every table shape the three selectors accept: legacy 160 rows, plain
-/// 174 rows (prepared, active or tiny) and founding 191 rows (production or
+/// 176 rows (prepared, active or tiny) and founding 193 rows (production or
 /// tiny). AuthorVesting and the money rows exist only in the founding table,
 /// so no plain or legacy table carries any of them.
 #[test]
@@ -498,7 +498,10 @@ fn each_selector_takes_exactly_its_table_shapes() {
     let legacy_rows: Vec<_> = prepared
         .rows()
         .iter()
-        .filter(|row| !(row.file == 5 && row.name.as_str().starts_with("Outcome")))
+        .filter(|row| {
+            !(row.file == 5 && row.name.as_str().starts_with("Outcome")
+                || row.file == 4 && row.name.as_str().starts_with("Growth"))
+        })
         .cloned()
         .collect();
     let founding = ParameterTable::founding(SafetyMoney::default()).unwrap();
@@ -546,43 +549,43 @@ fn each_selector_takes_exactly_its_table_shapes() {
             "prepared",
             prepared.encode_to_vec(),
             [false, true, false],
-            174,
+            176,
         ),
         (
             "active",
             ParameterTable::active().encode_to_vec(),
             [false, true, false],
-            174,
+            176,
         ),
         (
             "tiny",
             ParameterTable::private_tiny().encode_to_vec(),
             [false, true, false],
-            174,
+            176,
         ),
         (
             "founding",
             founding.encode_to_vec(),
             [false, false, true],
-            191,
+            193,
         ),
         (
             "tiny founding",
             tiny_founding.encode_to_vec(),
             [false, false, true],
-            191,
+            193,
         ),
         (
             "plain with AuthorVesting",
             with(prepared.rows(), std::slice::from_ref(&vesting)),
             [false; 3],
-            175,
+            177,
         ),
         (
             "plain with fixed AuthorVesting",
             with(prepared.rows(), std::slice::from_ref(&founding_vesting)),
             [false; 3],
-            175,
+            177,
         ),
         (
             "active with AuthorVesting",
@@ -591,7 +594,7 @@ fn each_selector_takes_exactly_its_table_shapes() {
                 std::slice::from_ref(&vesting),
             ),
             [false; 3],
-            175,
+            177,
         ),
         (
             "tiny with AuthorVesting",
@@ -600,7 +603,7 @@ fn each_selector_takes_exactly_its_table_shapes() {
                 std::slice::from_ref(&vesting),
             ),
             [false; 3],
-            175,
+            177,
         ),
         (
             "legacy with AuthorVesting",
@@ -612,25 +615,25 @@ fn each_selector_takes_exactly_its_table_shapes() {
             "plain with the money rows",
             with(prepared.rows(), &money_rows),
             [false; 3],
-            184,
+            186,
         ),
         (
             "plain with every founding row",
             with(prepared.rows(), &additions),
             [false; 3],
-            191,
+            193,
         ),
         (
             "founding without AuthorVesting",
             sorted(without_vesting.clone()),
             [false; 3],
-            190,
+            192,
         ),
         (
             "founding with ranged AuthorVesting",
             with(&without_vesting, std::slice::from_ref(&vesting)),
             [false; 3],
-            191,
+            193,
         ),
     ];
     for (case, bytes, accepted, rows) in cases {
@@ -652,8 +655,8 @@ fn each_selector_takes_exactly_its_table_shapes() {
     }
     // The plain and legacy tables keep their exact sizes and prefixes.
     assert_eq!(sorted(legacy_rows).len(), 10_911);
-    assert_eq!(prepared.encode_to_vec().len(), 11_934);
-    assert_eq!(&founding.encode_to_vec()[..4], &[1, 0, 0xbf, 1]);
+    assert_eq!(prepared.encode_to_vec().len(), 12_084);
+    assert_eq!(&founding.encode_to_vec()[..4], &[1, 0, 0xc1, 1]);
     assert!(
         PARAMETER_DEFINITIONS
             .iter()

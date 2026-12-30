@@ -247,7 +247,7 @@ include the following in the [base publication report](#base-upgrades-and-compar
   Report loss (0–6) and graded behavior (7–16) separately, including
   edits needing no answer credit at every scale. For generated answers
   (25) report transfer by enabled family under the 15 answer pilot.
-  Separate vetoes (17–24) and size credit from these gains. Track the
+  Separate vetoes (17–24), shrink credit and growth charges from these gains. Track the
   public versus unseen gap in the phase 2 pilot and on the running network.
 
 Keep the complete draw at the small start. Start the sizing experiment at 100
@@ -1662,8 +1662,9 @@ Compare all adjacent prefixes on that same draw.
 Use F=2^32 as above. Use 03 rn, ceilroot and signed magnitude u128
 intermediates, u128 squares and ceilings. Store signed differences, utility
 and measured gain D as i64 Q32.32, standard error as u64 UQ32.32. For
-06 Accepted use quality=D and 04's unsigned credit C and gain G, each
-u64 in the same raw ticks. No clamps. Reject overflow. Every row is
+ordinary 06 Accepted use quality=D and 04's unsigned credit C and net
+gain G, each u64 in the same raw ticks. Standalone repairs claim D and
+zero credit and gain under 16. No clamps. Reject overflow. Every row is
 **one family**, with branches already collapsed.
 
 * Loss family utility is `−rn(loss_sum,128)`. The 1000 families have equal
@@ -1676,8 +1677,9 @@ u64 in the same raw ticks. No clamps. Reject overflow. Every row is
   the unsigned sum of 512 graded utilities. Define
   `U=rn(2048 L + 1000 B,2048000)`. Set D = U_child − U_parent.
   Compute d[i]=child utility − parent utility for each paid family.
-  The endpoint rounding makes marginal gains telescope exactly over an
-  identical draw. Never round each skill's gain separately for payment.
+  Endpoint rounding makes the D values telescope exactly on one draw.
+  For total net gain add the individual credits and subtract the charges.
+  Never round each skill's gain separately for payment.
 * Use the seven loss and ten graded kinds as fixed sampling strata.
   Under policy 3 the strata are the paid loss kinds 0..4 and 6 and B
   is the empty sum 0.
@@ -1716,25 +1718,25 @@ S_after ≥ S_before and U_after ≤ U_before
 at each added position, plus U_after=0 at b+2 and b+3 (1546 and
 1547 under policy 2, 1002 and 1003 under policy 3) even on a
 tie. Include these and the complete 16 permanent-test predicate in
-guards_pass before credit and demand. No offset across jobs. Kind
+guards_pass before testing net gain and demand. No offset across jobs. Kind
 26 adds no utility, targets, variance, pruning credit, difficulty
 observations or votes. Omit a failed edit and rebuild later prefixes
 and comparisons. A listed failure invalidates the block. Use measured
 failure on migration. A fresh veto alone creates no liability.
 The following gain tests apply to ordinary improvements. Standalone
-repair retains every guard and D≥0 under 06.
+repair retains every guard and requires D≥0 and no size increase under 06.
 
-For inclusion require guards_pass and D ≥ 0. If D=0 require a strict
-size reduction and positive 04 credit C. Require G=D+C ≥ Floor+8×se.
-Do not require quality_pass independently for a credited prune.
-Price C when the edit is applied to its accepted prefix. Decide after
-scoring, in this order: guards_pass, D ≥ 0, at D=0 the strict size
-reduction and C>0 as separate tests, a positive checked u64 G, then
-the inclusive threshold. Report quality_pass, never require it here.
-Credit never enters a variance. Use the upward rounding **per stratum**
-and ceiling root above without a rational alternative. At se=2 the
-boundary is 4311. 06 uses summed G for the target. A preserving
-structural step alone has zero measurement gain.
+Use [04 Price before quality](04-edits.md#price-before-quality).
+Price C and K on application to the preceding accepted prefix.
+After scoring require guards_pass, D ≥ 0 and, at D=0, both strict
+shrink and C > 0. Check D+C > K before subtracting. Require a positive
+u64 `G = D + C − K` and `G ≥ Floor + 8×se`. Report quality_pass on
+D alone. It can fail on a qualifying prune or pass on growth that
+misses the net threshold. Neither size term enters a variance.
+Use the upward rounding **per stratum** and ceiling root above without
+a rational alternative. At se=2 the boundary is 4311 net ticks.
+06 uses summed G for the target. A preserving structural step alone
+has zero measured quality gain.
 
 Each no-regression guard compares sums over the **same** families,
 `sum_child + n × margin >= sum_parent`, using higher-is-better utilities.
@@ -1773,6 +1775,7 @@ two units and fails even if it would win against the original parent.
 Use the retained prefix for the next comparison. Stronger absolute checks
 require activation under 10.
 
+For the following score vectors hold size fixed so C=K=0.
 A variance test with exactly one loss-family improvement of 1000000 raw
 units and all other differences zero gives v=1000000 in that kind, se=1000,
 D=1000, guards_pass=true and quality_pass=false. Starting from an integral
@@ -1842,8 +1845,8 @@ additional veto test per stratum = 64 (w−l) >= −n
 Include every new test in guards_pass. No slack across lengths or
 families. No extra n factor or finite-population correction. Keep
 quality_pass, the D≥0 test, strict shrink with positive credit at
-equality and G=D+C≥Floor+ZScore×se exactly as above. No variance
-for C. Use quotient and remainder for each ceiling. Here n≤N[k]≤2^19,
+equality and G=D+C−K≥Floor+ZScore×se exactly as above. No variance
+for C or K. Use quotient and remainder for each ceiling. Here n≤N[k]≤2^19,
 p[k]≤4, V≤n². The Pool byte bound implies M<2^17, Q<2^40.
 Thus the variance numerator is ≤2^106 and denominator <2^99.
 Each v≤F² since F p[k]/Q=F/(16 M N[k]). With fewer than 2^18
@@ -1854,7 +1857,7 @@ sums, then the original checked result widths. Reprove before
 widening.
 
 **Evidence checks.** Enable all 32. Isolate one class 0 family,
-other scores unchanged, all vetoes passing and no credit.
+other scores unchanged, all vetoes passing and C=K=0.
 At r=128 use h=32 for this family and the counts in **each**
 of the two strata. Otherwise use level zero.
 
@@ -1935,7 +1938,7 @@ commitment before scoring. A valid test with no tags runs no jobs.
 On each tagged before/after pair under its recorded rules, utility
 is **negative** rn(sum of raw job losses,
 128 × job count). Use the signed child minus parent difference, with
-no size credit, guard substitution, regular gain or signaling weight.
+no shrink credit, growth charge, guard substitution, regular gain or signaling weight.
 08 applies min_gain and settlement.
 
 At tagging, before disclosure, use the sum of W(l) for l=1..4096 plus
@@ -2008,7 +2011,7 @@ No external judge enters this path.
    For a model change retaining the measurement contract evaluate the
    migration on the common predecessor base with 06 migration-draw
    bound to the actual parent and proposal. Require guards_pass and
-   D ≥ 8×se with no size credit (exact equality at se=0 is allowed).
+   D ≥ 8×se without shrink credit or growth charge. Equality at se=0 qualifies.
    Charge both evaluations and the transition. No regular pair, floor,
    gain, improvement reward or voting weight applies. The block still earns
    BlockPay and tips. A simultaneous architecture
@@ -2263,7 +2266,7 @@ principal that released the opening as its private measurement: the
 checked parent, the draw, both model hashes, D, se, Floor, ZScore, the
 required gain, the gain pass, every guard (kind, column, rows, baseline
 and child sums, allowance = rows × margin, pass), the prune credit, the
-credited gain, the demand, the accepted gain and the win, loss and tie
+net gain G, the demand, the accepted gain and the win, loss and tie
 row counts. Record it before the feed's result is used. An identical
 repeat writes nothing and a later comparison replaces it. A missing or
 off-branch record or a stopping store keeps no measurement. Other
@@ -2274,9 +2277,12 @@ error and row counts: `floor`, `z-score`, `required-gain`,
 `gain-pass`, `guards-pass`, `failed-guards`, per guard
 `guard.<name>.kind-<k>.change|allowance|pass`, `credit`,
 `credited-gain`, `demand`, `accepted`, `accepted-gain` and
-`refused.<reason>`. The reason is the first failing condition in the
-[acceptance](#acceptance-and-guards) order, then the demand: `guard`, `negative-gain`,
-`no-gain`, `below-required-gain`, `below-demand`.
+`refused.<reason>`. Report D as gain and G as credited-gain once
+the positive u64 result exists. Use the first refusal in
+[04 order](04-edits.md#price-before-quality), then demand.
+The labels in order are `guard`, `negative-gain`, `no-gain`,
+`growth-charge` (D+C ≤ K after the zero-D checks),
+`below-required-gain` (positive G below threshold) and `below-demand`.
 `work/release-status` adds `measured: TrialMeasurement|null` with the
 same values and every guard as a `TrialGuard` object. Both reads show
 the measurement only to its principal and only while its parent is on
@@ -2295,9 +2301,9 @@ priced on them. Read the rows once: result IDs under exam-result
 preimage 3 over the draw, M[j−1], M[j] and the row, shared endpoints,
 the header item root and the statistics of every comparison. The
 [acceptance](#acceptance-and-guards) decision on each accepted prefix,
-with its 04 credit, decides each claim's quality, credit and gain, the
-header gain and the demand, and must end on the applied model and
-minimum. Check the histories. The first baseline's tested probes
+with its 04 credit and charge, determines each claim's quality, credit
+and net gain, the header gain and the demand. End on the applied model
+and minimum. Check the histories. The first baseline's tested probes
 become the 06 outcome observations. The panel work is the 03 outcome
 charge over each endpoint's stored and frozen outcome work and must
 equal the applied charge. A start frozen under policy 1 lands only

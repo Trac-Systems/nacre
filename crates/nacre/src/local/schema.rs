@@ -298,6 +298,19 @@ impl<'a> Shape<'a> {
     pub(super) fn result(operation: &Operation) -> Result<Shape<'static>> {
         match operation.output {
             Output::Immediate(name) => Shape::compile(name),
+            // The live connections page also reports the blind relay mode,
+            // list size and relayed peers (11 §7).
+            Output::Page(item) if operation.name == "node/relay-status" => {
+                let Shape::Object(mut members) = Shape::page(item)? else {
+                    return Err(Code::Internal);
+                };
+                members.push(Member {
+                    name: "relaying",
+                    required: false,
+                    shape: Shape::compile("Relaying")?,
+                });
+                Ok(Shape::Object(members))
+            }
             Output::Page(item) => Shape::page(item),
             Output::Job(_) | Output::StoredCollection(_) => Shape::compile("Job"),
             Output::StoredPage(first, second) => Ok(Shape::AnyOf(vec![

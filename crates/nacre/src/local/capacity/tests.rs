@@ -96,6 +96,7 @@ async fn checked_archive_pages_through_the_admitted_owner() {
             kind: "full",
             check: Some(Check::Sample),
             home_router: false,
+            relay: false,
         },
         definition,
         crate::local::obligations::Obligations::open(&root).unwrap(),

@@ -7,9 +7,15 @@
 //! manual peer keys across restarts. A peer whose Hello does not advertise
 //! headers and bodies is listed but is no follow source. Kind 74 inventories
 //! of pending signed items go to the relay owner (11 §2.2), which fetches,
-//! checks and stages them in the bounded pool held here. Only direct mode 0
-//! is enabled: relay modes 1 and 2 stay unsupported until the 11 §7 vendor
-//! gate passes.
+//! checks and stages them in the bounded pool held here.
+//!
+//! Blind relays (11 §4 SetRelay): mode 1 dials peers directly first and
+//! falls back to a relay of its list, mode 2 also relays for others under
+//! local limits, mode 0 is direct only. A relay forwards end-to-end
+//! encrypted Noise streams and cannot read them; the node checks everything
+//! it receives either way. The list is the built-in default relays plus the
+//! node's own keys, saved beside the manual peer keys. Without a saved
+//! setting a node is a client.
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -26,7 +32,8 @@ use std::{
 use nacre_codec::{Decode, Encode, Hash};
 use nacre_p2p::{
     AckStatus, Control, CoreMessage, Data, DataProtocol, Download, Find, Get, Hello, Inv, Locate,
-    Message, PeerHints, PendingRequest, RelayKeys, RelayMode, Route, Sidecar, SidecarMessage,
+    Message, PeerHints, PendingRequest, RelayKeys, RelayLimits, RelayMode, Route, Sidecar,
+    SidecarMessage,
 };
 use serde::{Deserialize, Serialize};
 
@@ -45,12 +52,17 @@ use crate::proofs::{
 
 const PEERS_FILE: &str = "peers.json";
 const PEERS_BYTES: u64 = 16 * 1024;
+const RELAY_FILE: &str = "relay.json";
+const RELAY_BYTES: u64 = 16 * 1024;
 /// The sidecar keeps at most this many explicit peers (11 §4 AddPeer).
 pub(super) const MANUAL_PEERS: usize = 64;
 /// Bound the resident table of keys observed since startup.
 const KNOWN_PEERS: usize = 1024;
 const POLL: Duration = Duration::from_millis(20);
 const ACK_WAIT: Duration = Duration::from_secs(10);
+/// Attempts to bring a replacement child to the current relay setting.
+const RELAY_REPLAYS: u32 = 5;
+const RELAY_REPLAY_PAUSE: Duration = Duration::from_secs(1);
 const SLICE: Duration = Duration::from_millis(50);
 /// Owner copies the follower fetches: headers and bodies (11 §6).
 const SOURCE_KINDS: [u8; 2] = [5, 6];
@@ -218,6 +230,137 @@ struct Saved {
     peers: Vec<String>,
 }
 
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct SavedRelay {
+    version: u32,
+    mode: u8,
+    keys: Vec<String>,
+}
+
+/// A node's blind relay mode and its own relay keys. The built-in default
+/// relays are not saved: a release can replace them.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct RelaySetting {
+    pub(super) mode: RelayMode,
+    pub(super) keys: Vec<Hash>,
+}
+
+impl Default for RelaySetting {
+    /// A node without a saved setting, including one saved before relays
+    /// existed, is a client of the built-in relays.
+    fn default() -> Self {
+        Self {
+            mode: RelayMode::Client,
+            keys: Vec::new(),
+        }
+    }
+}
+
+impl RelaySetting {
+    /// The setting saved in the private follow directory, or the default.
+    /// A damaged record is `InvalidData`.
+    pub(super) fn saved(data: &Root) -> io::Result<Self> {
+        let root = data.follow()?;
+        private::check_private_dir(&root)?;
+        let raw = match private::read(&root, RELAY_FILE, RELAY_BYTES) {
+            Ok(raw) => raw,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(error) => return Err(error),
+        };
+        let saved: SavedRelay = serde_json::from_slice(&raw)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let mode = match saved.mode {
+            0 => RelayMode::Direct,
+            1 => RelayMode::Client,
+            2 => RelayMode::Serve,
+            _ => return Err(io::ErrorKind::InvalidData.into()),
+        };
+        let keys = saved
+            .keys
+            .iter()
+            .map(|text| {
+                parse_key(text)
+                    .filter(|key| *key != [0; 32])
+                    .ok_or(io::ErrorKind::InvalidData.into())
+            })
+            .collect::<io::Result<Vec<_>>>()?;
+        let setting = Self { mode, keys };
+        if saved.version != 1 || setting.own_keys_exceed() {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(setting)
+    }
+
+    /// This run's setting: `nacre node start --relay` serves for the run.
+    pub(super) fn for_run(self, serve: bool) -> Self {
+        if serve {
+            Self {
+                mode: RelayMode::Serve,
+                ..self
+            }
+        } else {
+            self
+        }
+    }
+
+    /// The relays this node may use: the built-in list, then its own keys,
+    /// each once. None in direct mode.
+    pub(super) fn list(&self) -> Vec<Hash> {
+        if self.mode == RelayMode::Direct {
+            return Vec::new();
+        }
+        let mut list = crate::default_relays::keys();
+        for key in &self.keys {
+            if !list.contains(key) {
+                list.push(*key);
+            }
+        }
+        list
+    }
+
+    fn own_keys_exceed(&self) -> bool {
+        let builtin = crate::default_relays::keys();
+        self.keys
+            .iter()
+            .filter(|key| !builtin.contains(key))
+            .count()
+            + builtin.len()
+            > nacre_p2p::relay::MAX_RELAYS
+    }
+
+    /// The sidecar launch fields for this setting.
+    pub(super) fn configure(&self, config: &mut nacre_p2p::SidecarConfig, limits: RelayLimits) {
+        config.relay_mode = self.mode;
+        config.relays = self.list();
+        config.relay_limits = limits;
+    }
+
+    fn mode_number(&self) -> u8 {
+        match self.mode {
+            RelayMode::Direct => 0,
+            RelayMode::Client => 1,
+            RelayMode::Serve => 2,
+        }
+    }
+
+    fn message(&self) -> Option<CoreMessage> {
+        Some(CoreMessage::SetRelay {
+            mode: self.mode,
+            list: RelayKeys::new(self.list()).ok()?,
+        })
+    }
+}
+
+/// The relay mode, the number of relays it may use and the connected peers
+/// reached through a relay.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) struct Relaying {
+    pub(super) mode: u8,
+    pub(super) relays: usize,
+    pub(super) relayed: usize,
+}
+
 enum Command {
     Send(CoreMessage, mpsc::SyncSender<io::Result<PendingRequest>>),
     Ancestry(CoreMessage, mpsc::SyncSender<io::Result<PendingRequest>>),
@@ -234,6 +377,8 @@ enum Command {
         request: SidecarMessage,
         data: Data,
     },
+    /// The relay mode and list a replacement child starts with.
+    RelayLaunch(RelayMode, Vec<Hash>),
 }
 
 struct Shared {
@@ -245,6 +390,11 @@ struct Shared {
     /// is kept: the transport owns its seed.
     local_key: Mutex<Option<Hash>>,
     state: Mutex<State>,
+    /// This run's blind relay setting, sent again to a replacement child.
+    relay_setting: Mutex<RelaySetting>,
+    /// Held across one relay change or replay: the child applies them in
+    /// the order the setting changes.
+    relay_change: Mutex<()>,
     commands: Mutex<Option<mpsc::Sender<Command>>>,
     /// Peer requests for the serving owner, once it runs.
     inbound: Mutex<Option<mpsc::SyncSender<Inbound>>>,
@@ -273,6 +423,8 @@ impl Network {
             local: Mutex::new(None),
             local_key: Mutex::new(None),
             state: Mutex::new(State::default()),
+            relay_setting: Mutex::new(RelaySetting::default()),
+            relay_change: Mutex::new(()),
             commands: Mutex::new(None),
             inbound: Mutex::new(None),
             relayed_disputes: Mutex::new(BTreeMap::new()),
@@ -424,6 +576,14 @@ impl Network {
         (revision, peers)
     }
 
+    /// [`Self::connections`] with the relaying counts of the same rows, so
+    /// that a relay status page never contradicts its own count.
+    pub(super) fn connections_relaying(&self) -> (u64, Vec<PeerView>, Relaying) {
+        let (revision, peers) = self.connections();
+        let relayed = peers.iter().filter(|peer| peer.via_relay).count();
+        (revision, peers, self.relaying_with(relayed))
+    }
+
     pub(super) fn summary(&self) -> Summary {
         let generation = self.generation();
         let state = lock(&self.0.state);
@@ -525,26 +685,92 @@ impl Network {
         Ok(true)
     }
 
-    /// Select direct mode 0. Modes 1 and 2 return unsupported before any
-    /// transport effect.
-    pub(super) fn set_relay(&self, mode: u64, keys: Vec<Hash>) -> Result<bool, Code> {
-        match mode {
-            0 => {}
-            1 | 2 => return Err(Code::Unsupported),
-            _ => return Err(Code::InvalidArgument),
+    /// Record the relay setting this run launched its transport with.
+    pub(super) fn use_relay(&self, setting: RelaySetting) {
+        *lock(&self.0.relay_setting) = setting;
+    }
+
+    /// The relay setting in force.
+    pub(super) fn relay_setting(&self) -> RelaySetting {
+        lock(&self.0.relay_setting).clone()
+    }
+
+    /// The relay mode, list size and connected peers reached through a relay.
+    pub(super) fn relaying(&self) -> Relaying {
+        let relayed = lock(&self.0.state)
+            .peers
+            .values()
+            .filter(|entry| entry.up && entry.via_relay)
+            .count();
+        self.relaying_with(relayed)
+    }
+
+    /// The relaying counts with this number of relayed peers. The node's
+    /// own transport key is no relay it can use: the child drops it.
+    fn relaying_with(&self, relayed: usize) -> Relaying {
+        let setting = self.relay_setting();
+        let own = *lock(&self.0.local_key);
+        Relaying {
+            mode: setting.mode_number(),
+            relays: setting
+                .list()
+                .iter()
+                .filter(|key| Some(**key) != own)
+                .count(),
+            relayed,
         }
-        let list = RelayKeys::new(keys).map_err(|_| Code::InvalidArgument)?;
+    }
+
+    /// SetRelay with this node's own keys: mode 0 direct only, 1 client,
+    /// 2 client and relay. The sidecar receives the built-in relays plus
+    /// these keys. The setting is saved only after the sidecar queued it.
+    pub(super) fn set_relay(&self, mode: RelayMode, keys: Vec<Hash>) -> Result<bool, Code> {
+        if keys.contains(&[0; 32]) {
+            return Err(Code::InvalidArgument);
+        }
+        let mut own = Vec::new();
+        for key in keys {
+            if !own.contains(&key) {
+                own.push(key);
+            }
+        }
+        let setting = RelaySetting { mode, keys: own };
+        if setting.own_keys_exceed() {
+            return Err(Code::LimitExceeded);
+        }
+        let message = setting.message().ok_or(Code::LimitExceeded)?;
+        let _change = lock(&self.0.relay_change);
         if !lock(&self.0.state).running {
             return Err(Code::Unavailable);
         }
-        match self.ack(CoreMessage::SetRelay {
-            mode: RelayMode::Direct,
-            list,
-        })? {
-            AckStatus::Queued => Ok(true),
-            AckStatus::Refused => Ok(false),
-            AckStatus::Unavailable => Err(Code::Unavailable),
+        let saved = SavedRelay {
+            version: 1,
+            mode: setting.mode_number(),
+            keys: setting.keys.iter().map(hex).collect(),
+        };
+        let raw = serde_json::to_vec(&saved).map_err(|_| Code::Internal)?;
+        match self.ack(message)? {
+            AckStatus::Queued => {}
+            AckStatus::Refused => return Ok(false),
+            AckStatus::Unavailable => return Err(Code::Unavailable),
         }
+        // The child runs the new setting now. One that cannot be saved is
+        // taken back: the previous setting runs, stays saved and in force.
+        let written = self
+            .0
+            .data
+            .follow()
+            .and_then(|root| private::replace(&root, RELAY_FILE, &raw));
+        if written.is_err() {
+            if let Some(previous) = self.relay_setting().message() {
+                let _ = self.ack(previous);
+            }
+            return Err(Code::Unavailable);
+        }
+        *lock(&self.0.relay_setting) = setting.clone();
+        // A replacement child starts with this setting, not the first launch's.
+        let _ = self.command(Command::RelayLaunch(setting.mode, setting.list()));
+        Ok(true)
     }
 
     /// Broadcast a coordinator-admitted mismatch once. A failed sidecar
@@ -662,6 +888,48 @@ impl Network {
             }
         });
         sent
+    }
+
+    /// A running transport whose child answers every command with `status`.
+    /// The returned receiver sees each command it answered.
+    #[cfg(test)]
+    pub(super) fn test_answering(&self, status: AckStatus) -> mpsc::Receiver<CoreMessage> {
+        self.test_relaunching(status).0
+    }
+
+    /// [`Self::test_answering`], also seeing each relay setting handed on
+    /// for a replacement child.
+    #[cfg(test)]
+    pub(super) fn test_relaunching(
+        &self,
+        status: AckStatus,
+    ) -> (
+        mpsc::Receiver<CoreMessage>,
+        mpsc::Receiver<(RelayMode, Vec<Hash>)>,
+    ) {
+        let (send, receive) = mpsc::channel();
+        let (seen, observed) = mpsc::channel();
+        let (relaunch, relaunched) = mpsc::channel();
+        *lock(&self.0.commands) = Some(send);
+        lock(&self.0.state).running = true;
+        thread::spawn(move || {
+            for command in receive {
+                match command {
+                    Command::Send(message, reply) => {
+                        let _ = seen.send(message);
+                        let _ = reply.send(Ok(PendingRequest::answered(Ok(Message {
+                            request: 1,
+                            message: SidecarMessage::Ack { status },
+                        }))));
+                    }
+                    Command::RelayLaunch(mode, list) => {
+                        let _ = relaunch.send((mode, list));
+                    }
+                    _ => {}
+                }
+            }
+        });
+        (observed, relaunched)
     }
 
     /// The bounded pool of pending signed items (11 §2.2).
@@ -908,8 +1176,43 @@ fn usable_hello(entry: &Entry, generation: u64) -> Option<&[u8]> {
         .map(|(_, hello)| hello.as_slice())
 }
 
-fn pump(sidecar: Sidecar, shared: &Shared, commands: &mpsc::Receiver<Command>) {
+/// Send the current relay setting to a replacement child once any change
+/// in progress ended, until the child applied it or was itself replaced.
+fn replay_relay(shared: &Arc<Shared>, generation: u64) {
+    let network = Network(Arc::clone(shared));
+    let _ = thread::Builder::new()
+        .name("nacre-relay-replay".into())
+        .spawn(move || {
+            for attempt in 0..RELAY_REPLAYS {
+                if attempt > 0 {
+                    thread::sleep(RELAY_REPLAY_PAUSE);
+                }
+                let _change = lock(&network.0.relay_change);
+                if network.0.stop.load(Ordering::Acquire) || network.generation() != generation {
+                    return;
+                }
+                let Some(message) = network.relay_setting().message() else {
+                    return;
+                };
+                if let Ok(AckStatus::Queued | AckStatus::Refused) = network.ack(message) {
+                    return;
+                }
+            }
+        });
+}
+
+/// No peer stays connected while no child runs: forget every connection
+/// once the child is lost, without waiting for its replacement.
+fn track_child(shared: &Shared, running: bool, was_running: &mut bool) {
+    if *was_running && !running {
+        lock(&shared.state).disconnect_all();
+    }
+    *was_running = running;
+}
+
+fn pump(sidecar: Sidecar, shared: &Arc<Shared>, commands: &mpsc::Receiver<Command>) {
     let mut generation = sidecar.generation();
+    let mut child = true;
     'run: while !shared.stop.load(Ordering::Acquire) {
         loop {
             match commands.try_recv() {
@@ -942,10 +1245,14 @@ fn pump(sidecar: Sidecar, shared: &Shared, commands: &mpsc::Receiver<Command>) {
                         let _ = sidecar.serve(&request, data);
                     }
                 }
+                Ok(Command::RelayLaunch(mode, list)) => {
+                    let _ = sidecar.set_relay_launch(mode, list);
+                }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => break 'run,
             }
         }
+        track_child(shared, sidecar.child_running(), &mut child);
         let current = sidecar.generation();
         if current != generation {
             // A replacement child authenticates every peer again, under the
@@ -953,9 +1260,14 @@ fn pump(sidecar: Sidecar, shared: &Shared, commands: &mpsc::Receiver<Command>) {
             generation = current;
             *lock(&shared.local_key) = sidecar.swarm_key().ok();
             shared.generation.store(current, Ordering::Release);
-            let mut state = lock(&shared.state);
-            state.disconnect_all();
-            state.logs.record(TransportEvent::Restarted);
+            {
+                let mut state = lock(&shared.state);
+                state.disconnect_all();
+                state.logs.record(TransportEvent::Restarted);
+            }
+            // The replacement child may have launched before the latest
+            // change reached the supervisor.
+            replay_relay(shared, current);
         }
         match sidecar.receive_timeout(POLL) {
             Ok(message) => observe(shared, generation, message),
@@ -1013,6 +1325,8 @@ fn observe(shared: &Shared, generation: u64, message: SidecarMessage) {
             let lost = entry.up && !up;
             let connected = !entry.up && up;
             let reconnected = connected && entry.seen_up;
+            // A lost peer's route is the one it was connected through.
+            let relayed = if lost { entry.via_relay } else { via_relay };
             entry.up = up;
             entry.seen_up |= up;
             entry.via_relay = up && via_relay;
@@ -1026,12 +1340,12 @@ fn observe(shared: &Shared, generation: u64, message: SidecarMessage) {
                 }
                 // The child cancels that peer's operations on disconnect.
                 state.replies.retain(|(key, _), _| *key != peer);
-                state.logs.record(TransportEvent::Disconnected);
+                state.logs.record(TransportEvent::Disconnected { relayed });
             } else if connected {
                 state.logs.record(if reconnected {
-                    TransportEvent::Reconnected
+                    TransportEvent::Reconnected { relayed }
                 } else {
-                    TransportEvent::Connected
+                    TransportEvent::Connected { relayed }
                 });
             }
             state.touch();

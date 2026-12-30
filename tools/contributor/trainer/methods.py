@@ -94,21 +94,28 @@ class Budget:
             raise OutOfBudget(f"measured {used / 1e9:.1f} GB above the budget {self.memory / 1e9:.1f} GB")
 
 
-def memory_estimate(config, trainable_cells, batch, length):
-    """Bytes: fp32 model, gradients and two AdamW moments for trainable cells, activations."""
-    cells = sum(int(np.prod(s)) for _, s in layout.tensor_table(config))
-    tokens = batch * length
+def memory_terms(config, table):
+    """Bytes for the model, for each token, and for attention per token and position."""
+    model_bytes = 4 * sum(math.prod(shape) for _, shape in table)
     per_token = 3 * 4 * config.V  # logits, softmax and gradient
+    per_position = 0
     for layer in config.layers:
         if layer.kind == "linear":
             b, c = layer.shape["b"], layer.shape["c"]
             per_token += 4 * (3 * b * c * c + 24 * b * c)  # stored recurrent states and projections
         else:
             a = layer.shape["a"]
-            per_token += 4 * (3 * a * length + 4 * a * (layer.shape["u"] + layer.shape["w"]))
+            per_position += 4 * 3 * a
+            per_token += 4 * 4 * a * (layer.shape["u"] + layer.shape["w"])
         width = layer.ff["width"] * (9 if layer.ff["type"] == "moe" else 1)
         per_token += 4 * (6 * width + 64 * config.H)
-    return 4 * cells + 16 * trainable_cells + tokens * per_token
+    return model_bytes, per_token, per_position
+
+
+def memory_estimate(config, trainable_cells, batch, length):
+    """Bytes: fp32 model, gradients and two AdamW moments for trainable cells, activations."""
+    model_bytes, per_token, per_position = memory_terms(config, layout.tensor_table(config))
+    return model_bytes + 16 * trainable_cells + batch * length * (per_token + length * per_position)
 
 
 # Region selection.
@@ -484,17 +491,33 @@ def grow(model, ops, std, seed):
 
 
 # Weight-space least squares.
+def weight_space_memory(config, table):
+    """Coefficients of the activation estimate and an upper bound on retained fp32 factors."""
+    model_bytes, per_token, per_position = memory_terms(config, table)
+    per_rank = 4 * sum(sum(shape) for name, shape in table
+                       if len(shape) == 2 and weight_space_target(name))
+    return {"model_bytes": model_bytes, "token_bytes": per_token, "position_bytes": per_position,
+            "rank_bytes": per_rank}
+
+
+def weight_space_target(name):
+    return not name.startswith("mtp.") and name != "embed_tokens.weight" and not _is_router(name)
+
+
 def weight_space(model, selection, mixture, hyper, budget, device, log=None):
     """Closed-form ridge updates of selected 2D linear maps, truncated to rank r."""
     rank = int(hyper.get("rank", 8))
     ridge = float(hyper.get("ridge", 1e-2))
     windows = int(hyper.get("windows", 16))
     quant = bool(hyper.get("quant", False))
-    targets = [n for n in selection if model.tensors[n].dim() == 2 and not _is_router(n)
-               and n != "embed_tokens.weight"]
+    targets = [n for n in selection if model.tensors[n].dim() == 2 and weight_space_target(n)]
     if not targets:
         raise Refused("weight-space needs at least one selected 2D projection (not embedding or router)")
-    budget.require(memory_estimate(model.config, 0, windows, mixture.length), "activation capture")
+    length = mixture.length
+    costs = weight_space_memory(model.config, layout.tensor_table(model.config))
+    estimate = (costs["model_bytes"] + windows * length * (costs["token_bytes"] + length * costs["position_bytes"])
+                + max(0, min(rank, 64)) * costs["rank_bytes"])
+    budget.require(estimate, "activation capture")
     params = {k: v.to(device).requires_grad_(False) for k, v in model.tensors.items()}
     captured = {n: [] for n in targets}
     grads = {n: [] for n in targets}

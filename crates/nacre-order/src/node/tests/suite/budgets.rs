@@ -18,6 +18,7 @@ mod budgets {
             live,
             landing,
             slots: 2,
+            standalone: 0,
         }
     }
 

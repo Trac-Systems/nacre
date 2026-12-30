@@ -1,5 +1,5 @@
 """05/06 streaming policy 1 and 2 statistics and credited prefix decisions."""
-from .edits import prune_gain
+from .edits import GROWTH_CELLS, GROWTH_CELLS_PER_TICK, prune_gain
 from .exam import (SAFETY_JOBS, SAFETY_KIND, SAFETY_SCORES, UTILITY_DIVISOR, Policy1Draw, SafetyDraw, Scores,
                    _base_utility, _i64, _paired_result, _standard_error, _stored_statistics, check_history,
                    check_item_histories, check_row, check_safety_history, safety_veto)
@@ -165,12 +165,20 @@ def paired_statistics(pair, items, settings=None, *, baseline_observations=None)
                 outcome_guards_pass=band_vetoes_pass)
 
 
-def admit_edit(pair, accepted, minimum, statistics, *, cells_per_tick=1281):
+def growth_rate(settings):
+    """04 (GrowthCells, GrowthCellsPerTick) of these settings, or None for a
+    table without the two growth rows (no charge)."""
+    rows = settings.get((4, "GrowthCells")), settings.get((4, "GrowthCellsPerTick"))
+    return None if None in rows else (rows[0][0], rows[1][0])
+
+
+def admit_edit(pair, accepted, minimum, statistics, *, cells_per_tick=1281,
+               growth=(GROWTH_CELLS, GROWTH_CELLS_PER_TICK)):
     """Verify one claim against measured statistics and the preceding record low."""
     require(accepted.after == pair.after.id, "prefix model")
     quality = statistics["D"]
     require(statistics["guards_pass"] and accepted.quality == quality, "quality")
-    gain, credit, low = prune_gain(pair.before.size, pair.after.size, minimum, quality, cells_per_tick)
+    gain, credit, low = prune_gain(pair.before.size, pair.after.size, minimum, quality, cells_per_tick, growth)
     require((accepted.gain, accepted.credit) == (gain, credit), "gain and credit")
     require(gain >= statistics["threshold"], "quality")
     return gain, low
@@ -191,7 +199,8 @@ def admit_prefix(table, accepted, minimum, demand, settings=None):
                 check_shared_endpoints(previous, items)
             previous = items
         statistics = paired_statistics(pair, items, settings)
-        earned, minimum = admit_edit(pair, claim, minimum, statistics, cells_per_tick=settings[4, "CellsPerTick"][0])
+        earned, minimum = admit_edit(pair, claim, minimum, statistics, cells_per_tick=settings[4, "CellsPerTick"][0],
+                                     growth=growth_rate(settings))
         gain += earned
         require(gain <= MAX_U64, "prefix gain width")
     require(gain >= demand, "demand")

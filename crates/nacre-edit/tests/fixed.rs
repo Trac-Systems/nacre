@@ -15,6 +15,10 @@ use nacre_store::{
     StructuralChange, chunk_hash, transition, zero_hash,
 };
 
+/// A measured gain large enough to pay the 04 growth charge of the growth
+/// fixtures here, which test application and not the price.
+const GROWTH_PAID: i64 = 1 << 40;
+
 const NORM: u32 = 218;
 const ONE: u32 = 0x3f80_0000;
 const NEG_ZERO: u32 = 0x8000_0000;
@@ -1043,7 +1047,7 @@ fn retry_requires_a_new_anchor_even_when_the_model_is_unchanged() {
                 .is_err()
         );
         prefix
-            .accept(prefix.apply(&winner, &edit).unwrap(), 1)
+            .accept(prefix.apply(&winner, &edit).unwrap(), GROWTH_PAID)
             .unwrap();
         let model = prefix.manifest().model_hash();
         assert_eq!(*after.get_or_insert(model), model);
@@ -1652,7 +1656,7 @@ fn historical_minimum_and_quality_credit() {
     );
     assert_eq!(first.saved_cells - u128::from(first.credit) * 1281, 54);
     assert_eq!(
-        credited_gain(0, 10_000_000, first.minimum, first.credit).unwrap(),
+        credited_gain(0, 10_000_000, first.minimum, first.credit, 0).unwrap(),
         4299
     );
     assert_eq!(
@@ -1675,12 +1679,24 @@ fn historical_minimum_and_quality_credit() {
             minimum: 215
         }
     );
-    assert!(credited_gain(-1, 1000, 215, 1).is_err());
-    assert!(credited_gain(0, 1000, 215, 0).is_err());
-    assert!(credited_gain(0, 1000, 1000, 1).is_err());
-    assert!(credited_gain(i64::MAX, 1000, 999, u64::MAX).is_err());
+    assert!(credited_gain(-1, 1000, 215, 1, 0).is_err());
+    assert!(credited_gain(0, 1000, 215, 0, 0).is_err());
+    assert!(credited_gain(0, 1000, 1000, 1, 0).is_err());
+    assert!(credited_gain(0, 1000, 1001, 0, 1).is_err());
+    assert!(credited_gain(i64::MAX, 1000, 999, u64::MAX, 0).is_err());
     assert!(prune_credit(u128::MAX, 0, 1).is_err());
-    assert_eq!(credited_gain(10, 1000, 1000, 0).unwrap(), 10);
+    assert_eq!(credited_gain(10, 1000, 1000, 0, 0).unwrap(), 10);
+    // Below GrowthCells growth pays K = ceil(added / 5124) out of D + C.
+    const GC: u128 = 549_913_472;
+    assert_eq!(growth_charge(1000, 1000 + 5124, GC, 5124).unwrap(), 1);
+    assert_eq!(growth_charge(1000, 1000 + 5125, GC, 5124).unwrap(), 2);
+    assert_eq!(growth_charge(1000, 999, GC, 5124).unwrap(), 0);
+    assert_eq!(credited_gain(10, 1000, 1000 + 5125, 0, 2).unwrap(), 8);
+    assert!(matches!(
+        credited_gain(2, 1000, 1000 + 5125, 0, 2),
+        Err(Error::Invalid(UNPAID_GROWTH))
+    ));
+    assert!(growth_charge(0, u128::MAX, GC, 5124).is_err());
 }
 
 struct TraceFixture {
@@ -1985,7 +2001,20 @@ fn allocate_before_active_rows_and_freeze_the_initialized_copy() {
     assert_eq!(down.chunks(), &[zero_hash(256).unwrap()]);
     assert_eq!(prefix.manifest(), before);
     assert_eq!(prefix.minimum(), before.stats().parameters);
-    prefix.accept(candidate, 1).unwrap();
+    // 785 added cells below GrowthCells cost K = ceil(785 / 5124) = 1, and
+    // the same growth is never a standalone repair.
+    assert_eq!(candidate.price().charge, 1);
+    assert!(matches!(
+        candidate.gain(1),
+        Err(Error::Invalid(UNPAID_GROWTH))
+    ));
+    assert_eq!(candidate.gain(2).unwrap(), 1);
+    let grown = prefix.apply(&winner, &edit).unwrap();
+    assert!(matches!(
+        prefix.accept_repair(grown, 0),
+        Err(Error::Invalid(REPAIR_GROWTH))
+    ));
+    assert_eq!(prefix.accept(candidate, 4296).unwrap(), 4295);
     assert_eq!(prefix.minimum(), before.stats().parameters);
     assert_eq!(
         prefix.manifest().stats().parameters,
@@ -2370,7 +2399,7 @@ fn append_linear_and_sparse_layers_keeps_mtp_logical_owner() {
                 winner.checked().structural_cells(),
                 after.stats().parameters - h.pin.manifest().stats().parameters
             );
-            prefix.accept(candidate, 1).unwrap();
+            prefix.accept(candidate, GROWTH_PAID).unwrap();
             assert_eq!(prefix.minimum(), h.pin.manifest().stats().parameters);
         }
         config = next;
@@ -2462,7 +2491,7 @@ fn structural_admission_locks_both_layouts_and_does_not_promote_losers() {
 
     let mut prefix = h.prefix(l);
     let candidate = prefix.apply(&winner, &allocate).unwrap();
-    prefix.accept(candidate, 1).unwrap();
+    prefix.accept(candidate, GROWTH_PAID).unwrap();
     assert!(matches!(
         h.checked(&loser, &l)
             .rebind(prefix.manifest(), prefix.accepted_writes()),
@@ -2488,16 +2517,16 @@ fn structural_admission_locks_both_layouts_and_does_not_promote_losers() {
     let rebound_norm = named_region(prefix.manifest(), "norm.weight", None, &[(0, 1)]);
     assert_ne!(rebound_norm.tensor_id, u64::from(NORM));
     let candidate = prefix.apply(&disjoint_winner, &disjoint).unwrap();
-    prefix.accept(candidate, 1).unwrap();
+    prefix.accept(candidate, GROWTH_PAID).unwrap();
     assert_eq!(prefix_words(&prefix, &rebound_norm), [bits(2.0)]);
 
     // The same admitted disjoint write is also legal before the structure.
     // A staged field must survive structural initialization in that order.
     let mut earlier = h.prefix(l);
     let candidate = earlier.apply(&disjoint_winner, &disjoint).unwrap();
-    earlier.accept(candidate, 1).unwrap();
+    earlier.accept(candidate, GROWTH_PAID).unwrap();
     let candidate = earlier.apply(&winner, &allocate).unwrap();
-    earlier.accept(candidate, 1).unwrap();
+    earlier.accept(candidate, GROWTH_PAID).unwrap();
     assert_eq!(earlier.manifest(), prefix.manifest());
     assert_eq!(earlier.fields(), prefix.fields());
 
@@ -2505,7 +2534,7 @@ fn structural_admission_locks_both_layouts_and_does_not_promote_losers() {
     let admitted = h.admit(&mut h.locks(l), &conflicting, &l);
     let mut earlier = h.prefix(l);
     let candidate = earlier.apply(&admitted, &conflicting).unwrap();
-    earlier.accept(candidate, 1).unwrap();
+    earlier.accept(candidate, GROWTH_PAID).unwrap();
     assert!(matches!(
         earlier.apply(&winner, &allocate),
         Err(Error::Stale(_))
@@ -3063,7 +3092,7 @@ fn format_two_grow_uses_post_structure_regions_and_preserves_its_snapshot() {
         &[(255, 256), (255, 256)],
     );
     assert_eq!(candidate_words(&candidate, &signed_zero), [NEG_ZERO]);
-    prefix.accept(candidate, 1).unwrap();
+    prefix.accept(candidate, GROWTH_PAID).unwrap();
     assert_ne!(prefix.manifest().model_hash(), base.model_hash());
     assert!(prefix.apply(&reserved, &edit).is_err());
     assert_eq!(h.pin.store().current().unwrap(), Some(h.context.anchor));
@@ -3827,7 +3856,7 @@ fn d21b_neutral_append_crosses_only_unrelated_heights() {
             .is_err()
     );
 
-    prefix.accept(candidate, 1).unwrap();
+    prefix.accept(candidate, GROWTH_PAID).unwrap();
     let at_118 = release(118, prefix.manifest());
     for field in prefix.fields().values() {
         store.put_field(field).unwrap();

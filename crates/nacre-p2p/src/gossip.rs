@@ -83,8 +83,8 @@ const MIN_COMPARISON_PROOF_BYTES: u64 = 147 + 34 + 49 + 19 + 4 * 32;
 const MIN_PREPARED_COMPARISON_BYTES: u64 = 132 + 1544 * (34 + 19) + 54_856 + 16_936 * 32;
 pub(crate) const ACTIVE_DISPUTE_BYTES: u64 = 131_168;
 pub(crate) const INLINE_DISPUTE_BYTES: usize = SAFETY_DISPUTE_INLINE_BYTES;
-pub(crate) const PREPARED_PARAMETER_BYTES: u64 = 11_934;
-pub(crate) const FOUNDING_PARAMETER_BYTES: u64 = 13_137;
+pub(crate) const PREPARED_PARAMETER_BYTES: u64 = 12_084;
+pub(crate) const FOUNDING_PARAMETER_BYTES: u64 = 13_287;
 const FOUNDING_POOL_VERSION: u16 = 4;
 const FIRST_FORMAT_VERSION: usize = 4; // version, count, file
 

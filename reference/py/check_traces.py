@@ -147,23 +147,23 @@ def parameters(*, active=False):
         rows[b"\6" + field("Version")] = (7, wide(7) * 2 + field("version"))
         for name, value in (("SampleNumerator", 1), ("SampleDenominator", 32), ("SampleMin", 1)):
             assert rows[b"\6" + field(name)][0] == value
-    assert [counts[i] for i in sorted(counts)] == [18, 18, 56, 29, 29, 3, 11, 10]
-    assert sum(counts.values()) == 174
+    assert [counts[i] for i in sorted(counts)] == [20, 18, 56, 29, 29, 3, 11, 10]
+    assert sum(counts.values()) == 176
 
     def encode():
         return V1 + items(key + wide(n) + tail for key, (n, tail) in sorted(rows.items()))
 
     default = encode()
-    assert len(default) == 11934 and default[:4] == b"\x01\x00\xae\x01"
+    assert len(default) == 12084 and default[:4] == b"\x01\x00\xb0\x01"
     if not active:
-        assert digest("parameters", default).hex() == "6e2473fd84b6cbfb0bb223399520644a2bb7e694dedab47f67aa378b0a1c4c1f"
+        assert digest("parameters", default).hex() == "5af0cb2bd871ba39bd4cb2f99af303bcd0772eefc1632dd7e403199ad9a9cb5c"
     for name, n in PUZZLE.items():
         key = b"\6" + field(name)
         rows[key] = (n, rows[key][1])
     tiny = encode()
     assert len(tiny) == len(default)
     if not active:
-        assert digest("parameters", tiny).hex() == "b41e2254753e8b143813659970c994195213ee7d877e4a2da4f594c74f1f50f0"
+        assert digest("parameters", tiny).hex() == "e9ae6e1acae25bbaf782ce82eaf57f818acde80db323bb404e9d113ab3dc92b9"
     return tiny, sorted(counts)
 
 
@@ -496,7 +496,7 @@ def genesis():
     formats = out.add("Formats", V1+catalog_bytes+NO+NO, "formats", definitions=definitions, vm=None, retirement=None)
     spec = out.add("UpgradeSpec", DOCUMENT, "upgrade-spec", encoding="raw UTF-8", source="spec/README.md")
     raw, owners = parameters()
-    params = out.add("ParameterTable", raw, "parameters", files=owners, rows=174, test_only=PUZZLE)
+    params = out.add("ParameterTable", raw, "parameters", files=owners, rows=176, test_only=PUZZLE)
     reward = out.add("RewardTable", rewards(), "reward-table", rates=3358, checks=MILESTONES)
     pins = re.findall(rb"\| (\d+) \| \x60([0-9a-f]{64})\x60 \|", DOCS[1])
     tokenizer = V1+NO+b"".join(pack("Q", int(n))+bytes.fromhex(h.decode()) for n, h in pins)
@@ -530,7 +530,7 @@ def genesis():
         revision_input.update(pack("Q", len(raw)))
         revision_input.update(raw)
     revision = revision_input.digest()
-    assert revision.hex() == "c93b9a0e552289a09fa30cc30a0db1e81a6caf338ffae67a8b9853717980cc47"
+    assert revision.hex() == "8a3fd8df999432949c122f8cfecd65c3e2affd7099f0900560f588757ee02704"
     refs, _ = balances(out, parent, keys[0].account)
     trace = out.export(height=0, block=parent.id, network=NET, profile="T2 disposable nacre-tiny",
                        source_revision=revision, test_only_keys=[k.info for k in keys], puzzle=PUZZLE,

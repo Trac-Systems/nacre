@@ -104,15 +104,16 @@ def safety_quota(numerator, denominator, minimum):
 
 
 def safety_prices(pair, check_load):
-    """(mandatory, sample) work of one policy 2 pair: two mandatory sides and two sample sides.
+    """(mandatory, sample) work of one founding pair: two mandatory sides and two sample sides.
 
     Each pair is priced on its own two endpoints, even where it shares one with a neighbour.
     """
     from .node_price import mandatory_side, sample_side
 
     works = [Work(model) for model in (pair.before, pair.after)]
+    quotas = base_quotas(1, 32, 1, pair.draw.pool_policy)
     mandatory = sum(mandatory_side(work, check_load=check_load) for work in works)
-    sample = sum(sample_side(work, check_load=check_load) for work in works)
+    sample = sum(sample_side(work, check_load=check_load, quotas=quotas) for work in works)
     require(0 <= mandatory <= MAX_U128 and 0 <= sample <= MAX_U128, "sample work overflow")
     return mandatory, sample
 
@@ -230,7 +231,8 @@ def _valid_sample(indices, count, strata, rows, total):
 
 def with_bait(plan, pairs, rows):
     """The sampled flat indices plus both bait rows of every pair, strictly increasing."""
-    bait = (item_index(pair, position, rows, pairs) for pair in range(pairs) for position in BAIT_POSITIONS)
+    positions = bait_positions(rows - SAFETY_JOBS)
+    bait = (item_index(pair, position, rows, pairs) for pair in range(pairs) for position in positions)
     return tuple(sorted({*plan, *bait}))
 
 

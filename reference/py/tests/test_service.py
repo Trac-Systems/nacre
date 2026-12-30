@@ -240,7 +240,7 @@ class HistoryTransport(TestCase):
             (5, 591, True), (5, 3997, True), (5, 592, False),
             (9, 262144, True), (9, 262145, False),
             (22, 16483, True), (22, 16484, False),
-            (32, 11934, True), (32, 11933, False), (32, 11935, False),
+            (32, 12084, True), (32, 11933, False), (32, 11935, False),
             (71, 61, True), (71, 60, False), (72, 377, True), (72, 376, False),
         ):
             inv = inv_wire(Inventory(self.domain[:8], kind, Z, length))

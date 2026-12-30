@@ -35,11 +35,20 @@ must separate the median and worst warm times from cold reads and initial
 quantization. A full 1048576-token context requires an independent test of
 latency, memory use and indexing.
 
-For the initial model the worst panel costs 2510962465758464 raw units per
-model under the admission formula. The baseline and four children plus 4096
-charged positions cost 12559210375303424, leaving only 40789624696576 units
-for other jobs. This is less than another initial model load. The proposed
-cold gate requires five replays of a worst-case admissible block, each
+At the starting layout the stored panel reservation is 131437182843904
+work units per endpoint. Adding eight safety jobs gives 138810727480320.
+The production draw actually runs 932 short and 68 long windows plus the
+eight jobs, costing 77786435941376 units including the load. A full
+fixed-layout replacement with 8666 positions and no uncovered tests
+therefore costs \(2\cdot77786435941376+8666\cdot2^{30}=164877918529536\)
+units. At one unit of capacity the base is 720000000000000 and only one
+edit slot is available. Spare work alone cannot create a second slot.
+
+Check identical layouts and jobs at registration, landing, slot
+calculation, bond checks and migration. Compare reserved and actual work
+separately. Repeat after growth, a reduction in live capacity and an
+omitted edit. Include uncovered tests, historical claims and both migration
+outcomes. The proposed cold gate requires five replays of a worst-case admissible block, each
 within 480 seconds. Timings must separate manifest checks, edit application,
 loads, interacting prefixes, generation, late failures and rollback.
 Reproduction requires clocks, kernels, batching, bytes, memory peaks and
@@ -88,8 +97,9 @@ experiment should compare the current fee burn with paying registration
 fees to the producers who include them.
 
 Long droughts remain costly. Blocks, block payments and transactions
-continue at the target pace, about 52560 blocks a year, while the model and
-the reward schedule stand still. Historical replay must check every block's
+continue at the target pace, about 52560 blocks a year, while the
+improvement schedule stands still. A repair or an approved migration can
+still change the model. Historical replay must check every block's
 puzzle and transactions even when no trial lands. Measure catch-up, storage
 and reversible history against predeclared limits. Missing or failed
 evidence on participation, inclusion, timing, replay or storage reopens the
@@ -106,6 +116,15 @@ tool-guard decline. Freeze the endpoints before disclosing test material.
 Report any public gain with flat or negative transfer, related families,
 overlap and uncertainty clustered by project.
 
+Report measured quality \(D\), credit \(C\), growth charge \(K\) and net
+gain \(G\) separately. At several starting sizes measure how often a
+useful expansion meets the quality-only threshold but misses it after the
+charge. Compare the same fractional growth, including disabled capacity,
+and record storage and scoring costs. The inverse cube root is a pricing
+assumption about diminishing returns. Whether it leaves room for useful
+growth down to the gain floor is an empirical question. Measure the share
+of payments and votes earned by releasing idle capacity at new size lows.
+
 For selection effects the proposed pilot uses 10000 attempts per condition
 in batches of at most 100. Compare full disclosure with selective opening,
 including null, near-null, rare and correlated effects. Report acceptance
@@ -120,7 +139,7 @@ and their regression guards are not active at launch. They can only be
 added through the upgrade process, after the first-year freeze, from
 independently written material.
 
-The proposed audit compares successive checkpoints every 2016 improvement
+The proposed audit compares successive checkpoints every 2016 work
 blocks on a disjoint panel with the same quotas, supplemented by 60
 documents at least as long as the full context.
 The full-context audit is not active at launch: it needs 60 documents of
@@ -138,8 +157,8 @@ value within budget.
 The maintenance goal is to propose a new batch at least once per 2016
 blocks, aiming for at least \(10\%\) new families per kind and starting
 preparation at least two signaling windows in advance. Proposals still need
-activation. If improvement stops first, the heights required to change the
-pool may never arrive.
+activation. If improvement stops first, voting windows can pass without
+the positive net gain required to change the pool.
 
 \subsection{Residual safety risks}
 
@@ -169,7 +188,9 @@ Collusion and censorship remain possible. The parameter inequality makes
 only the immediate cycle of planting, reporting and repairing unprofitable.
 After the pledge has returned and most parts are paid, the finder minimum
 and the repair payment can exceed what the author forfeits, so colluding
-accounts can draw on the fund. Each edit is collected once, and each height
+accounts can draw on the fund. A standalone fix cannot add capacity.
+Measure repair delays when a fix needs growth and has to qualify as an
+ordinary improvement after paying the charge. Each edit is collected once, and each height
 queues at most one finder order and one repair order. The producer's income
 is never seized. A producer can omit reports, and the per-block limits let
 a funded adversary crowd out honest filings at the cost of forfeited
@@ -180,8 +201,8 @@ remains usable against copies of the model already in circulation.
 
 Over-refusal is only partly guarded. Permanent tests pass on silence or
 malformed output. The generated jobs veto a child that stops completing a
-safe decision its parent completed, and the graded exam rewards usefulness,
-yet a model can learn to refuse useful requests outside these checks.
+safe decision its parent completed. Production has no paid graded tasks at
+launch. A model can learn to refuse useful requests outside these checks.
 
 Costs fall on several parties. Every enrollment locks the author pledge,
 even for a zero-fee attempt, so capital limits who can contribute. The
@@ -255,10 +276,12 @@ before relying on them, through upgrades of the running network.
 
 Capacity planning must include the working model, optional caches, live and
 staged pools, rollback data, ledger, block history and serving copies. A
-fully materialized initial binary32 model alone occupies about 40 GB.
-Retaining 4096 distinct prior full fields per block over 100 blocks can add
-100 GiB, and the maximum edit payloads over that span add another 12.5 GiB.
-Actual reuse and storage growth need to be measured.
+fully materialized initial binary32 model alone occupies 2199653888 bytes,
+about 2.20 GB. At one unit, 32768 positions of 256 KiB each could require
+8 GiB of old fields per block on a sufficiently large layout. Over 100
+blocks that is 800 GiB before reuse, with up to 400 GiB of detached edit
+payloads at the same multipliers. These are separate arithmetic bounds.
+Measure actual reuse and storage growth.
 
 No public test network measured block times, edit interactions, patch
 traffic, ledger growth, retention, transaction settlement under stalls or

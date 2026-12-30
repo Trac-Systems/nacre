@@ -48,8 +48,8 @@ the scaled products in a signed 128-bit integer,
  y=\operatorname{sat}\bigl(\operatorname{rn}(S,127^2 A\cdot256)\bigr).
 \end{equation}
 The divisor is 270599716864. Each group dot fits a signed 32-bit integer.
-The sum of absolute scaled terms for at most \(2^{20}\) columns is below
-\(2^{86}\), so exact partial sums can be reordered. Groupwise rounding would
+The sum of absolute scaled terms for fewer than \(2^{32}\) columns is below
+\(2^{98}\), so exact partial sums can be reordered. Groupwise rounding would
 change the function. For two identical triples
 \((d_g,m_g,s_g)=(16129,1,4194305)\), the sum is 135299890690, just above
 half the divisor, and the result is one. Reducing both maxima \(s_g\) by one
@@ -66,12 +66,14 @@ represents the log of \(s/P\) in units of \(L\). The tables and their
 evaluation order replace host math library calls.
 
 For example, the root-mean-square normalization of a vector of raw
-activations \(u\) of length \(n\) with decoded gains \(w\) uses
+activations \(u\) with decoded gains \(w\) and prescribed divisor \(n\) uses
 \begin{align}
  D &= \left\lceil\sqrt{\operatorname{rn}\left(\sum_i u_i^2,n\right)+42950}\right\rceil,\\
  y_i &= \operatorname{sat}\bigl(\operatorname{rn}(u_i w_i,D)\bigr).
 \end{align}
-The ceiling square root is computed by integer comparison. Runtime attention
+Production keeps \(n\) fixed through growth, for example at 512 for the
+final normalization, while summing over all current coordinates. The
+ceiling square root is computed by integer comparison. Runtime attention
 and state products operate on fixed-point values directly. Each recurrent
 update starts from the previous rounded state and reads the newly updated
 state. Reassociating rounded steps across time can change the answer. Cache
@@ -110,12 +112,16 @@ position.
 
 A position's charge includes active parameters, vocabulary reduction, layer
 operations, recurrent updates, pool ranking and attention over the selected
-positions. The number of complete pools scanned at visible length \(l\) is
+positions. Count bypassed layers, all allocated router rows and the work of
+mixing full residual streams when local widths lag behind. The number
+of complete pools scanned at visible length \(l\) is
 \(\lfloor l/4\rfloor\). The number of attended positions is
 \(4\min(512,\lfloor l/4\rfloor)+(l\bmod4)\). A bounded attention set can
 therefore coexist with quadratic total indexing work. Charges sum over
 causal positions, including unscored context and replayed branches.
 Generation reserves 64 times the position cost for each allowed output. Each
 model evaluation adds 16384 units per stored scalar and 4096 per manifest
-byte. These charges are reproducible before execution. Their relationship to
-elapsed time is an open measurement.
+byte. Registration, landing, slot limits, bond checks and migration tests
+use these same prices for a given layout and workload. The growth charge
+in gain ticks is separate. The relationship between work units and elapsed
+time is an open measurement.

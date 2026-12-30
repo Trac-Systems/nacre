@@ -7,6 +7,7 @@ from math import isqrt
 from struct import iter_unpack, unpack_from
 from time import perf_counter_ns
 import tracemalloc
+from .catalog import quotas
 from .model import C, T, TINY, V, EMBED, HEAD, NORM, MAX_U32, MAX_U128
 from .nbe import H, Reader, V1, V2, option, require, seq, string, u8, u32, u64, u128
 
@@ -1271,11 +1272,13 @@ class Work:
             return _checked_work(self.cold + sum(map(self.prefix, graded)))
         return _checked_work(self.cold + self.generation(8192 if kind == 24 else 256, 64))
 
-    def panel(self, graded=None):
-        result = dict(loss=940 * self.prefix(160) + 60 * self.prefix(2048),
-                      graded=512 * self.prefix(256) if graded is None else sum(map(self.prefix, graded)),
-                      generation=28 * self.generation(256, 64) + 4 * self.generation(8192, 64),
-                      cold=self.cold)
+    def panel(self, graded=None, *, pool_policy=0):
+        counts = quotas(pool_policy)
+        generation = sum(count * self.generation(length, 64)
+                         for count, length in ((sum(counts[17:24]), 256), (counts[24], 8192)) if count)
+        result = dict(loss=sum(counts[:6]) * self.prefix(160) + counts[6] * self.prefix(2048),
+                      graded=sum(counts[7:17]) * self.prefix(256) if graded is None else sum(map(self.prefix, graded)),
+                      generation=generation, cold=self.cold)
         _checked_work(sum(result.values()))
         return result
 

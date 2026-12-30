@@ -145,14 +145,20 @@ class MoneyVectors(TestCase):
         self.assertEqual(book.spendable(AUTHOR) - before, 25048225)
         self.assertIn((27, COMMIT + u8(0)), book.values)
         self.assertEqual(rewards.closing_supply(10000000, 3250290, 25000000), 31749710)
+
+    def test_sole_miner_funds_first_pledge_at_height_101(self):
         fresh = ledger.Ledger(safety_terms=TERMS)
-        for h in range(1, 141):
+        for h in range(1, 101):
             fresh.begin(h, None)
+            self.assertEqual(fresh.spendable(AUTHOR), 0)
             mint, _ = fresh.award_block(h, AUTHOR, 0, 0, [])
             self.assertEqual(fresh.total, rewards.BLOCK_PAY * h)
             self.assertEqual(mint, rewards.BLOCK_PAY)
-            if h in (100, 101, 139, 140):
-                self.assertEqual(fresh.spendable(AUTHOR), {100: 0, 101: 1, 139: 39, 140: 40}[h] * rewards.BLOCK_PAY)
+        fresh.begin(101, None)
+        self.assertEqual(fresh.spendable(AUTHOR), 25000000)
+        fresh.debit(AUTHOR, 101100)
+        fresh._hold_pledge(COMMIT, AUTHOR, 118, TERMS.author_pledge)
+        self.assertEqual(fresh.spendable(AUTHOR), 20898900)
 
     def test_final_money_constants_match_bound_values(self):
         bound = dict(SafetyFundBps=100, SafetyFinderBps=2500, FinderMinimum=1000000,

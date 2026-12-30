@@ -1014,24 +1014,28 @@ fn pledge_enrollment_return_and_landing() {
 }
 
 #[test]
-fn sole_miner_funds_the_first_pledge() {
+fn sole_miner_can_fund_the_first_pledge_at_height_101() {
     let terms = founding_terms();
     let mut walk = Walk::new(&terms);
-    let mut spendable = BTreeMap::new();
-    while walk.height < 140 {
+    while walk.height < 99 {
         walk.block(PRODUCER, &[]);
-        spendable.insert(walk.height, walk.ledger.spendable(PRODUCER).unwrap());
     }
-    assert_eq!(spendable[&100], 0);
-    assert_eq!(spendable[&101], BLOCK_PAY);
-    assert_eq!(spendable[&139], 39 * BLOCK_PAY);
-    assert_eq!(spendable[&140], 40 * BLOCK_PAY);
-    // The first matured block pay alone funds the pledge.
-    const { assert!(BLOCK_PAY >= PLEDGE) };
-    let mut ledger = walk.ledger.clone();
-    assert!(ledger.enroll_pledge(C, PRODUCER, 200, PLEDGE).is_ok());
-    assert_eq!(ledger.spendable(PRODUCER).unwrap(), 40 * BLOCK_PAY - PLEDGE);
-    assert!(walk.ledger.immature_credits(PRODUCER).unwrap().len() == 100);
+    let parent = walk.parent();
+    let early = parent.begin_height(&terms, context(100, false)).unwrap();
+    let mut ledger = early.effective_parent().clone();
+    assert_eq!(ledger.spendable(PRODUCER).unwrap(), 0);
+    assert!(ledger.enroll_pledge(C, PRODUCER, 117, PLEDGE).is_err());
+    walk.block(PRODUCER, &[]);
+
+    let parent = walk.parent();
+    let first = parent.begin_height(&terms, context(101, false)).unwrap();
+    let mut ledger = first.effective_parent().clone();
+    assert_eq!(ledger.spendable(PRODUCER).unwrap(), 25_000_000);
+    let fee = terms.commitment.fee(101, 0, 1, true).unwrap();
+    assert_eq!(fee, 101_100);
+    ledger.debit(PRODUCER, fee).unwrap();
+    ledger.enroll_pledge(C, PRODUCER, 118, PLEDGE).unwrap();
+    assert_eq!(ledger.spendable(PRODUCER).unwrap(), 20_898_900);
 }
 
 #[test]

@@ -139,6 +139,7 @@ fn audit_modes_refuse_nonvalidators_and_downgrade() {
             kind,
             check: Some(Check::Sample),
             home_router: false,
+            relay: false,
         };
         assert_eq!(block_mode(options, None), Err(Code::Unverified));
         assert_eq!(block_mode(options, Some("all")), Err(Code::Unverified));
@@ -147,6 +148,7 @@ fn audit_modes_refuse_nonvalidators_and_downgrade() {
         kind: "full",
         check: Some(Check::All),
         home_router: false,
+        relay: false,
     };
     assert_eq!(block_mode(all, None), Ok(Check::All));
     assert_eq!(block_mode(all, Some("sample")), Err(Code::InvalidArgument));

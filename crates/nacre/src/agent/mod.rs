@@ -51,7 +51,7 @@ use self::{
 use super::launcher::{Launcher, RootKind};
 
 use super::{manifest::schema::JSON_BYTES, private, roots::Root};
-use crate::failure::Failure;
+use crate::failure::{Failure, Output};
 
 const MAX_BYTES: u64 = JSON_BYTES as u64;
 const MAX_IDENTIFIER_BYTES: usize = 256;
@@ -212,6 +212,20 @@ pub(crate) fn run(args: &[OsString]) -> std::result::Result<String, Failure> {
         _ => return Err(Failure::Usage("Unknown agent operation.")),
     }?;
     Ok(output)
+}
+
+/// How `nacre agent OPERATION` prints its result. A model's reply and the
+/// model selection are documents a program reads back whole: a reply comes
+/// after its request reached the model and its step was recorded, so the
+/// generic text bound would refuse a completed, paid request. Their bound is
+/// the whole JSON envelope (`JSON_BYTES`, escapes and newline included). A
+/// JSON reply takes at most twice its bytes there, so every reply of up to
+/// half of it, less the framing, prints.
+pub(crate) fn output(args: &[OsString]) -> Output {
+    match args.first().and_then(|operation| operation.to_str()) {
+        Some("contributor" | "teacher" | "models") => Output::Document,
+        _ => Output::Text,
+    }
 }
 
 /// The checked model list and the steering choice in force, for a program

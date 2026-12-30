@@ -14,12 +14,15 @@ output tokens, context and output limits, an advisory capacity estimate and
 a validity height. The client chooses a service anchor \(S\) on the selected
 history. At that anchor the provider must be active, the quote valid and the
 tab funded. For a protected quote every listed release \(R\) must be on that
-ancestry, with heights satisfying \(h_R\leq h_S<h_R+16\). It must have
+ancestry. A recent release satisfies \(h_R\leq h_S<h_R+16\). The stable
+release selected for the client's wait can be older. Each must have
 compatible model and storage formats and the same tokenizer and scorer
 commitments. The release's manifest identifies the actual weights and
 dimensions. A compatible older layout can remain eligible after growth. The
-maximum replay job must still fit beside the minimal regular scoring
-reserve.
+largest replay job across protected choices must still fit beside two
+reserved panels, four permanent tests and one position at the anchor.
+Use each release's actual layout and the scoring prices at that anchor.
+Growth and upgrades must preserve room for existing claims.
 
 The following exchange specifies the obligations the market would support
 once the private transport gate is met. Public registration alone cannot
@@ -72,8 +75,10 @@ the entire prompt, tool context and output.
 A client can spot-check a token locally or, with explicit disclosure
 consent, send the evidence to another checker. A signed receipt can be
 challenged even if the client never acknowledged its cost. A filing at
-height \(h\) requires \(h_R\leq h_S<h\leq h_R+16\). For a release at 100 and
-service at 104, the last filing height is 116. The verifier authenticates
+height \(h\) for a recent release requires \(h_R\leq h_S<h\leq h_R+16\).
+For a release at 100 and service at 104, the last filing height is 116.
+For stable service the interval is \(h_S<h\leq h_S+16\), independent of
+the release's age. The verifier authenticates
 the quote, receipt, exact request and complete output under the service
 epoch. For disputed output index \(j\) it evaluates the prompt followed by
 the supplied identifiers before \(j\), using the original sampling index.

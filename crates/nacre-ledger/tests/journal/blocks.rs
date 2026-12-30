@@ -2001,7 +2001,7 @@ fn trial_window_and_proposed_inventory() {
     assert_eq!(
         params.hash(),
         nacre_replay::parse_hash(
-            "6e2473fd84b6cbfb0bb223399520644a2bb7e694dedab47f67aa378b0a1c4c1f"
+            "5af0cb2bd871ba39bd4cb2f99af303bcd0772eefc1632dd7e403199ad9a9cb5c"
         )
         .unwrap()
     );

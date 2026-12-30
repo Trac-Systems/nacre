@@ -6,8 +6,8 @@ from functools import cache, lru_cache
 from itertools import islice
 from struct import unpack_from
 
-from .consensus import Pending
-from .exam import Policy1Draw, grade
+from .consensus import Pending, SAFETY_PAIR_BYTES
+from .exam import Policy1Draw, SAFETY_JOBS, grade
 from .model import EMBED, HEAD, MAX_U64, MAX_U128, NORM, Model
 from .nbe import require
 from .scorer import ProductionWeights, Work, _checked_work, rn, sat, weight
@@ -15,6 +15,7 @@ from .scorer import ProductionWeights, Work, _checked_work, rn, sat, weight
 POINT = 1 << 32
 POSITION_WORK = 1 << 30
 MANDATORY_LOSS_POSITIONS = 940 * 160 + 60 * 2048
+TEST_RESERVE = 4
 
 
 @dataclass(frozen=True)
@@ -81,10 +82,12 @@ class ParentDelivery:
     panel: int
     service: int
     coefficients: int
+    test: int = 0
 
     def terms(self, live, rules):
-        require(min(self.panel, self.service, self.coefficients) >= 0, "parent delivery")
-        boundary = keep(self.panel, self.service) + self.panel
+        require(self.coefficients >= 0, "parent delivery")
+        price = PanelPrice(self.panel, self.test)
+        boundary = _checked_work(keep(price, self.service) + price.panel)
         recover = scaled(rules.score_unit, live.score, boundary) < boundary
         if recover:
             cap = 2 * rules.up * MANDATORY_LOSS_POSITIONS * max(1, self.coefficients)
@@ -176,7 +179,45 @@ class ScoreLimits:
 
 
 def behavior_price(work):
-    return _checked_work(work.generation(256, 64) + 2 * 134217728)
+    return work.safety()
+
+
+@dataclass(frozen=True)
+class PanelPrice:
+    """Worst endpoint panel, permanent-test price and cold standalone job."""
+    panel: int
+    test: int = 0
+    single: int = 0
+
+    @classmethod
+    def of(cls, work, *, founding=False):
+        stored = sum(work.panel().values())
+        if not founding:
+            return cls(stored)
+        test = behavior_price(work)
+        return cls(_checked_work(stored + SAFETY_JOBS * test), test, _checked_work(work.cold + test))
+
+    def tests(self, count):
+        require(count >= 0, "permanent test count")
+        return _checked_work(_checked_work(self.test) * count)
+
+    def reserve(self):
+        return _checked_work(_checked_work(self.panel) + self.tests(TEST_RESERVE))
+
+    def forward_regular(self):
+        return _checked_work(self.panel + self.reserve() + POSITION_WORK)
+
+    def forward(self, historical_service, service):
+        return _checked_work(self.forward_regular() + max(_checked_work(historical_service), _checked_work(service)))
+
+
+@dataclass(frozen=True)
+class Maxima:
+    service: int
+    job: int = 0
+
+    def reached(self, price, service):
+        return Maxima(max(self.service, service), max(self.job, price.single))
 
 
 @dataclass(frozen=True)
@@ -197,14 +238,14 @@ class HistoricalMaxima:
     def genesis(cls, model):
         work = layout_work(model.profile)
         return cls(PriceSource(work.service(32767), 0, 0, model.id, model.profile),
-                   PriceSource(_checked_work(work.cold + behavior_price(work)), 0, 0, model.id, model.profile))
+                   PriceSource(work.safety_proof(), 0, 0, model.id, model.profile))
 
     def advance(self, height, endpoints, installed):
         service, behavior = self.service, self.behavior
         models = tuple(endpoints)
         for position, model in enumerate(models, 1):
             work = layout_work(model.profile)
-            job = _checked_work(work.cold + behavior_price(work))
+            job = work.safety_proof()
             if job > behavior.price:
                 behavior = PriceSource(job, height, position, model.id, model.profile)
         work = layout_work(installed.profile)
@@ -212,51 +253,65 @@ class HistoricalMaxima:
         position = len(models)
         if job > service.price:
             service = PriceSource(job, height, position, installed.id, installed.profile)
-        job = _checked_work(work.cold + behavior_price(work))
+        job = work.safety_proof()
         if job > behavior.price:
             behavior = PriceSource(job, height, position, installed.id, installed.profile)
         return HistoricalMaxima(service, behavior)
 
 
-def coverage_keep(panel, behavior, service):
-    return _checked_work(keep(panel, service) + 4 * _checked_work(behavior))
-
-
 def coverage_limits(live, effective, panel, behavior, service, historical, promised, reveal_bytes,
                     rules=CapacityRules()):
-    require(effective.score <= live.score and panel > 0 and min(behavior, service, historical, promised) >= 0
-            and reveal_bytes > 0, "coverage prices")
-    slot_price = _checked_work(panel + 4 * behavior)
-    entries = 84672 + reveal_bytes + 56
-    units = scaled(1, effective.score, MAX_U64)
-    base = scaled(rules.score_unit, effective.score)
-    slots = min(units, max(1, base // slot_price - 1), (1048576 * units) // entries)
-    reserve = max(coverage_keep(panel, behavior, service), _checked_work(promised), _checked_work(3 * historical))
-    return ScoreLimits(slots, max(base, reserve), max(scaled(rules.score_unit, live.score), reserve))
+    require(reveal_bytes >= 0, "reveal reserve")
+    return priced_limits(live, effective, PanelPrice(panel, behavior), Maxima(service, historical),
+                         promised, rules, comparison_bytes=SAFETY_PAIR_BYTES + reveal_bytes + 56)
 
 
 def migration_coverage_budget(work, unbonded, positions, position_limit, raw, raw_limit, outcomes):
     require(0 <= work <= unbonded, "migration unbonded work")
-    require(0 <= positions < position_limit and 0 <= raw <= raw_limit, "migration replacement limits")
-    for panel, behavior, service, historical, ceiling in outcomes:
-        require(_checked_work(work + coverage_keep(panel, behavior, service)) <= ceiling
-                and _checked_work(3 * historical) <= ceiling, "migration forward work")
+    require(0 <= positions <= position_limit and 0 <= raw <= raw_limit, "migration replacement limits")
+    for price, maxima, ceiling in outcomes:
+        check_forward_price(price, maxima.service, maxima, ceiling, work=work)
 
 
 def keep(panel, service):
-    return _checked_work(2 * _checked_work(panel) + POSITION_WORK + _checked_work(service))
+    price = panel if isinstance(panel, PanelPrice) else PanelPrice(panel)
+    return price.forward(service, 0)
+
+
+def budget(unit, exponent, price, maxima, promised):
+    return max(scaled(unit, exponent), keep(price, maxima.service),
+               _checked_work(promised), _checked_work(3 * maxima.job))
+
+
+def check_forward_price(price, service, maxima, ceiling, *, work=0):
+    reached = maxima.reached(price, service)
+    require(_checked_work(work + keep(price, reached.service)) <= ceiling
+            and _checked_work(3 * reached.job) <= ceiling, "forward work")
+    return reached
 
 
 def score_limits(live, effective, panel, service, promised=0, rules=CapacityRules()):
-    require(panel > 0 and service >= 0 and promised >= 0, "score prices")
-    require(effective.score <= live.score, "effective score exponent")
-    base = scaled(rules.score_unit, effective.score)
+    return priced_limits(live, effective, PanelPrice(panel), Maxima(service), promised, rules)
+
+
+def slot_limit(unit, exponent, reserve, comparison_bytes=None):
+    require(unit > 0 and reserve > 0, "slot reserve")
     # For slots, offsets of an unrepresentably large allowance still exceed
     # every representable list. A panel itself is a checked u128 price.
-    slot_base = scaled(rules.score_unit, effective.score, (MAX_U64 + 1) * panel)
-    slots = min(scaled(1, effective.score, MAX_U64), max(1, slot_base // panel - 1))
-    reserve = max(keep(panel, service), _checked_work(promised))
-    return ScoreLimits(slots, max(base, reserve), max(scaled(rules.score_unit, live.score), reserve))
+    slot_base = scaled(unit, exponent, (MAX_U64 + 1) * reserve)
+    slots = min(scaled(1, exponent, MAX_U64), max(1, slot_base // reserve - 1))
+    if comparison_bytes is not None:
+        require(comparison_bytes > 0, "comparison bytes")
+        size = scaled(1 << 20, exponent, MAX_U64 * comparison_bytes)
+        slots = min(slots, size // comparison_bytes)
+    return slots
+
+
+def priced_limits(live, effective, price, maxima, promised, rules, *, comparison_bytes=None):
+    require(price.panel > 0 and effective.score <= live.score, "score envelope")
+    slots = slot_limit(rules.score_unit, effective.score, price.reserve(), comparison_bytes)
+    return ScoreLimits(slots, budget(rules.score_unit, effective.score, price, maxima, promised),
+                       budget(rules.score_unit, live.score, price, maxima, promised))
 
 
 def historical_service(layout_work, parent_height):
@@ -334,11 +389,12 @@ def check_forward(child_panel, child_service, parent_service, budget, shortest_f
     """Check a growing prefix; envelope_fits covers catalog framing and proof headroom."""
     require(child_panel > 0 and min(child_service, parent_service) >= 0 and shortest_field > 0,
             "forward inputs")
-    require(keep(child_panel, max(child_service, parent_service)) <= budget, "forward work")
+    price = PanelPrice(child_panel)
+    check_forward_price(price, child_service, Maxima(parent_service), budget)
     one = edit_limits(Capacity(), rules)
     require(forward_intake(one, shortest_field, text_bytes=text_bytes) and envelope_fits,
             "forward representation")
-    return max(rules.score_unit, keep(child_panel, child_service))
+    return max(rules.score_unit, keep(price, child_service))
 
 
 def _enabled_rows(profile, tensor_name):
@@ -552,4 +608,4 @@ def layout_work(profile):
 
 def layout_prices(profile):
     work = layout_work(profile)
-    return sum(work.panel().values()), work.service(32767)
+    return PanelPrice.of(work).panel, work.service(32767)

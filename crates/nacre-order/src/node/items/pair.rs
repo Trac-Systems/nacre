@@ -60,7 +60,13 @@ pub(in crate::node) fn active_claim(
     params: &OrderParameters,
     compared: impl FnOnce(admit::Decision),
 ) -> Result<Option<(crate::outcome_settlement::Claim, u128)>> {
-    let price = EditPrice::new(sizes[0], minimum, sizes[1], params.value(4, "CellsPerTick"))?;
+    let price = EditPrice::new(
+        sizes[0],
+        minimum,
+        sizes[1],
+        params.value(4, "CellsPerTick"),
+        params.growth(),
+    )?;
     let decision = admit::decide(Measured::policy1(stats), price.into());
     if decision.refusal == Some(Refusal::GainWidth) {
         return Err(nacre_edit::Error::Limit("credited gain").into());
@@ -207,7 +213,9 @@ fn compare_mode<D>(
     let accepted = if repair {
         let decision = &decisions[0];
         let changed = models[0].model_hash() != models[1].model_hash();
-        (decision.guards_pass && decision.quality >= 0 && changed).then(|| AcceptedGain {
+        // A standalone repair may not grow the model.
+        let kept = sizes[1] <= sizes[0];
+        (decision.guards_pass && decision.quality >= 0 && changed && kept).then(|| AcceptedGain {
             gain: 0,
             minimum: minimum.min(sizes[1]),
         })

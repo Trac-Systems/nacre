@@ -38,24 +38,135 @@ pub fn prune_credit(minimum: u128, size: u128, cells_per_tick: u128) -> Result<P
     })
 }
 
-/// The gain to use with the measured uncertainty and all 05/06 guards. The
-/// caller evaluates the floor, target and guards with this same gain.
-pub fn credited_gain(quality: i64, old_size: u128, new_size: u128, credit: u64) -> Result<u64> {
+/// The floor of the cube root of `value`.
+pub fn icbrt(value: u128) -> u128 {
+    // The cube root of u128::MAX is below 2^43.
+    let (mut low, mut high) = (0u128, 1u128 << 43);
+    while high - low > 1 {
+        let mid = (low + high) / 2;
+        let fits = mid
+            .checked_mul(mid)
+            .and_then(|square| square.checked_mul(mid))
+            .is_some_and(|cube| cube <= value);
+        if fits {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    low
+}
+
+/// The 04 growth charge K in gain ticks for `added = S′ − min(S, S′)`
+/// cells over the preceding accepted size S, in exact u128 with
+/// `m = max(S, GrowthCells)`:
+/// `A1 = ceil(added × GrowthCells / m)`,
+/// `R = icbrt(floor(2^90 × GrowthCells / m))` and
+/// `K = ceil(A1 × R / (2^30 × GrowthCellsPerTick))`.
+/// At and below GrowthCells, R = 2^30 and `K = ceil(added /
+/// GrowthCellsPerTick)`; above it the charge per added fraction of the
+/// model falls with the cube root of S. Zero for an edit that does not grow.
+pub fn growth_charge(
+    size: u128,
+    candidate_size: u128,
+    growth_cells: u128,
+    growth_cells_per_tick: u128,
+) -> Result<u64> {
+    if growth_cells == 0 || growth_cells >= 1 << 32 {
+        return Err(Error::Invalid("GrowthCells"));
+    }
+    if growth_cells_per_tick == 0 || growth_cells_per_tick > 1 << 32 {
+        return Err(Error::Invalid("GrowthCellsPerTick"));
+    }
+    let added = candidate_size - size.min(candidate_size);
+    if added == 0 {
+        return Ok(0);
+    }
+    let scale = size.max(growth_cells);
+    let limit = || Error::Limit("growth charge");
+    let relative = added
+        .checked_mul(growth_cells)
+        .ok_or_else(limit)?
+        .div_ceil(scale);
+    // 2^90 × GrowthCells < 2^122.
+    let rate = icbrt((growth_cells << 90) / scale);
+    let charge = relative
+        .checked_mul(rate)
+        .ok_or_else(limit)?
+        .div_ceil(growth_cells_per_tick << 30);
+    u64::try_from(charge).map_err(|_| limit())
+}
+
+/// The refusal of a growing edit whose gain does not exceed its growth
+/// charge K.
+pub const UNPAID_GROWTH: &str = "the gain does not pay for the added size";
+
+/// The paid gain `G = D + C − K` to use with the measured uncertainty and
+/// all 05/06 guards, computed exactly with K kept wide. D < 0 is refused
+/// whatever C covers, and D = 0 needs both S′ < S and C > 0. G must be a
+/// positive u64: an edit whose `D + C` does not exceed K is refused with
+/// [`UNPAID_GROWTH`]. The caller evaluates the floor, target and guards
+/// with this same gain, C and K outside the uncertainty.
+pub fn credited_gain(
+    quality: i64,
+    old_size: u128,
+    new_size: u128,
+    credit: u64,
+    charge: u64,
+) -> Result<u64> {
     if quality < 0 || (quality == 0 && (new_size >= old_size || credit == 0)) {
         return Err(Error::Invalid("nonqualifying paired quality gain"));
     }
-    let gain = add(quality as u128, u128::from(credit))?;
-    if gain == 0 {
-        return Err(Error::Invalid("zero gain"));
+    let gross = add(quality as u128, u128::from(credit))?;
+    let charge = u128::from(charge);
+    if gross <= charge {
+        return Err(Error::Invalid(UNPAID_GROWTH));
     }
-    u64::try_from(gain).map_err(|_| Error::Limit("credited gain"))
+    u64::try_from(gross - charge).map_err(|_| Error::Limit("credited gain"))
+}
+
+/// The refusal of a standalone repair larger than the preceding model.
+pub const REPAIR_GROWTH: &str = "a standalone repair may not grow the model";
+
+/// The growth pricing bound in the activated rules: 04 GrowthCells and
+/// GrowthCellsPerTick. Rules that predate these rows ([`GrowthRate::NONE`])
+/// charge nothing, so replay keeps the pricing a block was made under.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GrowthRate {
+    pub cells: u128,
+    pub cells_per_tick: u128,
+}
+
+impl Default for GrowthRate {
+    fn default() -> Self {
+        Self {
+            cells: 549_913_472,
+            cells_per_tick: 5124,
+        }
+    }
+}
+
+impl GrowthRate {
+    /// The rate of rules without the two 04 growth rows: no charge.
+    pub const NONE: Self = Self {
+        cells: 0,
+        cells_per_tick: 0,
+    };
+
+    /// K for S′ over S, as [`growth_charge`], and zero under [`Self::NONE`].
+    pub fn charge(&self, size: u128, candidate_size: u128) -> Result<u64> {
+        if *self == Self::NONE {
+            return Ok(0);
+        }
+        growth_charge(size, candidate_size, self.cells, self.cells_per_tick)
+    }
 }
 
 /// The 04 price of one applied edit on the actual preceding accepted record:
-/// the allocated sizes S and S′, the record low it was priced from, and the
-/// credit and next low it would install. It is fixed at application and
-/// independent of the measured quality, the floor and the guards. The 06
-/// credited decision reads it after the comparison is scored.
+/// the allocated sizes S and S′, the record low it was priced from, the
+/// credit and next low it would install, and the growth charge. It is fixed
+/// at application and independent of the measured quality, the floor and the
+/// guards. The 06 credited decision reads it after the comparison is scored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EditPrice {
     /// S, the allocated size of the preceding accepted prefix.
@@ -66,6 +177,8 @@ pub struct EditPrice {
     pub candidate_size: u128,
     /// C and `min(minimum, S′)`, with no carried remainder.
     pub credit: PruneCredit,
+    /// K, the gain ticks charged for `S′ − min(S, S′)` added cells.
+    pub charge: u64,
 }
 
 impl EditPrice {
@@ -74,12 +187,14 @@ impl EditPrice {
         minimum: u128,
         candidate_size: u128,
         cells_per_tick: u128,
+        growth: GrowthRate,
     ) -> Result<Self> {
         Ok(Self {
             size,
             minimum,
             candidate_size,
             credit: prune_credit(minimum, candidate_size, cells_per_tick)?,
+            charge: growth.charge(size, candidate_size)?,
         })
     }
 
@@ -88,9 +203,20 @@ impl EditPrice {
         self.candidate_size < self.size
     }
 
-    /// `G = D + C` under the 04 sign and size rules, as [`credited_gain`].
+    /// S′ > S, an edit the growth charge K applies to.
+    pub fn grows(&self) -> bool {
+        self.candidate_size > self.size
+    }
+
+    /// `G = D + C − K` under the 04 sign and size rules, as [`credited_gain`].
     pub fn gain(&self, quality: i64) -> Result<u64> {
-        credited_gain(quality, self.size, self.candidate_size, self.credit.credit)
+        credited_gain(
+            quality,
+            self.size,
+            self.candidate_size,
+            self.credit.credit,
+            self.charge,
+        )
     }
 
     /// The record an accepted edit leaves for the next one: S′ and the new low,
@@ -753,6 +879,7 @@ impl Prefix {
             self.minimum,
             manifest.stats().parameters,
             self.limits.cells_per_tick,
+            self.limits.growth,
         )?;
         let writes = checked
             .accesses
@@ -860,17 +987,21 @@ impl Prefix {
     }
 
     /// Accept a standalone repair as the only opening: a quality-preserving
-    /// paired `D ≥ 0` on a changed manifest with zero credit and gain. Strict
-    /// shrink and positive credit are waived here alone. The historical
-    /// minimum is still lowered if the repair is smaller. The repair earns no
-    /// useful delivery points. The caller has checked every guard, every
-    /// permanent test and the outstanding behavior.
+    /// paired `D ≥ 0` on a changed manifest of equal or smaller size with
+    /// zero credit and gain. Strict shrink and positive credit are waived
+    /// here alone; growth is refused. The historical minimum is still
+    /// lowered if the repair is smaller. The repair earns no useful delivery
+    /// points. The caller has checked every guard, every permanent test and
+    /// the outstanding behavior.
     pub fn accept_repair(&mut self, candidate: Candidate, quality: i64) -> Result<EditPrice> {
         if !self.accepted.is_empty() {
             return Err(Error::Invalid("repair is not the only opening"));
         }
         if quality < 0 {
             return Err(Error::Invalid("negative repair quality"));
+        }
+        if candidate.price.grows() {
+            return Err(Error::Invalid(REPAIR_GROWTH));
         }
         if candidate.manifest.model_hash() == self.manifest.model_hash() {
             return Err(Error::Invalid("unchanged repair manifest"));
@@ -1150,66 +1281,143 @@ mod tests {
     use crate::{BudgetLimits, Span};
     use nacre_model::Profile;
 
-    /// The preceding record determines the price, and the record low
-    /// persists across growth (the 100→120→100→97→120→97 example in 04,
-    /// “Kinds and prune credit”).
+    const GC: u128 = 549_913_472;
+
+    fn rate() -> GrowthRate {
+        GrowthRate::default()
+    }
+
+    /// The preceding record determines the price, the record low persists
+    /// across growth and growth pays K out of the gain (the
+    /// 100→120→100→97→120→97 example in 04, “Kinds and prune credit”).
     #[test]
     fn edit_price_on_the_preceding_record() {
         const T: u128 = 1281;
+        let price = |size, minimum, after, tick| EditPrice::new(size, minimum, after, tick, rate());
         let (mut size, mut minimum) = (100 * T, 100 * T);
-        for (after, credit, low) in [
-            (120, 0, 100),
-            (100, 0, 100),
-            (97, 3, 97),
-            (120, 0, 97),
-            (97, 0, 97),
+        // Below GrowthCells, K = ceil(added / 5124): 25620 and 29463 cells.
+        for (after, credit, charge, low) in [
+            (120, 0, 5, 100),
+            (100, 0, 0, 100),
+            (97, 3, 0, 97),
+            (120, 0, 6, 97),
+            (97, 0, 0, 97),
         ] {
-            let price = EditPrice::new(size, minimum, after * T, T).unwrap();
-            assert_eq!(price.credit.credit, credit);
+            let price = price(size, minimum, after * T, T).unwrap();
+            assert_eq!((price.credit.credit, price.charge), (credit, charge));
             assert_eq!(price.next(), (after * T, low * T));
-            assert_eq!(price.gain(4295).unwrap(), 4295 + credit);
+            assert_eq!(price.gain(4295).unwrap(), 4295 + credit - charge);
             (size, minimum) = price.next();
         }
-        assert_eq!(
-            EditPrice::new(120 * T, 100 * T, 97 * T, T)
-                .unwrap()
-                .credit
-                .credit,
-            3
-        );
+        assert_eq!(price(120 * T, 100 * T, 97 * T, T).unwrap().credit.credit, 3);
+        // One added cell costs a whole tick, and D + C must exceed K.
+        let grow = price(100 * T, 100 * T, 100 * T + 1, T).unwrap();
+        assert_eq!((grow.charge, grow.gain(2).unwrap()), (1, 1));
+        assert!(grow.grows() && !grow.shrinks());
+        assert!(matches!(grow.gain(1), Err(Error::Invalid(UNPAID_GROWTH))));
+        assert!(matches!(grow.gain(0), Err(Error::Invalid(_))));
         // No carried remainder; the low is installed even when C is zero.
-        let below = EditPrice::new(100 * T, 100 * T, 100 * T - 1, T).unwrap();
+        let below = price(100 * T, 100 * T, 100 * T - 1, T).unwrap();
         assert_eq!((below.credit.credit, below.next().1), (0, 100 * T - 1));
-        let next = EditPrice::new(100 * T - 1, 100 * T - 1, 97 * T, T).unwrap();
+        let next = price(100 * T - 1, 100 * T - 1, 97 * T, T).unwrap();
         assert_eq!(next.credit.credit, 2);
-        // Strict shrink and positive credit are independent at D = 0.
+        // Prunes are unchanged: K = 0, and strict shrink and positive
+        // credit are independent at D = 0.
         for (after, shrinks, credit) in [
             (100 * T, false, 0),
             (100 * T + 1, false, 0),
             (100 * T - 1280, true, 0),
             (100 * T - T, true, 1),
         ] {
-            let price = EditPrice::new(100 * T, 100 * T, after, T).unwrap();
+            let price = price(100 * T, 100 * T, after, T).unwrap();
             assert_eq!((price.shrinks(), price.credit.credit), (shrinks, credit));
+            assert_eq!(price.charge == 0, !price.grows());
             assert_eq!(price.gain(0).is_ok(), shrinks && credit > 0);
+            if shrinks {
+                assert_eq!(price.gain(0).ok(), (credit > 0).then_some(credit));
+                assert_eq!(price.gain(5).unwrap(), 5 + credit);
+            }
         }
-        let above = EditPrice::new(100 * T, 90 * T, 95 * T, T).unwrap();
+        let above = price(100 * T, 90 * T, 95 * T, T).unwrap();
         assert!(above.shrinks() && above.credit.credit == 0 && above.gain(0).is_err());
         // D < 0 whatever C covers, and the u64 width of D + C.
-        let ample = EditPrice::new(10_000_000, 10_000_000, 10_000_000 - 5_508_615, T).unwrap();
-        assert_eq!(ample.credit.credit, 4300);
+        let ample = price(10_000_000, 10_000_000, 10_000_000 - 5_508_615, T).unwrap();
+        assert_eq!((ample.credit.credit, ample.charge), (4300, 0));
         assert!(matches!(ample.gain(-1), Err(Error::Invalid(_))));
         for (credit, fits) in [(1u128 << 63, true), ((1 << 63) + 1, false)] {
-            let price = EditPrice::new(credit + 1, credit + 1, 1, 1).unwrap();
+            let price = price(credit + 1, credit + 1, 1, 1).unwrap();
             assert_eq!(price.gain(i64::MAX).is_ok(), fits);
         }
         assert!(matches!(
-            EditPrice::new(1, 1, 0, 0),
+            price(1, 1, 0, 0),
             Err(Error::Invalid("CellsPerTick"))
         ));
         assert!(matches!(
-            EditPrice::new(u128::MAX, u128::MAX, 0, 1),
+            price(u128::MAX, u128::MAX, 0, 1),
             Err(Error::Limit("prune credit"))
+        ));
+        let bad = GrowthRate {
+            cells: 0,
+            cells_per_tick: 5124,
+        };
+        assert!(matches!(
+            EditPrice::new(1, 1, 2, T, bad),
+            Err(Error::Invalid("GrowthCells"))
+        ));
+        // Rules without the growth rows charge nothing.
+        let free = EditPrice::new(100 * T, 100 * T, 120 * T, T, GrowthRate::NONE).unwrap();
+        assert_eq!((free.charge, free.gain(4295).unwrap()), (0, 4295));
+    }
+
+    /// The 04 worked examples of K: per cell at and below GrowthCells, and
+    /// per added fraction falling with the cube root of S above it.
+    #[test]
+    fn growth_charge_worked_examples() {
+        let k = |size: u128, added: u128| rate().charge(size, size + added).unwrap();
+        assert_eq!(icbrt(1 << 90), 1 << 30);
+        assert_eq!(icbrt((1 << 90) - 1), (1 << 30) - 1);
+        assert_eq!(
+            (icbrt(0), icbrt(7), icbrt(8), icbrt(u128::MAX)),
+            (0, 1, 2, 6_981_463_658_331)
+        );
+        for (size, added, charge) in [
+            (GC, 5_499_134, 1074),
+            (GC, 54_991_347, 10_733),
+            (GC, GC, 107_322),
+            (GC, 1 << 31, 419_103),
+            (5_499_134_720, GC, 4982),
+            (1_000_000_000_000, 100_000_000_000, 880),
+            // One launch expert, 3hF + h + 1 cells.
+            (GC, 786_945, 154),
+        ] {
+            assert_eq!(k(size, added), charge, "{size} +{added}");
+        }
+        // At and below GrowthCells, R = 2^30 and K = ceil(added / 5124).
+        for (size, added) in [
+            (0, 1),
+            (1000, 5124),
+            (1000, 5125),
+            (GC / 2, 12_345_678),
+            (GC - 1, 1),
+            (GC, 5124),
+            (GC, 5125),
+            (0, GC),
+            (GC - 10, 10 * GC),
+        ] {
+            assert_eq!(k(size, added), u64::try_from(added.div_ceil(5124)).unwrap());
+        }
+        // No charge without growth, and checked widths.
+        assert_eq!(rate().charge(GC, GC - 1).unwrap(), 0);
+        assert_eq!(rate().charge(GC, GC).unwrap(), 0);
+        assert_eq!(rate().charge(1 << 80, 0).unwrap(), 0);
+        assert!(k((1 << 75) - 1, 1 << 75) > 0);
+        assert!(matches!(
+            rate().charge(0, u128::MAX),
+            Err(Error::Limit("growth charge"))
+        ));
+        assert!(matches!(
+            growth_charge(GC, GC + 1, GC, 0),
+            Err(Error::Invalid("GrowthCellsPerTick"))
         ));
     }
 

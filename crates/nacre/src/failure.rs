@@ -594,14 +594,47 @@ pub(crate) fn write_json_envelope(mut out: impl Write, envelope: &[u8]) -> io::R
 /// are not generic text. The whole envelope is bounded by `JsonSize`.
 const MAX_TEXT_BYTES: usize = 4096;
 
+/// What a successful command's text is. Both kinds print as `{"text": ...}`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Output {
+    /// Generic text, bounded by `MAX_TEXT_BYTES`.
+    Text,
+    /// One document that a program reads back whole, such as a model's
+    /// reply or the model selection: bounded by the whole envelope's
+    /// `JsonSize`, escaping and newline included, not by `MAX_TEXT_BYTES`.
+    Document,
+}
+
 pub fn success(text: &str, json: bool) -> ExitCode {
-    if json {
-        if text.len() > MAX_TEXT_BYTES {
-            return Failure::OutputTooLarge.report(true);
-        }
-        return success_json(format_args!(r#"{{"text":{}}}"#, JsonString(text)));
+    success_as(text, json, Output::Text)
+}
+
+pub fn success_as(text: &str, json: bool, output: Output) -> ExitCode {
+    if !json {
+        return report_output(io::stdout().lock().write_all(text.as_bytes()), false);
     }
-    report_output(io::stdout().lock().write_all(text.as_bytes()), false)
+    match write_success_text(io::stdout().lock(), text, output) {
+        Err(error) if error.kind() == io::ErrorKind::FileTooLarge => {
+            Failure::OutputTooLarge.report(true)
+        }
+        result => report_output(result, true),
+    }
+}
+
+/// The `--json` envelope of a text result. A result over its bound is
+/// `FileTooLarge`, and nothing is written.
+pub(crate) fn write_success_text(
+    destination: impl Write,
+    text: &str,
+    output: Output,
+) -> io::Result<()> {
+    if output == Output::Text && text.len() > MAX_TEXT_BYTES {
+        return Err(io::ErrorKind::FileTooLarge.into());
+    }
+    write_success_json(
+        destination,
+        format_args!(r#"{{"text":{}}}"#, JsonString(text)),
+    )
 }
 
 pub fn success_json(data: impl fmt::Display) -> ExitCode {

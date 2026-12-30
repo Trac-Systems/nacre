@@ -98,7 +98,7 @@ class Fixture:
         for daemon in self.daemons:
             for proc in list(daemon.procs.values()):
                 if proc.poll() is None:
-                    os.killpg(proc.pid, signal.SIGKILL)
+                    proc.kill()
                 proc.wait()
 
     def start(self, approve=False):
@@ -1102,6 +1102,9 @@ class MethodsTest(unittest.TestCase):
         base = {k: fixture.config[k] for k in ("nacre", "data", "work", "heldout", "train", "trainer", "caps",
                                                "provision")}
         for fields, words in (
+                ({"grow_min_attempts": 0}, "grow_min_attempts"),
+                ({"grow_min_attempts": 51}, "grow_min_attempts"),
+                ({"grow_min_attempts": True}, "grow_min_attempts"),
                 ({"methods": []}, "methods lists"),
                 ({"methods": ["gradient", "gradient"]}, "methods lists"),
                 ({"methods": ["sampling"]}, "methods lists"),
@@ -1162,7 +1165,7 @@ class MethodsTest(unittest.TestCase):
         daemon = fixture.start(approve=True)
         daemon.step()
         training = daemon.state["training"]
-        self.assertEqual(training["methods"], ["gradient", "grow", "weight-space"])
+        self.assertEqual(training["methods"], ["gradient", "weight-space"])
         # The machine is narrowed to weight-space while the cycle plans; a
         # plan chosen under the old list never reaches the trainer.
         daemon.config["methods"] = ["weight-space"]
@@ -1187,8 +1190,8 @@ class MethodsTest(unittest.TestCase):
         daemon.step()
         training = daemon.state["training"]
         request = self.request(fixture, training)
-        self.assertEqual(request["methods"], ["gradient", "grow"])
-        self.assertEqual(set(request["hyper_bounds"]), {"gradient", "grow"})
+        self.assertEqual(request["methods"], ["gradient"])
+        self.assertEqual(set(request["hyper_bounds"]), {"gradient"})
         self.assertEqual(request["method_mix"]["due"], ["gradient", "grow"])
         self.assertEqual([g["used"] for g in request["method_mix"]["groups"]], [2, 1])
         # A weight-space plan does not fit this round; the default plan does.
@@ -1196,7 +1199,7 @@ class MethodsTest(unittest.TestCase):
         daemon.step()
         used = daemon.state["training"]
         self.assertEqual(used["plan_source"], "default")
-        self.assertIn(used["plan"]["method"], ("gradient", "grow"))
+        self.assertEqual(used["plan"]["method"], "gradient")
         daemon.stop_training("test end")
 
     def test_the_mix_counts_its_whole_window(self):
@@ -1207,7 +1210,7 @@ class MethodsTest(unittest.TestCase):
         daemon.step()
         request = self.request(fixture, daemon.state["training"])
         self.assertEqual((request["method_mix"]["attempts"], request["method_mix"]["groups"][0]["used"]), (300, 100))
-        self.assertEqual((request["method_mix"]["due"], request["methods"]), (["grow"], ["grow"]))
+        self.assertEqual((request["method_mix"]["due"], request["methods"]), (["grow"], ["gradient"]))
         daemon.stop_training("test end")
 
     def test_without_a_due_group_the_steering_model_picks_any_allowed_method(self):
@@ -1219,12 +1222,162 @@ class MethodsTest(unittest.TestCase):
         daemon.step()
         training = daemon.state["training"]
         request = self.request(fixture, training)
-        self.assertEqual(request["methods"], ["gradient", "grow", "weight-space"])
+        self.assertEqual(request["methods"], ["gradient", "weight-space"])
         self.assertIsNone(request["method_mix"]["due"])
         self.reply(fixture, training, self.plan("weight-space", rank=4))
         daemon.step()
         self.assertEqual(daemon.state["training"]["plan"]["method"], "weight-space")
         daemon.stop_training("test end")
+
+    def test_a_steered_grow_uses_gradient_until_the_growth_share_can_run(self):
+        mix = {"window": 4, "groups": [{"methods": ["grow"], "min_share": 0.5}]}
+        fitted = {"structure": [{"op": "widen", "layer": 0, "to": 64}],
+                  "added_cells": 10248, "charge": 2, "minimum_scale": 0.25}
+        fixture = Fixture(self, steering="auto", methods=["gradient", "grow"], method_mix=mix,
+                          grow_min_attempts=1, trainer={"attempt_exit": 4, "growth_fit_by_scale": {"0.5": fitted}})
+        self.history(fixture, ["gradient"])
+        daemon = fixture.start(approve=True)
+        daemon.state["growth_scale"] = 0.5
+        daemon.step()
+        training = daemon.state["training"]
+        self.assertEqual(self.request(fixture, training)["methods"], ["gradient"])
+        grow = self.plan("grow", structure=[{"op": "add_layer"}])
+        self.reply(fixture, training, grow)
+        daemon.step()
+        self.assertEqual((training["plan_source"], training["plan"]["method"]), ("default", "gradient"))
+        self.assertTrue(any(event["event"] == "plan-refused" and "finished gradient attempts" in event["reason"]
+                            for event in daemon.journal.lines()))
+        self.assertTrue(fixture.until(lambda: fixture.history()[-1].get("model_size") == 100))
+        entry = fixture.history()[-1]
+        self.assertEqual((entry["method"], entry["mix_method"], entry["outcome"]), ("gradient", "grow", "no-gain"))
+        daemon.step()
+        training = daemon.state["training"]
+        self.assertEqual(self.request(fixture, training)["methods"], ["grow"])
+        self.reply(fixture, training, grow)
+        daemon.step()
+        self.assertEqual((training["plan_source"], training["plan"]["method"]), ("steering", "grow"))
+        self.assertEqual(training["plan"]["growth"], {"added_cells": 10248, "charge": 2})
+        self.assertEqual(training["plan"]["hyper"]["structure"], fitted["structure"])
+        with open(fixture.trainer_file + ".calls") as handle:
+            call = next(json.loads(line) for line in handle if line.startswith('["fit-growth"'))
+        self.assertEqual(call[call.index("--scale") + 1], "0.5")
+        self.assertEqual(json.loads(call[call.index("--structure") + 1]), grow["hyper"]["structure"])
+        daemon.stop_training("test end")
+
+    def test_growth_resizes_after_refusal_and_local_pass_with_no_prior_gains(self):
+        mix = {"window": 8, "groups": [{"methods": ["grow"], "min_share": 1.0}]}
+        failed = {**PASS, "check_local": {"valid": False, "detail": "Refused: " + plans.GROW_CHARGE_REFUSAL}}
+        fitted = {
+            "1.0": {"structure": [{"op": "add_layer"}], "added_cells": 16384, "charge": 4},
+            "0.5": {"structure": [{"op": "widen", "layer": 0, "to": 80}], "added_cells": 8192, "charge": 2},
+            "0.3": {"structure": [{"op": "widen", "layer": 0, "to": 64}], "added_cells": 4915, "charge": 1},
+            "0.6": {"structure": [{"op": "widen", "layer": 0, "to": 96}], "added_cells": 9830, "charge": 2},
+        }
+        trainer = {"growth_fit_by_scale": {scale: {**fit, "minimum_scale": 0.3} for scale, fit in fitted.items()}}
+        fixture = Fixture(self, methods=["gradient", "grow"], method_mix=mix, grow_min_attempts=1,
+                          trainer={"attempt_exit": 4})
+        daemon = fixture.start(approve=True)
+        self.assertEqual(fixture.history(), [])
+        self.assertTrue(fixture.until(lambda: len(fixture.history()) == 1))
+        self.assertEqual((fixture.history()[0]["method"], fixture.history()[0]["outcome"]), ("gradient", "no-gain"))
+        store.write_json(fixture.trainer_file, {**trainer, "evaluate": failed})
+
+        for count, (scale, next_scale) in enumerate(((1.0, 0.5), (0.5, 0.3), (0.3, 0.3)), 2):
+            daemon.step()
+            training = daemon.state["training"]
+            written = store.read_json(os.path.join(training["dir"], "plan.json"))
+            expected = fitted[str(scale)]
+            growth = {key: expected[key] for key in ("added_cells", "charge")}
+            self.assertEqual((training["plan_source"], written["method"], written["hyper"]["structure"], written["growth"]),
+                             ("default", "grow", expected["structure"], growth))
+            event = [event for event in daemon.journal.lines() if event["event"] == "plan"][-1]
+            self.assertEqual(event["growth"], growth)
+            self.assertTrue(fixture.until(lambda: len(fixture.history()) == count))
+            entry = fixture.history()[-1]
+            self.assertEqual((entry["method"], entry["outcome"], entry["why"], entry["growth"]),
+                             ("grow", "no-gain", plans.GROW_CHARGE_REFUSAL, growth))
+            self.assertIsNone(plans.grow_block_reason([entry], {"parameters": 100}, 1))
+            self.assertEqual(daemon.state["growth_scale"], next_scale)
+            daemon = fixture.start()
+            self.assertEqual(daemon.state["growth_scale"], next_scale)
+
+        self.assertNotIn("submit", fixture.journal())
+        self.assertNotIn("method-skipped", fixture.journal())
+        store.write_json(fixture.trainer_file, {**trainer, "evaluate": PASS})
+        self.assertTrue(fixture.until(lambda: daemon.state["submission"] is not None))
+        self.assertEqual(daemon.state["growth_scale"], 0.6)
+        submission = daemon.state["submission"]
+        self.assertEqual(submission["plan"]["growth"]["added_cells"], fitted["0.3"]["added_cells"])
+        daemon.finish_submission(submission, True, "accepted", outcome="landed")
+        self.assertEqual(daemon.state["growth_scale"], 0.6)
+        weak = {**PASS, "heldout": {**PASS["heldout"], "loss_after": PASS["heldout"]["loss_before"]}}
+        store.write_json(fixture.trainer_file, {**trainer, "evaluate": weak})
+        daemon.step()
+        self.assertEqual(daemon.state["training"]["plan"]["growth"]["added_cells"], fitted["0.6"]["added_cells"])
+        self.assertTrue(fixture.until(lambda: fixture.history()[-1]["outcome"] == "gate-failed"))
+        self.assertEqual(daemon.state["growth_scale"], 1.0)
+        events = [event for event in daemon.journal.lines() if event["event"] == "growth-scale"]
+        self.assertEqual([(event["previous"], event["scale"]) for event in events],
+                         [(1.0, 0.5), (0.5, 0.3), (0.3, 0.6), (0.6, 1.0)])
+        self.assertTrue(all(plans.GROW_CHARGE_REFUSAL in event["reason"] for event in events[:2]))
+        self.assertTrue(all("passed the local check" in event["reason"] for event in events[2:]))
+
+    def test_weight_space_is_shrunk_at_a_twenty_gigabyte_cap(self):
+        memory = {"model_bytes": 8_000_000_000, "token_bytes": 8_000_000, "position_bytes": 50,
+                  "rank_bytes": 10_000_000}
+        inspection = {"parameters": 100, "regions": ["layers.1.attn"], "weight_space_memory": memory}
+        for steering in ("auto", "off"):
+            with self.subTest(steering=steering):
+                fixture = Fixture(self, steering=steering, methods=["weight-space"],
+                                  caps={"memory_gb": 20}, trainer={"inspect": inspection, "attempt_exit": 4})
+                daemon = fixture.start(approve=True)
+                daemon.step()
+                training = daemon.state["training"]
+                if steering == "auto":
+                    self.reply(fixture, training, self.plan("weight-space"))
+                    daemon.step()
+                plan = store.read_json(os.path.join(training["dir"], "plan.json"))
+                self.assertEqual(training["phase"], "training")
+                self.assertEqual(training["plan_source"], "steering" if steering == "auto" else "default")
+                self.assertEqual(plan["budget"]["memory_gb"], 20)
+                self.assertEqual(plan["hyper"]["windows"], 9)
+                event = next(event for event in daemon.journal.lines() if event["event"] == "plan-shrunk")
+                self.assertEqual(event["changes"], {"windows": {"from": 16, "to": 9}})
+                self.assertTrue(fixture.until(lambda: fixture.history()))
+                self.assertEqual(fixture.history()[0]["outcome"], "no-gain")
+
+    def test_infeasible_weight_space_uses_another_allowed_method_in_the_same_cycle(self):
+        memory = {"model_bytes": 21_000_000_000, "token_bytes": 8_000_000, "position_bytes": 50,
+                  "rank_bytes": 10_000_000}
+        inspection = {"parameters": 100, "regions": ["layers.1.attn"], "weight_space_memory": memory}
+        mix = {"window": 4, "groups": [{"methods": ["weight-space"], "min_share": 0.5}]}
+        fixture = Fixture(self, steering="auto", method_mix=mix, caps={"memory_gb": 20},
+                          trainer={"inspect": inspection, "attempt_exit": 4})
+        self.history(fixture, ["gradient"])
+        daemon = fixture.start(approve=True)
+        daemon.step()
+        training = daemon.state["training"]
+        self.assertEqual(self.request(fixture, training)["methods"], ["weight-space"])
+        self.reply(fixture, training, self.plan("weight-space", rank=4))
+        daemon.step()
+        plan = store.read_json(os.path.join(training["dir"], "plan.json"))
+        self.assertEqual((training["cycle"], training["plan_source"], plan["method"]), (0, "default", "gradient"))
+        event = next(event for event in daemon.journal.lines() if event["event"] == "method-skipped")
+        self.assertIn("smallest allowed weight-space plan", event["reason"])
+        self.assertTrue(fixture.until(lambda: len(fixture.history()) == 2))
+        self.assertEqual(fixture.history()[-1]["outcome"], "no-gain")
+
+    def test_infeasible_weight_space_without_an_alternative_starts_no_trainer(self):
+        memory = {"model_bytes": 21_000_000_000, "token_bytes": 8_000_000, "position_bytes": 50,
+                  "rank_bytes": 10_000_000}
+        fixture = Fixture(self, methods=["weight-space"], caps={"memory_gb": 20},
+                          trainer={"inspect": {"weight_space_memory": memory}})
+        daemon = fixture.start(approve=True)
+        daemon.step()
+        self.assertIn("method-skipped", fixture.journal())
+        self.assertNotIn("attempt", fixture.journal())
+        self.assertEqual(fixture.history()[-1]["outcome"], "out-of-budget")
+        self.assertIn("No other eligible method", fixture.history()[-1]["why"])
 
 
 if __name__ == "__main__":

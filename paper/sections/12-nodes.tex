@@ -2,18 +2,18 @@
 
 \subsection{Which history has a node verified?}
 
-A light node checks links, available signatures, arithmetic on claimed gain
-and selected proof paths. It needs an independently authenticated branch or
-checkpoint for history and fork choice. It performs no item scoring. A
+A light node checks domains, links and selected proof paths. It needs an
+independently authenticated branch or checkpoint for history and fork
+choice. It performs no item scoring. A
 full node maintains the live ledger, a canonical model and enough history to
 validate and undo recent transitions. A serving node adds pinned derivatives
 for inference. An archive retains the signed history and replay dependencies
 from genesis.
 
 Retention and verification depth are independent choices. Full, serving and
-archive nodes default to sampling bonded candidates and checking all
-unbonded candidates. An archive can hold every item without having
-independently evaluated every item. A complete historical audit requires
+archive nodes default to sampling eligible bonded candidates. They check
+unbonded comparisons and standalone repairs in full. An archive can hold
+every item without independently evaluating it. A complete historical audit requires
 genesis replay with all-item checking. The node reports its kind, check
 mode, trusted boundary, skipped checks, verified height, selected tip and
 local finality together.
@@ -28,8 +28,8 @@ identifiers. The operator accepts the earlier history's validity,
 availability, work and score honesty. Replay with assumed
 validity can skip historical signature checks and rescoring through that
 point while still needing original signed bytes for lengths and commitments.
-It checks all item lists, statistics, guards, fees, structural edits and
-roots even in the trusted portion.
+It checks all item lists, statistics, guards, fees, structural edits,
+size credits, growth charges and roots even in the trusted portion.
 
 A snapshot can import state at an explicitly trusted finalized checkpoint or
 one reached by replay. Its three streams carry ordered ledger leaves,
@@ -47,7 +47,9 @@ ordinary checks, including the reversible suffix. The initial minimum
 retention is \(\max(100,24+1,18+24)=100\) blocks, counting every block
 with or without an improvement. Outstanding claims, older rules, active
 readers and timing history can require more. Persistent model facts and
-provider key history also grow over time.
+provider key history also grow over time. A history report sums net gains
+separately by policy and pool. Comparing two releases on one common panel
+requires a separate evaluation.
 
 \subsection{Releases and patches}
 

@@ -11,9 +11,9 @@ use serde::Deserialize;
 
 use crate::{Error, Result, hex};
 
-/// The 191-row founding table: `01 00 bf 01` and 13137 bytes.
-pub const TABLE_BYTES: usize = 13_137;
-pub const TABLE_ROWS: u64 = 191;
+/// The 193-row founding table: `01 00 c1 01` and 13287 bytes.
+pub const TABLE_BYTES: usize = 13_287;
+pub const TABLE_ROWS: u64 = 193;
 const COEFFICIENT_BYTES: usize = 218;
 const REWARD_TABLE_MAX: usize = 65_536;
 
@@ -266,7 +266,7 @@ fn initial_work(rate: Rate) -> Result<u64> {
     Ok(work)
 }
 
-/// The exact founding table for this profile: the 191-row shape with the
+/// The exact founding table for this profile: the 193-row shape with the
 /// table's own six bound money values and nothing else changed.
 fn founding_table(
     raw: &[u8],
@@ -277,7 +277,7 @@ fn founding_table(
     let mut reader = Reader::new(raw);
     if u16::decode(&mut reader)? != 1 || VarU64::decode(&mut reader)?.0 != TABLE_ROWS {
         return Err(Error::refused(
-            "parameters.nbe is not a 191-row version 1 table",
+            "parameters.nbe is not a 193-row version 1 table",
         ));
     }
     let actual = ParameterTable::decode_founding(raw)?;

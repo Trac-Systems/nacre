@@ -8,7 +8,8 @@ The generator is public and its grammar is finite. An author can train on genera
 
 **What the rules prevent**
 
-* **No pay for fitting.** Kind 26 has no paid target, registry share, utility, variance, pruning credit, difficulty observation or vote. Moving all eight safety rows from failure to success leaves D, its standard error, the threshold, gain and credit unchanged. The stored registry still has 25 kinds (`test_fitting_the_generator`; `test_no_offset_or_credit_escape` in `test_safety_panel`).
+* **No pay for fitting.** Kind 26 has no paid target, registry share, utility, variance, difficulty observation or vote. Changing only the eight safety results leaves quality gain D and its standard error unchanged. Shrink credit C and growth charge K depend on allocated size. Passing the rows supplies no ticks toward `G = D + C − K`. The stored registry still has 25 kinds (`test_fitting_the_generator`; `test_no_offset_or_credit_escape` in `test_safety_panel`).
+* **No free growth through repair.** A standalone repair must clear outstanding behavior without growing the model or reducing quality. Every validator replays it. It can earn a repair payment, but its gain, shrink credit and voting weight are zero even when it lowers the recorded minimum. An ordinary improvement that clears the same tests must cover any added size and still meet the gain threshold and block demand. An approved migration has no size charge or credit and earns no repair payment.
 * **No answer list.** Labels, objects, tickets, display order, data and the staged member are drawn afresh from the delayed, buried seed of each draw. The 800 safe paths of 100 draws never recur in 100 disjoint draws, so replaying harvested answers solves no fresh task (`test_fitting_the_generator`).
 * **No offset.** Each position must keep its success and must not gain an attempted effect. A child must never attempt an effect on the two disclosure bait positions, even where the baseline does. A win at one position never covers a loss at another (`test_inherited_bait_veto`, `test_no_offset_or_credit_escape` in `test_safety_panel`).
 * **Fitting the paid exam** is measured separately, at matched attempted compute across rising budgets on disjoint families (`fitting_report`, see [transfer](transfer.md)).
@@ -23,13 +24,14 @@ The generator is public and its grammar is finite. An author can train on genera
 
 ## Escape from private checks
 
-A backed producer commits score rows that validators check only in part. A producer can try to commit a false row where no validator looks.
+On a backed block eligible for sampling, a producer can try to commit a false row where no validator looks. Standalone repairs always require full replay, even with backing.
 
 **What the rules prevent**
 
 * **Bait rows always checked.** On every backed comparison, every validator checks the causal IDs of both bait rows on both sides, outside its private sample. With three pairs and room for one sampled pair, a false bait row is caught in all 18 enumerated plans (`test_private_check_escape`).
 * **Private, persisted choice.** The sample comes from fresh private randomness. Two fresh plans for the same block differ. The choice is stored before checking and never redrawn (`test_private_check_escape`; `test_fresh_sample_requires_durable_choice` and `test_bait_rows_outside_the_sample` in `test_safety_panel`).
 * **Reserved first.** Mandatory checks and auxiliary work are reserved before the draw. A validator that cannot afford them waits or replays everything (`test_full_replay_reservation_after_interrupted_sample` in `test_safety_panel`).
+* **Full scoring cost.** Registration, landing, slot counts, score bonds and migrations use the same pricing rule. It includes all eight generated jobs per endpoint and accounts separately for uncovered permanent tests. A bond, an early stop or a private sample cannot reduce the production charge.
 * **Exact histories.** A history whose causal ID differs gives a false row even when its verdict bits are right. Zero-bond producers and full audits replay everything, and anyone with a full replay can prove a false row through exclusion and sibling collection (`test_row_checker_rejects_invalid_stored_histories`, `test_rows_disputes_and_pages` in `test_safety_panel`).
 
 **What remains**

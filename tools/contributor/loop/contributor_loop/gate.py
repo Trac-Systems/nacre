@@ -54,13 +54,16 @@ def pick(reply, path):
     return value
 
 
-def _int(value):
+def integer_value(value):
     if isinstance(value, bool):
         return None
     if isinstance(value, int):
         return value
-    if isinstance(value, str) and value.lstrip("-").isdigit():
-        return int(value)
+    if isinstance(value, str) and value.removeprefix("-").isdecimal():
+        try:
+            return int(value)
+        except ValueError:
+            return None
     return None
 
 
@@ -83,9 +86,9 @@ def decide(reply, fields=None, margin=None):
     elif not valid:
         reasons.append("exact local check is not valid" + (": %s" % got["detail"] if got["detail"] else ""))
 
-    gain = _int(got["gain"])
-    floor = _int(got["floor"])
-    required = _int(got["required"])
+    gain = integer_value(got["gain"])
+    floor = integer_value(got["floor"])
+    required = integer_value(got["required"])
     target = None
     if gain is None or floor is None:
         reasons.append("estimated gain or network floor missing")
@@ -102,7 +105,7 @@ def decide(reply, fields=None, margin=None):
 
     before = _float(got["heldout_before"])
     after = _float(got["heldout_after"])
-    tokens = _int(got["heldout_tokens"])
+    tokens = integer_value(got["heldout_tokens"])
     drop = None
     if before is None or after is None or before <= 0 or after < 0:
         reasons.append("held-out loss before/after missing or negative")
@@ -118,7 +121,7 @@ def decide(reply, fields=None, margin=None):
         reasons.append("held-out set has %d targets, needs %d" % (tokens, margin["heldout_min_tokens"]))
 
     figures = {"gain": gain, "floor": floor, "required": required, "target": target,
-               "se": _int(got["se"]), "passes": got["passes"],
+               "se": integer_value(got["se"]), "passes": got["passes"],
                "heldout_before": before, "heldout_after": after, "heldout_drop": drop,
                "heldout_tokens": tokens, "heldout_gain_per_token": _float(got["heldout_gain_per_token"]),
                "valid": valid}

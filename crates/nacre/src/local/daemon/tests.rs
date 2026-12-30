@@ -2591,6 +2591,8 @@ fn mining_host_state_stays_private_and_preserves_explicit_configuration() {
     assert!(host_state::read(data).is_err());
 }
 
+#[cfg(unix)]
+mod blind_relay;
 pub(in crate::local) mod check;
 mod diagnostics;
 #[cfg(unix)]

@@ -7,7 +7,10 @@ use nacre_edit::{
 use nacre_rules::{
     Formats, RuleSet,
     admission::ResourceCharge,
-    capacity::{CapacityParameters, check_after_decay, forward_reserve, work_charge},
+    capacity::{
+        CapacityParameters, ForwardTerms, POSITION_COST, check_after_decay, endpoint_price,
+        work_charge,
+    },
 };
 use nacre_store::{Binding as RegionBinding, Layout as _, ShapeMap, StructuralPlan};
 
@@ -149,6 +152,8 @@ struct Terms {
     unit: Limits,
     commit_unit: u128,
     capacity: CapacityParameters,
+    /// The founding price flag and B at the anchor.
+    forward: ForwardTerms,
 }
 
 impl Terms {
@@ -207,6 +212,7 @@ impl Terms {
             unit: pin.unit_edit_limits(),
             commit_unit: parameters.value(6, "CommitBytes").ok_or(Code::Unverified)?,
             capacity: CapacityParameters::from_table(parameters),
+            forward: pin.forward_terms(),
         })
     }
 
@@ -414,6 +420,7 @@ impl Check {
                     Application::Opening {
                         minimum: self.minimum,
                         limits: &landing.limits,
+                        forward: landing.forward,
                     },
                 );
             }
@@ -471,6 +478,7 @@ impl Check {
                 Application::Landing {
                     parent: &parent,
                     limits: &landing.limits,
+                    forward: landing.forward,
                     minimum: head.ledger().state().minimum,
                     intervening_structure: false,
                     writes: collect(landing.writes)?,
@@ -510,10 +518,12 @@ enum Application<'a> {
     Opening {
         minimum: u128,
         limits: &'a Limits,
+        forward: ForwardTerms,
     },
     Landing {
         parent: &'a PinnedVersion,
         limits: &'a Limits,
+        forward: ForwardTerms,
         minimum: u128,
         intervening_structure: bool,
         writes: Vec<RegionBinding>,
@@ -643,12 +653,19 @@ fn assess(
     {
         return Err(Refusal::Invalid("Grow definition"));
     }
-    let (parent, live) = match &application {
-        Application::Preview { .. } => (anchor, frozen),
-        Application::Opening { limits, .. } => (anchor, *limits),
-        Application::Landing { parent, limits, .. } => (*parent, *limits),
+    let (parent, live, forward) = match &application {
+        Application::Preview { .. } => (anchor, frozen, terms.forward),
+        Application::Opening {
+            limits, forward, ..
+        } => (anchor, *limits, *forward),
+        Application::Landing {
+            parent,
+            limits,
+            forward,
+            ..
+        } => (*parent, *limits, *forward),
     };
-    let structural = check_growth(parent.manifest(), &footprint, terms.capacity, live)?;
+    let structural = check_growth(parent.manifest(), &footprint, terms.capacity, live, forward)?;
     let metadata = structural
         .as_ref()
         .map_or(parent.manifest().stats().encoded_bytes, |(plan, _)| {
@@ -700,17 +717,21 @@ fn assess(
     let positions = candidate.charge().positions()?;
     let before = parent.manifest().config();
     let after = candidate.manifest().config();
-    let panel_before = before
-        .worst_panel_work()
-        .map_err(nacre_store::Error::from)?;
-    let panel_after = after.worst_panel_work().map_err(nacre_store::Error::from)?;
+    // The shared endpoint price of registration and landing: p(X) with 8 A(X)
+    // and the 4 A(X) test reserve under the founding rules.
+    let price = |config| {
+        endpoint_price(config, forward.safety).map_err(|_| Refusal::Invalid("endpoint price"))
+    };
+    let (price_before, price_after) = (price(before)?, price(after)?);
+    let (panel_before, panel_after) = (price_before.panel, price_after.panel);
     let service = after.service_work().map_err(nacre_store::Error::from)?;
     let historical = live.historical_job_work;
     let work = work_charge(&[panel_before, panel_after], positions)
         .map_err(|_| Refusal::Invalid("work arithmetic"))?;
     // The actual panel is unavailable for a pre-registration check. Report
     // the worst-panel work reservation independently of local scratch use.
-    let forward = forward_reserve(panel_after, historical, service)
+    let forward_work = price_after
+        .forward(historical, service)
         .map_err(|_| Refusal::Invalid("forward work arithmetic"))?;
     let resource = ResourceCharge {
         cells: usage.destination_cells,
@@ -731,7 +752,7 @@ fn assess(
         Some(growth::Projection::new(
             parent.manifest(),
             candidate.manifest(),
-            (panel_before, panel_after, service),
+            (panel_before, price_after, service),
             &resource,
             terms,
         )?)
@@ -741,8 +762,9 @@ fn assess(
     Ok(Charge {
         resource,
         model: candidate.manifest().model_hash(),
-        forward,
-        post_decay: forward_reserve(panel_after, service, service)
+        forward: forward_work,
+        post_decay: price_after
+            .forward(service, service)
             .map_err(|_| Refusal::Invalid("post-decay work arithmetic"))?,
         worst_panel_fits: work <= live.score_budget,
         workspace_floor: scratch,
@@ -756,6 +778,7 @@ fn check_growth(
     footprint: &CheckedDeclaration,
     capacity: CapacityParameters,
     live: &Limits,
+    forward: ForwardTerms,
 ) -> Assessment<Option<(StructuralPlan, bool)>> {
     let declaration = footprint.declaration();
     if declaration.changes.is_empty() {
@@ -769,21 +792,40 @@ fn check_growth(
     let plan = StructuralPlan::preflight_batch(before, &changes, live.structural_cells)?;
     let grows = changes.iter().any(|change| change.requires_write());
     if grows {
-        let config = plan.layout().config();
-        let panel = config
-            .worst_panel_work()
-            .map_err(nacre_store::Error::from)?;
-        let service = config.service_work().map_err(nacre_store::Error::from)?;
-        let shortest = shortest_field(plan.layout())?;
-        check_after_decay(capacity, panel, service, shortest, live.text_bytes)
-            .map_err(|_| Refusal::Invalid("one-unit post-decay floor"))?;
-        let required = forward_reserve(panel, live.historical_job_work, service)
-            .map_err(|_| Refusal::Invalid("forward work arithmetic"))?;
-        if required > live.score_budget {
-            return Err(Refusal::Invalid("forward service reserve"));
-        }
+        check_grown_layout(plan.layout(), capacity, live, forward)?;
     }
     Ok(Some((plan, grows)))
+}
+
+/// The landing's forward check of a grown layout X within the landing
+/// ceiling `live.score_budget`: `2p(X)+4A(X)+1073741824+V'` and 3B' on the
+/// shared endpoint price, then the one-unit post-decay floor on that price.
+fn check_grown_layout(
+    layout: &ShapeMap,
+    capacity: CapacityParameters,
+    live: &Limits,
+    forward: ForwardTerms,
+) -> Assessment<()> {
+    let checked = forward
+        .check(live.score_budget, layout.config(), live.historical_job_work)
+        .map_err(|error| match error {
+            nacre_codec::Error::InvalidValue("forward capacity") => {
+                Refusal::Invalid("forward service reserve")
+            }
+            _ => Refusal::Invalid("forward work arithmetic"),
+        })?;
+    check_after_decay(
+        capacity,
+        checked.price,
+        nacre_rules::capacity::Maxima {
+            service: checked.service,
+            job: forward.standalone.max(checked.price.single),
+        },
+        shortest_field(layout)?,
+        live.text_bytes,
+    )
+    .map_err(|_| Refusal::Invalid("one-unit post-decay floor"))?;
+    Ok(())
 }
 
 fn shortest_field(layout: &ShapeMap) -> Assessment<u128> {
@@ -3969,6 +4011,7 @@ mod tests {
                 Application::Landing {
                     parent,
                     limits: live,
+                    forward: frozen.forward,
                     minimum,
                     intervening_structure: structure,
                     writes,

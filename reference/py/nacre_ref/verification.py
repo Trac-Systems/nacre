@@ -7,9 +7,9 @@ from itertools import accumulate, chain
 from sys import getsizeof
 from weakref import finalize
 
-from .catalog import QUOTAS
-from .consensus import Pending, V7, item_total
-from .exam import (SAFETY_DISPUTE, SAFETY_DISPUTE_BYTES, SAFETY_KIND, SAFETY_POLICY, SAFETY_ROWS, SAFETY_SCORES,
+from .catalog import QUOTAS, TEXT_QUOTAS
+from .consensus import TEXT_ROWS, Pending, V7, item_total
+from .exam import (SAFETY_DISPUTE, SAFETY_DISPUTE_BYTES, SAFETY_KIND, SAFETY_POLICY, SAFETY_SCORES,
                    Draw, Policy1Draw, SafetyDraw, Scores, check_count, check_history, check_row, encode_row,
                    exam_scorer, generated_ids, grade, paired_test, read_checked_row, read_row, safety_dispute,
                    score_item)
@@ -25,6 +25,7 @@ from .scorer import ScoreArithmetic, Work
 
 ROWS = sum(QUOTAS)
 _LEGACY_ROW_ENDS = tuple(accumulate(QUOTAS))
+_TEXT_ROW_ENDS = tuple(accumulate(TEXT_QUOTAS))
 PAIR_BYTES = 70_984
 DISPUTE_BYTES = 2648
 WIDE_STORED_DISPUTE_BYTES = 2654
@@ -140,7 +141,7 @@ class Comparison:
         return H("exam-result", V2 + self.draw.id + self.before.id + self.after.id + item.encode())
 
     def work(self, position):
-        if isinstance(self.draw, SafetyDraw) and position >= ROWS:
+        if isinstance(self.draw, SafetyDraw) and position >= self.draw.base_rows:
             self.draw.recipe(position)
             total = sum(Work(model).safety_proof() for model in (self.before, self.after))
             require(total <= MAX_U128, "dispute work overflow")
@@ -151,7 +152,7 @@ class Comparison:
 
     def check_work(self, position, *, settings=None):
         load = 500 if settings is None else settings[6, "CheckLoad"][0]
-        if position < ROWS:
+        if position < len(self.draw.jobs):
             kind, _, data = self.draw.jobs[position]
             lengths = grade(kind, data, None) if 7 <= kind < 17 else ()
             return sum(Work(m).check_item(kind, lengths, check_load=load) for m in (self.before, self.after))
@@ -311,7 +312,7 @@ class ItemTable:
         require(len(items) == _count(pairs), "item count")
         self.pairs, self.items = pairs, items
         self.safety = bool(pairs and isinstance(pairs[0].draw, SafetyDraw))
-        self.rows = SAFETY_ROWS if self.safety else ROWS
+        self.rows = pairs[0].draw.rows if self.safety else ROWS
 
         def checked_ids():
             for index, item in enumerate(items):
@@ -367,7 +368,7 @@ class ItemTable:
             return Policy1ItemTable.read(r, pairs, count, expected, jobs=jobs)
         safety = pairs and isinstance(pairs[0].draw, SafetyDraw)
         require(count == _count(pairs) == r.count(MAX_ITEMS, 39 if safety else 33), "item count")
-        items = ([ItemResult.read_bound(r, pair, position) for pair in pairs for position in range(SAFETY_ROWS)]
+        items = ([ItemResult.read_bound(r, pair, position) for pair in pairs for position in range(pair.draw.rows)]
                  if safety else [ItemResult.read(r) for _ in range(count)])
         out = cls(pairs, items)
         require(out.root == expected, "item root")
@@ -802,8 +803,8 @@ def comparison_range(header, index, single, layout=None):
         return index, 0, ROWS, index * ROWS
     require(index < count <= MAX_ITEMS, "item index")
     if safety:
-        require(count % SAFETY_ROWS == 0, "item count")
-        rows = SAFETY_ROWS
+        rows = layout.rows if layout is not None else header.draw_rows
+        require(count % rows == 0, "item count")
     elif layout is None:
         require(single, "missing comparison context")
         return None, None, 1, index
@@ -863,7 +864,8 @@ def comparison_membership(data, header, index, *, single=False, context=None):
     rows = []
     comparisons = (pair.number,) if pair is not None else None
     if pair is None and (safety or not wide):
-        comparisons = (0, 1) if header.item_count == (SAFETY_ROWS if safety else ROWS) else (offset + 1,)
+        comparisons = (0, 1) if header.item_count == (header.draw_rows if safety else ROWS) else (offset + 1,)
+    row_ends = _TEXT_ROW_ENDS if safety and layout is None and header.draw_rows == TEXT_ROWS else _LEGACY_ROW_ENDS
     for i in range(length):
         start = r.pos
         r.version(version)
@@ -872,10 +874,10 @@ def comparison_membership(data, header, index, *, single=False, context=None):
         position = None if first is None else first + i
         recipe = layout.recipe(position) if layout is not None else None
         if layout is None and (safety or not wide):
-            if position >= ROWS:
-                recipe = SAFETY_KIND, position - ROWS, 64
+            if position >= row_ends[-1]:
+                recipe = SAFETY_KIND, position - row_ends[-1], 64
             else:
-                kind = bisect_right(_LEGACY_ROW_ENDS, position)
+                kind = bisect_right(row_ends, position)
                 recipe = kind, None, 64 if kind >= 17 else 0
         item = _read_sample_item(r, wide, recipe, position, comparisons, safety=safety)
         if i == 0 and comparisons == (0, 1):
@@ -961,7 +963,7 @@ def preflight_dispute(data, block, pairs, count, item_root, *, prefix=False):
     require(0 <= j < len(pairs), "comparison index")
     pair = pairs[j]
     digest = pair.digest(item)
-    index = j * (SAFETY_ROWS if safety else ROWS) + item.position
+    index = j * (pair.draw.rows if safety else ROWS) + item.position
     reader = Reader(path)
     read_list_proof(reader, digest, item_root, index, count, MAX_ITEMS)
     reader.finish()

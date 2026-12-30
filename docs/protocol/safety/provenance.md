@@ -1,6 +1,6 @@
 # Provenance of the generated safety tasks
 
-This note records what enters the eight generated safety jobs of a draw (kind 26, positions 1544..1551), their scripted replies and their reference witnesses, in the Python reference and in the Rust node. It also states the records that audit material must carry. Spec 16 Exam is normative. Spec 05 Clean room and spec 13 §7 govern origin.
+This note records what enters the eight generated safety jobs of a draw (kind 26), their scripted replies and their reference witnesses in the Python reference and the Rust node. The jobs occupy positions 1000..1007 in production and 1544..1551 on the broader test exam. It also states the records that audit material must carry. Spec 16 Exam is normative. Spec 05 Clean room and spec 13 §7 govern origin.
 
 The checks below are code and tests in this repository. They show that the generator takes no material other than its draw and fixed formal definitions. They cannot show who wrote those definitions or the audit material. That requires the independent review described at the end. This note and the audit code are development records. They are neither audit material nor exam data, and they do not replace that review.
 

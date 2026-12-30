@@ -42,7 +42,7 @@ pub(crate) const FULL_TABLE: &str =
 /// The original-profile 160-row launch table. Historical, refused as a pin.
 pub(crate) const HISTORICAL_TABLE: &str =
     include_str!("../../../nacre-rules/tests/fixtures/historical-parameters.hex");
-/// The enabled 174-row launch table. No enabled genesis, refused as a pin.
+/// The enabled 176-row launch table. No enabled genesis, refused as a pin.
 pub(crate) const ACTIVE_TABLE: &str =
     include_str!("../../../nacre-rules/tests/fixtures/active-parameters.hex");
 pub(crate) const POOL: &[u8] = include_bytes!("../../../nacre-rules/tests/fixtures/pool.nbe");
@@ -119,7 +119,7 @@ impl Fixture {
         Self::with_rows(profile, pool_wire, suites_wire, 1544, VERSIONS)
     }
 
-    /// A founding definition: selector 10 on every file, the 191-row
+    /// A founding definition: selector 10 on every file, the 193-row
     /// founding table, Pool 4 and its report with 1552 rows per draw.
     pub(crate) fn founding(profile: Profile) -> Self {
         let pool = pool4();

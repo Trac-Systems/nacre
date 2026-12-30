@@ -73,8 +73,8 @@ class SafetyHistory(TestCase):
                 parameters.founding_table(tiny=profile == TINY, money=money | {'AuthorPledge': 4500000})
             table = parameters.founding_table(tiny=profile == TINY, money=money)
             settings = parameters.decode(table, founding=True)
-            self.assertEqual(len(settings), 191)
-            self.assertEqual(table[:4], bytes.fromhex("0100bf01"))
+            self.assertEqual(len(settings), 193)
+            self.assertEqual(table[:4], bytes.fromhex("0100c101"))
             self.assertEqual(settings[parameters.OUTCOME_FLAG][0], 0)
             self.assertEqual(settings[parameters.BLOCK_VERSION][:3], (8, 8, 8))
             network = Network.founding(document, definitions, table, profile, catalog=self.founding_catalog(profile),
@@ -517,7 +517,7 @@ class SafetyHistory(TestCase):
         leaves[1552] = result
         root, path = list_branch(leaves, 1552, len(leaves))
         fact = LandingFact(digest, Z, digest, TINY, TINY, digest, 7)
-        header = SimpleNamespace(_version=V8, item_count=4656, item_root=root,
+        header = SimpleNamespace(_version=V8, draw_rows=1552, item_count=4656, item_root=root,
                                  id=header_id, net=NET, genesis=target.genesis)
         accepted = u16(2) + u64(200) + u64(1) + Z + u64(1) + NONE
         origin = SimpleNamespace(id=header_id, column=SimpleNamespace(version=8), net=NET, rules=digest,
@@ -537,7 +537,8 @@ class SafetyHistory(TestCase):
             authenticate_landing(view, replace(target, after=Z), proof)
         pair = SimpleNamespace(draw=SimpleNamespace(id=digest), before=SimpleNamespace(id=Z),
                                after=SimpleNamespace(id=digest))
-        table = SimpleNamespace(items=(item,) * len(leaves), pairs=(pair,) * 3, root=root, _ids=lambda: iter(leaves))
+        table = SimpleNamespace(items=(item,) * len(leaves), pairs=(pair,) * 3, rows=1552, root=root,
+                                _ids=lambda: iter(leaves))
         domain = NET + target.genesis
         with ComparisonProofs.open(header, table, local_reservations()) as archive:
             response = service.serve_sample(service.Find(1, 70, header_id, Z, 1552), domain, archive)
@@ -582,12 +583,13 @@ class SafetyHistory(TestCase):
         self.assertEqual((enlarged.slots, enlarged.block), (1, 1200000000))
         self.assertEqual(capacity.coverage_limits(*args, 120, 0, 1048576, rules=rules).slots, 0)
         charge = 300000000000000
-        outcome = (100, 10, 80, 120, charge + 1073742144)
+        outcome = (capacity.PanelPrice(100, 10), capacity.Maxima(80, 120), charge + 1073742144)
         capacity.migration_coverage_budget(charge, charge, 32767, 32768, 100, 100, (outcome,))
         with self.assertRaises(ValueError):
             capacity.migration_coverage_budget(charge + 1, charge, 32767, 32768, 100, 100, (outcome,))
+        capacity.migration_coverage_budget(charge, charge, 32768, 32768, 100, 100, (outcome,))
         with self.assertRaises(ValueError):
-            capacity.migration_coverage_budget(charge, charge, 32768, 32768, 100, 100, (outcome,))
+            capacity.migration_coverage_budget(charge, charge, 32769, 32768, 100, 100, (outcome,))
         layout = capacity.layout_work(PRODUCTION)
         a = capacity.behavior_price(layout)
         panel = sum(layout.panel().values()) + 8*a

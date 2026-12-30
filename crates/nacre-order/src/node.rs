@@ -475,6 +475,7 @@ impl Rules {
             settings_bytes: edit("SettingsBytes"),
             ref_bytes: edit("RefBytes"),
             cells_per_tick: edit("CellsPerTick"),
+            growth: order.growth(),
             chunks: capacity.chunk_limits(Default::default()),
             winners: block("Winners"),
             // Admission checks actual 04 Uses per opening and across the
@@ -598,6 +599,9 @@ pub struct Snapshot<D = Public> {
     pub delivery: Delivery,
     pub delivery_mode: nacre_rules::grants::ScoreMode,
     parent_delivery: ParentDelivery,
+    /// The endpoint that reached B in `parent_delivery.job`: its height,
+    /// model and value, kept and undone with the snapshot.
+    job_source: capacity::maxima::Source,
     services: Vec<u128>,
     service_history: Vec<Arc<service::Point>>,
     eligibility: stable::Eligibility,

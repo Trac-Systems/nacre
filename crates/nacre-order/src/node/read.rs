@@ -598,7 +598,11 @@ pub struct NextRegistration {
 pub struct TrainingLanding<'a> {
     pub parent: Release,
     pub limits: nacre_edit::Limits,
+    /// The promised bounty floor. Only performed jobs consume work, so it
+    /// never reduces the landing ceiling in `limits.score_budget`.
     pub auxiliary_work: u128,
+    /// The founding price flag and B at the landing parent.
+    pub forward: nacre_rules::capacity::ForwardTerms,
     pub last_structure_or_transition: u64,
     pub writes: &'a [(u64, Arc<[nacre_edit::Binding]>)],
     pub reads: &'a [(u64, Arc<[nacre_edit::Binding]>)],
@@ -903,11 +907,10 @@ impl<D> ReadPin<'_, D> {
         let envelope = super::replay::score_envelope(parent, live, live, promised)?;
         require(work <= envelope.live, "dispute filing score capacity")?;
         if let Some(successor) = successor {
-            let envelope = nacre_rules::capacity::score_envelope(
+            let envelope = parent.parent_delivery.envelope(
                 successor.order.capacity().score_unit,
                 live,
                 live,
-                parent.parent_delivery.panel,
                 parent.service_price(successor)?,
                 promised,
             )?;
@@ -1976,6 +1979,17 @@ impl<D> ReadPin<'_, D> {
     }
 
     /// The checked profile's edit limits after all delivery multipliers decay to one.
+    /// The founding price flag and B at this block, for a local forward
+    /// check priced as registration and landing price it.
+    pub fn forward_terms(&self) -> nacre_rules::capacity::ForwardTerms {
+        let state = &self.entry.state;
+        let safety = state.rules.terms.safety().is_some();
+        nacre_rules::capacity::ForwardTerms {
+            safety,
+            standalone: if safety { state.parent_delivery.job } else { 0 },
+        }
+    }
+
     pub fn unit_edit_limits(&self) -> nacre_edit::Limits {
         self.entry.state.rules.scaled_limits(Exponents::default())
     }
@@ -2240,28 +2254,24 @@ impl<D> ReadPin<'_, D> {
             .promised_bounty_work(trial.heights.landing)?;
         let live = parent.capacity.exponents();
         let effective = live.landing(trial.frozen);
-        let envelope = nacre_rules::capacity::score_envelope(
+        let envelope = price.envelope(
             parent.rules.order.capacity().score_unit,
             live,
             effective,
-            price.panel,
             price.service,
             auxiliary_work,
         )?;
-        let mut limits = parent.rules.scaled_limits(effective);
-        limits.edits = u128::from(envelope.slots);
-        let regular_work = envelope
-            .live
-            .checked_sub(auxiliary_work)
-            .ok_or(Failure::Invalid("auxiliary work reserve"))?;
-        limits.score_budget = envelope.landing.min(regular_work);
-        limits.historical_job_work = price.service;
+        // The node's own landing limits: the promise is a floor of the
+        // budget and never reduces the landing ceiling.
+        let limits =
+            crate::node::regular::landing_limits(&parent.rules, price.service, effective, envelope);
         let writes = &parent.writes[parent.writes.partition_point(|(at, _)| *at < start)..];
         let reads = &parent.reads[parent.reads.partition_point(|(at, _)| *at < start)..];
         Ok(TrainingLanding {
             parent: parent.release,
             limits,
             auxiliary_work,
+            forward: self.forward_terms(),
             last_structure_or_transition: parent
                 .last_structure
                 .max(self.order.last_transition_at(height)),

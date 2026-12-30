@@ -3,6 +3,7 @@ from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass
 import os
 from threading import Lock
+from .catalog import rows as draw_rows
 from .consensus import HEADER_BYTES, V6, V7, V8, Header, Pending, SafetyHeader, TestHeader, check_splits, puzzle_values, rule_values
 from .nbe import (H, MAX_U64, HashSink, Reader, SpanReader, V1, V2, blob, list_branch,
                   read_list_proof, require, root, seq, u8, u16, u32, u64, varint)
@@ -18,19 +19,23 @@ PART_PROOF_BYTES = 1050680
 SAFETY_ITEM_DISPUTE_BYTES = 2654
 
 
-def safety_item_location(data):
+def safety_item_location(data, *, rows=None):
     """Parse a founding item and its canonical list-path envelope."""
-    from .consensus import SAFETY_ROWS
+    from .consensus import FOUNDING_ROWS
+    from .exam import SAFETY_JOBS, SAFETY_KIND
     from .replay import SafetyItem
     from .verification import list_proof_length
 
     r = Reader(data, SAFETY_ITEM_DISPUTE_BYTES)
     r.version(u16(4))
-    block, item = r.take(32), SafetyItem.read(r)
+    block, item = r.take(32), SafetyItem.read(r, rows=rows)
     start = r.pos
     r.version()
     index, count = r.uint(8), r.uint(8)
-    require(index < count and count % SAFETY_ROWS == 0 and index % SAFETY_ROWS == item.position,
+    require(index < count and any(count % width == 0 and index % width == item.position
+                                 and ((item.position >= width - SAFETY_JOBS) == (item.kind == SAFETY_KIND))
+                                 and (item.kind != SAFETY_KIND or item.ordinal == item.position - width + SAFETY_JOBS)
+                                 for width in (FOUNDING_ROWS if rows is None else (rows,))),
             "safety proof location")
     depth = r.count(64, 32)
     require(depth == list_proof_length(index, count), "safety path length")
@@ -40,13 +45,11 @@ def safety_item_location(data):
 
 
 def bind_safety_item(data, header, table):
-    from .consensus import SAFETY_ROWS
-
     require(header._version == V8 and header.item_root == table.root, "safety proof origin")
-    block, item, path, index, count = safety_item_location(data)
+    block, item, path, index, count = safety_item_location(data, rows=table.rows)
     require(block == header.id and count == header.item_count == len(table.items)
             and table.items[index] == item, "safety proof row")
-    pair = table.pairs[index // SAFETY_ROWS]
+    pair = table.pairs[index // table.rows]
     r = Reader(path)
     read_list_proof(r, item.digest(pair), header.item_root, index, count, count)
     r.finish()
@@ -239,9 +242,7 @@ class ComparisonProofs:
         if resources is None or getattr(table, "resources", None) not in (None, resources):
             raise Pending("comparison proof capacity pool")
         if header._version == V8:
-            from .consensus import SAFETY_ROWS
-
-            require(header.item_count == len(table.items) == len(table.pairs) * SAFETY_ROWS, "safety comparison count")
+            require(header.item_count == len(table.items) == len(table.pairs) * table.rows, "safety comparison count")
             source = (H("merkle-leaf", digest) for digest in table._ids())
             with closing(source), _list_paths(source, header.item_count, header.item_root, resources) as paths:
                 yield cls(header, table, None, None, paths, resources)
@@ -306,12 +307,11 @@ class ComparisonProofs:
                                    WIDE_DISPUTE_BYTES, comparison_range)
 
         if self.header._version == V8:
-            from .consensus import SAFETY_ROWS
-
             require(type(index) is int and 0 <= index < self.header.item_count, "safety comparison location")
-            offset, first = divmod(index, SAFETY_ROWS)
+            rows = self.table.rows
+            offset, first = divmod(index, rows)
             pair = self.table.pairs[offset]
-            length = 1 if single else min(COMPARISON_PAGE_ROWS, SAFETY_ROWS-first)
+            length = 1 if single else min(COMPARISON_PAGE_ROWS, rows - first)
             with self.resources.hold(memory=3 * length * SAFETY_ITEM_DISPUTE_BYTES + STREAM_MEMORY):
                 prefix = (u16(3) + self.header.id + pair.draw.id + pair.before.id + pair.after.id
                           + u64(offset) + u64(first))
@@ -490,8 +490,11 @@ def ancestry(raw, prior, expected, *, checked=None):
         header_version = u16(column.version)
         if i == count - 1:
             require(version == header_version, "version")
-        codec = {V6: Header, V7: TestHeader, V8: SafetyHeader}[header_version]
-        header = codec._read(r)
+        if header_version == V8:
+            header = SafetyHeader.read(r, rows=draw_rows(active.book.exams.base.pool_policy))
+        else:
+            codec = {V6: Header, V7: TestHeader}[header_version]
+            header = codec._read(r)
         require(header.height == height and header.net == net and header.genesis == ids[0]
                 and header.parent == ids[-1], "wrong-branch")
         next_ids = ids + (header.id,)

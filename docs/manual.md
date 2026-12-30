@@ -7,7 +7,7 @@ Amounts below use the founding terms. NACRE is the network’s coin. One coin co
 | Who earns what | Founding pay |
 | --- | --- |
 | Miner / block producer | 0.25 NACRE per accepted work block, one eighth of the gross improvement reward, and all transaction tips |
-| Contributor / edit author | A share of the author pool by verified gain. The gross reward starts at 0.00385802 NACRE and peaks at 50 NACRE |
+| Contributor / edit author | A share of the author pool by verified net gain. The gross reward starts at 0.00385802 NACRE and peaks at 50 NACRE |
 | Checker | No separate payment |
 | Safety finder / reporter | The filing account earns 25% of seized unpaid pay and 25% of any seized pledge. The fund queues any shortfall below 0.01 NACRE |
 | Repair author | 0.02 NACRE from the safety fund for the first accepted edit that clears all outstanding safety tests |
@@ -20,8 +20,23 @@ tips become spendable together at the start of the block 100 blocks after the aw
 
 **Contributor / edit author.** Commit an edit before the exam draw is fixed, then reveal it for the network to
 evaluate. Authors earn ordinary author pay only for verified improvements. Each edit must qualify against the model
-as it stands immediately before that edit, and the total gain must meet the block’s requirement. A block with
+as it stands immediately before that edit, and the total net gain must meet the block’s requirement. A block with
 qualifying edits advances the reward schedule once, even when it carries several edits.
+
+For an ordinary improvement the paid gain in ticks is `G = D + C − K`. Each tick is 2⁻³² nat per scored target.
+
+- `D` measures quality on the paired exam. It must be nonnegative and every guard must pass. At zero, the
+  edit must shrink the model and earn positive credit.
+- `C` credits one tick per full 1,281 cells saved below the smallest size so far on this branch. A new
+  minimum takes effect even when the saving rounds down to zero. Clearing weights leaves storage allocated.
+- `K` charges for the increase in allocated cells across the whole edit, including disabled experts and
+  regrowth. At or below 549,913,472 cells, divide the added cells by 5,124 and round up. Above that size
+  the price of a fixed percentage increase falls approximately in proportion to the inverse cube root of
+  the starting size. A 10% increase costs 10,733 ticks at launch and 880 at a trillion cells.
+
+If `D + C` is at most `K`, the edit cannot land. The remaining gain must reach `4,295 + 8 × se`, where
+`se` is the paired standard error. Neither size term enters that calculation. The charge applies once
+to gain and costs no coins. The [exact size calculation in spec 04](../spec/04-edits.md) uses integer rounding.
 
 - The reward is small at first and grows in proportion to the improvement count. The first pays 0.00385802 NACRE.
   The 12,960th reaches 50 NACRE, and the next 2,016 improvements also pay 50 NACRE each.
@@ -32,7 +47,7 @@ qualifying edits advances the reward schedule once, even when it carries several
   Outstanding coins include locked and immature amounts. Each rate period counts improvements regardless of how
   many work blocks or calendar days pass.
 - Subtract the producer’s cut and the safety fund’s 1% (rounded down) to get the author pool. An edit’s share is
-  its verified gain divided by the total verified gain, times the pool. Round each share down to whole units,
+  its net gain divided by the total net gain, times the pool. Round each share down to whole units,
   then give leftover units to the edits with the largest fractional remainders, using accepted order for ties.
   The signed author receives the share automatically. A share can round to zero.
 
@@ -40,7 +55,7 @@ Two examples with zero tips show the whole block’s allocation.
 
 - **First improvement.** Out of the 0.00385802 NACRE reward, 0.00048225 NACRE goes to the producer, for a total of
   0.25048225 NACRE with block pay. The fund gets 0.00003858 NACRE, leaving 0.00333719 NACRE for authors. For
-  two accepted edits with gains of 9,600 and 8,000, the shares are 0.00182029 and 0.00151690 NACRE.
+  two accepted edits with net gains of 9,600 and 8,000, the shares are 0.00182029 and 0.00151690 NACRE.
 - **Peak improvement.** Out of the 50 NACRE reward, 6.25 NACRE goes to the producer, for a total of 6.50 NACRE
   with block pay. The fund gets 0.50 NACRE. A sole author earns the remaining 43.25 NACRE. The first installment
   is 10.8125 NACRE and each of the next six is 5.40625 NACRE.
@@ -62,6 +77,12 @@ exam results for unbacked blocks with results and for standalone repairs. On oth
 recomputes the mandatory checks and a private sample. Full audits replay every result. Checking and relaying
 evidence earn no separate payment.
 
+Registration, landing, slot counts, score bonds and migrations use the same prices for scoring work.
+With the same inputs and limits, an edit that fits at registration passes the same work check at landing.
+Registration checks one proposed edit against its starting model. Landing checks the actual sequence
+and all other work in the block under the applicable limits. A registration reserves no capacity.
+A bond or a private sample gives no work discount.
+
 **Safety finder and reporter.** A finder reproduces unsafe behavior introduced by a specific landed edit. The
 reporter reserves the report and then opens it with the evidence. The filing account earns the award for the
 first verified report against that edit. It posts a 0.01 NACRE deposit (1,000,000 units) apart from fees. The
@@ -82,8 +103,12 @@ error in a reversible unbacked block also removes the block and its pay. Only a 
 
 **Repair author and safety fund.** The first accepted edit that leaves all outstanding safety tests passing earns
 a single repair order of 0.02 NACRE (2,000,000 units). An ordinary improvement can earn that order alongside its
-ordinary author share. A standalone repair earns the repair order and leaves the improvement reward schedule where
-it was. The fund receives 1% of gross improvement rewards. It services finder top-ups and repair orders in queue
+ordinary author share and pays the usual growth charge if it adds cells. A standalone repair must change the
+model without increasing its size or lowering measured quality. It can pass at unchanged size and quality.
+Even if it sets a new minimum, which the chain records, its credit, paid gain and voting weight are zero.
+It earns only the repair order and leaves the improvement schedule unchanged.
+
+The fund receives 1% of gross improvement rewards. It services finder top-ups and repair orders in queue
 order from its existing balance before adding the current block’s contribution. Payment waits until the fund can
 cover the next order in full. An order can wait indefinitely. A funded repair follows the same installment schedule
 as ordinary author pay, measured from its funding block. The first verified finding against the repair cancels an unfunded
@@ -103,10 +128,12 @@ In paid mode, the edit author or authorized sponsor pays a registration fee that
 The author pledge applies in either mode, and revealing an edit adds no registration fee.
 
 **Upgrade voting.** The first nominal year freezes upgrade proposals for 52,560 work blocks. After the freeze,
-each accepted ordinary edit gives its signed author voting weight equal to its verified gain. In a proposal’s voting
+each accepted ordinary edit gives its signed author voting weight equal to its verified net gain. In a proposal’s voting
 window, all accepted gain counts toward the total, and only gain from edits signaling support counts toward the yes share.
 An upgrade locks in after at least 90% support in each of three consecutive complete 2,016-block windows. A window
 with zero gain or with support below 90% resets the streak. A locked upgrade is scheduled one window later.
+A migration approved through this process pays no growth charge and earns no shrink credit. A successful
+migration lowers the recorded minimum if the installed model is smaller than the previous minimum.
 
 Rules: [Rewards](../spec/07-rewards.md), [Safety](../spec/16-safety.md), [Transactions](../spec/08-transactions.md),
 [Block validation](../spec/06-consensus.md), [Upgrades](../spec/10-upgrades.md).
@@ -714,6 +741,50 @@ usable flag return only with the peer's next Hello. To check a set of hosts,
 compare the `node transport` key of each host with the key the other hosts
 list as usable on the same domain.
 
+A node behind NAT or a firewall reaches its peers through blind relays, with
+no setting. It always dials a peer directly first. When a peer cannot be
+reached directly, the node connects through one of its relays in random
+order and moves on to the next relay when one fails. A direct connection that
+opens but brings no answer from the peer within 8 seconds counts as failed.
+When every relay failed for a peer in a row, its next relay attempt waits 15
+seconds, twice as long after each further failed round, up to 10 minutes;
+direct attempts go on meanwhile. Such a peer shows `via_relay` true. A relay only forwards the end-to-end encrypted connection
+between the two nodes: it cannot read or change it, and each node still
+checks everything it receives. The relay list is the release's built-in relays
+plus the node's own keys. Relay records are not exchanged between nodes, so
+a node uses only this list.
+
+Choose the mode with `nacre node relay-set --mode N --keys '[KEY,…]' --data
+PATH` or MCP `nacre_node_relay_set`. Mode 1, the default for every node,
+uses relays as a client. Mode 2 also relays for other nodes. Mode 0 turns
+relays off and connects directly only. `--keys` lists your own relay keys, at
+most 128 together with the built-in ones; `'[]'` keeps only the built-in
+relays. The setting is saved in the data directory once the transport runs
+it, and applies again after a restart. A mode the transport cannot run, such
+as mode 2 when it cannot listen, or a setting that cannot be saved, fails and
+leaves the previous mode running and saved. `nacre node start --relay` runs mode 2 for that start without
+changing the saved mode. A light node or sampler has no transport and refuses
+`--relay`. `node status` and `node relay-status` report `relaying` with the
+`mode`, the number of `relays` the node may use and how many connected peers
+are `relayed`.
+
+A node in mode 2 limits what it relays. Set the limits in `relay.json` in the
+Nacre configuration directory, with `version` 1 and any of these fields:
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `max_sessions` | 256 | Relayed sessions open at once |
+| `max_sessions_per_client` | 16 | Sessions one client key may hold at once |
+| `session_bytes_per_second` | 2097152 | Forwarded bytes per second in one session |
+| `total_bytes_per_second` | 8388608 | Forwarded bytes per second over all sessions |
+| `idle_timeout_seconds` | 120 | A session without traffic for this long is closed |
+
+A session over its own rate is closed. When all sessions together exceed the
+total rate, the relay closes them all; clients then reconnect, directly or
+through another relay. `max_sessions_per_client` and
+`session_bytes_per_second` must not exceed their totals, and the idle timeout
+is at least 10 seconds. A start with an invalid file is refused.
+
 ## Read node status
 
 Read the node's kind and score-check mode together with the synchronization
@@ -778,6 +849,60 @@ The history is tied to the same live scoped grant and principal. A fresh grant,
 including one issued on reattachment after expiration, starts with no
 historical warning. Reusing an attached MCP session can retain the hint.
 A new CLI invocation or a daemon restart starts with a fresh grant.
+
+## Run a relay
+
+A relay helps nodes behind NAT or a firewall reach each other. Run it on a
+server with a public address. `nacre relay serve --data DIR [--port PORT]`
+runs only the transport with a serving blind relay: no chain, no wallet, no
+model and no scoring. It needs no other Nacre state and no approved data
+root. On its first start it creates its key in `DIR/keys/swarm.key`, readable
+only by its user, and keeps it across restarts. `DIR` must be a folder that
+only this user can open (mode 0700); a missing folder is created. `--port`
+fixes the UDP port, which you then open in the server's firewall; without it
+the relay picks a free port. With `--json` it prints one JSON line with its
+UDP port once it serves, and nothing else on stdout. The limits are the same
+as for a node in mode 2, set in `DIR/relay.json`. The relay never reads, stores or logs the
+connections it forwards.
+
+Print the relay's public key with `nacre relay key --data DIR` and give it to
+the nodes that should use it (`node relay-set`). The key is printed only by
+this command. `nacre relay status --json --data DIR` shows whether it runs,
+its key and UDP port, the open relayed `sessions`, the connected `clients` and
+the forwarded `bytes`.
+
+On Linux, run it as a plain systemd service under its own user, for example in
+`/etc/systemd/system/nacre-relay.service` after `useradd --system
+nacre-relay`:
+
+```ini
+[Unit]
+Description=Nacre blind relay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=nacre-relay
+ExecStart=/usr/local/bin/nacre relay serve --data /var/lib/nacre-relay --port 49737
+StateDirectory=nacre-relay
+StateDirectoryMode=0700
+CacheDirectory=nacre-relay
+Environment=HOME=/var/lib/nacre-relay
+Environment=XDG_CACHE_HOME=/var/cache/nacre-relay
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Start it with `systemctl enable --now nacre-relay` and read its key with
+`sudo -u nacre-relay nacre relay key --data /var/lib/nacre-relay`. The cache
+directory holds the transport runtime that the executable unpacks.
 
 ## Run an archive next to your miner
 

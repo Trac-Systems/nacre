@@ -11,6 +11,9 @@ import { Locator, PartSlots, configuredDomains } from './locator.js';
 import PeerWallet from './peer-wallet.js';
 import { loadTransportKeys } from './keys.js';
 import { NATIVE_SEEN_REQUIRED, seenResourceError } from './windows-seen.js';
+import {
+  DEFAULT_RELAY_LIMITS, HELLO_TIMEOUT_MS, NacreBlindRelay, RELAY_DIRECT, RELAY_SERVE, checkRelayLimits, hexKey,
+} from './relay.js';
 
 // Leave room for base64 expansion, the channel name, signature, and envelope
 // metadata under Intercom's default 1,000,000-byte JSON message limit.
@@ -158,15 +161,30 @@ function receivedPayload(content) {
   } catch { return null; }
 }
 
+// Bound a direct attempt. A relayed attempt has the relay's own timeout.
 class DirectDHT extends DHT {
   connect(key, options) {
     const stream = super.connect(key, options);
+    if (options?.relayThrough) return stream;
     const timer = setTimeout(() => stream.destroy(), DIRECT_TIMEOUT);
     const clear = () => clearTimeout(timer);
     stream.once('open', clear);
     stream.once('close', clear);
     return stream;
   }
+}
+
+// A relay change that cannot finish in time fails, so that its
+// acknowledgement arrives within the core's wait.
+const RELAY_APPLY_TIMEOUT = 8000;
+
+function bounded(promise, timeout) {
+  if (timeout === Infinity) return promise;
+  let timer;
+  const expired = new Promise((resolve, reject) => {
+    timer = setTimeout(() => reject(new Error('timed out')), timeout);
+  });
+  return Promise.race([promise, expired]).finally(() => clearTimeout(timer));
 }
 
 export function makeSwarm({ dhtOptions, ...swarmOptions }, Dht = DirectDHT, Swarm = Hyperswarm) {
@@ -177,8 +195,14 @@ export function makeSwarm({ dhtOptions, ...swarmOptions }, Dht = DirectDHT, Swar
 export class Transport {
   constructor({ dataDir, bootstrap, localOnly, privatePeer, homeRouter = false, domains = [], nativeSeen = null,
     throughput = Number(process.env.NACRE_SIDECAR_THROUGHPUT ?? DEFAULT_THROUGHPUT),
+    relayMode = RELAY_DIRECT, relays = [], relayLimits = DEFAULT_RELAY_LIMITS,
   }, emit, createSwarm = makeSwarm) {
     if (!Number.isSafeInteger(throughput) || throughput < 1) throw new Error('Invalid throughput');
+    if (![0, 1, 2].includes(relayMode) || !Array.isArray(relays) || relays.length > 128 ||
+        relays.some(key => typeof key !== 'string' || !/^[0-9a-f]{64}$/.test(key))) {
+      throw new Error('Invalid relay configuration');
+    }
+    relayLimits = checkRelayLimits(relayLimits);
     if (bootstrap !== undefined && (!Array.isArray(bootstrap) || bootstrap.length > 64 || Array.from(bootstrap).some(entry => {
       if (typeof entry !== 'string') return true;
       const match = /^([a-zA-Z0-9.-]+):([0-9]{1,5})$/.exec(entry);
@@ -191,16 +215,27 @@ export class Transport {
     if (privatePeer !== undefined && (localOnly !== true || this.domains.size !== 1 ||
         this.domains.values().next().value.hello.route.network < 4 ||
         typeof privatePeer !== 'string' || privatePeer.length !== 64 || /[^0-9a-f]/.test(privatePeer) ||
-        privatePeer === '0'.repeat(64))) throw new Error('Invalid private transport configuration');
+        privatePeer === '0'.repeat(64) || relayMode !== RELAY_DIRECT)) {
+      throw new Error('Invalid private transport configuration');
+    }
     const pinned = privatePeer === undefined ? null : b4a.from(privatePeer, 'hex');
     const isUnknown = key => pinned !== null && (!b4a.isBuffer(key) || !b4a.equals(key, pinned));
     this.isUnknownPeer = isUnknown;
+    // A private pair is pinned to one direct peer and never relays.
+    this.privatePair = pinned !== null;
     this.locators = new WeakMap();
     this.admissions = new Admissions(throughput);
     this.partSlots = new PartSlots();
     this.ready = false;
+    // Each peer stream: whether this node dialled it and whether a relay carries it.
     this.connections = new Map();
     this.explicitPeers = new Set();
+    this.emit = emit;
+    this.relayMode = relayMode;
+    this.relayKeys = relays.slice();
+    this.relayLimits = relayLimits;
+    this.relay = null;
+    this.relaying = Promise.resolve();
     this.sent = 0n;
     this.received = 0n;
     this.closing = false;
@@ -255,7 +290,6 @@ export class Transport {
     };
     this.side.admitted = (stream, channel) => !this.closing && validChannel(channel) &&
       this.side.channels.get(channel)?.announced && this.locators.get(stream)?.admitted(parseChannel(channel));
-    // Relay client and serving hooks are disabled under 11 §7.
     // Managed Intercom expects the Protomux instance on each Noise stream.
     this.swarm.on('connection', (stream, info) => {
       const peer = stream.remotePublicKey;
@@ -267,23 +301,91 @@ export class Transport {
         return;
       }
       stream.userData = Protomux.from(stream);
-      this.connections.set(stream, info?.client === true);
-      this.locators.set(stream, new Locator(stream, this.domains, emit, () => {
-        for (const entry of this.side.channels.values()) this.side._openChannelForConnection(stream, entry);
-      }, (bytes, inv) => this.admissions.admit(stream, bytes, inv), this.partSlots));
-      if (!this.closing) emit({ type: 'PeerEvent', request: 0n, peer, up: true, via_relay: false });
-      stream.once('close', () => {
-        this.locators.delete(stream);
-        this.connections.delete(stream);
-        this.sent += BigInt(stream.rawBytesWritten || 0);
-        this.received += BigInt(stream.rawBytesRead || 0);
-        if (!this.closing) emit({ type: 'PeerEvent', request: 0n, peer, up: false, via_relay: false });
-      });
+      // The relay records a dialled route and an accepted relayed route before the stream opens.
+      const relayed = this.relay?.relayed(stream) === true;
+      const client = info?.client === true;
+      const state = { client, relayed, announced: false };
+      this.connections.set(stream, state);
+      this.locators.set(stream, new Locator(stream, this.domains, emit, () => this._admitted(stream),
+        (bytes, inv) => this.admissions.admit(stream, bytes, inv), this.partSlots));
+      // A serving relay reports an inbound stream only once its Hello
+      // arrives: a relay client's control session never sends one and is
+      // never a peer, however late its relay channel opens.
+      if (client || !this.relay?.options.serve) this._announce(stream);
+      stream.once('close', () => this._drop(stream));
     });
+  }
+
+  _announce(stream) {
+    const state = this.connections.get(stream);
+    if (!state || state.announced) return;
+    state.announced = true;
+    if (!this.closing) {
+      this.emit({ type: 'PeerEvent', request: 0n, peer: stream.remotePublicKey, up: true, via_relay: state.relayed });
+    }
+  }
+
+  // The peer's first Hello on a domain of this node.
+  _admitted(stream) {
+    if (!this.connections.has(stream)) return;
+    this.relay?.admitted(stream);
+    this._announce(stream);
+    for (const entry of this.side.channels.values()) this.side._openChannelForConnection(stream, entry);
+  }
+
+  // Forget a peer stream once: on close, or when a relay client's control
+  // session turns out to be no peer connection. Only a reported peer is
+  // reported down.
+  _drop(stream) {
+    const state = this.connections.get(stream);
+    if (!state) return;
+    this.connections.delete(stream);
+    this.locators.delete(stream);
+    this.sent += BigInt(stream.rawBytesWritten || 0);
+    this.received += BigInt(stream.rawBytesRead || 0);
+    if (state.announced && !this.closing) {
+      this.emit({ type: 'PeerEvent', request: 0n, peer: stream.remotePublicKey, up: false, via_relay: state.relayed });
+    }
+  }
+
+  // Install, replace or remove the blind relay for a mode and key list. A
+  // serving relay listens on the swarm key so that clients can reach it.
+  // A change at runtime is bounded so that its acknowledgement arrives in
+  // time; the first listen at startup may wait for a slow DHT.
+  async _applyRelay(mode, keys, timeout = Infinity) {
+    const self = hexKey(this.keys.swarm.publicKey);
+    keys = keys.filter(key => key !== self);
+    const serve = mode === RELAY_SERVE;
+    if (this.relay && (mode === RELAY_DIRECT || this.relay.options.serve !== serve)) {
+      const previous = this.relay;
+      this.relay = null;
+      await previous.stop();
+    }
+    if (this.closing || mode === RELAY_DIRECT) return;
+    if (this.relay) {
+      this.relay.setRelays(keys);
+      return;
+    }
+    const relay = new NacreBlindRelay({ swarm: this.swarm }, {
+      serve, limits: this.relayLimits, helloTimeoutMs: this.domains.size ? HELLO_TIMEOUT_MS : 0,
+    });
+    relay.onSession = stream => this._drop(stream);
+    relay.setRelays(keys);
+    await relay.start();
+    if (this.closing) {
+      await relay.stop();
+      return;
+    }
+    this.relay = relay;
+    if (serve) await bounded(this.swarm.listen(), timeout);
   }
 
   async start() {
     await this.side.start();
+    if (this.closing) return;
+    // Relay hooks precede discovery, so a first failed direct attempt can fall back.
+    this.relaying = this.relaying.then(() => this._applyRelay(this.relayMode, this.relayKeys));
+    await this.relaying;
     if (this.closing) return;
     for (const domain of this.domains.values()) this.swarm.join(domain.topic, { server: true, client: true });
     this.ready = true;
@@ -304,10 +406,33 @@ export class Transport {
     return this.side.publish(channel, payload);
   }
 
-  // The decoder permits exactly modes 0, 1 and 2. Relay modes are
-  // unavailable under 11 §7 and never install discovery or forwarding.
-  relayStatus(mode) {
-    return mode === 0 ? 0 : 2;
+  // SetRelay: 0 direct only, 1 client, 2 client and relay. The list holds
+  // every relay key this node may use. Discovery stays this list only: no
+  // relay records are announced, gossiped or forwarded. Changes apply one
+  // after another. The status follows the change: 0 once the mode runs (a
+  // serving relay listens), 1 for a refused setting, 2 when it could not be
+  // applied, in which case the previous mode runs again.
+  setRelay(mode, list) {
+    if (this.closing || ![0, 1, 2].includes(mode) || !Array.isArray(list) || list.length > 128 ||
+        (mode !== RELAY_DIRECT && this.privatePair)) return Promise.resolve(1);
+    const keys = [...new Set(list.map(hexKey))].filter(key => !/^0+$/.test(key));
+    const applied = this.relaying.then(async () => {
+      if (this.closing) return 2;
+      const previous = [this.relayMode, this.relayKeys];
+      try {
+        await this._applyRelay(mode, keys, RELAY_APPLY_TIMEOUT);
+        this.relayMode = mode;
+        this.relayKeys = keys;
+        return 0;
+      } catch {
+        if (!this.closing) this.emit({ type: 'Log', request: 0n, level: 1, text: 'Blind relay setting failed' });
+        try { await this._applyRelay(...previous, RELAY_APPLY_TIMEOUT); }
+        catch { if (!this.closing) this.emit({ type: 'Log', request: 0n, level: 1, text: 'Blind relay restore failed' }); }
+        return 2;
+      }
+    });
+    this.relaying = applied.catch(() => {});
+    return applied;
   }
 
   fetch(message) {
@@ -351,16 +476,18 @@ export class Transport {
   }
 
   stats(request) {
-    let sent = this.sent, received = this.received, outbound = 0, in_flight = 0;
-    for (const [stream, client] of this.connections) {
-      if (client) outbound++;
+    let sent = this.sent, received = this.received, peers = 0, outbound = 0, relayed = 0, in_flight = 0;
+    for (const [stream, { client, relayed: viaRelay, announced }] of this.connections) {
+      if (announced) peers++;
+      if (announced && client) outbound++;
+      if (announced && viaRelay) relayed++;
       in_flight += this.locators.get(stream).inFlight();
       sent += BigInt(stream.rawBytesWritten || 0);
       received += BigInt(stream.rawBytesRead || 0);
     }
     return {
-      type: 'StatsReply', request, peers: this.connections.size, outbound,
-      relayed: 0, in_flight, sent, received,
+      type: 'StatsReply', request, peers, outbound,
+      relayed, in_flight, sent, received,
     };
   }
 
@@ -368,7 +495,12 @@ export class Transport {
     if (this.closing) return;
     this.closing = true;
     this.ready = false;
-    try { await this.side.stop(); }
+    try {
+      await this.relaying.catch(() => {});
+      await this.relay?.stop();
+      this.relay = null;
+      await this.side.stop();
+    }
     finally {
       try { await this.swarm.destroy({ force: true }); }
       finally {

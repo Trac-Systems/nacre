@@ -305,7 +305,7 @@ The previous replay files are historical until replaced together.
 | 01-model.md | Small genesis, staged growth, tokenizer and first legal write |
 | 02-manifest.md | Chunks, manifests, model hash, tensor mapping, versions, patches |
 | 03-scorer.md | Integer scorer contract, fixed-point math, determinism, cost |
-| 04-edits.md | Edit operations, declarations, recipes, kinds, prune credit |
+| 04-edits.md | Edit operations, declarations, recipes, kinds, prune credit and growth charge |
 | 05-exam.md | Base pool, sealed posts, views, guards, behavior and statistics |
 | 06-consensus.md | RandomX work chain, trials, improvements, settlement, disputes, finality and parameters |
 | 07-rewards.md | Block pay, improvement split, fees, score collateral and maturity |

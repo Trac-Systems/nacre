@@ -40,12 +40,14 @@ class Caps:
 
 def migration(old, new, layouts, positions, raw, *, actual_pair=None, historical_jobs=()):
     """Each layout supplies (worst panel, shortest field bytes). None uses posting reserve."""
+    from .capacity import keep
+
     pair = sum(w for w, _ in layouts) if actual_pair is None else actual_pair
     work = pair + positions * POSITION
     reserve = max(historical_jobs, default=0)
     for (worst, shortest), ceilings in zip(layouts, ((old,), (old, new)), strict=True):
         if not all(c.payload >= 76 and c.text >= 4
-                   and c.fits(work + 2 * worst + POSITION + reserve, positions + 1, raw + 2 * shortest)
+                   and c.fits(work + keep(worst, reserve), positions + 1, raw + 2 * shortest)
                    for c in ceilings):
             return None  # Ineligible before any comparison.
     return work, positions, raw
@@ -146,19 +148,18 @@ def check_founding_migration(parent, candidate, settings, caps, positions, raw, 
     rules, next_rules = parent.controller.rules, capacity_rules(settings)
     budget = prices(parent).block
     one = capacity.edit_limits(capacity.Capacity(), rules)
+    maxima = capacity.Maxima(parent.maxima.service.price, parent.maxima.behavior.price)
     outcomes = []
-    for model, terms, ceiling in ((baseline, rules, budget),
-                                  (candidate, next_rules, min(budget, prices(parent, rules=next_rules).block, caps.work))):
+    for model, terms, ceiling in ((baseline, rules, budget), (candidate, rules, budget),
+                                  (candidate, next_rules, min(prices(parent, rules=next_rules).block, caps.work))):
         layout = capacity.layout_work(model.profile)
-        a = capacity.behavior_price(layout)
-        panel = sum(layout.panel().values()) + 8*a
+        price = capacity.PanelPrice.of(layout, founding=True)
         reaches = capacity.edit_limits(parent.controller.capacity, terms)
         shortest = shortest_field(model.profile)
         require(positions + 1 <= reaches.positions and raw + 2*shortest <= reaches.raw
                 and capacity.forward_intake(capacity.edit_limits(capacity.Capacity(), terms), shortest,
                                             text_bytes=caps.text), "migration forward representation")
-        outcomes.append((panel, a, max(parent.maxima.service.price, layout.service(32767)),
-                         max(parent.maxima.behavior.price, layout.cold+a), ceiling))
+        outcomes.append((price, maxima.reached(price, layout.service(32767)), ceiling))
     require(positions <= caps.positions and raw <= caps.raw and caps.payload >= 76, "migration caps")
     capacity.migration_coverage_budget(work, parent.book.parameter(6, "UnbondedBudget"),
                                       positions, one.positions, raw, one.raw, outcomes)
@@ -229,8 +230,9 @@ class FoundingProposal:
             require(0 < end and end + seal.maturity <= MAX_U64, "origin seal deadline")
         baseline = parent.model if baseline is None else baseline
         effective = parent.controller.capacity
-        successor = prices(parent, rules=capacity_rules(self.settings))
-        growing_prefix_check(parent, effective, successor, None)(baseline.profile)
+        next_rules = capacity_rules(self.settings)
+        successor = prices(parent, rules=next_rules)
+        growing_prefix_check(parent, effective, successor, None, rules=next_rules)(baseline.profile)
         if self.candidate is None:
             return 0, 0
         require(self.candidate.profile.definition_key == baseline.profile.definition_key, "migration interpreter")
@@ -238,15 +240,15 @@ class FoundingProposal:
         count = RosterStatus.read(snapshot.values).count
         tail = coverage_range(snapshot.values, count, key)
         positions, raw = changes(baseline, self.candidate)
-        layouts = tuple(capacity.layout_work(model.profile) for model in (baseline, self.candidate))
-        a = tuple(capacity.behavior_price(layout) for layout in layouts)
+        quotes = tuple(capacity.PanelPrice.of(capacity.layout_work(model.profile), founding=True)
+                       for model in (baseline, self.candidate))
         panels = measured() if callable(measured) else measured
         if panels is None:
-            panels = tuple(sum(layout.panel().values()) + 8*price for layout, price in zip(layouts, a, strict=True))
-            tests = 4
+            panels = tuple(price.panel for price in quotes)
+            tests = capacity.TEST_RESERVE
         else:
             tests = len(tail)
-        work = sum(panels) + positions * POSITION + tests * a[-1]
+        _, work = capacity.work_charge(panels, positions, (quotes[-1].tests(tests),))
         check_founding_migration(parent, self.candidate, self.settings, self.caps, positions, raw, work, baseline=baseline)
         return positions, raw
 
@@ -330,13 +332,14 @@ def filing_fits(table, signed_bytes, units, *, large=False):
 
 
 def forward(model, caps=Caps(), historical_jobs=()):
-    from .scorer import Work
-    panel = sum(Work(model).panel().values())
+    from .capacity import keep, layout_prices
+
+    panel, _ = layout_prices(model.profile)
     shortest = min(t.length(i) * 4 for t in model.profile.layout
                    if len(t.shape) == 1 and ".mlp.gate." not in t.name
                    for i in range(t.count))
     require(caps.payload >= 76 and caps.text >= 4, "forward payload")
-    require(caps.fits(2 * panel + POSITION + max(historical_jobs, default=0), 1, 2 * shortest), "forward")
+    require(caps.fits(keep(panel, max(historical_jobs, default=0)), 1, 2 * shortest), "forward")
     return panel, shortest
 
 

@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 
 from nacre_ref import admission, capacity, outcome, parameters, staging, transactions, trials, upgrade
 from nacre_ref.consensus import Accepted, Body, Improvement, Rejection, stamped, work_key, work_key_height
-from nacre_ref.edits import credit, fixture
+from nacre_ref.edits import credit, fixture, growth_charge
 from nacre_ref.exam import evaluate
 from nacre_ref.ledger import Account
 from nacre_ref.model import PINS
@@ -133,7 +133,8 @@ def vote(p, key, registered):
     measured, = table.statistics()
     quality = measured["D"]
     size_credit, _ = credit(p.minimum, model.size)
-    accepted = Accepted(opening, quality, size_credit, quality + size_credit, model.id)
+    paid = quality + size_credit - growth_charge(p.model.size, model.size)
+    accepted = Accepted(opening, quality, size_credit, paid, model.id)
     improvement = Improvement(terms.anchor, t.a, t.j, t.s, p.ids[t.s], draw.seed, view.id, draw.id,
                               ends, root((commit.id,)), (accepted,))
     return Body(improvement=improvement, items=tuple(table.items)), {payload: raw}

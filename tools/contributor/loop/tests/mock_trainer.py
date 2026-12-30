@@ -1,8 +1,8 @@
-"""A stand-in for trainer.py with the agreed CLI (inspect, attempt, evaluate).
+"""A stand-in for trainer.py with the agreed CLI.
 
 MOCK_TRAINER names a JSON file: {"attempt_exit": 0, "attempt_sleep": 0,
-"evaluate": {...reply...}, "evaluate_exit": 0, "inspect": {...}}. Calls are
-appended to MOCK_TRAINER + ".calls".
+"evaluate": {...reply...}, "evaluate_exit": 0, "inspect": {...}, "growth_fit": {...},
+"growth_fit_by_scale": {"1.0": {...}}}. Calls are appended to MOCK_TRAINER + ".calls".
 """
 import json
 import os
@@ -18,8 +18,15 @@ options = [arg for arg in sys.argv[2:] if arg != "--approve-build"]
 args = dict(zip(options[::2], options[1::2]))
 assert "--nacre" in args
 if command == "inspect":
-    print(json.dumps(config.get("inspect", {"profile": "tiny", "regions": [
+    print(json.dumps(config.get("inspect", {"profile": "tiny", "parameters": 100, "regions": [
         {"name": "layers.0.mlp"}, {"name": "layers.1.mlp"}, {"name": "layers.1.attn"}]})))
+    sys.exit(0)
+if command == "fit-growth":
+    assert os.path.isfile(args["--inspection"])
+    scale = args["--scale"]
+    assert 0 < float(scale) <= 1
+    result = config.get("growth_fit_by_scale", {}).get(scale, config.get("growth_fit"))
+    print(json.dumps(result or {"reason": "the model layout is unavailable"}))
     sys.exit(0)
 if command == "attempt":
     plan = json.load(open(args["--plan"]))

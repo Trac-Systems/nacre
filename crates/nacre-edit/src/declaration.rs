@@ -361,6 +361,27 @@ impl Declaration {
         self.check_manifest_with_growth(manifest, context, limits, None)
     }
 
+    /// The resulting layout of a declaration that grows the model, None for
+    /// a declaration without a growing change. A caller with its own
+    /// endpoint price checks the forward capacity of this layout.
+    pub fn growing_layout(
+        &self,
+        manifest: &Manifest,
+        context: TrialContext,
+        limits: &Limits,
+    ) -> Result<Option<Config>> {
+        if !self
+            .store_changes()?
+            .iter()
+            .any(|change| change.requires_write())
+        {
+            return Ok(None);
+        }
+        Ok(self
+            .prepare_structure(manifest, context, limits, None)?
+            .map(|plan| plan.layout().config().clone()))
+    }
+
     /// Run the caller's forward capacity check on each growing shape before
     /// checking the resulting footprint. The historical check is the default.
     pub fn check_manifest_with_growth(

@@ -70,14 +70,14 @@ class ConsensusVectors(TestCase):
 
     def test_parameter_table(self):
         rows = inventory()
-        assert len(rows) == 174
+        assert len(rows) == 176
         defaults = table()
         assert defaults == V1 + seq(encoded_rows(rows))
-        assert defaults[:4] == bytes.fromhex("0100ae01")
+        assert defaults[:4] == bytes.fromhex("0100b001")
         encoded = encoded_rows(rows)
         assert sorted(set(encoded)) == encoded
         assert {k: sum(row[0] == k for row in encoded) for k in parameters.COUNTS} == {
-            4: 18, 5: 18, 6: 56, 7: 29, 8: 29, 9: 3, 10: 11, 14: 10}
+            4: 20, 5: 18, 6: 56, 7: 29, 8: 29, 9: 3, 10: 11, 14: 10}
         overrides = dict(InitialWork=8, WorkMin=1, Segments=4, Steps=32, StampBits=8, FreeBits=1)
         assert PUZZLE == overrides
         for name, value in overrides.items():
@@ -85,9 +85,9 @@ class ConsensusVectors(TestCase):
             rows[6, name] = (value, low, high, unit)
         tiny = table(puzzle=PUZZLE)
         assert tiny == V1 + seq(encoded_rows(rows))
-        assert len(defaults) == len(tiny) == 11934
-        assert H("parameters", defaults).hex() == "6e2473fd84b6cbfb0bb223399520644a2bb7e694dedab47f67aa378b0a1c4c1f"
-        assert H("parameters", tiny).hex() == "b41e2254753e8b143813659970c994195213ee7d877e4a2da4f594c74f1f50f0"
+        assert len(defaults) == len(tiny) == 12084
+        assert H("parameters", defaults).hex() == "5af0cb2bd871ba39bd4cb2f99af303bcd0772eefc1632dd7e403199ad9a9cb5c"
+        assert H("parameters", tiny).hex() == "e9ae6e1acae25bbaf782ce82eaf57f818acde80db323bb404e9d113ab3dc92b9"
         for bad in (dict(Floor=1), dict(TickWork=8), dict(FreeBits=0), dict(InitialWork=8)):
             with self.assertRaises(ValueError):
                 table(puzzle=bad)
@@ -98,12 +98,12 @@ class ConsensusVectors(TestCase):
         prepared, active = (table(active=enabled) for enabled in (False, True))
         for raw, name in ((prepared, "default"), (active, "active")):
             assert raw == bytes.fromhex((fixtures / f"{name}-parameters.hex").read_text())
-            assert len(raw) == 11934 and raw[:4] == bytes.fromhex("0100ae01")
-            assert len(settings(raw)) == 174
+            assert len(raw) == 12084 and raw[:4] == bytes.fromhex("0100b001")
+            assert len(settings(raw)) == 176
         before, after = settings(prepared), settings(active)
         assert {k for k in before if before[k] != after[k]} == {(5, "OutcomeEnabled"), (6, "Version")}
         tiny_active = table(puzzle=PUZZLE, active=True)
-        assert H("parameters", tiny_active).hex() == "f250336782781c3055f382320c14ae64e5751115338a7ee596ba6edbbeb11742"
+        assert H("parameters", tiny_active).hex() == "e8f28e0f87c6aa81c139276e3fb172c3b7ad14eb8c555132390797b1d9d67f14"
         assert settings(tiny_active)[5, "OutcomeEnabled"][0] == 1
         mixed = dict(after)
         mixed[5, "OutcomeEnabled"] = before[5, "OutcomeEnabled"]
@@ -178,9 +178,9 @@ class ConsensusVectors(TestCase):
         assert formats.take(2) == NONE * 2
         formats.finish()
         assert net.trace["source_revision"] == sha256(b"".join(u64(len(raw)) + raw for raw in sources)).hexdigest()
-        assert net.trace["source_revision"] == "c93b9a0e552289a09fa30cc30a0db1e81a6caf338ffae67a8b9853717980cc47"
-        assert net.id.hex() == "49362988ddc224e8c1e25261d49d7534e4f35f8bee1f24385656e5edca232c8d"
-        assert net.rules.hex() == "c918924d5d6cfcdb72cc4c7dbb62e6f89d71246e9de59c194777d7ff7c48b7e6"
+        assert net.trace["source_revision"] == "8a3fd8df999432949c122f8cfecd65c3e2affd7099f0900560f588757ee02704"
+        assert net.id.hex() == "3d22ed6954c21220bc6e97c4caae40921fa2e59889a34764843905929310cd7f"
+        assert net.rules.hex() == "9eeca1ca1b3213de8b9bca359b7e58e414bacd2a497f3369f314b6ff950ef71a"
         genesis = Reader(objects["Genesis", net.id.hex()])
         genesis.version()
         genesis.take(16 + 64)

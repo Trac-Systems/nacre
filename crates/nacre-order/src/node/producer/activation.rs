@@ -1,7 +1,7 @@
 //! Produce a scheduled child from the checked predecessor and staged upgrade.
 
 use super::*;
-use nacre_rules::{Transition, capacity::score_envelope};
+use nacre_rules::Transition;
 use policy1::{
     bill::{Auxiliary, BlockBill, Evaluation, PanelWork},
     migration,
@@ -84,11 +84,10 @@ impl<S: CatalogSource, D: Clone> Coordinator<S, D> {
         } else {
             let promised = parent.ledger.ledger().promised_bounty_work(height)?;
             let mut envelope = replay::score_envelope(parent, live, live, promised)?;
-            let successor = score_envelope(
+            let successor = parent.parent_delivery.envelope(
                 rules.order.capacity().score_unit,
                 live,
                 live,
-                parent.parent_delivery.panel,
                 parent.service_price(&rules)?,
                 promised,
             )?;
@@ -104,7 +103,7 @@ impl<S: CatalogSource, D: Clone> Coordinator<S, D> {
                     upgrade::founding::Outcome::MeasuredFailure { work }
                     | upgrade::founding::Outcome::Installed { work, .. } => *work,
                 };
-                bill.charge(Auxiliary::MigrationTests, Evaluation { work, check: 0 })?;
+                bill.charge(Auxiliary::MigrationTests, Evaluation { work, check: work })?;
             }
 
             // New proposals use the installed catalog and layout, after the

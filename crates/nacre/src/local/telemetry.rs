@@ -44,9 +44,16 @@ impl TransportStartup {
 #[derive(Clone, Copy)]
 pub(super) enum TransportEvent {
     Startup(TransportStartup),
-    Connected,
-    Disconnected,
-    Reconnected,
+    /// A peer connection, direct or through a blind relay.
+    Connected {
+        relayed: bool,
+    },
+    Disconnected {
+        relayed: bool,
+    },
+    Reconnected {
+        relayed: bool,
+    },
     Restarted,
     /// The service caps in force, recorded once at startup.
     Caps(super::limits::Applied),
@@ -83,9 +90,12 @@ impl TransportEvent {
             Self::Startup(startup @ TransportStartup::Mode { .. }) => ("info", startup.text()),
             #[cfg(unix)]
             Self::Startup(startup) => ("warn", startup.text()),
-            Self::Connected => ("info", "Direct peer connected."),
-            Self::Disconnected => ("warn", "Direct peer disconnected."),
-            Self::Reconnected => ("info", "Direct peer reconnected."),
+            Self::Connected { relayed: false } => ("info", "Direct peer connected."),
+            Self::Connected { relayed: true } => ("info", "Relayed peer connected."),
+            Self::Disconnected { relayed: false } => ("warn", "Direct peer disconnected."),
+            Self::Disconnected { relayed: true } => ("warn", "Relayed peer disconnected."),
+            Self::Reconnected { relayed: false } => ("info", "Direct peer reconnected."),
+            Self::Reconnected { relayed: true } => ("info", "Relayed peer reconnected."),
             Self::Restarted => ("warn", "Transport restarted. Peers must reconnect."),
         };
         (level, text.into())
@@ -416,11 +426,11 @@ mod tests {
     fn transport_view_retains_bounded_snapshots() {
         let mut log = TransportLog::default();
         assert_eq!(log.page(20, None), Ok((vec![], None)));
-        log.record(TransportEvent::Connected);
-        log.record(TransportEvent::Disconnected);
+        log.record(TransportEvent::Connected { relayed: false });
+        log.record(TransportEvent::Disconnected { relayed: false });
         let (_, cursor) = log.page(1, None).unwrap();
         assert_eq!(cursor, Some((1, 2)));
-        log.record(TransportEvent::Reconnected);
+        log.record(TransportEvent::Reconnected { relayed: false });
         let (items, next) = log.page(100, cursor).unwrap();
         assert_eq!(items.len(), 1);
         assert_eq!(
@@ -430,7 +440,7 @@ mod tests {
         assert!(next.is_none());
 
         for _ in 0..LOG_CAPACITY {
-            log.record(TransportEvent::Connected);
+            log.record(TransportEvent::Connected { relayed: false });
         }
         assert_eq!(log.page(100, cursor), Err(Code::StaleCursor));
         let mut cursor = None;

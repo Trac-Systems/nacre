@@ -28,12 +28,12 @@ coverage. Preserve failures, denominators, censoring, missing data and uncertain
 | 6 | Double counting | 05 assigns one family weight across related checks. Guards add no points. | U verify family grouping, fixed quotas, alternative valid paths, zero observations, covariance handling and one paid contribution per family. |
 | 7 | Quantization divergence | 03 integer scoring governs edits. FP8 and 4-bit serving quality is audited. | I compare clean and patched exports, fixed divisors and grouped keys after growth, routing and MTP verification. Publish drift and 14 mismatch rates separately from acceptance. |
 | 8 | Damage then repair | Each gain compares adjacent accepted prefixes on one 05 panel. Outside policy 2 there is no historical-best veto or clawback. Under founding safety there is no general historical-best veto, but a first verified positive association seizes the edit's unpaid 27 lots and any still-held 29 pledge under [16 collection](16-safety.md#collection-and-funding). | U/I check every guard at both steps. Audit durability against earlier checkpoints and report both payments even when a regression escaped detection. Under policy 2 run the seizure cases of [16 Money vectors](16-safety-vectors.md#money). |
-| 9 | Padding followed by pruning | 04 credits only cells below the previous record minimum. Growth, disabling and clearing do not reset it. | U test every prefix, first release, sub-unit remainder, regrowth, repeated shrink, new low, 10 migration and rollback. Check 07 payouts and 10 weight from removable capacity, including draft and disabled rows. |
+| 9 | Padding followed by pruning | 04 charges all net additions, including idle slots, on the preceding prefix. Only a new low earns shrink credit. Regrowth leaves the low in place. | U test every prefix, split additions, first release, sub-unit remainder, regrowth, repeated shrink, new low, exempt 10 migration and rollback. Check 07 payouts and 10 weight from removable capacity, including draft and disabled rows. |
 | 10 | Split or merge | Fixed-panel endpoint quality telescopes. Floors, guards, reservation conflicts, size truncation, stamps and 07 rounding affect eligibility and proceeds. | U/S compare only legal trajectories. Check one cut per block regardless of edit count. Hold endpoints and panel fixed first, then vary order ties, selection, fees, cross-height timing and panels. Record net proceeds and rejection counts. |
 | 11 | Copying an opening | 06 binds original author and admitted signed commit. 04 excludes conflicts and unchanged models. Later independent recommitment has no general ownership guarantee. | U/I check copied opening cannot redirect reward, mismatched author fails, only a selected opening can exclude a conflicting one, unchanged state fails. Separately observe later eligible commitments. |
 | 12 | Reservation withholding | Only listed openings conflict. Burn at registration. | U/I spend, rotate, revoke and exhaust a session between a and b. Skip unfunded entries at enrollment. Keep prior burns even on None. Omit a stale, silent or revoked earlier entry and land a later one. Verify exact root, order, expiry, cancellation and reorg. |
 | 13 | Multiple identities | 07 splits R less one cut by ordered G with integer remainders. 10 sums accepted G per mask. | U/S compare equal total G and identical masks for equal signal weight. Measure per-author caps, simultaneous tie order, rounding and fees separately. Test the residual example below. |
-| 14 | Misstated gains | Validators recompute statistics, credit, guards, demand, block gain, last_target and improvement count. Cumulative gain is derived. | U/I change each reported field independently, check flat-size gains and any intermediate regression, verify rejection and compare cold replay to cached results. Light and trusted history disclose skipped checks. |
+| 14 | Misstated gains | Validators recompute statistics, credit, growth charge, guards, demand, net block gain, last_target and improvement count. Cumulative gain is derived. | U/I change each reported field independently, check flat-size gains and any intermediate regression, verify rejection and compare cold replay to cached results. Light and trusted history disclose skipped checks. |
 | 15 | Backend disagreement | 03 and 04 fix rounding, overflow, numerical validity and ties. Device failure alone cannot decide validity. | U/I require CPU, CUDA and Metal equality including exact group accumulation, one rounding per output, ties and invalid inputs. Check all 32 RandomX bytes across engines. Fall back to the reference on backend error or disagreement and report it. |
 | 16 | Verification burden | 02/03/06 bound positions, bytes, products and raw work. 08 meters transaction work separately. | U/I test each cap and one over. Check n=0, isolated migration on either result, forward reserve, loads, full guards, cold replay, reverted bounty scoring, adverse disputes and attempted staging. Verify no cache discount. Test every Grow axis, global tile exemption, staged h, narrow high channels and simultaneous dataset builds. |
 | 17 | Withheld bytes or censored reveals | Missing data stays pending without work credit. A producer can omit an improvement through b. | I withhold then restore bodies, seals, payloads and rows. Distinguish bad copies from committed defects. Rebuild on advancing P. Measure omission of more expensive qualifying packages. Test omitted winners, competing successes and orphaned draw inputs. |
@@ -87,7 +87,7 @@ easy-only improvements or allow demand to fall. A specialist
 can instead accelerate a step by front-loading temporary gains.
 
 For example take all 32 enabled, r=8, all other scores flat,
-no credit, guards passing and demand at Floor. Take 24 wins
+C=K=0, guards passing and demand at Floor. Take 24 wins
 among the first 64 jobs of a class 0 family and 24 among the
 next 64, no losses. At level zero D=3145728 exceeds 2887223.
 After the step only the first 64 remain at factor 1. With no
@@ -113,13 +113,16 @@ inclusion, orphaned work and payouts on both sides of the step.
   For W=8 a low LE word of 2^61−1 passes and 2^61 fails, regardless
   of the remaining bytes. A low block ID alone never suffices.
 - For 01–04 verify the preservation map before writes on every supported
-  axis. Check a useful fixed-size edit, growth with a separate repair
-  and a guard-only edit at D=0. Only measured qualifying changes earn.
-  Under policy 2 a standalone repair at D=0 and unchanged size is
-  accepted with zero credit and gain as in the
-  [16 Landing vectors](16-safety-vectors.md#landing).
-
-
+  axis. Check a useful fixed-size edit, growth with an independent
+  useful write and a guard-only edit at D=0. Run the
+  [04 size examples](04-edits.md#size-examples). Test S one below,
+  at and one above GrowthCells, both ceilings, exact cubes and adjacent
+  integers, and D just below, equal to and one above K on growth.
+  At launch 5124 added cells cost one tick and 5125 cost two.
+  Reprice later edits after omission, including disjoint additions.
+  Under 16 reject standalone growth even at high D. Check unchanged
+  size at D=0 and a record reduction with zero credit and gain in the
+  [16 landing vectors](16-safety-vectors.md#landing).
 - One tick is the raw 05 Q32.32 unit. Require 05 upward-rounded stratum variances and
   ceiling root. On each matched panel require `sum_child+n×margin ≥ sum_parent` for
   each guard separately in higher-is-better units. Margins are 42949673 for each loss
@@ -127,8 +130,10 @@ inclusion, orphaned work and payouts on both sides of the step.
   calibration accuracy, answerable coverage and accuracy separately, and each generation
   kind 17–24. Require numerical validity and exact accelerated draft verification.
   Use 04 D≥0 and its strict shrink/positive credit condition at D=0. Require
-  `G=D+C ≥ 4295+8×se` and all guards. At se=2 the boundary is 4311. No guard borrows
-  another's slack. No extra quality-only floor for credited pruning.
+  a positive u64 `G=D+C−K ≥ 4295+8×se` and all guards. Keep both
+  size terms outside uncertainty. At se=2 the boundary is 4311 net
+  ticks. No guard borrows another's slack. No extra quality-only
+  floor for credited pruning.
 - The first launch slot release saves 786945 cells and earns 614 ticks.
   At se=0 even one record release still needs D≥3681. Before the first success, demands at
   d=0..3 are 17180, 8590, 4295, 4295. Work-only retry at 07.FreeTrial=3
@@ -579,7 +584,7 @@ and the separate [answer credit pilot](#answer-credit-pilot).
    the 05 components before combined rounding. Include mixed wins in
    each applicable group. Within each, separately test edits needing no
    answer credit. These pass the original 05 per-edit test on the same
-   base rows with unchanged size credit. This includes every paid edit
+   base rows with unchanged C and K. This includes every paid edit
    at zero scale. Test public-only wins separately for loss and for graded
    behavior, including positive scale with all generated answers tied.
    Count an award once in totals and disclose group overlap. This grouping
@@ -693,11 +698,11 @@ off. A report never changes a live share. Use 10.
    Test separately all accepted edits that need answer credit.
    Require positive net weighted answer change and failure of
    the original 05 per-edit test on the same base rows with the
-   same credit. Freeze adjacent endpoints. For each enabled k
+   same C and K. Freeze adjacent endpoints. For each enabled k
    also take **all** such edits with net wins in k that would
    fail with just k's contributions removed. For that diagnostic
    recompute both rounded endpoints and se omitting k, leaving
-   all other weights, quotas, vetoes and credit fixed. Include
+   all other weights, quotas, vetoes, C and K fixed. Include
    an edit in each applicable cohort but once in the overall
    group. Require each tested cohort in every interval. Report
    counts, overlap and gain shares. Use new panels for these
@@ -766,7 +771,8 @@ off. A report never changes a live share. Use 10.
 | Input | Value | Authority |
 |---|---:|---|
 | Floor, ZScore | 4295, 8 | 06, raw ticks and SE multiplier |
-| CellsPerTick | 1281 | 04 |
+| CellsPerTick | 1281 | 04, shrink credit |
+| GrowthCells, GrowthCellsPerTick | 549913472, 5124 | 04, fixed growth parameters |
 | BlockPay, ProducerDivisor | 25000000, 8 | 07 fixed founding values |
 | Key epoch, lag | 2048, 64 blocks | 06 fixed |
 | BlockMillis, WorkWindow | 600000 ms, 120 blocks | 06 work |

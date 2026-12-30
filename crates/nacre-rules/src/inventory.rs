@@ -65,6 +65,8 @@ pub const PARAMETER_DEFINITIONS: &[ParameterDefinition] = &[
     ranged(4, "SettingsBytes", 16_384, 1, 65_536, "bytes"),
     ranged(4, "RefBytes", 1_073_741_824, 1, 4_294_967_296, "bytes"),
     ranged(4, "CellsPerTick", 1_281, 1, 4_294_967_296, "cells-per-tick"),
+    fixed(4, "GrowthCells", 549_913_472, "cells"),
+    fixed(4, "GrowthCellsPerTick", 5_124, "cells-per-tick"),
     // 05 entries explicitly imported by 06.
     fixed(5, "ExamDelay", 2, "blocks"),
     ranged(5, "LossMargin", 42_949_673, 0, 4_294_967_296, "ticks05"),
@@ -316,7 +318,7 @@ const fn money_fixed(bound: MoneyBound) -> ParameterDefinition {
     fixed(7, bound.name, bound.default, bound.unit)
 }
 
-/// The seventeen fixed rows the founding catalog adds to the 174-row inventory.
+/// The seventeen fixed rows the founding catalog adds to the 176-row inventory.
 /// The six monetary rows carry their bound values, as in [`MONEY_RANGES`].
 /// AuthorVesting exists only as this fixed founding row.
 pub const FOUNDING_ADDITIONS: [ParameterDefinition; 17] = [

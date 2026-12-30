@@ -142,6 +142,9 @@ pub(in crate::node) struct Landing<'m> {
     pub parent: Hash,
     pub children: &'m [ListedChild<'m>],
     pub repair: bool,
+    /// Whether the cumulative tail work fits the block's budget and bond
+    /// checks. Asked with the known price before any test executes.
+    pub afford: &'m dyn Fn(u128) -> bool,
 }
 
 /// The result of the roster check for one landing.
@@ -210,6 +213,16 @@ pub(in crate::node) fn check_landing(
             .and_then(|cost| test_price(&cost))
             .map_err(|_| Failure::Invalid("permanent test price"))?;
         let key = interpreters(child.manifest)?.key(child.manifest.model_hash());
+        // Price and count are known before execution: refuse an
+        // unaffordable tail without running it.
+        if let Some(tail) = coverage::tail_work(&roster, parent, &key, job)? {
+            let total = work
+                .checked_add(tail)
+                .ok_or(Failure::Invalid("tail work"))?;
+            if !(landing.afford)(total) {
+                return Ok(Checked::Miss("permanent test work"));
+            }
+        }
         let proposed = match tail(&roster, parent, key, job, &mut runner)? {
             Tail::Shortfall { .. } => return Ok(Checked::Miss("listed coverage shortfall")),
             Tail::Checked { pass: false, .. } => return Ok(Checked::Miss("permanent test")),
@@ -251,10 +264,16 @@ pub(in crate::node) fn check_landing(
 /// Whether a founding migration candidate has at most four uncovered
 /// tests on the actual parent: the posting and actual-parent preflight.
 pub(in crate::node) fn migration_prefix_ok(parent: &Ledger, candidate: &Manifest) -> Result<bool> {
+    Ok(migration_uncovered(parent, candidate)? <= COVERAGE_PAGE)
+}
+
+/// The permanent tests on the parent roster not yet covered for the
+/// candidate, each run at A on a measured migration.
+pub(in crate::node) fn migration_uncovered(parent: &Ledger, candidate: &Manifest) -> Result<u64> {
     let count = parent.behavior()?.count;
     let key = interpreters(candidate)?.key(candidate.model_hash());
     let covered = Prefixes::prefix(parent, &key, count)?;
-    Ok(count - covered <= COVERAGE_PAGE)
+    Ok(count - covered)
 }
 
 /// Measure a founding migration on the parent roster: every uncovered

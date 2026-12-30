@@ -388,24 +388,24 @@ fn pinned_records(tiny: &mut Fixture, launch: &Fixture, tokenizer: &Path) {
     );
     tiny.raw.insert("parameters.nbe", TINY_TABLE.to_vec());
 
-    for bytes in [11_933, 11_934, 11_935] {
+    for bytes in [12_083, 12_084, 12_085] {
         let mut raw = TINY_TABLE.to_vec();
         raw.resize(bytes, 0);
         tiny.raw.insert("parameters.nbe", raw);
         assert_eq!(
             tiny.run(&definition, &pins, tokenizer).is_ok(),
-            bytes == 11_934
+            bytes == 12_084
         );
     }
-    // The row count is the two-byte VarU64 `ae 01`. Each tested count has its
+    // The row count is the two-byte VarU64 `b0 01`. Each tested count has its
     // high bit set, so replacing the first byte keeps the continuation byte.
-    assert_eq!(TINY_TABLE[2..4], [0xae, 0x01]);
-    for count in [173, 174, 175] {
+    assert_eq!(TINY_TABLE[2..4], [0xb0, 0x01]);
+    for count in [175, 176, 177] {
         let mut raw = TINY_TABLE.to_vec();
         raw[2] = count;
         tiny.raw.insert("parameters.nbe", raw);
         let result = tiny.run(&definition, &pins, tokenizer);
-        if count == 174 {
+        if count == 176 {
             result.unwrap();
         } else {
             assert_refusal(result, "ParameterTable rows");
@@ -467,14 +467,14 @@ fn parameter_ranges(tiny: &Fixture, launch: &Fixture) {
     // spec/traces/00-genesis.json.
     assert_eq!(
         tiny.hash(),
-        id("b41e2254753e8b143813659970c994195213ee7d877e4a2da4f594c74f1f50f0")
+        id("e9ae6e1acae25bbaf782ce82eaf57f818acde80db323bb404e9d113ab3dc92b9")
     );
     assert_eq!(
         launch.hash(),
-        id("6e2473fd84b6cbfb0bb223399520644a2bb7e694dedab47f67aa378b0a1c4c1f")
+        id("5af0cb2bd871ba39bd4cb2f99af303bcd0772eefc1632dd7e403199ad9a9cb5c")
     );
-    assert_eq!(tiny.rows().len(), 174);
-    assert_eq!(launch.rows().len(), 174);
+    assert_eq!(tiny.rows().len(), 176);
+    assert_eq!(launch.rows().len(), 176);
     assert_eq!(tiny.encode_to_vec(), TINY_TABLE);
     assert_eq!(launch.encode_to_vec(), hex(FULL_TABLE));
     let six = [
@@ -741,9 +741,9 @@ fn calibration(launch: &mut Fixture, tokenizer: &Path) {
     launch.raw.insert("parameters.nbe", hex(FULL_TABLE));
 }
 
-// The launch definition takes only the 174-row plain table. A plain table
+// The launch definition takes only the 176-row plain table. A plain table
 // with a 07 AuthorVesting row is no launch table; vesting exists only in the
-// 191-row founding table, which the founding catalog selects on its own.
+// 193-row founding table, which the founding catalog selects on its own.
 fn author_vesting_row_refused(launch: &mut Fixture, tokenizer: &Path) {
     let docs = files();
     let definition = definition(launch.profile, &docs);
@@ -767,13 +767,13 @@ fn author_vesting_row_refused(launch: &mut Fixture, tokenizer: &Path) {
             unit: nacre_codec::BoundedString::new("flag".to_owned()).unwrap(),
         });
         let raw = encode(rows);
-        assert_eq!(raw.len(), 12_002);
+        assert_eq!(raw.len(), 12_152);
         assert!(ParameterTable::decode_exact(&raw).is_err());
         launch.raw.insert("parameters.nbe", raw);
         let vesting = launch.reference(NETWORK, TIME);
         assert_refusal(
             launch.run(&definition, &vesting.pins(launch.profile), tokenizer),
-            "parameters.nbe has length 12002",
+            "parameters.nbe has length 12152",
         );
     }
     let founding = ParameterTable::founding(nacre_rules::SafetyMoney::default())
@@ -790,7 +790,7 @@ fn author_vesting_row_refused(launch: &mut Fixture, tokenizer: &Path) {
 }
 
 // The founding catalog is its own launch: selector 10 on every file, the
-// exact 191-row founding table, Pool 4 and the published SHA-256 source
+// exact 193-row founding table, Pool 4 and the published SHA-256 source
 // revision. The checked genesis opens its history on the founding rules.
 // A founding definition with an opaque revision, a mixed selector, a plain
 // table or a changed founding row is refused.
@@ -814,7 +814,7 @@ fn founding_definition(tokenizer: &Path) {
     let checked = founding.run(&definition, &pins, tokenizer).unwrap();
     assert_checked(&checked, &pins);
     assert!(checked.parameters.is_founding());
-    assert_eq!(checked.parameters.rows().len(), 191);
+    assert_eq!(checked.parameters.rows().len(), 193);
     assert_eq!(
         checked.bundle.genesis.pool,
         h(HashContext::ExamPool, &fixture::pool4())
@@ -845,7 +845,7 @@ fn founding_definition(tokenizer: &Path) {
     founding.raw.insert("parameters.nbe", TINY_TABLE.to_vec());
     assert_refusal(
         founding.run(&definition, &pins, tokenizer),
-        "parameters.nbe has length 11934",
+        "parameters.nbe has length 12084",
     );
     let mut changed = table.clone();
     *changed.last_mut().unwrap() ^= 1;
@@ -1052,7 +1052,7 @@ fn budgets(tiny: &mut Fixture, tokenizer: &Path) {
     let expected = Bytes {
         input,
         output,
-        scratch: input + output + 2 * 11_934 + r.model.len() as u64 + CHUNK_BYTES as u64,
+        scratch: input + output + 2 * 12_084 + r.model.len() as u64 + CHUNK_BYTES as u64,
     };
     let reached = Cell::new(0);
     let run = |budget, host: &Budget| {

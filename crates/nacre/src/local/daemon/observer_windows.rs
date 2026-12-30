@@ -17,7 +17,9 @@ use std::{
 
 use nacre_host::windows::{files::Directory, process::InheritedHandle};
 
-use super::{Failure, OBSERVE, Options, home_router_arg, observer_refusal, unavailable_io};
+use super::{
+    Failure, OBSERVE, Options, home_router_arg, observer_refusal, relay_arg, unavailable_io,
+};
 
 const WAIT_OBJECT_0: u32 = 0;
 const WAIT_TIMEOUT: u32 = 258;
@@ -240,6 +242,7 @@ pub(super) fn start(
         OsStr::new(options.kind),
         OsStr::new(options.check_label()),
         OsStr::new(home_router_arg(options)),
+        OsStr::new(relay_arg(options)),
     ] {
         quote_argument(&mut command, arg)?;
     }

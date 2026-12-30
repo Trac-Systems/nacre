@@ -1,7 +1,8 @@
-//! 10 Direct peer control: add a manual key, report connection loss, accept
-//! mode 0 only. Modes 1 and 2 and `--relay` stay unsupported (11 §7). The
-//! local transport key matches the key the peer authenticates, and a peer is
-//! usable on the checked domain only with a fresh Hello, also after a redial.
+//! 10 Direct peer control: add a manual key, report connection loss, select
+//! each blind relay mode (11 §7) and keep it across a restart. A peer that
+//! is reachable directly stays a direct connection. The local transport key
+//! matches the key the peer authenticates, and a peer is usable on the
+//! checked domain only with a fresh Hello, also after a redial.
 
 use serde_json::{Value, json};
 
@@ -76,20 +77,23 @@ fn direct_peers() {
     assert_ne!(own, key);
     let mut cli = vec!["node/peer-add", "node/relay-set", "node/stop"];
     cli.extend(READS);
-    // The MCP principal may read and select direct mode. It may not add keys.
+    // The MCP principal may read and select a relay mode. It may not add keys.
     let mut mcp_ops = vec!["node/relay-set"];
     mcp_ops.extend(READS);
     home.grants(&cli, &mcp_ops);
 
-    // Refusals before any daemon: --relay and relay start are host-local.
+    // Refusals before any daemon: a light node has no transport to relay
+    // with, and the relay-only service has no start command.
     let data = home.data.to_str().unwrap();
-    for args in [
-        &["node", "start", "--relay", "--data", data][..],
-        &["relay", "start"][..],
-    ] {
-        let (_, reply) = home.run(&install, args);
-        assert_eq!(error(&reply), "unsupported", "{args:?}: {reply}");
-    }
+    let (_, reply) = home.run(
+        &install,
+        &[
+            "node", "start", "--kind", "light", "--relay", "--data", data,
+        ],
+    );
+    assert_eq!(error(&reply), "unsupported", "{reply}");
+    let (_, reply) = home.run(&install, &["relay", "start"]);
+    assert_eq!(error(&reply), "invalid-argument", "{reply}");
 
     let daemon = home.start(&install);
     assert!(peers(&home, &install, "peers").is_empty());
@@ -102,10 +106,25 @@ fn direct_peers() {
     });
     assert_eq!(transport(&home, &install, Some(&mut mcp)), identity);
 
-    // Direct mode 0 is accepted through both clients. The MCP principal's
-    // call waits for the person's one-use approval (spec 16, Admission and
-    // launch). Modes 1 and 2 are unsupported before any transport effect.
-    // Mode 3 is not a mode.
+    // A node without a saved setting is a client of the built-in relays.
+    let relaying = |home: &Home| {
+        let status = home.cli(&install, &["node", "status"], 0);
+        let live = home.cli(&install, &["node", "relay-status"], 0);
+        assert_eq!(
+            status["data"]["relaying"], live["data"]["relaying"],
+            "{live}"
+        );
+        status["data"]["relaying"].clone()
+    };
+    let default = relaying(&home);
+    assert_eq!(default["mode"], 1, "{default}");
+    assert_eq!(default["relayed"], "0", "{default}");
+    let builtin: u32 = default["relays"].as_str().unwrap().parse().unwrap();
+    assert!(builtin >= 1, "{default}");
+
+    // Every mode is accepted through both clients. The MCP principal's call
+    // waits for the person's one-use approval (spec 16, Admission and
+    // launch). Mode 3 is not a mode.
     let direct = home.cli(
         &install,
         &["node", "relay-set", "--mode", "0", "--keys", "[]"],
@@ -123,23 +142,37 @@ fn direct_peers() {
         )
         .unwrap();
     assert_eq!(tool(&via_mcp), &direct, "{via_mcp}");
+    assert_eq!(relaying(&home)["relays"], "0");
     for mode in ["1", "2"] {
         let keys = format!(r#"["{}"]"#, hex(key));
-        let refused = home.cli(
+        let accepted = home.cli(
             &install,
             &["node", "relay-set", "--mode", mode, "--keys", &keys],
-            3,
+            0,
         );
-        assert_eq!(error(&refused), "unsupported", "mode {mode}: {refused}");
+        assert_eq!(
+            accepted["data"]["accepted"], true,
+            "mode {mode}: {accepted}"
+        );
         let body = format!(r#"{{"mode":{mode},"keys":{keys}}}"#);
         let via_mcp = mcp.call("nacre_node_relay_set", &body);
         assert_eq!(error(tool(&via_mcp)), APPROVAL, "{via_mcp}");
-        let via_mcp = match home.approved_tool(&install, &mut mcp, "node/relay-set", &body) {
-            Ok(reply) => tool(&reply).clone(),
-            Err(refusal) => refusal,
-        };
-        assert_eq!(error(&via_mcp), "unsupported", "{via_mcp}");
+        let via_mcp = home
+            .approved_tool(&install, &mut mcp, "node/relay-set", &body)
+            .unwrap();
+        assert_eq!(tool(&via_mcp), &accepted, "mode {mode}: {via_mcp}");
+        let state = relaying(&home);
+        assert_eq!(state["mode"], mode.parse::<u32>().unwrap(), "{state}");
+        assert_eq!(state["relays"], (builtin + 1).to_string(), "{state}");
     }
+    // Back to a client of the built-in relays and one own key.
+    let keys = format!(r#"["{}"]"#, hex(key));
+    let client = home.cli(
+        &install,
+        &["node", "relay-set", "--mode", "1", "--keys", &keys],
+        0,
+    );
+    assert_eq!(client["data"]["accepted"], true, "{client}");
     let (_, undefined) = home.run(
         &install,
         &[
@@ -249,6 +282,14 @@ fn direct_peers() {
     let daemon = home.start(&install);
     assert_eq!(transport(&home, &install, None), identity);
     assert_eq!(peers(&home, &install, "peers"), expected);
+    // The relay setting survives the restart.
+    let restarted = relaying(&home);
+    assert_eq!(restarted["mode"], 1, "{restarted}");
+    assert_eq!(
+        restarted["relays"],
+        (builtin + 1).to_string(),
+        "{restarted}"
+    );
     let peer = Publisher::start(
         &install,
         &store,

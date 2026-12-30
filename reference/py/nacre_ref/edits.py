@@ -8,6 +8,7 @@ from struct import iter_unpack, unpack_from
 from weakref import finalize
 from blake3 import blake3
 
+from .capacity import PanelPrice, keep
 from .model import C, EMBED, HEAD, LEGACY_AXIS_MAX, MAX_U32, MAX_U64, MAX_U128, Model, Region, _PartsReader
 from .nbe import H, Reader, V1, V2, Z, blob, option, require, seq, string, u8, u16, u32, u64, varint
 from .scorer import Work, effective_changes, weight
@@ -69,14 +70,54 @@ def credit(minimum, size, cells_per_tick=1281):
     return amount, low
 
 
-def prune_gain(before, after, minimum, quality, cells_per_tick=1281):
-    """Return gross gain, size credit and next minimum for a quality-eligible edit."""
+GROWTH_CELLS = 549913472
+GROWTH_CELLS_PER_TICK = 5124
+
+
+def icbrt(value):
+    """The floor of the cube root of a nonnegative integer."""
+    require(type(value) is int and value >= 0, "cube root input")
+    low, high = 0, 1
+    while high ** 3 <= value:
+        high *= 2
+    while high - low > 1:
+        mid = (low + high) // 2
+        low, high = (mid, high) if mid ** 3 <= value else (low, mid)
+    return low
+
+
+def growth_charge(before, after, growth_cells=GROWTH_CELLS, growth_cells_per_tick=GROWTH_CELLS_PER_TICK):
+    """04 growth charge K in gain ticks for added = S' - min(S, S') cells, with m = max(S, GrowthCells):
+
+    A1 = ceil(added * GrowthCells / m), R = icbrt(floor(2^90 * GrowthCells / m)) and
+    K = ceil(A1 * R / (2^30 * GrowthCellsPerTick)). At and below GrowthCells, R = 2^30."""
+    require(all(type(x) is int and 0 <= x <= MAX_U128 for x in (before, after)), "size range")
+    require(type(growth_cells) is int and 0 < growth_cells < 2**32, "growth cells")
+    require(type(growth_cells_per_tick) is int and 0 < growth_cells_per_tick <= 2**32, "growth cells per tick")
+    added = after - min(before, after)
+    scale = max(before, growth_cells)
+    relative = -(-(added * growth_cells) // scale)
+    rate = icbrt((growth_cells << 90) // scale)
+    require(added * growth_cells <= MAX_U128 and relative * rate <= MAX_U128, "growth charge")
+    charge = -(-(relative * rate) // (growth_cells_per_tick << 30))
+    require(charge <= MAX_U64, "growth charge")
+    return charge
+
+
+def prune_gain(before, after, minimum, quality, cells_per_tick=1281, growth=(GROWTH_CELLS, GROWTH_CELLS_PER_TICK)):
+    """Return paid gain G = D + C - K, size credit and next minimum for a quality-eligible edit.
+
+    growth is (GrowthCells, GrowthCellsPerTick), or None for rules without the
+    two 04 growth rows (no charge). D + C must exceed K, compared before the
+    subtraction."""
     amount, low = credit(minimum, after, cells_per_tick)
     require(type(before) is int and 0 <= before <= MAX_U128
             and type(quality) is int and 0 <= quality < 2**63
             and (quality > 0 or (after < before and amount > 0)), "quality gain")
-    gain = quality + amount
-    require(0 < gain <= MAX_U64, "gross gain")
+    charge = 0 if growth is None else growth_charge(before, after, *growth)
+    require(quality + amount > charge, "the gain does not pay for the added size")
+    gain = quality + amount - charge
+    require(gain <= MAX_U64, "gross gain")
     return gain, amount, low
 
 
@@ -89,6 +130,7 @@ def repair_minimum(before, after, minimum, claim, stats, *, repair_only, predict
     check_prediction(predicted, 0, before.id)
     require(repair_only and predicted is not None and bounty is None and signals == 0, "repair authorization")
     require(episode is not None and after.id != before.id, "repair baseline")
+    require(after.size <= before.size, "a standalone repair may not grow the model")
     require(stats["guards_pass"] and stats["D"] >= 0, "repair quality")
     require((claim.quality, claim.credit, claim.gain, claim.after) == (stats["D"], 0, 0, after.id),
             "repair claims")
@@ -539,19 +581,19 @@ def _cap(caps, limits, name, version, attr=None):
 
 def _forward(old, new, caps, historical_jobs, limits, version, *, parent_work=None):
     work = Work(Model(new))
-    panel = sum(work.panel().values())
+    price = PanelPrice.of(work)
     jobs = max(historical_jobs, default=0)
     if version == V2:
         parent_work = parent_work or Work(Model(old))
         jobs = max(jobs, work.service(32767), parent_work.service(32767))
     budget = getattr(caps, "work", limits["work"])
     if version == V2 and caps is None:
-        keep = 2 * sum(parent_work.panel().values()) + (1 << 30)
-        budget = max(budget, keep + max(parent_work.service(32767), max(historical_jobs, default=0)))
+        service = max(parent_work.service(32767), max(historical_jobs, default=0))
+        budget = max(budget, keep(PanelPrice.of(parent_work), service))
     shortest = min(t.length(t.count - 1) * 4 for t in new.tensors(routed=False)
                    if len(t.shape) == 1 and ".mlp.gate." not in t.name)
     needed = 76 if version == V2 else 71
-    require(2 * panel + (1 << 30) + jobs <= min(budget, MAX_U128)
+    require(keep(price, jobs) <= min(budget, MAX_U128)
             and 2 * shortest <= _cap(caps, limits, "raw", version)
             and _cap(caps, limits, "positions", version) >= 1
             and _cap(caps, limits, "payload", version, "payload_bytes") >= needed
@@ -562,21 +604,25 @@ def _forward(old, new, caps, historical_jobs, limits, version, *, parent_work=No
             and getattr(caps, "decay_payload_bytes", PAYLOAD_UNIT) >= needed, "forward")
 
 
-def _preflight_transform(profile, changes, caps, historical_jobs, limits, version):
+def _preflight_transform(profile, changes, caps, historical_jobs, limits, version, *,
+                         check_growth=True, forward=None):
     parent = profile
     parent_work = None
     for change in changes:
         profile = change.transform(profile, version)
         if profile.format == V2:
             profile.bounds
-        if version == V2 and change.tag in PRESERVING:
-            parent_work = parent_work or Work(Model(parent))
-            _forward(parent, profile, caps, historical_jobs, limits, version, parent_work=parent_work)
+        if check_growth and version == V2 and change.tag in PRESERVING:
+            if forward is None:
+                parent_work = parent_work or Work(Model(parent))
+                _forward(parent, profile, caps, historical_jobs, limits, version, parent_work=parent_work)
+            else:
+                forward(profile)
     return profile
 
 
 def footprint(data, profile, anchor_height, *, historical_jobs=(), caps=None, edit_selector=None,
-              capacity_exponent=0, capacity=None, expected_version=None):
+              capacity_exponent=0, capacity=None, expected_version=None, check_growth=True):
     """Preflight one declaration at its anchor, without locks or charges from other registrations."""
     version = data[:2]
     require(expected_version is None or version == expected_version, "declaration version")
@@ -590,7 +636,7 @@ def footprint(data, profile, anchor_height, *, historical_jobs=(), caps=None, ed
     require(not rebase or not changes or (edit_selector != 4 and all(c.tag in PRESERVING for c in changes)),
             "rebase structure")
     _check_sequence(changes, version)
-    new = _preflight_transform(profile, changes, caps, historical_jobs, limits, version)
+    new = _preflight_transform(profile, changes, caps, historical_jobs, limits, version, check_growth=check_growth)
 
     def use():
         mode = r.tag((0, 1))
@@ -1123,11 +1169,12 @@ class Edit:
 
     def apply(self, old, anchor_height, declaration, *, anchor=None, prior=(), intervening=(),
               caps=None, historical_jobs=(), edit_selector=None, capacity_exponent=0, capacity=None,
-              remaining=None, resources=None, model_storage=None):
+              remaining=None, resources=None, model_storage=None, check_growing_prefix=None):
         """Apply to the live prefix. The caller supplies authenticated history and anchor.
 
         prior contains same-trial edits; intervening contains accepted edits
         across heights, including touches that were subsequently restored.
+        A landing may supply the forward check for growth on the live prefix.
         A private caller can supply the lifetime of an unpublished child.
         """
         if anchor is not None:
@@ -1141,7 +1188,8 @@ class Edit:
         anchor_profile = anchor or old.profile
         locks, charge = footprint(declaration, anchor_profile, anchor_height, caps=caps,
                                   historical_jobs=historical_jobs, edit_selector=edit_selector,
-                                  capacity_exponent=capacity_exponent, capacity=capacity, expected_version=self.version)
+                                  capacity_exponent=capacity_exponent, capacity=capacity, expected_version=self.version,
+                                  check_growth=check_growing_prefix is None)
         intervening = tuple(intervening)
         prior = tuple(prior)
         require(not any(other.changes for other in intervening), "stale layout")
@@ -1160,9 +1208,13 @@ class Edit:
         if (old.profile.h, old.profile.configs) != (anchor_profile.h, anchor_profile.configs):
             if self.version == V1 and self.changes:
                 require(old.profile.config() == anchor.config(), "stale layout")
-            profile = _preflight_transform(old.profile, self.changes, caps, historical_jobs, limits, self.version)
+            profile = _preflight_transform(old.profile, self.changes, caps, historical_jobs, limits, self.version,
+                                           forward=check_growing_prefix)
             live = replace(locks, profile=profile, uses=tuple((m, locks.bind(r, profile)) for m, r in locks.uses))
             charge.update(_charges(old.profile, live, caps, limits))
+        elif check_growing_prefix is not None:
+            _preflight_transform(old.profile, self.changes, caps, historical_jobs, limits, self.version,
+                                 forward=check_growing_prefix)
         if remaining is not None:
             require(charge["positions"] <= remaining.positions and charge["raw_bytes"] <= remaining.raw
                     and charge.get("structural_cells", 0) <= remaining.structural, "remaining shape allowance")

@@ -192,12 +192,22 @@ impl SafetyPrice {
         service: u128,
         promised: u128,
     ) -> Result<ScoreEnvelope, Error> {
-        let mut envelope = nacre_rules::capacity::score_envelope(
+        // The endpoint price of every founding path, with B at least this
+        // installed layout's own standalone job.
+        let price = nacre_rules::capacity::PanelPrice {
+            panel: self.panel(),
+            test: self.0.job,
+            single: self.single_job()?,
+        };
+        let mut envelope = nacre_rules::capacity::priced_envelope(
             terms.score_unit,
             live,
             effective,
-            self.panel(),
-            service,
+            price,
+            nacre_rules::capacity::Maxima {
+                service,
+                job: price.single,
+            },
             promised,
         )?;
         let bytes = (nacre_codec::exam::SAFETY_PAIR_BYTES as u128)
@@ -207,7 +217,7 @@ impl SafetyPrice {
         envelope.slots = nacre_rules::capacity::slot_limit(
             terms.score_unit,
             effective.score,
-            self.panel(),
+            price.reserve()?,
             Some(bytes),
         )?;
         Ok(envelope)

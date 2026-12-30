@@ -223,10 +223,31 @@ pub(in crate::node) struct MigrationPreflight {
 }
 
 impl MigrationPreflight {
+    /// Require M, the job with its candidate tail, within the one-unit
+    /// budget and the forward room of every outcome. Returns the panel and
+    /// position work billed as the migration panel. The tail is billed
+    /// separately as executed tests.
+    pub fn check(&self, job: nacre_rules::capacity::MigrationWork) -> Result<u128> {
+        require(
+            job.positions == self.charge.positions()?,
+            "migration positions",
+        )?;
+        let m = job.total()?;
+        require(m <= self.one_unit, "one-unit migration work")?;
+        require(m <= self.forward_room, "forward capacity")?;
+        Ok(nacre_rules::capacity::work_charge(
+            &job.panels,
+            job.positions,
+        )?)
+    }
+
+    /// A job of two panels summing to `pair` without a candidate tail.
+    #[cfg(test)]
     pub fn check_pair(&self, pair: u128) -> Result<u128> {
-        let work = nacre_rules::capacity::work_charge(&[pair], self.charge.positions()?)?;
-        require(work <= self.one_unit, "one-unit migration work")?;
-        require(work <= self.forward_room, "forward capacity")?;
-        Ok(work)
+        self.check(nacre_rules::capacity::MigrationWork {
+            positions: self.charge.positions()?,
+            panels: [pair, 0],
+            tail: 0,
+        })
     }
 }

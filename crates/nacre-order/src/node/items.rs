@@ -357,7 +357,8 @@ pub(super) fn gain_threshold(se: u128, params: &OrderParameters) -> u128 {
 /// quality, credit and gain compared exactly. The application priced the
 /// edit on the actual preceding accepted record and already matched the
 /// claimed model and credit against that price, so the price read here is
-/// S and S′ of the consecutive models with that checked credit. Returns G.
+/// S and S′ of the consecutive models with that checked credit, and the
+/// growth charge K of S′ over S. Returns G.
 pub(super) fn paired(
     items: &[Item],
     models: [&Manifest; 2],
@@ -365,10 +366,13 @@ pub(super) fn paired(
     params: &OrderParameters,
 ) -> Result<u64> {
     let measured = admit::Measured::policy0(&paired_statistics(items, params)?, params)?;
+    let (size, candidate_size) = (models[0].stats().parameters, models[1].stats().parameters);
+    let charge = params.growth().charge(size, candidate_size)?;
     let price = admit::Priced {
-        size: models[0].stats().parameters,
-        candidate_size: models[1].stats().parameters,
+        size,
+        candidate_size,
         credit,
+        charge,
     };
     admit::decide(measured, price)
         .check(quality, credit, gain)
@@ -376,7 +380,8 @@ pub(super) fn paired(
 }
 
 /// A listed standalone repair claim: `Accepted.quality=D`, `credit=gain=0`,
-/// all old guards and graded margins, D≥0 and a changed manifest. The
+/// all old guards and graded margins, D≥0 and a changed manifest no larger
+/// than the preceding model. The
 /// ordinary admission thresholds are waived (16 Edit and repair acceptance).
 pub(super) fn paired_repair(
     items: &[Item],
@@ -393,6 +398,10 @@ pub(super) fn paired_repair(
             && gain == 0
             && models[0].model_hash() != models[1].model_hash(),
         "standalone repair claim",
+    )?;
+    require(
+        models[1].stats().parameters <= models[0].stats().parameters,
+        nacre_edit::REPAIR_GROWTH,
     )
 }
 
@@ -1933,13 +1942,24 @@ pub(super) fn panel_cost(model: &Manifest, jobs: &[Job], safety: bool) -> Result
 }
 
 pub(super) fn worst_panel_cost(config: &nacre_model::Config, safety: bool) -> Result<u128> {
-    let stored = config
-        .worst_panel_work()
-        .map_err(nacre_store::Error::from)?;
+    Ok(panel_price(config, safety)?.panel)
+}
+
+/// The endpoint price of layout X that every slot, budget, forward,
+/// post-decay and migration check uses: p(X) and, under the founding rules,
+/// A(X) for the permanent-test reserve and L(X)+A(X) for the standalone job.
+pub(super) fn panel_price(
+    config: &nacre_model::Config,
+    safety: bool,
+) -> Result<nacre_rules::capacity::PanelPrice> {
     if safety {
-        Ok(WorkCost::new(config)?.with_safety_panel(stored)?)
+        Ok(nacre_rules::capacity::endpoint_price(config, true)?)
     } else {
-        Ok(stored)
+        Ok(nacre_rules::capacity::PanelPrice::plain(
+            config
+                .worst_panel_work()
+                .map_err(nacre_store::Error::from)?,
+        ))
     }
 }
 

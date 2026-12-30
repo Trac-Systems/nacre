@@ -471,7 +471,8 @@ fn huge_exponents_saturate_without_shifting_limits() {
         ScoreEnvelope {
             live: u128::MAX,
             landing: u128::MAX,
-            slots: u64::MAX
+            slots: u64::MAX,
+            standalone: 0,
         }
     );
     // The landing exponent may never exceed the live one.

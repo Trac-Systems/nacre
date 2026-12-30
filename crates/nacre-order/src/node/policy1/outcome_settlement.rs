@@ -2,7 +2,7 @@
 
 use crate::OrderParameters;
 use nacre_codec::{Error, Hash, List, exam::QUOTAS};
-use nacre_edit::{credited_gain, prune_credit};
+use nacre_edit::{UNPAID_GROWTH, credited_gain, prune_credit};
 use nacre_rules::outcome::{
     BandStatistics, PairedBand, Schedule, VarianceTerm, score_outcome_bands,
 };
@@ -255,14 +255,19 @@ impl CreditedPrefix {
         if !measurements.guards_pass || claim.quality != measurements.quality {
             return Err(InvalidValue("quality"));
         }
-        let credit = prune_credit(self.minimum, size, rules.value(4, "CellsPerTick"))
+        let cells_per_tick = rules.value(4, "CellsPerTick");
+        let credit = prune_credit(self.minimum, size, cells_per_tick)
             .map_err(|_| InvalidValue("prune credit"))?;
-        let gain = credited_gain(measurements.quality, self.size, size, credit.credit).map_err(
-            |error| match error {
+        let charge = rules
+            .growth()
+            .charge(self.size, size)
+            .map_err(|_| InvalidValue("growth charge"))?;
+        let gain = credited_gain(measurements.quality, self.size, size, credit.credit, charge)
+            .map_err(|error| match error {
                 nacre_edit::Error::Limit(_) => InvalidValue("gain width"),
+                nacre_edit::Error::Invalid(UNPAID_GROWTH) => InvalidValue(UNPAID_GROWTH),
                 _ => InvalidValue("quality gain"),
-            },
-        )?;
+            })?;
         if (claim.gain, claim.credit) != (gain, credit.credit) {
             return Err(InvalidValue("gain and credit"));
         }

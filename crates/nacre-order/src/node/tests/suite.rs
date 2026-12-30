@@ -45,6 +45,8 @@ mod recovery;
 #[path = "suite/settlement_proofs.rs"]
 mod settlement_proofs;
 include!("suite/pages.rs");
+#[path = "suite/budget_paths.rs"]
+mod budget_paths;
 #[path = "suite/enrollment_growth.rs"]
 mod enrollment_growth;
 #[path = "suite/reservations.rs"]

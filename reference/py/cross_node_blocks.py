@@ -13,7 +13,7 @@ from pathlib import Path
 from check_node_trace import _commitments, _inputs, _proofs
 from make_node_transitions import FUNDS, TIME_STEP, funded_checkpoint, registration, transaction
 from nacre_ref import admission, consensus, replay
-from nacre_ref.edits import credit, fixture
+from nacre_ref.edits import credit, fixture, growth_charge
 from nacre_ref.exam import evaluate
 from nacre_ref.nbe import H, Reader, V2, require, root
 from nacre_ref.network import Network
@@ -71,7 +71,8 @@ def scored(parent, key, registered):
     measured, = table.statistics()
     quality = measured["D"]
     size_credit, _ = credit(parent.minimum, model.size)
-    accepted = consensus.Accepted(signed, quality, size_credit, quality + size_credit, model.id)
+    paid = quality + size_credit - growth_charge(parent.model.size, model.size)
+    accepted = consensus.Accepted(signed, quality, size_credit, paid, model.id)
     improvement = consensus.Improvement(terms.anchor, trial.a, trial.j, trial.s, parent.ids[trial.s],
                                         draw.seed, view.id, draw.id, ends, root((commit.id,)), (accepted,))
     before, after = table.columns(0)

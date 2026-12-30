@@ -8,6 +8,8 @@ import { FrameDecoder, MAX_FRAME, decodeControl, decodeCore, decodeReady, encode
 import { DEFAULT_THROUGHPUT, Transport } from './src/transport.js';
 import { NATIVE_SEEN_REQUIRED, WindowsSeenFiles, seenResourceError } from './src/windows-seen.js';
 import { runtimeSupported } from './src/runtime.js';
+import { relayLimits, relayList, relayMode } from './src/relay.js';
+import { startRelayService } from './src/relay-service.js';
 
 const MAX_QUEUE_BYTES = 2 * MAX_FRAME;
 const MAX_COMMANDS = 256;
@@ -34,10 +36,16 @@ function configuration(env) {
   const privatePeer = env.NACRE_SIDECAR_PRIVATE_PEER;
   const homeRouter = env.NACRE_SIDECAR_HOME_ROUTER === '1';
   const throughput = Number(env.NACRE_SIDECAR_THROUGHPUT ?? DEFAULT_THROUGHPUT);
-  // Legacy relay environment settings have no effect. 11 §7 permits direct only.
+  // Without a relay mode the transport is direct only and ignores a list.
+  const mode = relayMode(env.NACRE_SIDECAR_RELAY_MODE);
+  const relays = mode === 0 ? [] : relayList(env.NACRE_SIDECAR_RELAYS);
+  const limits = relayLimits(env.NACRE_SIDECAR_RELAY_LIMITS);
   const nativeSeen = process.platform === 'win32'
     ? new WindowsSeenFiles(Number(env.NACRE_SIDECAR_SEEN_MEMORY)) : null;
-  return { dataDir, bootstrap, localOnly, privatePeer, nativeSeen, homeRouter, throughput };
+  return {
+    dataDir, bootstrap, localOnly, privatePeer, nativeSeen, homeRouter, throughput,
+    relayMode: mode, relays, relayLimits: limits,
+  };
 }
 
 const MAX_DOMAINS = 256;
@@ -280,7 +288,12 @@ export function startSidecar({
     }
     // Stats can respond while asynchronous join/bootstrap runs.
     if (message.type === 'Stats') { send(transport.stats(message.request)); return; }
-    if (message.type === 'SetRelay') { ack(message.request, transport.relayStatus(message.mode)); return; }
+    // SetRelay is acknowledged once the change applied or failed.
+    if (message.type === 'SetRelay') {
+      const request = message.request;
+      transport.setRelay(message.mode, message.list).then(status => ack(request, status), () => ack(request, 2));
+      return;
+    }
     const size = body.length + 4;
     if (!queueHasRoom(queuedBytes, size, queuedCommands)) {
       ack(message.request, 1);
@@ -327,9 +340,18 @@ export function startSidecar({
 // Refuse an outdated runtime before reading any input (see src/runtime.js).
 if (import.meta.main) {
   if (!runtimeSupported(Bare.versions)) process.exit(1);
-  try { startSidecar(); }
-  catch (error) {
-    if (error?.code === 'ENOTSUP' && error.message === NATIVE_SEEN_REQUIRED) console.error(NATIVE_SEEN_REQUIRED);
-    process.exit(1);
+  // `nacre relay serve` runs only the blind relay, with no core connection.
+  if (process.env.NACRE_RELAY_SERVICE === '1') {
+    startRelayService().catch(() => {
+      const bytes = b4a.from('Relay startup failed\n');
+      try { fs.writeSync(1, bytes, 0, bytes.length); } catch {}
+      process.exit(1);
+    });
+  } else {
+    try { startSidecar(); }
+    catch (error) {
+      if (error?.code === 'ENOTSUP' && error.message === NATIVE_SEEN_REQUIRED) console.error(NATIVE_SEEN_REQUIRED);
+      process.exit(1);
+    }
   }
 }

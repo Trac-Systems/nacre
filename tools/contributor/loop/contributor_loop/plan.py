@@ -80,9 +80,20 @@ DEFAULT_HYPER = {
 
 MIX_WINDOW_MAX = 1000
 MIX_GROUPS_MAX = len(METHODS)
+GROW_MIN_ATTEMPTS = 3
+GROW_MIN_ATTEMPTS_MAX = 50
+GROW_CHARGE_REFUSAL = "the gain does not pay for the added size"
+METHOD_SCORE_WINDOW = 200
+WEIGHT_SPACE_FIT_FIELDS = ("windows", "seq_len", "rank")
+WEIGHT_SPACE_MEMORY_FIELDS = ("model_bytes", "token_bytes", "position_bytes", "rank_bytes")
+WEIGHT_SPACE_MEMORY_FRACTION = 0.9
 
 
 class PlanError(ValueError):
+    pass
+
+
+class WeightSpaceBudgetError(PlanError):
     pass
 
 
@@ -129,7 +140,7 @@ def check_mix(mix, methods):
     return {"window": window, "groups": clean}
 
 
-def mix_view(history, methods, mix):
+def mix_view(history, methods, mix, *, grow_blocked=False):
     """How the recent attempts used each group, and the group that is due.
 
     The last WINDOW history entries with an allowed method are counted,
@@ -138,7 +149,8 @@ def mix_view(history, methods, mix):
     (the first in the config on a tie). Returns None without a mix."""
     if mix is None:
         return None
-    recent = [e.get("method") for e in history if isinstance(e, dict) and e.get("method") in methods]
+    recent = [e.get("mix_method", e["method"]) if grow_blocked else e["method"]
+              for e in history if isinstance(e, dict) and e.get("method") in methods]
     recent = recent[-mix["window"]:]
     groups, due, gap = [], None, 0.0
     for group in mix["groups"]:
@@ -150,9 +162,54 @@ def mix_view(history, methods, mix):
     return {"window": mix["window"], "attempts": len(recent), "groups": groups, "due": due}
 
 
-def round_methods(methods, view):
-    """The methods one round may use: the due group, or every allowed method."""
-    return list(view["due"]) if view and view.get("due") else list(methods)
+def round_methods(methods, view, *, grow_blocked=False):
+    """Use the due group, allocating an unavailable grow share to gradient."""
+    due = view and view.get("due")
+    if not grow_blocked:
+        return list(due or methods)
+    if due:
+        chosen = [m for m in due if m != "grow"]
+        if "grow" in due and "gradient" in methods and "gradient" not in chosen:
+            chosen.insert(0, "gradient")
+        if chosen:
+            return chosen
+    return [m for m in methods if m != "grow"]
+
+
+def model_size(inspection):
+    """The stored parameter count stays stable across weight-only edits."""
+    size = (inspection or {}).get("parameters")
+    return size if type(size) is int and size > 0 else None
+
+
+def grow_block_reason(history, inspection, minimum):
+    """Look for a plateau at this size, including growth refused for its charge."""
+    size = model_size(inspection)
+    if size is None:
+        return "grow requires a known current model size"
+    evidence = []
+    for entry in history:
+        if entry.get("model_size") != size:
+            continue
+        outcome = entry.get("outcome")
+        if entry.get("method") == "grow" and outcome == "no-gain" and entry.get("why") == GROW_CHARGE_REFUSAL:
+            evidence.append((entry.get("cycle") or 0, False))
+        if entry.get("method") != "gradient":
+            continue
+        passed = entry.get("gate_passed") is True or outcome in ("landed", "submitted", "missed")
+        if passed or outcome in ("no-gain", "gate-failed"):
+            evidence.append((entry.get("cycle") or 0, passed))
+    # A pending submission can settle after more recent attempts finish.
+    recent = sorted(evidence, key=lambda item: item[0])[-minimum:]
+    if len(recent) < minimum:
+        return ("grow requires %d finished gradient attempts or growth charge refusals at the current model size "
+                "(%d recorded)"
+                % (minimum, len(recent)))
+    if any(passed for _, passed in recent):
+        return ("grow requires %d recent gradient attempts or growth charge refusals at the current model size "
+                "without a local gate pass or landing"
+                % minimum)
+    return None
 
 
 def _number(value, kind):
@@ -261,7 +318,7 @@ def steering_choice_ok(value):
     return value in STEERING_WORDS or model_id_ok(value)
 
 
-def validate(plan, *, sources, caps, regions=None, bounds=None, assist_models=None, methods=None):
+def validate(plan, *, sources, caps, regions=None, bounds=None, assist_models=None, methods=None, grow_blocked=None):
     """Return the normalized plan or raise PlanError.
 
     sources: {id: manifest entry} usable for training.
@@ -270,6 +327,7 @@ def validate(plan, *, sources, caps, regions=None, bounds=None, assist_models=No
     assist_models: model IDs a recorded assist may name, or None for any
     well-formed model ID.
     methods: the methods this attempt may use, or None for every method.
+    grow_blocked: the reason growth is unavailable, or None.
     """
     bounds = bounds or HYPER_BOUNDS
     if not isinstance(plan, dict):
@@ -280,6 +338,8 @@ def validate(plan, *, sources, caps, regions=None, bounds=None, assist_models=No
     method = plan.get("method")
     if method not in METHODS:
         raise PlanError("method must be one of %s" % ", ".join(METHODS))
+    if method == "grow" and grow_blocked:
+        raise PlanError(grow_blocked)
     if methods is not None and method not in methods:
         raise PlanError("method %s is not allowed for this attempt; use %s" % (method, " or ".join(methods)))
 
@@ -406,7 +466,46 @@ def method_scores(history, methods=METHODS):
     return scores
 
 
-def default_plan(cycle, history, sources, inspection, caps, methods=METHODS):
+def fit_weight_space(plan, inspection, bounds=None):
+    """Fit a validated plan against the trainer's reported memory coefficients."""
+    costs = (inspection or {}).get("weight_space_memory")
+    if plan["method"] != "weight-space" or not isinstance(costs, dict) or any(
+            type(costs.get(name)) is not int or costs[name] < 0 for name in WEIGHT_SPACE_MEMORY_FIELDS):
+        return plan, {}
+
+    model, token, position, factor = (costs[name] for name in WEIGHT_SPACE_MEMORY_FIELDS)
+    budget = plan["budget"]["memory_gb"] * 1e9
+    limit = budget * WEIGHT_SPACE_MEMORY_FRACTION
+    limits = (bounds or HYPER_BOUNDS).get("weight-space", {})
+    hyper = plan["hyper"]
+    original = {name: hyper.get(name, DEFAULT_HYPER["weight-space"][name]) for name in WEIGHT_SPACE_FIT_FIELDS}
+    fit = dict(original)
+
+    def estimate():
+        length = fit["seq_len"]
+        return model + fit["windows"] * length * (token + length * position) + fit["rank"] * factor
+
+    for name in WEIGHT_SPACE_FIT_FIELDS:
+        if estimate() <= limit:
+            break
+        if name in limits and fit[name] > limits[name][1]:
+            _, low, high = limits[name]
+            fit[name] = min(fit[name], high)
+            while fit[name] > low and estimate() > limit:
+                fit[name] -= 1
+    if estimate() > limit:
+        raise WeightSpaceBudgetError("smallest allowed weight-space plan needs about %.2f GB, "
+                                     "budget %.2f GB with %.2f GB available after headroom"
+                                     % (estimate() / 1e9, budget / 1e9, limit / 1e9))
+    changes = {name: {"from": original[name], "to": fit[name]}
+               for name in WEIGHT_SPACE_FIT_FIELDS if fit[name] != original[name]}
+    if not changes:
+        return plan, {}
+    return {**plan, "hyper": {**hyper, **{name: fit[name] for name in changes}}}, changes
+
+
+def default_plan(cycle, history, sources, inspection, caps, methods=METHODS, *,
+                 grow_min_attempts=GROW_MIN_ATTEMPTS):
     """A plan built without a steering model, so the loop never stops.
 
     Picks the allowed method with the best upper-confidence score (ties go
@@ -414,7 +513,12 @@ def default_plan(cycle, history, sources, inspection, caps, methods=METHODS):
     and a rotating window of the inspection's regions.
     """
     methods = [m for m in METHODS if m in methods]
-    scores = method_scores(history, methods)
+    if "grow" in methods and grow_block_reason(history, inspection, grow_min_attempts):
+        methods.remove("grow")
+    if not methods:
+        raise PlanError("no eligible training method at the current model size")
+    scored_history = history[-METHOD_SCORE_WINDOW:]
+    scores = method_scores(scored_history, methods)
     method = max(methods, key=lambda m: (scores[m], -METHODS.index(m)))
     mechanical = [m for m in ("gradient", "grow") if m in methods]
     if (inspection or {}).get("zero_model") and method == "weight-space" and mechanical:
@@ -434,6 +538,6 @@ def default_plan(cycle, history, sources, inspection, caps, methods=METHODS):
         "hyper": dict(DEFAULT_HYPER[method]),
         "seed": (cycle * 2654435761) % (SEED_MAX + 1),
         "rationale": "Default plan: %s scores highest over %d earlier attempts; all manifest sources at "
-                     "default weights." % (method, len(history)),
+                     "default weights." % (method, len(scored_history)),
         "assist": [],
     }

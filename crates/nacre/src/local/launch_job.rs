@@ -927,11 +927,7 @@ pub(super) fn start(
                 .arg(OBSERVE)
                 .arg(&id)
                 .arg(launcher.data_path())
-                .args([
-                    options.kind,
-                    options.check_label(),
-                    if options.home_router { "1" } else { "0" },
-                ])
+                .args(launch_args(options))
                 .process_group(0)
                 .stdin(data.launcher_dir().try_clone()?)
                 .stdout(lease)
@@ -1479,19 +1475,17 @@ fn command() -> io::Result<Command> {
 #[cfg(unix)]
 pub(crate) fn internal(args: &[OsString]) -> Option<ExitCode> {
     match args {
-        [cmd, id, path, options @ ..] if cmd == OBSERVE && options.len() == 3 => {
+        [cmd, id, path, options @ ..] if cmd == OBSERVE && options.len() == LAUNCH_ARGS => {
             let id = id.to_str().filter(|id| valid_id(id))?;
             Some(match observe(id, Path::new(path), options) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) => ExitCode::from(observer_exit(&error)),
             })
         }
-        [cmd, id, path, kind, check, home_router] if cmd == WORKER => {
+        [cmd, id, path, options @ ..] if cmd == WORKER && options.len() == LAUNCH_ARGS => {
             let id = id.to_str().filter(|id| valid_id(id))?;
-            let home_router = match home_router.to_str()? {
-                "0" => false,
-                "1" => true,
-                _ => return Some(ExitCode::FAILURE),
+            let Some(fields) = launch_fields(options) else {
+                return Some(ExitCode::FAILURE);
             };
             let mut gate = [0];
             if std::io::stdin().read_exact(&mut gate).is_err() || parse_ready(&gate).is_err() {
@@ -1501,16 +1495,6 @@ pub(crate) fn internal(args: &[OsString]) -> Option<ExitCode> {
             if fixture_cut(Path::new(path), "worker-after-gate").is_err() {
                 return Some(ExitCode::FAILURE);
             }
-            let kind = kind.to_str()?;
-            let check = check.to_str()?;
-            let mut fields = BTreeMap::from([
-                ("kind".into(), Value::String(kind.into())),
-                ("home_router".into(), Value::Bool(home_router)),
-            ]);
-            if !(matches!(kind, "light" | "sampler") && check == "none") {
-                fields.insert("check".into(), Value::String(check.into()));
-            }
-            let fields = Value::Object(fields);
             Some(match daemon::run_inherited(Path::new(path), fields, id) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) => {
@@ -1521,6 +1505,46 @@ pub(crate) fn internal(args: &[OsString]) -> Option<ExitCode> {
         }
         _ => None,
     }
+}
+
+/// The start options the observer and its worker receive as arguments.
+#[cfg(unix)]
+const LAUNCH_ARGS: usize = 4;
+
+/// The approved start options as observer and worker arguments: kind,
+/// check, home router mode and blind relay mode 2 for the run.
+#[cfg(unix)]
+fn launch_args(options: Options) -> [&'static str; LAUNCH_ARGS] {
+    let flag = |on: bool| if on { "1" } else { "0" };
+    [
+        options.kind,
+        options.check_label(),
+        flag(options.home_router),
+        flag(options.relay),
+    ]
+}
+
+/// The start fields from [`launch_args`], or `None` for other arguments.
+#[cfg(unix)]
+fn launch_fields(args: &[OsString]) -> Option<Value> {
+    let flag = |arg: &OsString| match arg.to_str()? {
+        "0" => Some(false),
+        "1" => Some(true),
+        _ => None,
+    };
+    let [kind, check, home_router, relay] = args else {
+        return None;
+    };
+    let (kind, check) = (kind.to_str()?, check.to_str()?);
+    let mut fields = BTreeMap::from([
+        ("kind".into(), Value::String(kind.into())),
+        ("home_router".into(), Value::Bool(flag(home_router)?)),
+        ("relay".into(), Value::Bool(flag(relay)?)),
+    ]);
+    if !(matches!(kind, "light" | "sampler") && check == "none") {
+        fields.insert("check".into(), Value::String(check.into()));
+    }
+    Some(Value::Object(fields))
 }
 
 /// The debug CLI fixture's launch barrier, with the Windows file names. A cut
@@ -2352,6 +2376,58 @@ mod tests {
             scan(&jobs, "operator").unwrap();
             assert_eq!(read_result(&jobs, &status).unwrap(), bytes);
         }
+    }
+
+    #[test]
+    fn launch_arguments_keep_every_start_option() {
+        let text = |text: &str| Value::String(text.into());
+        for (fields, check) in [
+            (
+                daemon::object([("kind", text("full")), ("relay", Value::Bool(true))]),
+                "sample",
+            ),
+            (
+                daemon::object([
+                    ("kind", text("archive")),
+                    ("check", text("all")),
+                    ("home_router", Value::Bool(true)),
+                ]),
+                "all",
+            ),
+            (
+                daemon::object([
+                    ("kind", text("serving")),
+                    ("relay", Value::Bool(true)),
+                    ("home_router", Value::Bool(true)),
+                ]),
+                "sample",
+            ),
+            (daemon::object([("kind", text("light"))]), "none"),
+        ] {
+            let options = Options::from_fields(&fields).unwrap();
+            let fields = options.kind;
+            let args = launch_args(options).map(OsString::from);
+            assert_eq!(args[1], check, "{fields}");
+            let worker = Options::from_fields(&launch_fields(&args).unwrap()).unwrap();
+            assert_eq!(
+                (
+                    worker.kind,
+                    worker.check_label(),
+                    worker.home_router,
+                    worker.relay
+                ),
+                (
+                    options.kind,
+                    options.check_label(),
+                    options.home_router,
+                    options.relay
+                ),
+                "{fields}"
+            );
+        }
+        let bad = ["full", "sample", "0", "2"].map(OsString::from);
+        assert!(launch_fields(&bad).is_none());
+        assert!(launch_fields(&bad[..3]).is_none());
     }
 
     #[test]

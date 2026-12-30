@@ -421,6 +421,6 @@ mcp nacre_work_source_decide	enabled	isError=true invalid-argument	1e72d1857a984
 mcp nacre_work_training_control	enabled	isError=true invalid-argument	54c114d06f60b785367520223d4e2ef7
 mcp nacre_work_training_history	enabled	isError=true unavailable	5f3b4838dfc54459c35454bfce9fd36f
 mcp nacre_work_training_status	enabled	isError=true unavailable	89e57dffaa3cd421045ec584025a99ae
-resource nacre://contributor-manual	local	contents=1	481e22cefc8c363e23583b0b8b1dcab2
+resource nacre://contributor-manual	local	contents=1	d0d272ec593d634be5a93f8bcae446c2
 resource nacre://manual	local	contents=1	af2229190fa6fd8d1b3211fa49d25133
 resource nacre://status	local	contents=1	6085c83e813373fb3445f49bb23a6284

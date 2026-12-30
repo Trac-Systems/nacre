@@ -109,7 +109,7 @@ ledger Z, zero balances, supply, epoch opening and tail, initial
 base rate and no migration. Verify every typed edge, tokenizer and
 repeated root even on equal digests.
 
-Bind the 191-row 06 table, Pool 4 policy 3 (policy 2 in the tiny and
+Bind the 193-row 06 table, Pool 4 policy 3 (policy 2 in the tiny and
 test profiles), Draw and Scores 3,
 exam-result and ItemDispute 4, Filing 1, ComparisonProof 3, 06
 block and training version 8, Tx and SignedTx 3, Receipt 2, both
@@ -121,7 +121,7 @@ profile 0 uses Manifest, Patch, arithmetic, cost and InverseRoot 2.
 Tiny profile 1 uses those five selectors at 1. Recompute all pins
 for each network. File versions do not select object versions.
 AuthorVesting and the other sixteen fixed founding rows of 06 occur
-only in this 191-row table, never as an optional row. The optional 175-row AuthorVesting
+only in this 193-row table, never as an optional row. The optional 175-row AuthorVesting
 variant and its `author_vesting` definition flag are superseded by
 founding safety and retired. No prepared or earlier table carries the
 row, and no upgrade adds, drops or changes it.
@@ -138,7 +138,9 @@ row, and no upgrade adds, drops or changes it.
   treatment semantics as well as successor implementation. There is no
   such treatment in this profile. Require retirement=None until a prior
   staging upgrade defines the treatment and its validation.
-- parameters is 06 `parameters` (complete ParameterTable). tokenizer is 01 `tokenizer`
+- parameters is 06 `parameters` (complete ParameterTable). Bind both
+  fixed 04 growth rows and CellsPerTick in that table. Apply each
+  price under the rules in force for the edit. tokenizer is 01 `tokenizer`
   (v, profile:u8, three fixed (length:u64,sha256:Hash) pairs in pin order). scorer is
   03 `scorer` (v, coefficients:Hash, inverse_root:Hash, arithmetic_version:u16,
   cost_version:u16). Verify the coefficient and inverse-root tables. Require exact 05
@@ -354,8 +356,9 @@ unmet action predicate, with no proposal, bit or principal posted.
    **same proposal ID** Started on that bit in A and still Started at h.
    Reject a stale mask even on bit reuse. The author may sign a fresh zero
    mask. No BlockBody signals field. After 06 Settlement step 6 postings
-   add each accepted G once to total of each proposal Started at h and to yes
-   iff its bit is set. Use exact u128 sums including 04 credit. Abstention
+   add each accepted ordinary net G=D+C−K under 04 once to total of
+   each proposal Started at h and to yes iff its bit is set. Use exact
+   u128 sums. Standalone repairs have no vote. Abstention
    adds only to denominators. Work, registrations, omitted or failed edits,
    transactions, BlockPay, producer cuts and migrations add no votes.
 3. Earlier private computation of votes or close must preserve all
@@ -755,8 +758,8 @@ Reject every nonzero mapping.
 For policy 2 at posting and actual-parent preflight require at most
 four uncovered permanent tests for the exact candidate under 06.
 Use the predecessor base and migration seed for the 1552-row pair.
-Check every guard, D≥8×se without size credit and complete permanent
-coverage. Charge the full measured attempt even on failure. Only
+Check every guard, D≥8×se without shrink credit or growth charge,
+and complete permanent coverage. Charge the full measured attempt even on failure. Only
 success installs the model, lowers the minimum where applicable,
 records passing coverage and clears prior findings. Process later
 findings on that resolved baseline. No repair payment for migration.
@@ -829,7 +832,8 @@ both measured outcomes, a smaller actual draw and parent drift.
 Draw on the pinned predecessor base Pool alone with
 `H("migration-draw", NBE(v, Net, proposal_id:Hash, parent_id:Hash))`
 using P.id. Require every guard and `D ≥ 8 × se` under 05 paired rounding
-without floor or size credit. Exact equality at se=0 qualifies. Missing
+without floor, shrink credit or growth charge, even on a larger
+approved replacement. Exact equality at se=0 qualifies. Missing
 bytes are pending. A measured loss records Failed with old rules, layout
 and minimum. Success records Active and installs mapping 0. Both require
 the comparison rows, 06 keyless full checks or mining proof, liability and private checks.
@@ -878,7 +882,7 @@ changed file covers both modes. Keep §§2–2.1 predecessor-only checks.
 
 | Selected objects | Prepared, disabled | Active |
 |---|---|---|
-| 06 registry, OutcomeEnabled, 05 policy | 174 rows, 0, 0 | 174 rows, 1, 1 |
+| 06 registry, OutcomeEnabled, 05 policy | 176 rows, 0, 0 | 176 rows, 1, 1 |
 | Problem, Shard, Suites / Pool | 2 / 2 | 2 / 3 |
 | Draw, Scores / exam-result, ItemDispute | 1 / 2 | 2 / 3 |
 | Registry profile / Plan | absent | 2 / 2 |
@@ -887,10 +891,10 @@ changed file covers both modes. Keep §§2–2.1 predecessor-only checks.
 | TxProof, ReceiptProof / Ancestry | 2 / 6 | 3 / 7 |
 | 11 data protocol and Hello / ComparisonProof | 7 / 1 | 7 / 2 |
 
-The original 160-row table of Version 6 has no OutcomeEnabled row.
+The base 162-row table of Version 6 has no OutcomeEnabled row.
 Its authority policy reads that row as 0. Settlement proofs bound to
 that table select SignedTx 1 and proof version 2 with the table's own
-caps. Both 174-row profiles keep their explicit rows and checks.
+caps. Both 176-row profiles keep their explicit rows and checks.
 
 Require prepared genesis with OutcomeEnabled=0, policy 0 and
 bridge=None. No enabled genesis. Retain all other versions, including
@@ -982,8 +986,8 @@ through activation and archive all inputs for replay.
 Compare frozen checkpoints on common sources under both schedules
 before lock-in. Publish changed gain and acceptance rates, transfer
 and the effect on demand and signals. Convert raw ticks 1:1 with
-05 endpoint rounding. Preserve Floor, credit, demand history,
-existing vetoes and signaling treatment. No retroactive adjustment
+05 endpoint rounding. Preserve Floor, shrink credit, growth charge,
+demand history, existing vetoes and signaling treatment. No retroactive adjustment
 or gain on switching. Require normal admission, public review,
 gain signaling, lock and delay under §3. Only a successful scheduled
 transition selects the active column, including for its block and

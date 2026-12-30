@@ -38,7 +38,7 @@ FIXTURES = Path(__file__).with_name("fixtures")
 # directory. The fixtures are read under their respective selectors.
 LEGACY = {
     "reference/py/tests/fixtures/edit-registration.nbe":
-        "2abda03fddfc002689141959e46423c275aab5de52c63d4dc064dd54eb606129",
+        "7462ebfe10f884f8db8d61b5da21403648755a1892f2d84c33ea4559d68b49b4",
     "reference/py/tests/fixtures/node-settlement-proofs.nbe":
         "9e37e3c361b14c06bfeeac7fd05bc36258f1a7471218887ec84c0714c708c8c5",
     "reference/py/tests/fixtures/upgrade-closing.txt":
@@ -50,7 +50,7 @@ LEGACY = {
     "crates/nacre-ledger/tests/fixtures/author-vesting.json":
         "489fcf9e3bef0f211488c9723c7c1d19956c7158d221e3d6df8c84a9ea99654b",
 }
-TRACE_TREE = ("reference/traces-node", "0c82bcfde9b320e66699db43db3d80ee7d3d60b9a5707cc0231d9421ce8bb963")
+TRACE_TREE = ("reference/traces-node", "378ea51ab3b25b735ed724ac16879ea424314d4cfd49b7093db5eb3a6fa36e8f")
 
 
 def tree_digest(directory):
@@ -198,9 +198,9 @@ class TwoImplementations(TestCase):
         self.assertEqual(objects["Formats"][2], 16)
         self.assertTrue(all(objects["Formats"][4+i*35:6+i*35] == b"\x0a\x00" for i in range(16)))
         table = parameters.founding_table(tiny=True, money=dict(parameters.FOUNDING_MONEY))
-        self.assertEqual(table[:4], bytes.fromhex("0100bf01"))
+        self.assertEqual(table[:4], bytes.fromhex("0100c101"))
         settings = parameters.decode(table, founding=True)
-        self.assertEqual(len(settings), 191)
+        self.assertEqual(len(settings), 193)
         self.assertEqual(settings[parameters.OUTCOME_FLAG][0], 0)
         self.assertEqual(settings[parameters.BLOCK_VERSION][:3], (8, 8, 8))
         self.assertEqual(tuple(settings[6, key][0] for key in ("SampleNumerator", "SampleDenominator", "SampleMin")),

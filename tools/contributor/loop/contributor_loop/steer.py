@@ -122,7 +122,7 @@ def prompt(request):
     history = [{k: entry.get(k) for k in HISTORY_FIELDS} for entry in (request.get("history") or [])[-MAX_HISTORY:]]
     view = {
         "budget": request.get("budget"), "methods": request.get("methods"),
-        "method_mix": request.get("method_mix"),
+        "method_mix": request.get("method_mix"), "grow_blocked": request.get("grow_blocked"),
         "hyper_bounds": request.get("hyper_bounds"), "regions": request.get("regions"),
         "approved_sources": request.get("sources"), "search_results": request.get("search_results"),
         "history": history,
@@ -144,7 +144,7 @@ def check_envelope(answer, request, assist_models=()):
         methods = None
     plan = plans.validate(answer.get("plan"), sources=request.get("sources") or {}, caps=caps,
                           regions=request.get("regions"), bounds=request.get("hyper_bounds"),
-                          assist_models=tuple(assist_models), methods=methods)
+                          assist_models=tuple(assist_models), methods=methods, grow_blocked=request.get("grow_blocked"))
     search = answer.get("search")
     if search is not None:
         if not isinstance(search, dict) or set(search) != {"query"} or not registry.QUERY.match(

@@ -12,10 +12,10 @@
   "record_low": {
     "initial_cells": 128100,
     "steps": [
-      {"size": 153720, "minimum": 128100, "credit": 0, "gain": 4295},
+      {"size": 153720, "minimum": 128100, "credit": 0, "gain": 4290},
       {"size": 128100, "minimum": 128100, "credit": 0, "gain": 4295},
       {"size": 124257, "minimum": 124257, "credit": 3, "gain": 4298},
-      {"size": 153720, "minimum": 124257, "credit": 0, "gain": 4295},
+      {"size": 153720, "minimum": 124257, "credit": 0, "gain": 4289},
       {"size": 124257, "minimum": 124257, "credit": 0, "gain": 4295}
     ]
   },

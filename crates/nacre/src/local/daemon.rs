@@ -68,7 +68,7 @@ use super::{
     chat::Chat,
     export::Exports,
     follow::{self, Follow},
-    network::Network,
+    network::{Network, RelaySetting},
     retention::{self, Archive},
     serve, snapshots,
     source::{
@@ -122,6 +122,8 @@ pub(super) struct Options {
     pub(super) kind: &'static str,
     pub(super) check: Option<Check>,
     pub(super) home_router: bool,
+    /// `--relay`: blind relay mode 2 for this run.
+    pub(super) relay: bool,
 }
 
 #[cfg(windows)]
@@ -129,9 +131,7 @@ pub(super) mod windows;
 
 impl Options {
     pub(super) fn from_fields(fields: &Value) -> Result<Self, Code> {
-        if fields.get("relay") == Some(&Value::Bool(true)) {
-            return Err(Code::Unsupported);
-        }
+        let relay = fields.get("relay") == Some(&Value::Bool(true));
         let kind = match fields.get("kind").and_then(Value::as_str).unwrap_or("full") {
             "full" => "full",
             "serving" => "serving",
@@ -143,7 +143,8 @@ impl Options {
         let home_router = fields.get("home_router") == Some(&Value::Bool(true));
         let check = match (kind, fields.get("check")) {
             ("light" | "sampler", Some(_)) => return Err(Code::InvalidArgument),
-            ("light" | "sampler", None) if home_router => return Err(Code::Unsupported),
+            // A light node or sampler has no transport to configure.
+            ("light" | "sampler", None) if home_router || relay => return Err(Code::Unsupported),
             ("light" | "sampler", None) => None,
             (_, None) => Some(Check::Sample),
             (_, Some(value)) => match value.as_str() {
@@ -156,6 +157,7 @@ impl Options {
             kind,
             check,
             home_router,
+            relay,
         })
     }
 
@@ -352,13 +354,27 @@ fn run_foreground(
     let protocol = DataProtocol::for_parameters(pin.parameters());
     let domain = replay_domain(at, genesis, protocol, &splits)?;
     let route = domain.route;
+    // The saved blind relay setting, `--relay` for this run, and the relay
+    // limits of the node's config.
+    let relay = RelaySetting::saved(data)
+        .map_err(|error| {
+            if error.kind() == io::ErrorKind::InvalidData {
+                Failure::Interface(Code::Unverified)
+            } else {
+                data_root_io(error)
+            }
+        })?
+        .for_run(options.relay);
+    let relay_limits = super::relay_service::node_limits(launcher.config())?;
     #[cfg(unix)]
     if let Some(config) = &mut transport {
         config.domains.push(domain.clone());
+        relay.configure(config, relay_limits);
     }
     #[cfg(windows)]
     {
         transport.domains.push(domain.clone());
+        relay.configure(&mut transport, relay_limits);
         #[cfg(nacre_nt1_cli_test)]
         windows::fixture_transport(data, &mut transport)?;
     }
@@ -427,6 +443,7 @@ fn run_foreground(
         #[cfg(windows)]
         let transported = true;
         load_network(&mut node, net)?;
+        node.16.use_relay(relay);
         node.23.refresh(&node.0);
         let network = node.16.clone();
         network.record(TransportEvent::Startup(transport_status));

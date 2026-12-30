@@ -22,6 +22,7 @@ pub mod message;
 pub mod private;
 mod quota;
 pub mod recovery;
+pub mod relay;
 pub mod sample;
 pub mod transfer;
 
@@ -38,9 +39,12 @@ pub use message::{
 pub use recovery::{DisputedHistory, Download};
 #[cfg(any(unix, windows))]
 pub use recovery::{StagedDownload, StagingQuota};
+pub use relay::RelayLimits;
 #[cfg(windows)]
 #[doc(hidden)]
 pub use supervisor::serve_test_seen_storage;
+#[cfg(unix)]
+pub use supervisor::transport_public_key;
 #[cfg(any(unix, windows))]
 pub use supervisor::{PendingRequest, Sidecar, SidecarConfig};
 pub use transfer::{Data, Get, Part, PeerHints};

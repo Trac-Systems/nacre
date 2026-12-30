@@ -430,7 +430,7 @@ fn check_exact_means(fixture: &Fixture) {
         let child = minimum - u128::from(credit) * 1281;
         let prune = prune_credit(minimum, child, 1281).unwrap();
         assert_eq!(prune.credit, credit);
-        let gain = credited_gain(result.policy.panels[0].delta, minimum, child, credit).unwrap();
+        let gain = credited_gain(result.policy.panels[0].delta, minimum, child, credit, 0).unwrap();
         assert_eq!(gain >= 4295, credit >= 4295);
         effect_eq(result, (0, 1));
     }

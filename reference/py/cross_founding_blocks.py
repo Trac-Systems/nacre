@@ -42,6 +42,7 @@ from reference.py.nacre_ref.history import Unavailable
 from reference.py.nacre_ref.model import TINY
 from reference.py.nacre_ref.nbe import H, V1, V2, Reader, Z, blob, require, root, seq, string, u8, u32
 from reference.py.nacre_ref.network import Network
+from reference.py.nacre_ref.node_stats import growth_rate
 from reference.py.nacre_ref.proofs import Settlement
 from reference.py.nacre_ref.records import Records
 from reference.py.nacre_ref.replay import (ArchivedBlock, BranchIndex, Mismatch, SafetyItem, SafetyItemTable,
@@ -199,7 +200,9 @@ def landing_body(p, key, edit, commit, *, salt=SALT, repair=False, signals=0):
         gain = credit = 0
     else:
         gain, credit, _ = prune_gain(p.model.size, after.size, p.minimum, stats["D"],
-                                     p.book.parameter(4, "CellsPerTick"))
+                                     p.book.parameter(4, "CellsPerTick"),
+                                     growth_rate(p.book.settings if p.book.settings is not None
+                                                 else parameters.defaults()))
     accepted = Accepted(opening.encode(), stats["D"], credit, gain, after.id)
     improvement = Improvement(terms.anchor, trial.a, trial.j, trial.s, p.ids[trial.s], H("seed", seed_input),
                               view.id, draw_id, ends, root((commit.id,)), (accepted,))

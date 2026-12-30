@@ -233,8 +233,65 @@ class MethodsTest(unittest.TestCase):
             check(plan, methods=allowed)
         # A zero model starts with a mechanical method when one is allowed.
         zero = {"zero_model": True, "regions": ["layers.0.mlp"]}
-        self.assertEqual(plans.default_plan(0, [], SOURCES, zero, CAPS, ["weight-space", "grow"])["method"], "grow")
+        self.assertEqual(plans.default_plan(0, [], SOURCES, zero, CAPS)["method"], "gradient")
         self.assertEqual(plans.default_plan(0, [], SOURCES, zero, CAPS, ["weight-space"])["method"], "weight-space")
+
+    def test_growth_requires_recent_finished_gradient_attempts_at_this_size(self):
+        inspection = {"parameters": 100, "regions": ["layers.0.mlp"]}
+        attempts = []
+
+        def append(outcome, size=100, method="gradient", **fields):
+            attempts.append({"cycle": len(attempts), "method": method, "model_size": size,
+                             "outcome": outcome, **fields})
+
+        def method():
+            return plans.default_plan(0, attempts, SOURCES, inspection, CAPS, ["gradient", "grow"],
+                                      grow_min_attempts=2)["method"]
+
+        append("gate-failed", size=99)
+        append("gate-failed", size=None)
+        append("gate-failed", method="weight-space")
+        append("out-of-budget")
+        append("interrupted")
+        append("refused")
+        append("failed")
+        append("no-gain")
+        self.assertEqual(method(), "gradient")
+        append("gate-failed")
+        self.assertEqual(method(), "grow")
+        append("stale-base", gate_passed=True)
+        self.assertEqual(method(), "gradient")
+        append("landed")
+        append("gate-failed")
+        self.assertEqual(method(), "gradient")
+        append("no-gain")
+        self.assertEqual(method(), "grow")
+        self.assertIsNone(plans.grow_block_reason(list(reversed(attempts)), inspection, 2))
+        self.assertIsNotNone(plans.grow_block_reason(attempts, {"parameters": 101}, 2))
+
+    def test_substituted_growth_counts_toward_its_share_while_blocked(self):
+        methods = ["gradient", "grow", "weight-space"]
+        mix = plans.check_mix({"window": 5, "groups": [{"methods": ["grow"], "min_share": 0.5},
+                                                      {"methods": ["gradient"], "min_share": 0.4}]}, methods)
+        history = [{"method": "gradient"}, {"method": "gradient", "mix_method": "grow"}]
+        self.assertIsNone(plans.mix_view(history, methods, mix, grow_blocked=True)["due"])
+        self.assertEqual(plans.mix_view(history, methods, mix)["due"], ["grow"])
+
+    def test_weight_space_shrinks_windows_then_length_then_rank_within_bounds(self):
+        memory = {"model_bytes": 1_000_000_000, "token_bytes": 10_000_000, "position_bytes": 2_000_000,
+                  "rank_bytes": 100_000_000}
+        inspection = {"weight_space_memory": memory}
+        bounds = {"weight-space": {"windows": ("int", 2, 4), "seq_len": ("int", 4, 8), "rank": ("int", 2, 8)}}
+        original = {"method": "weight-space", "hyper": {"windows": 3, "seq_len": 8, "rank": 8},
+                    "budget": {"memory_gb": 2}}
+        fitted, changes = plans.fit_weight_space(original, inspection, bounds)
+        self.assertEqual(fitted["hyper"], {"windows": 2, "seq_len": 4, "rank": 6})
+        self.assertEqual(changes, {"windows": {"from": 3, "to": 2}, "seq_len": {"from": 8, "to": 4},
+                                   "rank": {"from": 8, "to": 6}})
+        self.assertEqual(original["hyper"], {"windows": 3, "seq_len": 8, "rank": 8})
+        self.assertEqual(plans.fit_weight_space(fitted, inspection, bounds), (fitted, {}))
+        with self.assertRaisesRegex(plans.WeightSpaceBudgetError, "smallest allowed weight-space plan"):
+            plans.fit_weight_space({**original, "budget": {"memory_gb": 1.4}}, inspection, bounds)
 
 
 if __name__ == "__main__":

@@ -102,15 +102,15 @@ pub(super) fn payment_with_failed_transition<S: CatalogSource + Clone, D: Clone>
     let mut catalogs = upgrade::Catalogs::new(&prior.rules.order);
     let mut source = node.source.clone();
     let price = prior.parent_delivery;
-    let budget = nacre_rules::capacity::score_envelope(
-        prior.rules.order.capacity().score_unit,
-        prior.capacity.exponents(),
-        prior.capacity.exponents(),
-        price.panel,
-        price.service,
-        prior.ledger.ledger().promised_bounty_work(j.height())?,
-    )?
-    .live;
+    let budget = price
+        .envelope(
+            prior.rules.order.capacity().score_unit,
+            prior.capacity.exponents(),
+            prior.capacity.exponents(),
+            price.service,
+            prior.ledger.ledger().promised_bounty_work(j.height())?,
+        )?
+        .live;
     let mut bounty = bounty::Checks {
         env: &node.env,
         order,

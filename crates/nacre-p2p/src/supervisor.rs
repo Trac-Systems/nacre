@@ -5,7 +5,10 @@ use crate::exchange::PART_TIMEOUT;
 use crate::framing::{read_frame, write_frame};
 use crate::message::{LogLevel, LogText, decode_sidecar, decode_start, encode_core, encode_ready};
 use crate::quota::{PEER_PENDING_BYTES, PendingBudget, Reservation};
-use crate::{AckStatus, Channel, CoreMessage, Message, RelayMode, SidecarMessage};
+use crate::{
+    AckStatus, Channel, CoreMessage, Message, RelayLimits, RelayMode, SidecarMessage,
+    relay::MAX_RELAYS,
+};
 use crate::{Control, Data, Exchange, Get, Hello, Net, PeerHints, Route};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 #[cfg(windows)]
@@ -682,10 +685,14 @@ pub struct SidecarConfig {
     pub home_router: bool,
     /// Global budget for requested parts through staging or cancellation.
     pub pending_bytes: u64,
-    /// Legacy configuration fields: any relay request is unavailable in v1.
-    pub serve_relay: bool,
-    /// Public Noise/swarm keys of configured blind relays (disabled).
+    /// Blind relay mode at launch (11 §4 SetRelay): direct only, client, or
+    /// client and relay. A later SetRelay replaces it for the running child.
+    pub relay_mode: RelayMode,
+    /// Public Noise/swarm keys of the blind relays a client may use, at
+    /// most [`MAX_RELAYS`]. Ignored in direct mode.
     pub relays: Vec<[u8; 32]>,
+    /// Limits this node applies while it relays for others (mode 2).
+    pub relay_limits: RelayLimits,
     private_peer: Option<[u8; 32]>,
     /// Arguments for the current executable's Windows job-fence keeper mode.
     /// The entry point dispatches these arguments to `FenceKeeper::run()`
@@ -715,8 +722,9 @@ impl SidecarConfig {
             throughput: 16_777_216,
             home_router: false,
             pending_bytes: 2 * PEER_PENDING_BYTES,
-            serve_relay: false,
+            relay_mode: RelayMode::Direct,
             relays: Vec::new(),
+            relay_limits: RelayLimits::default(),
             private_peer: None,
         }
     }
@@ -779,12 +787,22 @@ impl SidecarConfig {
                     })
                 })
         });
-        if self.serve_relay || !self.relays.is_empty() {
+        // A private pair is pinned to one direct peer and never relays.
+        if self.private_peer.is_some()
+            && (self.relay_mode != RelayMode::Direct || !self.relays.is_empty())
+        {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "relay modes are disabled",
+                "a private pair is direct only",
             ));
         }
+        if self.relays.len() > MAX_RELAYS || self.relays.contains(&[0; 32]) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid blind relay list",
+            ));
+        }
+        self.relay_limits.check()?;
         if !valid_bootstrap
             || (self.local_only && self.bootstrap.as_ref().is_none_or(Vec::is_empty))
             || self.private_peer.is_some_and(|peer| {
@@ -831,6 +849,20 @@ impl SidecarConfig {
                 hex::encode(peer).into(),
             ));
         }
+        let mode = match self.relay_mode {
+            RelayMode::Direct => "0",
+            RelayMode::Client => "1",
+            RelayMode::Serve => "2",
+        };
+        environment.push(("NACRE_SIDECAR_RELAY_MODE".into(), mode.into()));
+        if self.relay_mode != RelayMode::Direct && !self.relays.is_empty() {
+            let keys: Vec<String> = self.relays.iter().map(hex::encode).collect();
+            environment.push(("NACRE_SIDECAR_RELAYS".into(), keys.join(",").into()));
+        }
+        environment.push((
+            crate::relay::LIMITS_ENVIRONMENT.into(),
+            self.relay_limits.environment().into(),
+        ));
         add_domain_environment(&mut environment, &self.domains)?;
         Ok(environment)
     }
@@ -850,9 +882,23 @@ struct Shared {
     manual_peers: Mutex<BTreeSet<[u8; 32]>>,
     part_budget: Arc<PendingBudget>,
     invalid_peers: Arc<Mutex<InvalidPeers>>,
+    /// The blind relay mode and list a replacement child starts with.
+    relay_launch: Mutex<(RelayMode, Vec<[u8; 32]>)>,
 }
 
 impl Shared {
+    /// The launch configuration for a replacement child: the first
+    /// launch's, with the relay setting the core confirmed since.
+    fn relaunch(&self, config: &mut SidecarConfig) {
+        let (mode, relays) = self
+            .relay_launch
+            .lock()
+            .expect("sidecar relay launch lock")
+            .clone();
+        config.relay_mode = mode;
+        config.relays = relays;
+    }
+
     fn reserve(&self, work: Work, bytes: u64) -> io::Result<QueueCredit> {
         let bucket = self.priority.as_ref().and_then(|priority| match work {
             Work::Ancestry => Some(&priority[0]),
@@ -991,6 +1037,14 @@ impl Dispatch {
 pub struct PendingRequest(Receiver<Reply>);
 
 impl PendingRequest {
+    /// A request the caller answers itself, for a core that stands in for
+    /// the child.
+    pub fn answered(reply: Reply) -> Self {
+        let (send, receive) = mpsc::sync_channel(1);
+        let _ = send.send(reply);
+        Self(receive)
+    }
+
     pub fn receive(self) -> Reply {
         self.0.recv().unwrap_or_else(|_| Err(disconnected()))
     }
@@ -1118,6 +1172,7 @@ impl Sidecar {
             manual_peers: Mutex::default(),
             part_budget: PendingBudget::new(config.pending_bytes),
             invalid_peers: Arc::default(),
+            relay_launch: Mutex::new((config.relay_mode, config.relays.clone())),
         });
         let session = Session::start(&config, &launch, &shared.stop)?;
         let (wake, event_wake) = mpsc::sync_channel(1);
@@ -1400,6 +1455,41 @@ impl Sidecar {
     }
 
     /// The current child announced that its peer transport started.
+    /// Use this blind relay mode and list for every later replacement
+    /// child, as the core does once the running child applied them. A
+    /// private pair stays direct only.
+    pub fn set_relay_launch(&self, mode: RelayMode, relays: Vec<[u8; 32]>) -> io::Result<()> {
+        if self.shared.private_peer.is_some() && (mode != RelayMode::Direct || !relays.is_empty()) {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "a private pair is direct only",
+            ));
+        }
+        if relays.len() > MAX_RELAYS || relays.contains(&[0; 32]) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid blind relay list",
+            ));
+        }
+        *self
+            .shared
+            .relay_launch
+            .lock()
+            .expect("sidecar relay launch lock") = (mode, relays);
+        Ok(())
+    }
+
+    /// Whether a child runs now. Between a child's exit and its
+    /// replacement's start no peer is connected.
+    pub fn child_running(&self) -> bool {
+        self.shared
+            .admission
+            .lock()
+            .expect("sidecar admission lock")
+            .generation
+            != 0
+    }
+
     pub fn transport_ready(&self) -> bool {
         self.shared
             .admission
@@ -1486,6 +1576,15 @@ fn swarm_public_key(seed: &[u8; SEED_BYTES]) -> io::Result<[u8; 32]> {
         .as_ref()
         .try_into()
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid transport seed"))
+}
+
+/// The public swarm key of the transport identity saved under `data_dir`,
+/// the directory a sidecar or the relay-only service uses. The identity is
+/// created by its first start.
+#[cfg(unix)]
+pub fn transport_public_key(data_dir: &Path) -> io::Result<[u8; 32]> {
+    let seed = read_seed(&data_dir.join("keys").join(SWARM_SEED))?;
+    swarm_public_key(&seed)
 }
 
 /// Read a private 32-byte seed as the child does: a regular owner-only file,
@@ -2464,7 +2563,6 @@ fn is_mode_announcement(frame: &Message<SidecarMessage>) -> bool {
 enum ExpectedReply {
     Fetch(Route, Get, PeerHints),
     Ack,
-    RelayUnavailable,
     Stats,
 }
 
@@ -2477,10 +2575,6 @@ impl ExpectedReply {
                 get,
                 peers_hint,
             } => Self::Fetch(*route, *get, peers_hint.clone()),
-            CoreMessage::SetRelay {
-                mode: RelayMode::Client | RelayMode::Serve,
-                ..
-            } => Self::RelayUnavailable,
             _ => Self::Ack,
         }
     }
@@ -2501,14 +2595,7 @@ impl ExpectedReply {
         }
         matches!(
             (self, message),
-            (Self::Stats, SidecarMessage::StatsReply(_))
-                | (Self::Ack, SidecarMessage::Ack { .. })
-                | (
-                    Self::RelayUnavailable,
-                    SidecarMessage::Ack {
-                        status: AckStatus::Unavailable
-                    }
-                )
+            (Self::Stats, SidecarMessage::StatsReply(_)) | (Self::Ack, SidecarMessage::Ack { .. })
         )
     }
 }
@@ -3565,7 +3652,7 @@ fn next_backoff(delay: Duration) -> Duration {
 }
 
 fn supervise(
-    config: SidecarConfig,
+    mut config: SidecarConfig,
     launch: Arc<LaunchState>,
     (mut session, mut reader_credit): (Session, QueueCredit),
     mut counter: u64,
@@ -3632,6 +3719,7 @@ fn supervise(
                     .lock()
                     .expect("sidecar event lock")
                     .reserve_mode_slot()?;
+                shared.relaunch(&mut config);
                 let session = Session::start(&config, &launch, &shared.stop)
                     .map_err(SidecarStartError::into_io_error)?;
                 Ok((session, depths, credit))
@@ -3970,12 +4058,21 @@ mod tests {
         config.local_only = false;
         assert!(config.launch_environment().is_err());
         config.local_only = true;
-        config.serve_relay = true;
-        assert_eq!(
-            config.launch_environment().unwrap_err().kind(),
-            io::ErrorKind::Unsupported
-        );
-        config.serve_relay = false;
+        // A private pair never relays.
+        for (mode, relays) in [
+            (RelayMode::Serve, vec![]),
+            (RelayMode::Client, vec![]),
+            (RelayMode::Direct, vec![[7; 32]]),
+        ] {
+            config.relay_mode = mode;
+            config.relays = relays;
+            assert_eq!(
+                config.launch_environment().unwrap_err().kind(),
+                io::ErrorKind::Unsupported
+            );
+        }
+        config.relay_mode = RelayMode::Direct;
+        config.relays.clear();
         config.bootstrap = None;
         assert_eq!(
             config.launch_environment().unwrap_err().kind(),
@@ -4075,14 +4172,58 @@ mod tests {
         config.relays = vec![[0; 32]];
         assert_eq!(
             config.validate().unwrap_err().kind(),
-            io::ErrorKind::Unsupported
+            io::ErrorKind::InvalidInput
         );
-        config.relays.clear();
-        config.serve_relay = true;
+        config.relays = vec![[7; 32]; MAX_RELAYS + 1];
         assert_eq!(
             config.validate().unwrap_err().kind(),
-            io::ErrorKind::Unsupported
+            io::ErrorKind::InvalidInput
         );
+        config.relays.clear();
+        config.relay_limits.max_sessions = 0;
+        assert_eq!(
+            config.validate().unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        config.relay_limits = RelayLimits::default();
+        for mode in [RelayMode::Direct, RelayMode::Client, RelayMode::Serve] {
+            config.relay_mode = mode;
+            config.relays = vec![[7; 32]; MAX_RELAYS];
+            assert!(config.validate().is_ok(), "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn relay_settings_reach_the_launch_environment() {
+        let mut config = SidecarConfig::new("bare".into(), "main.js".into(), "data".into());
+        let read = |config: &SidecarConfig| -> BTreeMap<String, String> {
+            config
+                .launch_environment()
+                .unwrap()
+                .into_iter()
+                .map(|(key, value)| (key.into_string().unwrap(), value.into_string().unwrap()))
+                .collect()
+        };
+        let direct = read(&config);
+        assert_eq!(direct["NACRE_SIDECAR_RELAY_MODE"], "0");
+        assert!(!direct.contains_key("NACRE_SIDECAR_RELAYS"));
+        assert_eq!(
+            direct["NACRE_SIDECAR_RELAY_LIMITS"],
+            RelayLimits::default().environment()
+        );
+        config.relays = vec![[7; 32], [8; 32]];
+        assert!(!read(&config).contains_key("NACRE_SIDECAR_RELAYS"));
+        for (mode, value) in [(RelayMode::Client, "1"), (RelayMode::Serve, "2")] {
+            config.relay_mode = mode;
+            config.relay_limits.idle_timeout_ms = 30_000;
+            let environment = read(&config);
+            assert_eq!(environment["NACRE_SIDECAR_RELAY_MODE"], value);
+            assert_eq!(
+                environment["NACRE_SIDECAR_RELAYS"],
+                format!("{},{}", hex::encode([7; 32]), hex::encode([8; 32]))
+            );
+            assert!(environment["NACRE_SIDECAR_RELAY_LIMITS"].ends_with(",30000"));
+        }
     }
 
     #[test]
@@ -4592,7 +4733,32 @@ mod tests {
             manual_peers: Mutex::default(),
             part_budget: PendingBudget::new(2 * PEER_PENDING_BYTES),
             invalid_peers: Arc::default(),
+            relay_launch: Mutex::new((RelayMode::Direct, Vec::new())),
         }
+    }
+
+    #[test]
+    fn a_replacement_child_starts_with_the_confirmed_relay_setting() {
+        let shared = test_shared();
+        let mut config = SidecarConfig::new("bare".into(), "main.js".into(), "data".into());
+        config.relay_mode = RelayMode::Serve;
+        config.relays = vec![[7; 32]];
+        shared.relaunch(&mut config);
+        assert_eq!(
+            (config.relay_mode, config.relays.len()),
+            (RelayMode::Direct, 0)
+        );
+        *shared.relay_launch.lock().unwrap() = (RelayMode::Client, vec![[8; 32]]);
+        shared.relaunch(&mut config);
+        let environment = config.launch_environment().unwrap();
+        let value = |name: &str| {
+            environment
+                .iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.to_string_lossy().into_owned())
+        };
+        assert_eq!(value("NACRE_SIDECAR_RELAY_MODE").as_deref(), Some("1"));
+        assert_eq!(value("NACRE_SIDECAR_RELAYS"), Some(hex::encode([8; 32])));
     }
 
     #[test]
@@ -5782,7 +5948,7 @@ mod tests {
     }
 
     #[test]
-    fn timeout_disconnect_and_disabled_relay_cancel_handles() {
+    fn timeout_disconnect_and_relay_commands_cancel_handles() {
         let mut counter = 0;
         let mut requests = Requests {
             counter: &mut counter,
@@ -5821,24 +5987,40 @@ mod tests {
                 .complete(stats_reply(request), &mut desired, &events, &shared)
                 .is_err()
         );
-        let (sender, receiver) = mpsc::sync_channel(1);
-        let next = next_handle(requests.counter).unwrap();
-        assert!(next > request);
+        // Every relay mode is acknowledged like any other command.
         let command = CoreMessage::SetRelay {
             mode: RelayMode::Serve,
-            list: crate::RelayKeys::new(vec![]).unwrap(),
+            list: crate::RelayKeys::new(vec![[7; 32]]).unwrap(),
         };
+        let (sender, receiver) = mpsc::sync_channel(1);
+        let queued = next_handle(requests.counter).unwrap();
+        assert!(queued > request);
+        requests
+            .pending
+            .insert(queued, outstanding(&command, Target::Caller(sender), None));
+        requests
+            .complete(
+                ack_reply(queued, AckStatus::Queued),
+                &mut desired,
+                &events,
+                &shared,
+            )
+            .unwrap();
+        assert!(matches!(
+            receiver.try_recv().unwrap().unwrap().message,
+            SidecarMessage::Ack {
+                status: AckStatus::Queued
+            }
+        ));
+        let (sender, receiver) = mpsc::sync_channel(1);
+        let next = next_handle(requests.counter).unwrap();
+        assert!(next > queued);
         requests
             .pending
             .insert(next, outstanding(&command, Target::Caller(sender), None));
         assert!(
             requests
-                .complete(
-                    ack_reply(next, AckStatus::Queued),
-                    &mut desired,
-                    &events,
-                    &shared
-                )
+                .complete(stats_reply(next), &mut desired, &events, &shared)
                 .is_err()
         );
         requests.cancel(io::ErrorKind::NotConnected);

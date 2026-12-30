@@ -30,6 +30,8 @@ from . import plan as plans
 ROLES = ("contributor", "teacher")
 # The node's own limit applies too; this bounds the wait for its answer.
 NODE_MARGIN_SECONDS = 60
+# The node prints a model's reply as one JSON envelope of at most 16 MiB,
+# escapes and newline included.
 MAX_REPLY_BYTES = 16 << 20
 # A reasoning effort as the node passes it on: a short word.
 EFFORT = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
@@ -38,6 +40,9 @@ EFFORT = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 CAPACITY_TEXT = "capacity is unavailable"
 CAPACITY_CODE = "limit-exceeded:"
 POLICY_TEXT = "breaks a job rule"
+# A request or its reply over an interface limit: a reply comes after its
+# request reached the model, and asking again gets the same refusal.
+TOO_LARGE_CODE = "too-large:"
 
 
 class AccessError(RuntimeError):
@@ -61,6 +66,11 @@ def capacity(error):
 def policy(error):
     """True when the node refused the job by a job rule, not for capacity."""
     return POLICY_TEXT in str(error)
+
+
+def too_large(error):
+    """True when the node refused the request or its reply as too large."""
+    return str(error).startswith(TOO_LARGE_CODE)
 
 
 def effort_ok(value):

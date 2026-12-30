@@ -76,6 +76,8 @@ pub(in crate::node) struct BlockBill {
     statement: Statement,
     /// The regular panels with their positions and permanent tests.
     regular: u128,
+    /// A per uncovered permanent test on the landing children.
+    tests: u128,
 }
 
 impl BlockBill {
@@ -98,11 +100,14 @@ impl BlockBill {
                 total: add(regular.total, migration.total)?,
             },
             regular: regular.total,
+            tests: 0,
         })
     }
 
     /// A per uncovered permanent test on each landing child (16 Capacity):
-    /// part of the regular work, within the landing budget.
+    /// part of the regular work, within the landing budget. Every validator
+    /// executes these tests, so they are also mandatory local check work
+    /// that must fit before any private draw.
     pub fn charge_tests(&mut self, work: u128) -> Result<()> {
         let regular = add(self.regular, work)?;
         let total = add(self.statement.total, work)?;
@@ -111,12 +116,34 @@ impl BlockBill {
             "permanent test work",
         )?;
         self.regular = regular;
+        self.tests = add(self.tests, work)?;
         self.statement = Statement {
             regular_work: add(self.statement.regular_work, work)?,
+            auxiliary_check_work: add(self.statement.auxiliary_check_work, work)?,
             total,
             ..self.statement
         };
         Ok(())
+    }
+
+    /// Whether `work` more permanent-test work fits before any test
+    /// executes: the regular and total budgets of [`Self::charge_tests`]
+    /// and, for a zero-bond comparison of `panel_work`, `unbonded`
+    /// (UnbondedBudget) over its known work with these tests.
+    pub fn affords_tests(&self, work: u128, panel_work: u128, unbonded: Option<u128>) -> bool {
+        add(self.regular, work).is_ok_and(|regular| regular <= self.envelope.landing)
+            && add(self.statement.total, work).is_ok_and(|total| total <= self.envelope.live)
+            && unbonded.is_none_or(|limit| {
+                self.comparison_work(panel_work)
+                    .and_then(|known| add(known, work))
+                    .is_ok_and(|total| total <= limit)
+            })
+    }
+
+    /// The work of a zero-bond comparison: its panels and positions plus
+    /// the uncovered tests charged on its child.
+    pub fn comparison_work(&self, panel_work: u128) -> Result<u128> {
+        add(panel_work, self.tests)
     }
 
     pub fn remaining(&self) -> u128 {

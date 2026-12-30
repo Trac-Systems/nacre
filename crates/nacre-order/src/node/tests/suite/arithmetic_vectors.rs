@@ -593,7 +593,8 @@ fn credited_edits_and_record_low() {
     let mut minimum = before;
     for step in settlement.record_low.steps {
         let credit = prune_credit(minimum, step.size, rate).unwrap();
-        let gain = credited_gain(4295, before, step.size, credit.credit).unwrap();
+        let charge = rules.growth().charge(before, step.size).unwrap();
+        let gain = credited_gain(4295, before, step.size, credit.credit, charge).unwrap();
         assert_eq!(
             (gain, credit.credit, credit.minimum),
             (step.gain, step.credit, step.minimum)

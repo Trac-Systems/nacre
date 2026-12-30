@@ -296,7 +296,7 @@ class CheckedPair:
 
 def authenticate_landing(view, target, payload):
     """Authenticate the small origin witness without requesting model bodies."""
-    from .consensus import Pending, SAFETY_ROWS, V8
+    from .consensus import Pending, V8
     from .nbe import H, read_list_proof, u16
     from .replay import SafetyItem
 
@@ -323,9 +323,10 @@ def authenticate_landing(view, target, payload):
     row_reader.finish()
     require(row.kind == 0 and row.ordinal == fact.ordinal and raw == row.encode(), "landing loss row")
     digest = H("exam-result", u16(4) + fact.draw + fact.before + fact.after + raw)
-    count = SAFETY_ROWS * len(origin.landings)
+    rows = origin.header.draw_rows
+    count = rows * len(origin.landings)
     require(origin.header.item_count == count, "landing row count")
-    read_list_proof(r, digest, origin.header.item_root, target.position * SAFETY_ROWS, count, count)
+    read_list_proof(r, digest, origin.header.item_root, target.position * rows, count, count)
     r.finish()
     return CheckedPair(target, fact)
 

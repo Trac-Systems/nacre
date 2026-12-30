@@ -162,7 +162,7 @@ fn config(plan: &Plan<'_>, stores: &[Store; 4], route: &Hello) {
         assert_eq!(sidecar.domains.as_slice(), std::slice::from_ref(route));
         assert_eq!(sidecar.throughput, 2048);
         assert_eq!(sidecar.pending_bytes, 4096);
-        assert!(!sidecar.serve_relay && sidecar.relays.is_empty());
+        assert!(sidecar.relay_mode == nacre_p2p::RelayMode::Direct && sidecar.relays.is_empty());
     }
 }
 
@@ -468,19 +468,20 @@ fn wire(plan: &Plan<'_>) {
             "invalid sidecar configuration",
         );
     }
+    // A private pair is pinned to one direct peer and never relays.
     let mut invalid = config.clone();
-    invalid.serve_relay = true;
+    invalid.relay_mode = nacre_p2p::RelayMode::Serve;
     refuses_before_spawn(
         invalid,
         io::ErrorKind::Unsupported,
-        "relay modes are disabled",
+        "a private pair is direct only",
     );
     let mut invalid = config.clone();
     invalid.relays.push([99; 32]);
     refuses_before_spawn(
         invalid,
         io::ErrorKind::Unsupported,
-        "relay modes are disabled",
+        "a private pair is direct only",
     );
 }
 

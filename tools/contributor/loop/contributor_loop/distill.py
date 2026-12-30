@@ -639,7 +639,11 @@ class Session:
     unknown. Every request that may have reached the model counts toward
     max_requests. When a run cannot continue, the next request opens a new
     run; a request given up with its outcome open is never sent again, in
-    any run: OPEN holds those requests across the shards of one command."""
+    any run: OPEN holds those requests across the shards of one command.
+    A request refused as too large is not asked again either: its reply, if
+    any, came after the request reached the model, and the node recorded
+    its step. When two requests in a row get the same refusal, the shard
+    ends rather than paying for the same refusal again."""
 
     def __init__(self, client, model, shard, config, until=None, clock=time.time, sleep=time.sleep,
                  log=None, rng=None, open_requests=None):
@@ -657,6 +661,7 @@ class Session:
         self.requests = 0
         self.waited = 0.0
         self.failures = 0
+        self.refused = None
         self.broken_runs = 0
         self.open = open_requests if open_requests is not None else set()
 
@@ -734,12 +739,25 @@ class Session:
                 # It may have reached the model, so it counts as a request.
                 self.requests += 1
                 self.failures += 1
-                self.log("teacher request failed: %s" % str(error)[:300])
-                if self.failures >= 3:
+                refusal = str(error)[:300]
+                large = chat.too_large(error)
+                if large:
+                    self.log("teacher request refused as too large: %s; it may have reached the model, so it "
+                             "counts as a request, and it is not asked again" % refusal)
+                else:
+                    self.log("teacher request failed: %s" % refusal)
+                # A request asked again repeats its own refusal; a new request
+                # with the same refusal as the one before it ends the shard.
+                repeated = not retried and refusal == self.refused
+                self.refused = refusal
+                if repeated or self.failures >= 3:
                     self.open.add(ident)
-                    raise Ended("three requests failed") from None
-                if retried:
-                    # Its outcome is open: never asked again as a new request.
+                    raise Ended("two requests in a row were refused the same way: %s" % refusal if repeated
+                                else "three requests failed") from None
+                if retried or large:
+                    # Its outcome is open, or it is too large: never asked
+                    # again as a new request. Its step may be recorded, so
+                    # the next request opens a new run.
                     self.open.add(ident)
                     self.new_run()
                     return None
@@ -749,6 +767,7 @@ class Session:
             self.step += 1
             self.requests += 1
             self.failures = 0
+            self.refused = None
             if self.config["pause_seconds"]:
                 self.sleep(self.config["pause_seconds"])
             return reply

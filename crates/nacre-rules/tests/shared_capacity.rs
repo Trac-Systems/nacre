@@ -1,9 +1,13 @@
 use nacre_rules::capacity::{
     CapacityController, CapacityParameters, Delivery, DeliveryEdit, DeliveryOperation,
-    DeliveryValues, DeliveryWord, Exponents, FULL_POINTS, POSITION_COST, ParentDelivery,
-    ScaledLimit, ScoreEnvelope, check_after_decay, forward_reserve, routed_coefficients,
-    score_envelope, useful_delivery, work_charge,
+    DeliveryValues, DeliveryWord, Exponents, FULL_POINTS, Maxima, POSITION_COST, PanelPrice,
+    ParentDelivery, ScaledLimit, ScoreEnvelope, check_after_decay, forward_reserve,
+    routed_coefficients, score_envelope, useful_delivery, work_charge,
 };
+
+fn plain(service: u128) -> Maxima {
+    Maxima { service, job: 0 }
+}
 
 const PARAMS: CapacityParameters = CapacityParameters {
     window: 144,
@@ -25,6 +29,8 @@ const PARENT: ParentDelivery = ParentDelivery {
     panel: LAUNCH_PANEL,
     service: 16_339_945_549_728,
     coefficients: 197_897_824,
+    test: 0,
+    job: 0,
 };
 const PANEL_10B: u128 = 2_510_962_469_018_880;
 const PANEL_320B: u128 = 15_088_062_602_465_024;
@@ -521,37 +527,42 @@ fn packing_score_and_forward_equality() {
     assert_eq!(service, 5_840_009_595_110_594);
     let reserve = forward_reserve(PANEL_320B, 0, service).unwrap();
     assert_eq!(reserve, 36_016_135_873_782_466);
-    let one = check_after_decay(PARAMS, PANEL_320B, service, 12, 4).unwrap();
+    let one =
+        check_after_decay(PARAMS, PanelPrice::plain(PANEL_320B), plain(service), 12, 4).unwrap();
     assert_eq!(
         one,
         ScoreEnvelope {
             live: reserve,
             landing: reserve,
-            slots: 1
+            slots: 1,
+            standalone: 0,
         }
     );
-    one.check_forward(PANEL_320B, service, 0).unwrap();
+    one.check_forward(PanelPrice::plain(PANEL_320B), service, 0)
+        .unwrap();
     assert!(
         ScoreEnvelope {
             landing: reserve - 1,
             ..one
         }
-        .check_forward(PANEL_320B, service, 0)
+        .check_forward(PanelPrice::plain(PANEL_320B), service, 0)
         .is_err()
     );
     let dense = work_charge(&[PANEL_320B; 2], 4_894_921).unwrap();
     assert_eq!(dense, 35_432_006_607_805_952);
     one.check_work(dense, reserve - dense).unwrap();
     assert!(one.check_work(dense, reserve - dense + 1).is_err());
-    assert!(check_after_decay(PARAMS, PANEL_320B, service, 12, 3).is_err());
+    assert!(
+        check_after_decay(PARAMS, PanelPrice::plain(PANEL_320B), plain(service), 12, 3).is_err()
+    );
     assert!(
         check_after_decay(
             CapacityParameters {
                 payload_unit: 75,
                 ..PARAMS
             },
-            PANEL_320B,
-            service,
+            PanelPrice::plain(PANEL_320B),
+            plain(service),
             12,
             4
         )

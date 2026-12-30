@@ -218,6 +218,22 @@ class Cli(unittest.TestCase):
         code, _, err, _ = self.attempt(plan, "ws")
         self.assertEqual(code, 4, err)
 
+    def test_inspection_reports_the_weight_space_budget_estimate(self):
+        code, inspection, err, _ = run_trainer("inspect", *self.common)
+        self.assertEqual(code, 0, err)
+        costs = inspection["weight_space_memory"]
+        windows, length, rank = 16, 128, 8
+        activation = costs["model_bytes"] + windows * length * (costs["token_bytes"] + length * costs["position_bytes"])
+        self.assertEqual(activation, methods.memory_estimate(layout.Config("tiny"), 0, windows, length))
+        estimate = activation + rank * costs["rank_bytes"]
+        self.assertGreater(estimate, activation)
+        plan = self.plan("ws-budget.json", method="weight-space", regions=["lm_head.weight"],
+                         hyper={"rank": rank, "windows": windows, "seq_len": length, "device": "cpu"},
+                         budget={"memory_gb": (estimate - 1) / 1e9})
+        code, _, err, _ = self.attempt(plan, "ws-budget")
+        self.assertEqual(code, 3, err)
+        self.assertIn("activation capture", err["error"])
+
     def test_gradient_then_weight_space(self):
         code, out, err, _ = self.attempt(self.plan("g.json"), "g")
         self.assertEqual(code, 0, err)

@@ -198,7 +198,9 @@ def topic(net, genesis):
 
 def service_reserve(model):
     """Forward room for one future work block, even during long stretches without edits."""
-    return 2 * sum(Work(model).panel().values()) + (1 << 30)
+    from .capacity import PanelPrice, layout_work
+
+    return PanelPrice.of(layout_work(model.profile)).forward_regular()
 
 
 def _point(r):
@@ -334,7 +336,7 @@ def _possible_length(kind, length):
         return (length in (BASE_DRAW_BYTES, SAFETY_DRAW_BYTES, TEXT_DRAW_BYTES)
                 or OutcomeDraw.possible_wire_length(length))
     if kind == 32:
-        return length in (11934, SAFETY_PARAMETER_BYTES)
+        return length in (12084, SAFETY_PARAMETER_BYTES)
     if kind == 35:
         return length in (761, 10950, 20217442)
     if kind == 38:
@@ -361,7 +363,7 @@ def _check_historical_length(inv, policy):
                  else OutcomeDraw.possible_wire_length(inv.length))
         require(valid, "historical draw size")
     if inv.kind == 32:
-        require(inv.length == (SAFETY_PARAMETER_BYTES if policy == 2 else 11934), "historical parameter size")
+        require(inv.length == (SAFETY_PARAMETER_BYTES if policy == 2 else 12084), "historical parameter size")
     if inv.kind == 70 and policy == 2:
         require(inv.length <= 2654, "safety dispute size")
     if policy == 0 and inv.kind == 70:
@@ -1000,7 +1002,7 @@ def check_transport_object(inv, wire, domain, *, policy, header=None, pins=None,
         count = r.count(128, 591)
         require(count > 0, "ancestry count")
         for _ in range(count):
-            SafetyHeader.read(r)
+            SafetyHeader.read(r, rows=None)
         r.finish()
         digest = transport_id(kind, wire)
     elif kind == 70:
