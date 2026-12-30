@@ -408,9 +408,9 @@ def exam_vector(rec, network):
 
 
 def retarget_forks(network, progress):
-    """Two deterministic histories of ordinary work blocks with different median spans."""
+    """Two deterministic histories of ordinary work blocks at different spacings."""
     tips = []
-    for step, end in ((300000, 241), (1200000, 242)):
+    for step, end in ((300000, 8), (1200000, 9)):
         p, mining = network.parent, 0.0
         for _ in range(end):
             result = replay(network, p, Body().encode(), producer=network.keys["producer"].account,
@@ -419,6 +419,7 @@ def retarget_forks(network, progress):
             mining += result.mining_seconds
         tips.append(p)
         progress(f"retarget {step} ms", mining)
+    require([tip.chainwork for tip in tips] == [92, 37])
     require(choose(tips, (0, network.id)) is tips[0])
     return [dict(step_ms=p.times[1]-p.times[0], height=p.height, chainwork=p.chainwork, work=p.work[-1],
                  block=p.id) for p in tips]

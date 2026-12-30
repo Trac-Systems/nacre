@@ -119,6 +119,7 @@ pub(crate) mod manifest;
 pub(crate) mod mcp;
 mod measured;
 mod network;
+mod network_switch;
 #[allow(
     dead_code,
     reason = "Some objects await job adapters and private genesis staging."

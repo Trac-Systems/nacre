@@ -526,6 +526,29 @@ fn follow_round(
     crate::local::follow::test_round(admission, &storage, hello, (Claimed::KEY, &remote), peer)
 }
 
+/// At the activation parent of an upgrade whose rules are missing the
+/// node is read-only and refuses every start of the page's miner, so the
+/// setup read offers none: it shows the miner stopped, with the refusal as
+/// its problem. The setup read itself stays usable.
+#[test]
+fn a_read_only_node_offers_no_page_start() {
+    use crate::local::codec::Value;
+    let shared = TempTree::new();
+    let boundary = Boundary::new(&shared.0, FIXTURE_ACTIVATION - 1);
+    assert_eq!(boundary.node.check_writable(), Err(Code::Unsupported));
+    let _orders = boundary
+        .node
+        .22
+        .take_orders(boundary.launcher.config().clone(), [4; 32]);
+    let shown = crate::local::page_actions::setup_reply(&boundary.node).unwrap();
+    let field = |name: &str| shown.get(name).cloned();
+    assert_eq!(field("available"), Some(Value::Bool(true)));
+    assert_eq!(field("running"), Some(Value::Bool(false)));
+    assert_eq!(field("state"), Some(Value::String("stopped".into())));
+    assert_eq!(field("problem"), Some(Value::String("unsupported".into())));
+    assert_eq!(field("blocked"), Some(Value::Bool(true)));
+}
+
 /// The follower starts at 10079 and its peer
 /// advertises through 10081, the activation of an upgrade this software
 /// does not support. The candidate ends at the checked 10080, which is

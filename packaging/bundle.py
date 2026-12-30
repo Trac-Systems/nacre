@@ -456,6 +456,28 @@ def release_manifest(manifest: dict, digests: dict[str, str], source_sha256: str
     return released
 
 
+REPLACED_NETWORKS = ROOT / "packaging" / "replaced-networks.json"
+REPLACED_FIELDS = ["version", "network", "tag", "source_revision", "genesis", "bundle_bytes",
+                   "bundle_sha256", "inventory_bytes", "inventory_sha256", "replaced"]
+
+
+def check_replaced_networks(manifest: dict, path: Path = REPLACED_NETWORKS) -> dict:
+    """The tracked record the executable embeds (spec 13 §3.1). A record that maps
+    an earlier network must name the release tag that carries its pair."""
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise BundleError(f"the replaced-network record is unreadable: {error}") from error
+    if not isinstance(record, dict) or sorted(record) != sorted(REPLACED_FIELDS):
+        raise BundleError("the replaced-network record has missing or unknown fields")
+    if record["version"] != 1 or record["network"] != 1 or not isinstance(record["replaced"], list):
+        raise BundleError("the replaced-network record is not version 1 for network 1")
+    if record["replaced"] and record["tag"] != manifest["source"]["tag"]:
+        raise BundleError(f"the replaced-network record names {record['tag']}, "
+                          f"the manifest {manifest['source']['tag']}")
+    return record
+
+
 def build(target: str, out_dir: Path, *, cargo: str = "cargo", jobs: str | None = None,
           link_args: list[str] | None = None, node_modules: Path | None = None,
           source: str | None = None, defer_size_check: bool = False) -> dict:
@@ -556,6 +578,7 @@ def main(argv: list[str] | None = None) -> int:
             digests = {path.name: _sha256_file(path) for path in args.artifacts.iterdir()
                        if path.is_file() and path.name.startswith("nacre-") and not path.name.endswith(".json")}
             manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
+            check_replaced_networks(manifest)
             released = release_manifest(manifest, digests, args.source_sha256)
             if args.out.exists():
                 raise BundleError(f"{args.out} already exists")

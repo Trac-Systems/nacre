@@ -692,7 +692,15 @@ fn manifest_declares_every_target_and_the_spec_commands() {
     );
     assert_eq!(argv("/update/whenIdle"), true);
     let network = argv("/permissions/network");
-    assert_eq!(network, json!(["p2p", "localhost"]));
+    assert_eq!(
+        network,
+        json!([
+            "p2p",
+            "localhost",
+            "github.com",
+            "release-assets.githubusercontent.com"
+        ])
+    );
     assert_eq!(argv("/permissions/money"), true);
     let skill = manifest["skill"].as_str().unwrap();
     assert!(repo().join(skill).is_file(), "missing skill {skill}");

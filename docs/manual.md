@@ -152,11 +152,19 @@ Prepare a fresh data directory with `nacre node provision --data PATH --bundle
 MEMBER --genesis HASH --json`. First confirm the empty private data directory
 and the source directory with `approve-dir --data` and `approve-dir --import`,
 respectively. Renew older approvals before provisioning.
-Use a relative bundle member under the approved import directory and get the
-expected genesis hash from the trusted network definition. The bundle contains
-`genesis.nbe`, `parameters.nbe`, the catalog under `objects/` with filenames
-equal to their lowercase IDs, and the pinned artifacts under `tokenizer/`.
-A founding bundle (the 189-row founding table and Pool 4) also contains
+Use a relative bundle member under the approved import directory. Take the
+expected genesis hash from the published [network definition](../README.md#network),
+never from the bundle. Genesis binds the work rule, the first block's work
+(`InitialWork`) and its limits (`WorkMin` and `WorkMax`). At a new founding,
+the sustained hash rate measured across all miners on this puzzle sets
+`InitialWork` for the ten-minute target. The per-block adjustment applies
+only if genesis binds that rule and `WorkMemory`. Earlier histories keep
+their own rules.
+
+The bundle contains `genesis.nbe`, `parameters.nbe`, the catalog under
+`objects/` with filenames equal to their lowercase IDs, and the pinned
+artifacts under `tokenizer/`.
+A founding bundle (the 193-row founding table and Pool 4) also contains
 `definition/` with the founding document under its own name and definitions 00
 through 15 under their published filenames; typed `.nbe` inputs beside them are
 not installed. The node rebuilds the genesis from these sources at every start
@@ -544,11 +552,32 @@ shows every effect and fee, asks for the key and hands the transaction to the ru
 which sends it with its next block. Mining, following and serving go on meanwhile. A command
 is good for the block the page made it at, so make it right before you run it.
 
-`nacre mining run` runs the node and mines. Stop a running node first, and save
+### Mining
+
+With `nacre node start`, including a start by AgentHub, you can mine from the
+dashboard even when `training/policy.json` sets a payout. In **Mining**, choose
+the payout account and thread count, then confirm **Start mining**. The node saves
+the choice for this data directory and resumes mining at the next node start.
+
+While the dashboard miner runs, it is the node's only block producer. The training
+producer pauses, but training previews and filings continue with the training payout.
+The miner checks for a released opening due in the next block, then a queued
+commitment in its registration window, then a queued transfer. It mines an empty
+block if nothing is ready. Block rewards go to the account chosen on the page.
+**Stop mining** clears the saved start and returns production to the training
+producer without stopping the node.
+
+Only the dashboard can read `work/mining-setup`. When `available` is true, `state`
+is `startable`, `starting` (a saved start is pending), `running` or `stopped`
+(see `problem` for the cause). A failure returns production to the training
+producer but leaves the saved start in place. In the `mining-run` state, the
+page cannot start or stop the miner separately.
+
+`nacre mining run` runs the node and miner together. Stop a running node first, and save
 `{"version":1,"payout":"..."}` as `mining.json` in the `.nacre` folder of your home
-directory, readable only by you. The page shows both with your own values.
-This separately approved runner continues unattended across templates and
-blocks. The one-use MCP approval applies to an MCP launch.
+directory, readable only by you. This separately approved runner carries the same
+training work and continues unattended across templates and blocks. The one-use
+MCP approval applies to an MCP launch.
 
 The miner works only while the node is connected and current. It needs a running
 transport, a usable peer, the saved `node sync` job running and a finished sync round in
@@ -558,8 +587,8 @@ the reason in `warning`: `no-transport`, `no-peer`, `not-following`, `catching-u
 `resource-limit`. `node logs` records each wait and each resume. A block found while the
 node is not ready is not published. `mining run` does not start without its transport.
 Mining ends if the transport stays down for two minutes, the mining thread fails or the
-node refuses work for about ten minutes in a row. The node then stops through the guarded
-stop, as `node stop` does, and the command exits with status 3. Only on a private network,
+node refuses work for about ten minutes in a row. With `mining run` this also triggers
+the guarded node stop and the command exits with status 3. Only on a private network,
 ID 4 or above, does `"isolated":true` in `mining.json` let the node mine without peers.
 
 To cap the whole service, including the transport and other child processes, save
@@ -827,13 +856,32 @@ archive is stopped or does not answer within 15 seconds, `unauthenticated`
 for a revoked or expired handle, and `missing-data` when it answers without
 custody or availability.
 
-The work status describes the next child of the verified block. Its mode
-indicates a full dataset, light cache or skipped work check. Inspect readiness,
-the reported branch and any warning before using work status for operations.
-This is separate from the score-check setting. A pending deadline reports the
-nearest obligation. If stopping returns `busy`, check the reported deadline
-and live windows before trying again. After restart or branch replacement,
-recheck branch, deadlines and authority before resuming.
+In `node status`, `work.difficulty` gives the work required for the next child
+of `verified`, or `null` if unavailable. Block 1 uses `InitialWork`. Under
+the per-block rule, nodes calculate each later block's work from recent
+timestamps on its branch through its parent. A block's own timestamp first
+counts toward its child's work. The work mode indicates a full dataset,
+light cache or skipped work check, separate from score checking. Check
+readiness, the branch and any warning first.
+
+Ten minutes is the target interval across the network. A solve can take
+arbitrarily long. If miners leave, the next block still requires the work
+already set by its parent. Waiting alone never changes it. Local timeouts
+for lost transport or repeated work refusals do not limit solve time.
+
+The [work simulation](../spec/06-consensus.md#work-response-and-timestamp-skew)
+uses the mean time for each solve. The table shows how long it took for block
+intervals to stay in each range after the rate changed, rounded to minutes.
+
+| Hash rate change | 5–20 minutes | 9–11 minutes (within 10% of target) |
+|---|---:|---:|
+| Tenfold drop | 238 | 334 |
+| Tenfold rise | 62 | 237 |
+
+A pending deadline reports the nearest obligation. If stopping returns
+`busy`, check the reported deadline and live windows before trying again.
+After restart or branch replacement, recheck branch, deadlines and
+authority before resuming.
 
 If a checked status or mining read returns `missing-data` with “Retry the
 read,” retry after the transient gap clears. An ordinary `unverified` error

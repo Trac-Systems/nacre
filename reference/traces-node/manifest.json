@@ -6,13 +6,13 @@
   "test_only": true,
   "approved": false,
   "test_network": 4,
-  "test_genesis": "730b968ca6f40752b0a2c4026041cf0d7446d20d986b228637083c0e054e614f",
-  "default_genesis": "c6da0fabd3da154c117f650857bb1b2602a3c71ffbeea6402f1857d5b416b8e5",
+  "test_genesis": "583d0a13b1db4b6e69e47f8cb529ec3c1ab61b63990463daf675478db82d05d3",
+  "default_genesis": "96784fe4936286469716116fed317b7a7cbe8b9c27df564c499570568ff19b4b",
   "parameters": {
-   "prepared_default": "5af0cb2bd871ba39bd4cb2f99af303bcd0772eefc1632dd7e403199ad9a9cb5c",
-   "prepared_tiny": "e9ae6e1acae25bbaf782ce82eaf57f818acde80db323bb404e9d113ab3dc92b9",
-   "active_default": "3afa1b25ebbb047cb9dfad2b7a373a38c6a436269538890c17b8cf87c2441921",
-   "active_tiny": "e8f28e0f87c6aa81c139276e3fb172c3b7ad14eb8c555132390797b1d9d67f14"
+   "prepared_default": "33dd59090255bfe5347f25c37812912783b439712d70837ab92cfad835ed3b03",
+   "prepared_tiny": "4127c1db83e2135c6b1744f766061f4a497fd09b4eaef9fc98107f8b17f03fe7",
+   "active_default": "4ad87ad255af24f9ef1bb55f8370c1ba345b7f4291f2df8a5ea7a89f23740cca",
+   "active_tiny": "6a2041e864898f042a2bce058e609390cb236baebeda5caffb8eae53c19708d0"
   },
   "report": {
    "sha256": "592e401ee31baa85d547ad5c5f266b9b081dee45cd5fc9278770ee4efb694073",
@@ -46,22 +46,22 @@
     [
      "wire/pins.json",
      "/parameters/prepared_default",
-     "5af0cb2bd871ba39bd4cb2f99af303bcd0772eefc1632dd7e403199ad9a9cb5c"
+     "33dd59090255bfe5347f25c37812912783b439712d70837ab92cfad835ed3b03"
     ],
     [
      "wire/pins.json",
      "/parameters/prepared_tiny",
-     "e9ae6e1acae25bbaf782ce82eaf57f818acde80db323bb404e9d113ab3dc92b9"
+     "4127c1db83e2135c6b1744f766061f4a497fd09b4eaef9fc98107f8b17f03fe7"
     ],
     [
      "wire/pins.json",
      "/parameters/active_default",
-     "3afa1b25ebbb047cb9dfad2b7a373a38c6a436269538890c17b8cf87c2441921"
+     "4ad87ad255af24f9ef1bb55f8370c1ba345b7f4291f2df8a5ea7a89f23740cca"
     ],
     [
      "wire/pins.json",
      "/parameters/active_tiny",
-     "e8f28e0f87c6aa81c139276e3fb172c3b7ad14eb8c555132390797b1d9d67f14"
+     "6a2041e864898f042a2bce058e609390cb236baebeda5caffb8eae53c19708d0"
     ],
     [
      "wire/pins.json",
@@ -297,22 +297,22 @@
     [
      "transitions/history.json",
      "/genesis",
-     "730b968ca6f40752b0a2c4026041cf0d7446d20d986b228637083c0e054e614f"
+     "583d0a13b1db4b6e69e47f8cb529ec3c1ab61b63990463daf675478db82d05d3"
     ],
     [
      "transitions/history.json",
      "/default_genesis",
-     "c6da0fabd3da154c117f650857bb1b2602a3c71ffbeea6402f1857d5b416b8e5"
+     "96784fe4936286469716116fed317b7a7cbe8b9c27df564c499570568ff19b4b"
     ],
     [
      "transitions/history.json",
      "/first/block",
-     "4c0d4a2fa0d0e4b2e3b235f266ffe661818ca74959b1a5af3e667bf850b0f3e1"
+     "2f5cb13248844fb600b3e782709846db48f64bc81ca2aef0f30afc5a9970c640"
     ],
     [
      "transitions/history.json",
      "/cases/prepared/post/block",
-     "fb18a1d620e81b45ff9e33b622bcbaa8730a50b5044b371e8fce79d5ef3f41e0"
+     "d7d86af1a7c7ae3d60f1d727d5071a779a84126e3c84295e78d0f4437d2fda2f"
     ],
     [
      "transitions/history.json",
@@ -322,27 +322,27 @@
     [
      "transitions/history.json",
      "/cases/prepared/lock/block",
-     "f7b8da54c230fefa0c4dbc189eebe017ac287cf01d49c5eb35b91bdc3ec04906"
+     "16be9c4519e1908a4e3e6706cdc6f0e50d8ad3d66bef4291e4c8ac480dc5906f"
     ],
     [
      "transitions/history.json",
      "/cases/prepared/active/block",
-     "39f81cf8e866f6cafb4ac9399dbb76d8ecc62b16bec6c62c350021f191d86ed1"
+     "0c32dbdda145a6abcee7c98385da4a15f93a6f19323114830a770d39cf3187cf"
     ],
     [
      "transitions/history.json",
      "/cases/prepared/rejected/block",
-     "00f44dca7c2a43974f4a1c31eb6943f982234fc051b76bac37543b0f1761dab4"
+     "deda2c393a4d371504073ffee9175ab7d122f4511733c7023362183291065225"
     ],
     [
      "transitions/history.json",
      "/cases/prepared/zero_scale/block",
-     "61d8d90fd382407ccb0706d72d1d0ea33bdc6a78cec5936ea053d50fb51885cd"
+     "e86141d2022f40471ae6723b108fe5354b80cd4983107c258c3e9103ff0a21cd"
     ],
     [
      "transitions/history.json",
      "/cases/drift/failed/block",
-     "38654fd795ce1163b8fa9f6aaad91f6029ff39cb363a17863b513550ea0f3c33"
+     "2735dde6d45ab9c8e0827a585ec528f4c86212cb9522ddf67514f996d5d985a8"
     ],
     [
      "transitions/history.json",
@@ -369,8 +369,8 @@
     "landings/README.md",
     "landings/SHA256SUMS",
     "landings/funded/ancestry.nbe",
-    "landings/funded/commitments/b4b3465447b30826f5a90201aecb2ebe113f906c9ba564c2cd2dfa6b8dd9a8d4.nbe",
-    "landings/funded/commitments/fbceb7f976341d648010fa373eb1733f0778a0cfc56ba7baeaa03682d89f9998.nbe",
+    "landings/funded/commitments/3768ba223bdf8fe54b88d89bc3a5eea077b78636167fcc26d1cbb3fdd7e98877.nbe",
+    "landings/funded/commitments/474071de25cc4d6b0420dcc51d1837ffb5f6631978750b09407af279120dd502.nbe",
     "landings/funded/draw.nbe",
     "landings/funded/expected.json",
     "landings/funded/landing.body",
@@ -381,7 +381,7 @@
     "landings/funded/work-key.nbe",
     "landings/simulated-retrieval.json",
     "landings/zero-bond/ancestry.nbe",
-    "landings/zero-bond/commitments/b094fed0d95dff1c7f2c7633480b4c027d59943ec8830b43cced213fcc5bd911.nbe",
+    "landings/zero-bond/commitments/5e959f46db66d0edd5b696194e7f69432e8b94ea74d3c54847d92f10990ec07b.nbe",
     "landings/zero-bond/draw.nbe",
     "landings/zero-bond/expected.json",
     "landings/zero-bond/landing.body",
@@ -392,8 +392,8 @@
    ],
    "pinned": [
     "landings/funded/ancestry.nbe",
-    "landings/funded/commitments/b4b3465447b30826f5a90201aecb2ebe113f906c9ba564c2cd2dfa6b8dd9a8d4.nbe",
-    "landings/funded/commitments/fbceb7f976341d648010fa373eb1733f0778a0cfc56ba7baeaa03682d89f9998.nbe",
+    "landings/funded/commitments/3768ba223bdf8fe54b88d89bc3a5eea077b78636167fcc26d1cbb3fdd7e98877.nbe",
+    "landings/funded/commitments/474071de25cc4d6b0420dcc51d1837ffb5f6631978750b09407af279120dd502.nbe",
     "landings/funded/draw.nbe",
     "landings/funded/expected.json",
     "landings/funded/landing.body",
@@ -404,7 +404,7 @@
     "landings/funded/work-key.nbe",
     "landings/simulated-retrieval.json",
     "landings/zero-bond/ancestry.nbe",
-    "landings/zero-bond/commitments/b094fed0d95dff1c7f2c7633480b4c027d59943ec8830b43cced213fcc5bd911.nbe",
+    "landings/zero-bond/commitments/5e959f46db66d0edd5b696194e7f69432e8b94ea74d3c54847d92f10990ec07b.nbe",
     "landings/zero-bond/draw.nbe",
     "landings/zero-bond/expected.json",
     "landings/zero-bond/landing.body",
@@ -417,22 +417,22 @@
     [
      "landings/funded/expected.json",
      "/block",
-     "8cb62ea49c259f22f8d4b0961d444b91c04d02be7f010d9537c467aeb0f9e039"
+     "ae0f320aee8220d00ac4f2dbac401301a8add233beca7d4c1fdaf972fe9e4222"
     ],
     [
      "landings/funded/expected.json",
      "/draw",
-     "f43d9a53b3b77ce6c3badd9d31dab4b405c193cc8a70a345af65213916887626"
+     "c7942baa3905651318b56794b9b144df06645a77b8f86599cff030ffd4defe53"
     ],
     [
      "landings/funded/expected.json",
      "/item_root",
-     "fe5cbdad837456f178c7043cedeed164a2cd3fb873ebb7ddf05cb8b551943e91"
+     "5c35d7c45525d8d6360235e6294c91cf92a6b61e3d2ca2662bad7e611d8a3f18"
     ],
     [
      "landings/funded/expected.json",
      "/state",
-     "46410fdacf674aed93db5f8b866368ab5caffffc5d676f3e9ffe31e9d68885ff"
+     "330fbf8030707e10eca14771b164c39c53b66cdc898a51f60508a6c1d90b29b1"
     ],
     [
      "landings/funded/expected.json",
@@ -447,7 +447,7 @@
     [
      "landings/funded/expected.json",
      "/gain",
-     2140841634
+     2138425940
     ],
     [
      "landings/funded/expected.json",
@@ -457,22 +457,22 @@
     [
      "landings/zero-bond/expected.json",
      "/block",
-     "05990fc688b3a967cd89670e698639129c8fa4ef1957abfdf5275a070dd87864"
+     "7d48b4c1ea69b6db9d5da206670240a7bc0c3805da0cfef6971d382b279150ff"
     ],
     [
      "landings/zero-bond/expected.json",
      "/draw",
-     "fb7ee851ea4ff3d0567c8dba58e38fbfa6c44aaeefd384c25482522821682c33"
+     "7aa18cbb28fc3cbd3b5195f92371bd1e0d7f127dfd2c374a481c47e8915f18e7"
     ],
     [
      "landings/zero-bond/expected.json",
      "/item_root",
-     "51db3a38492ad57209310270d1024f74ea46b235239d2aafbaaa1a4ec148eee5"
+     "60b1443a7c62dd7a52d7648b1cc2b0447572a070b3cfb5ed2ee77fc076c98e68"
     ],
     [
      "landings/zero-bond/expected.json",
      "/state",
-     "d651119f05516c897996ce12c528a1b0e09d6d6630bb9c28f8156102cef9b50c"
+     "5d77be39e04561ebde7ca141c2905e8121f5d4162dc23b0f2cabb77c80d68f24"
     ],
     [
      "landings/zero-bond/expected.json",
@@ -487,7 +487,7 @@
     [
      "landings/zero-bond/expected.json",
      "/gain",
-     1104772984
+     1103699860
     ],
     [
      "landings/zero-bond/expected.json",
@@ -521,22 +521,22 @@
     [
      "forks/forks.json",
      "/blocks/honest/id",
-     "3bd7938c10d2840d0c32272c4778ee471c19968f1722820323b633adacbc1c6c"
+     "5b3eaf44c91b2a15c38cf78ebab9ceb644c2c8307b239c260505460ae1f6a1a8"
     ],
     [
      "forks/forks.json",
      "/blocks/honest/item_root",
-     "c55b5da0d9dffabed62d4c1b4d2e2360c96d3ae127a48e966624c9621dd866a8"
+     "6450d632215925c0923808f2866a3884f63b01fae0448958338bb64763692c75"
     ],
     [
      "forks/forks.json",
      "/blocks/thinking/id",
-     "3d07fd6b9c1450f3ea21651429b76197de233f8ede890fccb069bd90ba1bb276"
+     "d2405e712bab27ed3572776b09497bd2a9e934299997bd139d10d73b8772132b"
     ],
     [
      "forks/forks.json",
      "/blocks/first-value/id",
-     "f029381b2780c8f18c5ad141c29f3f1e12d68d52e159c325dd62beba5ed7f3fb"
+     "910cedbd9e307b7c7d0089af917db411f6164b31956dccefee6abfb178b1b80b"
     ],
     [
      "forks/forks.json",
@@ -556,7 +556,7 @@
     [
      "forks/forks.json",
      "/cut_raise/selected",
-     "e0bff1c30974956ba39d8679ed68f8c2930c4a487ae197b1d303a6ff03966ffa"
+     "fc6f4147eb4b69c9b38b27b72b06ae6259c950d9ed43e2be13923750d11b5646"
     ],
     [
      "forks/forks.json",
@@ -629,12 +629,12 @@
   {
    "path": "forks/forks.json",
    "bytes": 122505,
-   "sha256": "37341106c00d1be9a132438e4acf9e53d8aaa2127cb1dede2003da618a434079"
+   "sha256": "b72f44ff778771515edb5f81d925e2f4b711988f286c05a5e6f2857c8b7d2fe2"
   },
   {
    "path": "forks/honest-body.zre",
-   "bytes": 90679,
-   "sha256": "a356bf0f57b049dfba363aa3c225b2cfa6dc1c9ac6c2bf3449f5961d5aaa3b90"
+   "bytes": 90685,
+   "sha256": "83b40554ccabbe176709fb7c5f5352b79b64b47aaa609102097eec91764bab81"
   },
   {
    "path": "landings/README.md",
@@ -644,47 +644,47 @@
   {
    "path": "landings/SHA256SUMS",
    "bytes": 2235,
-   "sha256": "76df63c2cad16da5f61f808c653058ae7345bc8ca79bb1e24728ed9785c25aed"
+   "sha256": "9b32be18e32278d0c4d8b6e5e56350285ac98f24d26bb07ae18a2db6907d03d5"
   },
   {
    "path": "landings/funded/ancestry.nbe",
    "bytes": 7683,
-   "sha256": "5f9fba52c04d6d1aebd5a75547b8f6c89736cf7c6f41bc45591d82065503396d"
+   "sha256": "145188966d12a1a3753263d137c4168159b1f771c9c1c036e1274612515d1ffa"
   },
   {
-   "path": "landings/funded/commitments/b4b3465447b30826f5a90201aecb2ebe113f906c9ba564c2cd2dfa6b8dd9a8d4.nbe",
+   "path": "landings/funded/commitments/3768ba223bdf8fe54b88d89bc3a5eea077b78636167fcc26d1cbb3fdd7e98877.nbe",
    "bytes": 3736,
-   "sha256": "0dcf8b189d958c6b0a1e960212183283de6b14598226343c53bfd9bfdfa3c54b"
+   "sha256": "c6c4b9b43e45c46e781b56fff6ee68900bab6c289b8fd0e4ec35b725d7979c3e"
   },
   {
-   "path": "landings/funded/commitments/fbceb7f976341d648010fa373eb1733f0778a0cfc56ba7baeaa03682d89f9998.nbe",
+   "path": "landings/funded/commitments/474071de25cc4d6b0420dcc51d1837ffb5f6631978750b09407af279120dd502.nbe",
    "bytes": 3736,
-   "sha256": "93ccb56dc2ad3b30cb6083c65e1f0a32c4e6b9a91327ae3dc3c9c33f801ffd5c"
+   "sha256": "6c2661b52e175790def48dea905858d457067288377f958312528dcaedfabe87"
   },
   {
    "path": "landings/funded/draw.nbe",
    "bytes": 112819,
-   "sha256": "d25fb844e5878ba1f59425e6bdd11025c41665b27688d62e788957e04722c39e"
+   "sha256": "f2442c592f007e02c2b79e241d15aaf98ff694f490ec5a127d5360f46e272faa"
   },
   {
    "path": "landings/funded/expected.json",
    "bytes": 1255,
-   "sha256": "0c2e6abbceed9bff2a6ee98d766db69f8195a7be0295b8e79c37de4b12f734a9"
+   "sha256": "97e0382c4e3b8754b8e01da92323e77d873128a92706ea1ecb78817f9bd19fba"
   },
   {
    "path": "landings/funded/landing.body",
    "bytes": 202330,
-   "sha256": "cbb6d0e05ec54b3237100d8fab6589222665f975fce22466956fce7d48d0fb73"
+   "sha256": "f8c1b9b2ce2f2d997b3d0c3469cb0b22aa6de161ab49ff163b7055dce0c1b896"
   },
   {
    "path": "landings/funded/landing.header",
    "bytes": 3997,
-   "sha256": "51b651c90bdd444fa894da5bc3a343f963daab087d1a026b803b6f764ca4ac77"
+   "sha256": "04e7aa834a76d800472d4fd3e0968096c779a8d1e0c2a74f21b6ebb9e6002028"
   },
   {
    "path": "landings/funded/ordinals.nbe",
    "bytes": 6176,
-   "sha256": "ad8a39bed75515b920589eaf4326899494ef43ede1f7dd1788e2a4d7f0171496"
+   "sha256": "4a98104690fe5332211ad672eec57ccc555c308fe0e40e7c4ab2214d4f931b58"
   },
   {
    "path": "landings/funded/payloads/036b876c207c1dcc53def7f8adaf9926a8cca171e884a2b7f91afdb37ea7de96.nbe",
@@ -699,7 +699,7 @@
   {
    "path": "landings/funded/work-key.nbe",
    "bytes": 32,
-   "sha256": "8b045d2115b46d1a0fab5292221243057a4ee2df803334bbe87d2918d053c711"
+   "sha256": "0a3f2d29bcc44b5893eed3d7c8cefa688e9fb2fd75801d68e6b6976dd4392de2"
   },
   {
    "path": "landings/simulated-retrieval.json",
@@ -709,37 +709,37 @@
   {
    "path": "landings/zero-bond/ancestry.nbe",
    "bytes": 7683,
-   "sha256": "002c6fbb4a93dec07d893348064cf40de3ae0dfc97ac46686af62c61d900dac9"
+   "sha256": "cf13bdf062e19253f3241def78966e2e1b39eb52850310ee0c66497b403cf055"
   },
   {
-   "path": "landings/zero-bond/commitments/b094fed0d95dff1c7f2c7633480b4c027d59943ec8830b43cced213fcc5bd911.nbe",
+   "path": "landings/zero-bond/commitments/5e959f46db66d0edd5b696194e7f69432e8b94ea74d3c54847d92f10990ec07b.nbe",
    "bytes": 3736,
-   "sha256": "2ae56d5b89ddba6b79d2fcd2a2425ecf9151e5f1a645d482a5a7b8fa3e9fcde3"
+   "sha256": "f34bb9e5017732a94c8cd44ab676e48d1d35bd4e9c05ad932974f80dd5fbffb3"
   },
   {
    "path": "landings/zero-bond/draw.nbe",
    "bytes": 112819,
-   "sha256": "dd5e09728dcdf0d94427f7e692a0642d4387754005b9707f86c2201e7f0ebe16"
+   "sha256": "6b806b2675a19fc83826fd915415b99d3f2ef95f7f88004a5878243a4c89c607"
   },
   {
    "path": "landings/zero-bond/expected.json",
    "bytes": 1085,
-   "sha256": "7c751f8ab1dcb16caf3caf3a83a0d0028765b7d29fd83466d9b2eaf6d1d276d5"
+   "sha256": "248c41da6749aa00f52369a924b37d13a0fe5486462afbec3744b740d9fc8a5c"
   },
   {
    "path": "landings/zero-bond/landing.body",
    "bytes": 84271,
-   "sha256": "7b12cb29e3289a2ea59e2f0323654d102df35248befb53b8d4e8ced952424f0f"
+   "sha256": "daae5e4e71591223de50165ea2c183238c9533f730f2636418bf20655751cf17"
   },
   {
    "path": "landings/zero-bond/landing.header",
    "bytes": 591,
-   "sha256": "19dc1de4bd6eddd6f8c6c0aeb3bf205a1a40a7ed557bbc27e2ab96cda14fc40a"
+   "sha256": "d280ce676024c1a12a8860acb71a382223063484e7565451746c8578c6040d87"
   },
   {
    "path": "landings/zero-bond/ordinals.nbe",
    "bytes": 6176,
-   "sha256": "ce4e825402354fec5e4ad5fcdbcd16843ee3279993a89481d5a865592469a9b9"
+   "sha256": "4640169a9d9efd2740c985117b7a580b18e42ae5fa4ccc520856f15374670746"
   },
   {
    "path": "landings/zero-bond/payloads/730d114665cb86d3f58ef20bbedecdb56c7c0982c22fa1b17d470a7a621b8716.nbe",
@@ -749,7 +749,7 @@
   {
    "path": "landings/zero-bond/work-key.nbe",
    "bytes": 32,
-   "sha256": "8b045d2115b46d1a0fab5292221243057a4ee2df803334bbe87d2918d053c711"
+   "sha256": "0a3f2d29bcc44b5893eed3d7c8cefa688e9fb2fd75801d68e6b6976dd4392de2"
   },
   {
    "path": "prices/README.md",
@@ -769,17 +769,17 @@
   {
    "path": "transitions/SHA256SUMS",
    "bytes": 319,
-   "sha256": "ea9e1ceec719e0effec6cc42624cf704364ea4e9f7c096dc75b90fa2a490b1f3"
+   "sha256": "3f1060c6e0044025fc235850a80e4567fe80bbb386b7e8ca66c005f70ecc9111"
   },
   {
    "path": "transitions/history.json",
-   "bytes": 1558355,
-   "sha256": "5d7ad6a90c87f81ffb2cf192af0e8a0e9c742ce54de944c172de4f69515db96c"
+   "bytes": 1562281,
+   "sha256": "9349d7860e4af6f8439af020fa8dc4267046c10cbddce3afc17a71f208d44841"
   },
   {
    "path": "transitions/history.jsonl.gz",
-   "bytes": 2742131,
-   "sha256": "d05b44d02756c2e82a052abeea7b7da072e052af94088acc3aa8ce57c3fe23fd"
+   "bytes": 2759610,
+   "sha256": "98dcd553da1d832edf1925d547025435a3763f46cedc0f49e7bb610b4cc6de49"
   },
   {
    "path": "transitions/report.txt",
@@ -809,12 +809,12 @@
   {
    "path": "wire/pins.json",
    "bytes": 2059,
-   "sha256": "2d473e3eb5235d2dd87b54dca98d7cc56e22122a74605c6926336ee0f12c4735"
+   "sha256": "8ac30bf4d043324a91ede28773a3bcab2bcd95cba6e83f77a6505719828c8546"
   },
   {
    "path": "wire/reader-vectors.txt",
    "bytes": 3823,
-   "sha256": "b30d580f49ed004da1545a273b3fbd4629a49a7e7fde9ebdfb8ceaefa79ad5ca"
+   "sha256": "03b971550612a4aca4d92e5b5bc1f58b20e04dd8d51ed56aa018c11258f57829"
   },
   {
    "path": "wire/recipe.py",
@@ -825,7 +825,7 @@
  "immutable": [
   {
    "path": "spec/traces/SHA256SUMS",
-   "sha256": "a7ffe47d20fb329e6278d5d6a4a22adf084924be18a1773b4c3670967fb42ce3"
+   "sha256": "d85d529f072b0c27d71b438f7fbac641c169122cbdf93ece0bb2852849d0fac6"
   },
   {
    "path": "spec/traces/SOURCE_REVISION",

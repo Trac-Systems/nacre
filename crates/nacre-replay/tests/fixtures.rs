@@ -73,10 +73,10 @@ fn authenticate_all_traces_and_install_patches() {
                 72,
                 [7349, 444, 458, 765],
                 [
-                    "3d22ed6954c21220bc6e97c4caae40921fa2e59889a34764843905929310cd7f",
-                    "c932c8c217cca0bf580bda26b272b2cb18ad951cba0bb0199504bbcf407b64ac",
-                    "f1749224056e26ff9443ca1a3ded4da2e9cb05596beca4ae32d231dac7873afd",
-                    "a48110f57b187e2adfe0c64c7856f516bbaa3b13fbb23e5a6c54dd4873e293dd",
+                    "96784fe4936286469716116fed317b7a7cbe8b9c27df564c499570568ff19b4b",
+                    "d75316d022db1f3c8f5293cbdf571ef99ea7830c8fac714af1251948c8d89252",
+                    "9676ced3fb7408038e8d23f0b8cc385ef3e4394df6841eccc6b8923461e5e03f",
+                    "cee2c8374cbcc7a0f1d43eaffaaf63e5da41ba56c9845590590b8d464958803e",
                 ],
             ),
         };

@@ -533,11 +533,13 @@ pub(in crate::local) const SCHEMAS: &[(&str, &str)] = &[
     // phrase of a new wallet, shown there once.
     ("NewAccount", "{account:Account,phrase:Text<1024>|null}"),
     // The host mining choice the page reads before it starts or stops the
-    // miner. `running` is a miner the page started on this node.
+    // miner. `running` is a miner the page started on this node. `state` is
+    // running, starting, stopped, startable or mining-run. `blocked` is a
+    // node that refuses every start now, for the reason in `problem`.
     (
         "MiningSetup",
         "{payout:H|null,threads:U|null,start:B,running:B,problem:Label|null,cores:U,\
-        default_threads:U,available:B}",
+        default_threads:U,available:B,state:Label,blocked:B}",
     ),
     // `to`, `asset` and `amount` are set for a single plain transfer only.
     (

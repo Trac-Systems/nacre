@@ -40,10 +40,16 @@ nonzero fields and historical dependencies separately. The header
 authenticates the resulting state. Matching snapshot file hashes alone say
 nothing about earlier scoring.
 
-The node must reconstruct the lookback needed for retargets, puzzle keys,
-gain demand, live trials, live claims, provider history and rollback before
-validating a child. Every transition beyond the trust boundary receives the
-ordinary checks, including the reversible suffix. The initial minimum
+Under the per-block rule, retain the work of each parent needed to
+extend a branch, verify a page or roll back. Keep at least the last
+\(\max(\mathrm{Median},4)\) authenticated headers through that parent
+(11 by default), or all back to genesis if fewer exist. The two
+filtered times need four timestamps.
+
+Before validating a child, also reconstruct the history needed for puzzle
+keys, gain demand, live trials, live claims, provider history and rollback.
+Every transition beyond the trust boundary receives the ordinary checks,
+including the reversible suffix. The initial minimum
 retention is \(\max(100,24+1,18+24)=100\) blocks, counting every block
 with or without an improvement. Outstanding claims, older rules, active
 readers and timing history can require more. Persistent model facts and

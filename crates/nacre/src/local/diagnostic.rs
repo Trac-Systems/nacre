@@ -151,6 +151,7 @@ fn safe_warning(warning: &str) -> bool {
     }
     let mut remaining = warning;
     for choices in [
+        &[super::network_switch::MOVED][..],
         &[FINALITY_STOP][..],
         &[VM_PREPARING, VM_FAILED, VM_UNAVAILABLE][..],
         &[COVERAGE][..],

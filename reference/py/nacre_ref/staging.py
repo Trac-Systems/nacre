@@ -870,7 +870,10 @@ def validate(postings, book, p, proposal, rules):
     checked = postings.catalogs.get(roots.catalog_key(rules))
     if checked is None:
         raise Pending("10 §2.1 checked catalog")
-    prior = settings(_object(postings.objects, active, (32, roots.old[32])), legacy=roots.legacy)
+    raw_prior = _object(postings.objects, active, (32, roots.old[32]))
+    # An archived prepared origin keeps the windowed work row; its successor uses the same schema.
+    historical = not roots.legacy and parameters.windowed(raw_prior)
+    prior = settings(raw_prior, legacy=roots.legacy, historical=historical)
     require(prior.get(parameters.OUTCOME_FLAG, (0,))[0] == int(roots.prior_registry is not None),
             "predecessor outcome profile")
     frontier = {(k, v) for k, v in direct.items()}
@@ -884,7 +887,7 @@ def validate(postings, book, p, proposal, rules):
                 raise Pending("10 §2.1 incomplete checked catalog")
             raw = visit(key)
             if key[0] == 32:
-                new = settings(raw, legacy=roots.legacy)
+                new = settings(raw, legacy=roots.legacy, historical=historical)
                 enabled = new.get(parameters.OUTCOME_FLAG, (0,))[0]
                 require(not enabled or roots.registry is not None, "no approved answer credit activation")
                 require(enabled == int(roots.registry is not None), "parameter and Pool policy mismatch")

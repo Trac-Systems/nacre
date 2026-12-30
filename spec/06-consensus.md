@@ -414,33 +414,80 @@ Commitment stamps and draw delays retain their separate 00 definitions.
 
 ### Difficulty and verification
 
-At height i let med(i) sort the last min(i+1,Median) timestamps through
-i, including genesis in range. Take zero-based index count div 2.
-Check every block, with p=h−1. Read bytes 0 through 7 of the
-32-byte Y as LE u64. Widen before comparing. The other 24 bytes
-do not enter this test.
+At height i let t[i] be the header timestamp, with t[0] from Genesis.
+For med(i) sort the last min(i+1,Median) timestamps through i,
+including genesis in range. Take zero-based index count div 2.
+For every child h of p=h−1 use the checked parent branch alone to
+set W. The child's timestamp first enters the calculation for its
+own child. Forks, filings, key changes and 10 transitions use the
+same calculation on their respective histories, without a reset.
+
+Put T=BlockMillis. To compare three timestamps at height i, advance
+each older one by T per missing height. Limit the newest to half an
+interval on either side of their middle value. This lets one slow
+block move work immediately and two confirm a longer delay. Use the
+following filtered time only for the adjustment. Check header time
+against the original median of **raw** timestamps.
+
+```text
+F(0) = t[0]
+F(i) for i >= 1:
+    b = t[i-1] + T
+    c = b if i == 1 else t[i-2] + 2*T
+    m = middle(t[i], b, c)
+    return clamp(t[i], m - T div 2, m + T div 2)
+
+near(a,b) = (a + b div 2) div b
+S = 2^56
+D = 2^17 * WorkMemory * T
+```
+
+Here middle sorts three values and takes index 1. Use checked i128
+for time differences, signed clamps, x and D±x. Widen **before**
+adding offsets or subtracting. A filtered time may exceed u64. Use
+checked u128 for positive factors, work and products. In this rule
+near takes a nonnegative dividend and positive divisor and rounds
+ties up. Round at each indicated operation, including every square.
 
 ```text
 require med(p) < time_ms <= med(p) + BlockDrift
-W = InitialWork if p=0 else W[p]
-if p >= 2*WorkWindow and p mod WorkWindow = 0:
-    goal = WorkWindow * BlockMillis
-    span = med(p) - med(p-WorkWindow)
-    W = clamp((W[p] * goal) div clamp(span,goal div 2,2*goal), WorkMin, WorkMax)
+if p == 0:
+    W = InitialWork
+else:
+    require WorkMin <= W[p] <= WorkMax
+    s = clamp(F(p) - F(p-1), -BlockDrift, BlockDrift)
+    x = T - s
+    f = near(S * (D + x), D - x)
+    repeat 16 times:
+        f = near(f * f, S)
+    v = near(W[p] * f, S)
+    if v == W[p] and 2 * W[p] * abs(x) > max(s,0):
+        v = W[p] + 1 if x > 0 else W[p] - 1
+    W = clamp(v, WorkMin, WorkMax)
 require header.work == W
 require u64_le(Y[0..8]) < (2^64 div W)
 chainwork[h] = chainwork[p] + W
 ```
 
-Compute the threshold in u128. Equality fails. W=1 accepts every
+Recompute starting at height 2, even for an empty block. If rounding
+would leave work unchanged, take one step when the rate inferred
+from a positive s puts target work W[p]*T/s more than half a unit
+away. Equality holds work steady. A nonpositive s always calls for
+an increase. This avoids getting stuck at small work. Use the integer
+comparison above even at s=0. Apply the bounds before narrowing.
+At the fixed settings −13800000 ≤ x ≤ 15000000 and D=865075200000.
+Both D±x are positive. The factor increases with x and every rounded
+iterate lies between 0 and 10S (check the two endpoints). Thus even
+the largest square is below 2^119 and the work product below 2^123.
+There is no fractional state to store. If required history is missing,
+the check is pending. Never pad a page boundary as genesis.
+
+Read only bytes 0 through 7 of the 32-byte Y as LE u64. Widen before
+comparing. Compute the threshold in u128. Equality fails. W=1 accepts every
 output. For W=6000000 the largest passing word is 3074457345617.
 Check linkage, domain, median and expected W before running the
 VM. Credit W in the branch index only after full block validation.
-At the proposed WorkWindow the first adjustment applies at 241.
-With W[240]=6000000 and
-goal=72000000 ms, spans 36000000, 72000000 and 144000000 give
-12000000, 6000000 and 3000000. Coincident medians use the lower
-span clamp. Only these work rules use timestamps. No local clock check.
+Only these work rules use timestamps. No local clock check.
 Every other period, including trials, maturity, finality, delivery
 windows and voting, counts blocks.
 
@@ -458,6 +505,160 @@ Competing branches, replacements and filings can add both costs.
 A light client skipping work trusts its chosen checked checkpoint or
 serving validator for fork choice and validation under 12. Light
 RandomX is full puzzle verification.
+
+### Work test vectors
+
+Use the 06 defaults and t[0]=0. For a first block at 300000 ms,
+W[1]=6000000, b=c=600000 and F(1)=300000. For its child x=300000.
+The first division gives 72057644015746530, the sixteenth square
+after rounding gives 75408519692552727 and W[2]=6279021.
+Chainwork through height 2 is 12279021. Reject either adjacent W
+even with a passing puzzle. At p=1 the legal child time range is
+300001..14700000 inclusive. Both endpoints require that same W.
+
+For each row start again and set t[i]=i times the spacing in ms.
+
+| Spacing | F(1), F(2) | W[2], W[3], W[4] | Chainwork through 4 |
+|---:|---|---|---:|
+| 300000 | 300000, 600000 | 6279021, 6571017, 6876592 | 25726630 |
+| 600000 | 600000, 1200000 | 6000000, 6000000, 6000000 | 24000000 |
+| 1200000 | 900000, 2100000 | 5733378, 5235152, 4780221 | 21748751 |
+
+With the tiny overrides, eight blocks at 300000 have W=8 through 15
+and sum 92. Nine at 1200000 have W=8,7,6,5,4,3,2,1,1 and sum 37.
+Given eligible branches from the same genesis, choose the shorter.
+Undo to genesis and reproduce each sum independently.
+
+For a reversal take t[i]=i*T through 10, then 17T,18T,13T,14T.
+All four pass the raw median check. At 11..14 the filtered times are
+6900000,10800000,11100000,8400000. W[12..15] is
+5733378,3477470,3639184,6000000. For the last update s=−2700000.
+Repeat with only the required authenticated tail at the page start.
+
+These are arithmetic tests with supplied s, independent of reachability.
+The first and last exercise the signed clamp endpoints. Also pass
+differences one ms outside and require the respective endpoint result.
+
+| s (ms) | Final f | Child W for parent 6000000 |
+|---:|---:|---:|
+| −14400000 | 699379133552540783 | 58235011 |
+| 0 | 78915274901199434 | 6571017 |
+| 599999 | 72057604955767588 | 6000001 |
+| 600000 | 72057594037927936 | 6000000 |
+| 600001 | 72057583120089892 | 5999999 |
+| 14400000 | 8904498739349408 | 741448 |
+
+At s=300000 a parent at WorkMax stays there and a tiny parent at 1
+rises to 2. For tiny W[p]=8, s=640000 leaves 8 (exactly half a unit)
+and s=640001 gives 7. At s=900000 a parent at WorkMin stays there. With
+WorkMax=2^63 and W[p]=2^63, s=14400000 gives 1139775838636724224.
+For t[0]=2^64−2 and t[1]=2^64−1 the timestamp is valid and
+F(1)=t[0]+300000. No u64 child time exceeds med(1).
+
+### Work response and timestamp skew
+
+The following analysis explains the settings. Only the integer steps
+above determine validity. Write H=WorkMemory*T=6600000 ms. The factor
+approximates exp(x/H) by raising (D+x)/(D−x) to 65536. A short time
+constant lets work follow departures. With s=T the result is
+exactly f=S, so there is no rounding drift. Near the target with
+regular arrivals the filter passes the current time. For
+mean spacing r times T, the continuous approximation to the next
+ratio is r exp((1−r)/11). Its slope at 1 is 10/11, giving a
+non-oscillating return. Integer rounding can leave a small steady error.
+
+For a reproducible integer simulation begin with 20 blocks at T,
+W=6000000 and elapsed clock equal to the last timestamp. For each of
+1000 further blocks at R hashes/s, advance that clock by
+`near(1000 * 2^64, R * (2^64 div W))` ms. This uses the exact success
+threshold. Set the timestamp to the clock plus any skew, clamped to
+[med(p)+1,med(p)+BlockDrift]. Keep elapsed time independent of the
+clamp. Recompute W after every block. Each recovery column gives the
+first interval that stays in band through the run, its start time
+since the rate change and its duration, all times in ms.
+
+| R | First three intervals | 300000..1200000 (index, start, duration) | 540000..660000 (index, start, duration) | Steady interval, W |
+|---:|---|---|---|---|
+| 10000 | 600000, 600000, 600000 | 1, 0, 600000 | 1, 0, 600000 | 600000, 6000000 |
+| 1000 | 6000000, 5733378, 2529757 | 4, 14263135, 1168120 | 9, 20051827, 614858 | 600000, 600000 |
+| 100000 | 60000, 62790, 68144 | 25, 3691662, 303422 | 49, 14242618, 544577 | 600000, 59999952 |
+| 1600 | 3750000, 3583361, 2223380 | 5, 10971564, 1106318 | 21, 23507997, 655813 | 600000, 960000 |
+
+The tenfold drop returns to the factor-two band in 238 minutes
+and to 10% in 334 minutes, rounded to minutes. The rise takes 62
+and 237 minutes respectively. At 1000/s the third timestamp is limited
+to 12600000 ms past the change, even though 14263135 ms have elapsed.
+The duration reaches
+593704 ms at interval 10 and then rises monotonically to its steady
+value at 88. At 100000/s the steady value holds from 171. At 1600/s
+starting with 960000 instead gives 600000 ms from the first block.
+These are mean-spacing paths. Random solves can take arbitrarily long.
+The first solve after a departure still costs the old W. No change
+occurs without a block, and rates outside the work bounds need not
+give the target spacing.
+
+**Skew bound.** A producer cannot change its own W by dating the block.
+After target spacing, the two advanced prior times agree. Any legal
+stamp can then move F by at most T/2 from schedule. Even the latest
+stamp leaves the next W at least
+`W[p] * 68855573345056758 / S − 1/2` before an upper clamp.
+At the default work bounds this raises the next success probability
+per hash by less than 4.8% relative to staying on time. Divide the
+reciprocal of `68855573345056758 / S − 1/2048` by `1 − 2^−16` to
+cover both rounding and threshold truncation. All producers face
+that same threshold. With independent uniform trials and a fixed
+fraction of attempts on one published parent, the fraction of wins
+in expectation stays that fraction.
+
+Two skewed blocks together can move work further. With irregular
+arrivals the advanced prior times can also disagree. For any fixed
+prior history their separation plus T bounds the range of F(p)
+over **all** choices of t[p]. The signed differences preserve the
+correction when clocks return to normal. Indeed med(i−1) ≤ med(i)
+≤ t[i] for i≥1, so adjacent raw times differ by at most BlockDrift
+in either direction. The filter is monotone in each input and adding
+a common offset adds it to the result. Hence filtered steps satisfy
+the same bound (extend the start at spacing T for this argument).
+Over n=b−a updates, the x values sum to n*T−(F(b)−F(a)). A changed
+interior stamp leaves this sum unchanged once it leaves both endpoints.
+
+More precisely, without work saturation and with every W at least
+1024, the absolute value of
+`ln(W[b+1]/W[a+1]) − (n*T−F(b)+F(a))/H` is at most
+`n * (10^−8 + 1/(M−1))`, where M is the least resulting W.
+For z=x/D, |z| < 1/57000. After the linear term in
+ln((1+z)/(1−z)), the tail is bounded by
+`2*|z|^3/(3*(1−z^2))`. Scaling by 65536 and including fixed-point
+rounding gives less than 10^−8 per update (each rounded factor
+exceeds S/9 and the sum of rounding weights is 131071). Rounding
+and the one-unit correction together err by less than one work unit,
+at most 1/(M−1) in log units. Thus with matching work and clock endpoints even
+clustered skew contributes no cumulative schedule error beyond these
+rounding terms. A minority share alone gives no bound on run length,
+withholding or the accuracy of the chain's clock against real time.
+
+Repeat the 10000/s simulation for 1440 blocks. Skew the first of
+each five or the first two of each ten by the indicated amount
+before applying the legal range. At −1 hour the first proposed
+timestamp equals the median and must be raised by one ms.
+
+| Stamp pattern (20% of blocks) | Shortest ms | Longest ms | Mean ms, nearest |
+|---|---:|---:|---:|
+| One in five, +1 hour | 573338 | 606351 | 599964 |
+| One in five, −1 hour | 593481 | 627902 | 600038 |
+| Two in ten, +1 hour | 349155 | 682172 | 599678 |
+| Two in ten, −1 hour | 503961 | 1030868 | 600470 |
+
+As a variability check, use 10080 intervals at 10000/s. Start u=24301.
+For each interval count draws k through the first u < 2^24, updating
+`u = (1664525*u + 1013904223) mod 2^32` before each test and
+carrying u across intervals. Multiply the elapsed-time numerator by
+k and denominator by 256 before rounding. This approximates random
+arrivals in integer ticks. The mean is 599764 ms and the 70 successive
+144-block means span 575378..630798 ms. Reusing the sequence with
+one in five stamps skewed +1 hour or −1 hour gives overall means
+599752 and 599771 ms respectively. These samples illustrate variability
+and do not bound individual solves.
 
 ## Trials
 
@@ -1514,7 +1715,7 @@ Training intake follows delivered compute. No fixed position, byte or
 edit cap, staged ceiling or capacity vote applies. Registration,
 scoring, edit, growth and byte allowances derive from timely useful
 deliveries on the checked branch and retarget by at most one step per
-window, as work difficulty retargets. Work-only blocks continue
+delivery window, independently of per-block work. Work-only blocks continue
 through a drought.
 
 Keep four independent u64 exponents on the checked branch, initially
@@ -2468,7 +2669,8 @@ blocks contribute work. Reconsider delayed bytes.
 
 Among fully available checked tips for this genesis, Net and split choice
 extending the local checkpoint, choose greatest **chainwork**, then least
-raw tip ID. Sum verified W only. A shorter heavier chain can win.
+raw tip ID. Sum each fully checked block's own W once, from zero at
+genesis. A shorter heavier chain can win.
 Gain is a local statistic with no fork weight. Reapply the same order on
 arrival of new data and on exclusion of an invalid suffix.
 Rank eligible checked tips before checking the winner against the
@@ -2582,9 +2784,11 @@ delivery index and every exponent by replay (from genesis if needed), or explici
 trust them at the 12 boundary. The bare model or State cannot prove them.
 No State leaf holds a policy 1 level, scale, Plan, record, comparability
 boundary or frozen trial, so rebuild them by replay and start the
-lookback of an active branch at genesis. Retain at least WorkWindow+Median
-recent headers when available. Also authenticate and retain the ID at
-key height k for each puzzle needed in that lookback, on a reversible
+lookback of an active branch at genesis. For the next work check retain
+the parent work and at least max(Median,4) recent timestamps through
+the parent, or all back to genesis if shorter. Keep the corresponding
+headers for each required branch and rollback point. Also authenticate
+and retain the ID at key height k for each puzzle needed in that lookback, on a reversible
 branch or for the next prepared key when known. Extend the lookback
 through the earliest such k. A retained ID alone does not authenticate
 its ancestry.
@@ -2610,8 +2814,10 @@ and measure without project operators. An unmeasured or failed measurement
 is an open risk, and any change it calls for goes through 10 within the
 parameter ranges. No measurement changes block validity.
 
-1. Test blocks 1..240, each subsequent WorkWindow of 120 blocks at
-   defaults, key changes, bursts, droughts and peak rewards. Group
+1. Test the first block, every subsequent adjustment, key changes,
+   tenfold rate changes in either direction, bursts, droughts and peak
+   rewards. Include drift saturation and skewed timestamps both isolated
+   and in runs. Report elapsed time and blocks to recover. Group
    miners and pools by actual control. Count one independent operator
    per distinct nonproject controller of template selection and payout.
    Report shared control of these roles separately. Measure work shares
@@ -2639,8 +2845,10 @@ parameter ranges. No measurement changes block validity.
    cache and dataset rebuilds, reorgs across keys and cold sync. Publish
    minimum independent participation and laptop/desktop ratio thresholds
    before tests and report whether both pass.
-   InitialWork, WorkMin and WorkMax are set at genesis. InitialWork starts
-   at an assumed aggregate rate times BlockMillis/1000 (6000000 at 10000/s). Check exact success
+   InitialWork, WorkMin and WorkMax are set at genesis. For a new
+   founding measure the sustained aggregate rate of participating
+   miners on this puzzle. Size InitialWork for BlockMillis at that
+   rate (960000 at 1600/s, 6000000 at 10000/s). Check exact success
    probability `floor(2^64/W)/2^64`. Test the floor after departures and
    the ceiling on influx. Require recovery with the actual retarget lag.
    Publish final settings and pins before open mining with no privileged
@@ -2851,10 +3059,12 @@ tiny traces change only 06 values InitialWork=8, WorkMin=1,
 Segments=4, Steps=32, StampBits=8 and FreeBits=1. Never serialize
 a subset as a network table. Derived allowances are never rows.
 The computed `parameters` IDs with the proposed rows are
-`42090b4fc6bc970a6d4c8ac6cfc11908ca605f8327bdff710df94b60186e9441`
+`c9d16319da2a598b241be7194657d2c438121086d4c9aa565d041c39834f6897`
 and, with just those six tiny overrides,
-`0189109d2138a8f0ed0a153c85ebc688153176518d41c08be21fef0900ce3853`.
-Check the bytes as well as the count.
+`1ee6abafa7785c77444ae4f53f248116c3ea282996f05f58293286b45f691223`.
+Check the bytes as well as the count. The per-block rule applies to
+genesis definitions that commit this rule and WorkMemory. Retain
+earlier definitions and their work checks for historical replay.
 
 | File | Incorporated definitions and responsibility |
 |---|---|
@@ -2974,8 +3184,8 @@ The seven shares sum to 100. A change requires a new 05 policy through
 
 ### 06 parameters
 
-InitialWork, WorkMin and WorkMax take the RandomX settings below, set at
-genesis without testnet calibration (see Network measurements). At these limits the
+The table gives the reference InitialWork. Bind the actual value at
+genesis (see Network measurements). At the WorkMin and WorkMax limits the
 target interval corresponds to about 1.71 to 469124961184 hashes per
 second. These are implied rates at the clamps. Measure actual capacity on the running network.
 
@@ -3000,7 +3210,7 @@ second. These are implied rates at the clamps. Measure actual capacity on the ru
 | Registrations | 4 | fixed | entries | per unit per registering start at one height |
 | Median | 11 | 3–31 | timestamps | odd width for timestamps and carrying block heights |
 | BlockDrift | 14400000 | fixed | ms | upper increment above median |
-| WorkWindow | 120 | 32–2016 | blocks | difficulty interval |
+| WorkMemory | 11 | fixed | blocks | time constant in target intervals for per-block difficulty |
 | InitialWork | 6000000 | 1–9223372036854775808 | work | initial block difficulty |
 | WorkMin | 1024 | 1–4294967296 | work | lower clamp |
 | WorkMax | 281474976710656 | 4294967296–9223372036854775808 | work | upper clamp |
@@ -3045,7 +3255,6 @@ ItemDispute use 2. Use 6 for headers, bodies, commitments and reveals. Check all
 ```text
 WorkMin <= InitialWork <= WorkMax
 Median mod 2 = 1
-WorkWindow >= Median
 BlockDrift >= (Median div 2 + 1) * BlockMillis
 RegisterBlocks + 05.ExamDelay + K + 2 <= TrialBlocks
 RegisterBlocks * Registrations >= Winners >= 1

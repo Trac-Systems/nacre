@@ -239,7 +239,7 @@ fn side(funded: Funded) -> Side {
 }
 
 /// A signed transfer from `sender` at its next nonce.
-fn signed_transfer(
+pub(super) fn signed_transfer(
     net: Net,
     (key, sender): &(HybridSecretKey, TxParticipant),
     nonce: u64,

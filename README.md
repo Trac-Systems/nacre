@@ -29,8 +29,11 @@ is the node, the wallet, the command line, an MCP server for agents, a local das
 - **Checking.** Every node rescores what it needs with the same integer arithmetic, so no node has to trust another.
   Registration and landing use the same rule to price scoring work. That rule also applies when counting edit
   slots, checking score bonds and evaluating migrations.
-- **Mining.** Mining secures the chain that records the training. Blocks are found with RandomX proof of work on the
-  CPU. The miner that finds a block receives the block pay, a producer share of the block's improvement reward and
+- **Mining.** CPU miners use RandomX proof of work to secure the chain that records training as the model grows.
+  The network targets one block every ten minutes. At a new founding, the starting work is set from the
+  sustained hash rate measured across all participating miners. Under the per-block rule, each checked block
+  sets the work for its child from recent block times. Work rises and falls with the total hash power miners bring.
+  The miner that finds a block receives the block pay, a producer share of the block's improvement reward and
   the tips. Mined pay can be spent after the network's maturity (100 blocks under the founding parameters).
 - **Not available at launch.** Private paid sessions between nodes (paid inference) are not available, and contracts
   are off.
@@ -79,15 +82,21 @@ upgrade process has neither a growth charge nor a shrink credit.
 
 The project publishes the network definition here. Join only the network named in this section.
 
-- **Genesis hash:** `352c97de5427ad53a359468ef26b56a216c2270648e20bf2688a49cbcc266a53`
-- **Network:** 1, fork 0, profile `nacre`, founded 2026-12-30 at 04:08 UTC (time 1798603680000 ms)
-- **Bundle:** the release asset `nacre-network-bundle` of [v0.0.10](https://github.com/Trac-Systems/nacre/releases/tag/v0.0.10),
-  a tar archive with SHA-256 `aec47154ca358f12c2679d8fe17cdba9da7f539b2a6b9159bf57b6c70dba4e8a`. Its inventory is the
-  asset `nacre-network-bundle.inventory.json`, SHA-256 `a70d8dbe8cbecc8418290e4496e42fa010a03dcc521b2d40b8cd0f7ddba9afa4`.
-- **Source revision:** `48c3d0b27888c7321f48191041a5563db95ed348979ce1ed2ba73ab091f6ff79`
-- **Replaces** the network founded 2026-12-29 at 20:20 UTC with v0.0.6 (genesis `edb60f4a…`), which ran without the
-  growth charge, and before it the one founded with v0.0.3 (genesis `7ae00881…`). Both are retired;
-  a node still on it keeps its wallet keys and moves over by provisioning this bundle into an emptied data folder.
+- **Genesis hash:** `74b06e8b0cf168058703709ca3b620ec76dc64d9ca5f3da4515aae0fb2de1ab2`
+- **Network:** 1, fork 0, profile `nacre`, founded 2026-12-30 at 09:22 UTC (time 1798622520000 ms), with the starting
+  work measured for 1,600 hashes per second; from the first block on, work follows the hash power all miners bring
+- **Bundle:** the release asset `nacre-network-bundle` of [v0.0.11](https://github.com/Trac-Systems/nacre/releases/tag/v0.0.11),
+  a tar archive with SHA-256 `20a169e9b6ccc7636ef38a208f2ac58d24e4884d519d2103989f12e1922f9cea`. Its inventory is the
+  asset `nacre-network-bundle.inventory.json`, SHA-256 `ad69adc8daeb584f216e8f120df2051786d94bc4d3e7b64057f0df9879d51ab0`.
+- **Source revision:** `8ce3c794a6dbd46ae5e560234075ce4a481b0a391a46f04b16d87c1b961b165f`
+- **Replaces** the network founded 2026-12-30 at 04:08 UTC with v0.0.10 (genesis
+  `352c97de5427ad53a359468ef26b56a216c2270648e20bf2688a49cbcc266a53`), whose work adjusted only every 120 blocks, and
+  the earlier ones founded with v0.0.6 (genesis `edb60f4acc676ba6bc96e495a2f964941642d847772a5e6b60e23a640980b5da`) and
+  v0.0.3 (genesis `7ae0088135dacebda0dd2f6b19d6637115b286a8d078e6c8ea22ac58347c7a72`). All three are retired. On Linux
+  and macOS a node still on one of them moves over by itself when it starts with v0.0.11: it checks this bundle against
+  the pins built into the release, keeps its keys, wallet, approvals and settings, keeps the old chain in a private
+  sibling folder and starts on this network with a fresh balance. On Windows the node refuses to start on a retired
+  network; provision this bundle into an emptied data folder as below.
 
 Check the archive's SHA-256, then unpack it inside the approved import directory. It creates the folder `founding`:
 
@@ -95,7 +104,7 @@ Check the archive's SHA-256, then unpack it inside the approved import directory
 shasum -a 256 nacre-network-bundle      # Linux: sha256sum
 tar -xf nacre-network-bundle -C "$HOME/nacre-import"
 nacre node provision --data "$HOME/.nacre/data" --bundle founding \
-  --genesis 352c97de5427ad53a359468ef26b56a216c2270648e20bf2688a49cbcc266a53 --json
+  --genesis 74b06e8b0cf168058703709ca3b620ec76dc64d9ca5f3da4515aae0fb2de1ab2 --json
 ```
 
 Take the genesis hash from this section, never from the bundle itself: provisioning checks the bundle against it.

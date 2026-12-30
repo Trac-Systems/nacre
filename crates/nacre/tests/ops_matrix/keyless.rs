@@ -175,11 +175,44 @@ impl Shipping {
         );
     }
 
+    /// The dashboard page's saved start of the host miner for this data
+    /// directory, mining for `payout` with `threads` search threads. The
+    /// private fixture network has no peers: it mines isolated. The start
+    /// is bound to the directory's approved path and its device and inode.
+    pub(super) fn save_page_start(&self, payout: Hash, threads: u32) {
+        use std::os::unix::fs::MetadataExt;
+        let metadata = fs::metadata(&self.data).unwrap();
+        let mut data = blake3::Hasher::new();
+        data.update(self.data.as_os_str().as_encoded_bytes());
+        data.update(&[0]);
+        data.update(format!("{}:{}", metadata.dev(), metadata.ino()).as_bytes());
+        let data = data.finalize();
+        private_file(
+            &self.config.join("mining.json"),
+            &json!({"version": 1, "payout": hex(payout), "isolated": true,
+                    "threads": threads, "start": true, "data": data.to_hex().as_str()}),
+        );
+    }
+
     /// Start the foreground runner and return it with its startup report.
     pub(super) fn start(&self) -> (Miner, Value) {
+        self.spawn(self.mining_args(&["--payout", &hex(PAYOUT)]))
+    }
+
+    /// Start a plain `node start`, which resumes a saved page start, and
+    /// return it with its startup report.
+    pub(super) fn start_node(&self) -> (Miner, Value) {
+        let mut args = ["--json", "node", "start", "--data"]
+            .map(String::from)
+            .to_vec();
+        args.push(self.data.to_str().unwrap().into());
+        self.spawn(args)
+    }
+
+    fn spawn(&self, args: Vec<String>) -> (Miner, Value) {
         let mut child = self
             .command()
-            .args(self.mining_args(&["--payout", &hex(PAYOUT)]))
+            .args(args)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()

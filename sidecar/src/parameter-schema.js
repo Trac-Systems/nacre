@@ -68,7 +68,7 @@ export const parameterSchema = [
   [6, 'BlockDrift', 14400000n, 14400000n, 'ms'],
   [6, 'DeliveryUp', 8n, 8n, 'blocks'],
   [6, 'TableBytes', 2097152n, 2097152n, 'bytes'],
-  [6, 'WorkWindow', 32n, 2016n, 'blocks'],
+  [6, 'WorkMemory', 11n, 11n, 'blocks'],
   [6, 'BlockMillis', 600000n, 600000n, 'ms'],
   [6, 'CheckBudget', 1120000000000000n, 1120000000000000n, 'check-work'],
   [6, 'CommitBytes', 9437184n, 9437184n, 'bytes'],

@@ -530,7 +530,12 @@ fn fresh_install() {
     );
     same(
         &manifest["permissions"]["network"],
-        &json!(["p2p", "localhost"]),
+        &json!([
+            "p2p",
+            "localhost",
+            "github.com",
+            "release-assets.githubusercontent.com"
+        ]),
         "permissions.network",
     );
     step(&format!(

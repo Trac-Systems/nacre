@@ -1,14 +1,17 @@
 from dataclasses import replace
 from hashlib import sha256
+from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
 from reference.py.nacre_ref import parameters, rewards
 from reference.py.nacre_ref.consensus import (
-    NET, WORK_PARAMETERS, Body, Bounty, Header, Pending, Transition, Trial, delay, difficulty, median,
-    resolve_payload, solves, target, transition_field, window, work_hash, work_key, work_key_height,
+    NET, WORK_PARAMETERS, WORK_SCALE, Body, Bounty, Header, Pending, Transition, Trial, _adjust_work,
+    _filtered_time, _near, _work_factor, choose, delay, difficulty, median, puzzle_values, resolve_payload,
+    solves, target, transition_field, window, work_hash, work_key, work_key_height,
 )
 from reference.py.nacre_ref.crypto import TestKey
+from reference.py.nacre_ref.history import History
 from reference.py.nacre_ref.edits import fixture
 from reference.py.nacre_ref.model import Model, TINY
 from reference.py.nacre_ref.nbe import H, NONE, SOME, V1, V2, Z, Reader, root, seq, u8, u16, u64, u128
@@ -16,6 +19,40 @@ from reference.py.nacre_ref.parameters import PUZZLE, SPEC, encoded_rows, invent
 from reference.py.nacre_ref.scorer import Work
 from reference.py.tests.checkpoints import fake_work
 from reference.py.tests.training_vectors import Attempt
+
+
+def work_header(ids, time_ms, work):
+    empty = root(())
+    return Header(NET, ids[0], len(ids), ids[-1], time_ms, work,
+                  Z, Z, Z, Z, Z, Z, Z, 0, empty, empty, empty, 0, empty, 0, 17180, 0, Z, 0)
+
+
+def simulate_work(rate, count, *, initial=6000000, skew=0, period=5, stamped=1, variable=False):
+    times = [i * 600000 for i in range(21)]
+    origin = clock = times[-1]
+    generator = 24301
+    work = initial
+    intervals = []
+    for i in range(count):
+        work = difficulty(times, work, {"InitialWork": initial})
+        numerator, divisor = 1000 * 2**64, rate * (2**64 // work)
+        if variable:
+            divisor *= 256
+            draws = 0
+            while True:
+                generator = (1664525 * generator + 1013904223) % 2**32
+                draws += 1
+                if generator < 2**24:
+                    break
+            numerator *= draws
+        duration = _near(numerator, divisor)
+        clock += duration
+        prior = median(times, len(times) - 1)
+        proposed = clock + (skew if i % period < stamped else 0)
+        timestamp = min(prior + 14400000, max(prior + 1, proposed))
+        times.append(timestamp)
+        intervals.append((duration, work, timestamp - origin))
+    return intervals
 
 
 class ConsensusVectors(TestCase):
@@ -86,8 +123,8 @@ class ConsensusVectors(TestCase):
         tiny = table(puzzle=PUZZLE)
         assert tiny == V1 + seq(encoded_rows(rows))
         assert len(defaults) == len(tiny) == 12084
-        assert H("parameters", defaults).hex() == "5af0cb2bd871ba39bd4cb2f99af303bcd0772eefc1632dd7e403199ad9a9cb5c"
-        assert H("parameters", tiny).hex() == "e9ae6e1acae25bbaf782ce82eaf57f818acde80db323bb404e9d113ab3dc92b9"
+        assert H("parameters", defaults).hex() == "33dd59090255bfe5347f25c37812912783b439712d70837ab92cfad835ed3b03"
+        assert H("parameters", tiny).hex() == "4127c1db83e2135c6b1744f766061f4a497fd09b4eaef9fc98107f8b17f03fe7"
         for bad in (dict(Floor=1), dict(TickWork=8), dict(FreeBits=0), dict(InitialWork=8)):
             with self.assertRaises(ValueError):
                 table(puzzle=bad)
@@ -103,7 +140,7 @@ class ConsensusVectors(TestCase):
         before, after = settings(prepared), settings(active)
         assert {k for k in before if before[k] != after[k]} == {(5, "OutcomeEnabled"), (6, "Version")}
         tiny_active = table(puzzle=PUZZLE, active=True)
-        assert H("parameters", tiny_active).hex() == "e8f28e0f87c6aa81c139276e3fb172c3b7ad14eb8c555132390797b1d9d67f14"
+        assert H("parameters", tiny_active).hex() == "6a2041e864898f042a2bce058e609390cb236baebeda5caffb8eae53c19708d0"
         assert settings(tiny_active)[5, "OutcomeEnabled"][0] == 1
         mixed = dict(after)
         mixed[5, "OutcomeEnabled"] = before[5, "OutcomeEnabled"]
@@ -140,7 +177,7 @@ class ConsensusVectors(TestCase):
                           bytes.fromhex(catalog.fixture_records.items[typ, digest]["nbe"]))
 
     def test_split_verification_constraints(self):
-        source = parameters.document
+        source = parameters.table_source
         for field, value, invalid, reason in [
                 ("SampleNumerator", 1, 33, "verification bounds"),
                 ("Maturity", 100, 24, "verification bounds"),
@@ -152,7 +189,7 @@ class ConsensusVectors(TestCase):
                 # The 07 index must still agree with its owner to reach the joint checks.
                 return raw.replace(f"{field} {value}".encode(), f"{field} {invalid}".encode())
 
-            with patch.object(parameters, "document", altered), self.assertRaisesRegex(ValueError, reason):
+            with patch.object(parameters, "table_source", altered), self.assertRaisesRegex(ValueError, reason):
                 inventory()
 
     def test_genesis_file_selectors_and_source(self):
@@ -179,8 +216,8 @@ class ConsensusVectors(TestCase):
         formats.finish()
         assert net.trace["source_revision"] == sha256(b"".join(u64(len(raw)) + raw for raw in sources)).hexdigest()
         assert net.trace["source_revision"] == "8a3fd8df999432949c122f8cfecd65c3e2affd7099f0900560f588757ee02704"
-        assert net.id.hex() == "3d22ed6954c21220bc6e97c4caae40921fa2e59889a34764843905929310cd7f"
-        assert net.rules.hex() == "9eeca1ca1b3213de8b9bca359b7e58e414bacd2a497f3369f314b6ff950ef71a"
+        assert net.id.hex() == "96784fe4936286469716116fed317b7a7cbe8b9c27df564c499570568ff19b4b"
+        assert net.rules.hex() == "13460781fe6374cf7b81c8f284da6acc97bdbe84de4c72d15591c14de2819fec"
         genesis = Reader(objects["Genesis", net.id.hex()])
         genesis.version()
         genesis.take(16 + 64)
@@ -194,7 +231,7 @@ class ConsensusVectors(TestCase):
         assert net.parent.supply == net.parent.opening == net.parent.book.total == 0
 
     def test_puzzle_cannot_mask_changed_defaults(self):
-        document = parameters.document
+        document = parameters.table_source
 
         def altered(i):
             raw = document(i)
@@ -202,7 +239,7 @@ class ConsensusVectors(TestCase):
                 return raw.replace(b"| InitialWork | 6000000 |", b"| InitialWork | 6000001 |")
             return raw
 
-        with patch.object(parameters, "document", altered):
+        with patch.object(parameters, "table_source", altered):
             with self.assertRaisesRegex(ValueError, "fixture mismatch"):
                 table(puzzle=PUZZLE)
 
@@ -246,20 +283,238 @@ class ConsensusVectors(TestCase):
         with self.assertRaises(ValueError):
             trial.check_commit(new_wire, TINY)
 
-    def test_work_and_delay(self):
-        for step, expected in ((300000, 16), (600000, 8), (1200000, 4), (0, 16)):
-            times = [i*step for i in range(241)]
-            assert difficulty(times[:1], 0) == difficulty(times[:-1], 8) == 8
-            assert difficulty(times, 8) == expected
-            assert difficulty(times, 6000000, None) == expected * 750000
-        low, high = WORK_PARAMETERS["WorkMin"], WORK_PARAMETERS["WorkMax"]
-        assert difficulty([0]*241, high, None) == high
-        assert difficulty([1200000*i for i in range(241)], low, None) == low
+    @patch("reference.py.nacre_ref.consensus._randomx_work_hash", return_value=Z)
+    def test_work_startup(self, engine):
         assert difficulty([0], 0, None) == 6000000
+        assert difficulty([0], 0, {"InitialWork": 960000}) == 960000
+        first = work_header((Z,), 300000, 6000000)
+        first.check_work((Z,), [0], 0, puzzle=None)
+        times = [0, first.time_ms]
+        assert _filtered_time(times, 1, 600000) == 300000
+        denominator, x = 865075200000, 300000
+        assert _near(WORK_SCALE * (denominator + x), denominator - x) == 72057644015746530
+        assert _work_factor(x, denominator) == 75408519692552727
+        work = difficulty(times, first.work, None)
+        assert work == 6279021
+        assert first.work + work == 12279021
+
+        ids = (Z, first.id)
+        for time_ms in (300001, 14700000):
+            work_header(ids, time_ms, work).check_work(ids, times, first.work, puzzle=None)
+        calls = engine.call_count
+        for wrong in (6279020, 6279022):
+            with self.assertRaisesRegex(ValueError, "block work"):
+                work_header(ids, 300001, wrong).check_work(ids, times, first.work, puzzle=None)
+        for time_ms in (300000, 14700001):
+            with self.assertRaisesRegex(ValueError, "block time"):
+                work_header(ids, time_ms, work).check_work(ids, times, first.work, puzzle=None)
+        assert engine.call_count == calls
+
+    def test_work_spacing(self):
+        for spacing, filtered, expected, total in (
+            (300000, (300000, 600000), (6279021, 6571017, 6876592), 25726630),
+            (600000, (600000, 1200000), (6000000, 6000000, 6000000), 24000000),
+            (1200000, (900000, 2100000), (5733378, 5235152, 4780221), 21748751),
+        ):
+            with self.subTest(spacing=spacing):
+                times = [i * spacing for i in range(5)]
+                assert tuple(_filtered_time(times[:i+1], i, 600000) for i in (1, 2)) == filtered
+                work = [difficulty(times[:1], 0, None)]
+                for height in range(2, 5):
+                    work.append(difficulty(times[:height], work[-1], None))
+                assert tuple(work[1:]) == expected
+                assert sum(work) == total
+
+    @patch("reference.py.nacre_ref.consensus._randomx_work_hash", return_value=Z)
+    def test_work_forks(self, _engine):
+        def branch(spacing, length, work):
+            ids, times = [Z], [0]
+            for height in range(1, length + 1):
+                header = work_header(ids, height * spacing, difficulty(times, work[-1]))
+                header.check_work(ids, times, work[-1])
+                ids.append(header.id)
+                times.append(header.time_ms)
+                work += (header.work,)
+            return SimpleNamespace(ids=ids, splits=(), id=ids[-1], net=NET, net_at=lambda _: NET,
+                                   work=work, chainwork=work.total, height=length)
+
+        genesis = History.from_values([0])
+        fast = branch(300000, 8, genesis)
+        slow = branch(1200000, 9, genesis)
+        assert fast.work[1:] == tuple(range(8, 16))
+        assert slow.work[1:] == (8, 7, 6, 5, 4, 3, 2, 1, 1)
+        assert (fast.chainwork, slow.chainwork) == (92, 37)
+        assert choose([slow, fast], (0, Z)) is fast
+        for tip, spacing in ((fast, 300000), (slow, 1200000)):
+            reset = tip.work.prefix(0)
+            assert reset.total == 0
+            replayed = branch(spacing, tip.height, reset)
+            assert (replayed.id, replayed.chainwork) == (tip.id, tip.chainwork)
+
+    @patch("reference.py.nacre_ref.consensus._randomx_work_hash", return_value=Z)
+    def test_work_reversal_with_authenticated_tail(self, engine):
+        interval = 600000
+        times = [i * interval for i in (*range(11), 17, 18, 13, 14, 15)]
+        filtered = [_filtered_time(times[i-2:i+1], i, interval) for i in range(11, 15)]
+        assert filtered == [6900000, 10800000, 11100000, 8400000]
+        assert filtered[-1] - filtered[-2] == -2700000
+        ids = [Z]
+        last = 0
+        for height, timestamp in enumerate(times[1:], 1):
+            history = times[:height]
+            work = difficulty(history, last, None)
+            expected = (5733378, 3477470, 3639184, 6000000)
+            assert work == (expected[height - 12] if height >= 12 else 6000000)
+            assert difficulty(history[-4:], last, None, parent_height=height - 1) == work
+            header = work_header(ids, timestamp, work)
+            header.check_work(ids, history, last, puzzle=None)
+            header.check_work(ids, history[-11:], last, puzzle=None)
+            if height == 10:
+                header.check_work(ids, history[-4:], last, puzzle={"Median": 3})
+                with self.assertRaisesRegex(Pending, "missing work timestamps"):
+                    header.check_work(ids, history[-3:], last, puzzle={"Median": 3})
+            if height == 15:
+                calls = engine.call_count
+                with self.assertRaisesRegex(Pending, "missing work timestamps"):
+                    header.check_work(ids, history[-10:], last, puzzle=None)
+                with self.assertRaisesRegex(Pending, "missing work timestamps"):
+                    difficulty(history[-3:], last, None, parent_height=height - 1)
+                assert engine.call_count == calls
+            ids.append(header.id)
+            last = work
+
+    def test_work_arithmetic(self):
+        for elapsed, factor, work in (
+            (-14400000, 699379133552540783, 58235011),
+            (0, 78915274901199434, 6571017),
+            (599999, 72057604955767588, 6000001),
+            (600000, 72057594037927936, 6000000),
+            (600001, 72057583120089892, 5999999),
+            (14400000, 8904498739349408, 741448),
+        ):
+            with self.subTest(elapsed=elapsed):
+                assert _work_factor(600000 - elapsed, 865075200000) == factor
+                assert _adjust_work(6000000, elapsed, WORK_PARAMETERS) == work
+        assert _adjust_work(6000000, -14400001, WORK_PARAMETERS) == 58235011
+        assert _adjust_work(6000000, 14400001, WORK_PARAMETERS) == 741448
+        low, high = WORK_PARAMETERS["WorkMin"], WORK_PARAMETERS["WorkMax"]
+        assert _adjust_work(high, 300000, WORK_PARAMETERS) == high
+        assert _adjust_work(low, 900000, WORK_PARAMETERS) == low
+        assert _work_factor(-300000, 865075200000) == 68855573345056758
+        tiny = WORK_PARAMETERS | PUZZLE
+        assert _adjust_work(1, 300000, tiny) == 2
+        assert _adjust_work(8, 640000, tiny) == 8
+        assert _adjust_work(8, 640001, tiny) == 7
+        assert _adjust_work(2**63, 14400000, WORK_PARAMETERS | {"WorkMax": 2**63}) == 1139775838636724224
+        for last in (low - 1, high + 1):
+            with self.assertRaisesRegex(ValueError, "parent work bounds"):
+                difficulty([0, 300000], last, None)
+
+    @patch("reference.py.nacre_ref.consensus._randomx_work_hash", return_value=Z)
+    def test_work_timestamp_exceeds_u64_after_filter(self, engine):
+        times = [2**64 - 2, 2**64 - 1]
+        first = work_header((Z,), times[-1], 6000000)
+        first.check_work((Z,), times[:1], 0, puzzle=None)
+        engine.assert_called_once()
+        assert _filtered_time(times, 1, 600000) == times[0] + 300000
+        ids = (Z, first.id)
+        with self.assertRaisesRegex(ValueError, "block time"):
+            work_header(ids, times[-1], 6279021).check_work(ids, times, first.work, puzzle=None)
+        engine.assert_called_once()
+
+    def test_historical_work_schema_and_adjustment(self):
+        for active in (False, True):
+            previous = parameters.schema(active, historical=True)
+            assert previous[6, "WorkWindow"] == (120, 32, 2016, "blocks")
+            raw = V1 + seq(encoded_rows(previous))
+            assert parameters.decode(raw, historical=True) == previous
+            with self.assertRaisesRegex(ValueError, "parameter schema"):
+                parameters.decode(raw)
+            current = V1 + seq(encoded_rows(parameters.schema(active)))
+            assert parameters.decode(current)[6, "WorkMemory"] == (11, 11, 11, "blocks")
+            with self.assertRaisesRegex(ValueError, "parameter schema"):
+                parameters.decode(current, historical=True)
+        legacy = parameters.schema(legacy=True)
+        assert parameters.decode(V1 + seq(encoded_rows(legacy)), legacy=True) == legacy
+        current = parameters.founding_settings(tiny=True, money=parameters.FOUNDING_MONEY)
+        historical = {key: value for key, value in current.items() if key != (6, "WorkMemory")}
+        historical[6, "WorkWindow"] = previous[6, "WorkWindow"]
+        raw = V1 + seq(encoded_rows(historical))
+        assert parameters.decode(raw, founding=True, historical=True) == historical
+        with self.assertRaisesRegex(ValueError, "parameter schema"):
+            parameters.decode(raw, founding=True)
+
+        for spacing, expected in ((300000, 12000000), (600000, 6000000), (1200000, 3000000)):
+            times = [i * spacing for i in range(241)]
+            puzzle = puzzle_values(previous)
+            assert difficulty(times[:-1], 6000000, puzzle) == 6000000
+            assert difficulty(times, 6000000, puzzle) == expected
+            assert difficulty(times[-131:], 6000000, puzzle, parent_height=240) == expected
+            with self.assertRaisesRegex(Pending, "missing work timestamps"):
+                difficulty(times[-130:], 6000000, puzzle, parent_height=240)
+
+    def test_work_rate_response(self):
+        def recovery(durations, low, high):
+            start = max((i + 1 for i, duration in enumerate(durations) if not low <= duration <= high),
+                        default=0)
+            return start + 1, sum(durations[:start]), durations[start]
+
+        for rate, first, wide, narrow, steady in (
+            (10000, (600000, 600000, 600000), (1, 0, 600000), (1, 0, 600000), (600000, 6000000)),
+            (1000, (6000000, 5733378, 2529757), (4, 14263135, 1168120), (9, 20051827, 614858), (600000, 600000)),
+            (100000, (60000, 62790, 68144), (25, 3691662, 303422), (49, 14242618, 544577), (600000, 59999952)),
+            (1600, (3750000, 3583361, 2223380), (5, 10971564, 1106318), (21, 23507997, 655813), (600000, 960000)),
+        ):
+            with self.subTest(rate=rate):
+                rows = simulate_work(rate, 1000)
+                durations = [row[0] for row in rows]
+                assert tuple(durations[:3]) == first
+                assert recovery(durations, 300000, 1200000) == wide
+                assert recovery(durations, 540000, 660000) == narrow
+                assert rows[-1][:2] == steady
+                if rate == 1000:
+                    assert rows[2][2] == 12600000
+                    assert sum(durations[:3]) == 14263135
+                    assert durations[9] == 593704
+                    assert durations[9:] == sorted(durations[9:])
+                    assert durations[86] != 600000 and durations[87:] == [600000] * (1000 - 87)
+                    assert (_near(wide[1], 60000), _near(narrow[1], 60000)) == (238, 334)
+                if rate == 100000:
+                    assert durations[169] != 600000 and durations[170:] == [600000] * (1000 - 170)
+                    assert (_near(wide[1], 60000), _near(narrow[1], 60000)) == (62, 237)
+        assert all(row[:2] == (600000, 960000) for row in simulate_work(1600, 1000, initial=960000))
+
+    def test_work_timestamp_skew_simulations(self):
+        for period, stamped, skew, expected in (
+            (5, 1, 3600000, (573338, 606351, 599964)),
+            (5, 1, -3600000, (593481, 627902, 600038)),
+            (10, 2, 3600000, (349155, 682172, 599678)),
+            (10, 2, -3600000, (503961, 1030868, 600470)),
+        ):
+            with self.subTest(period=period, skew=skew):
+                rows = simulate_work(10000, 1440, skew=skew, period=period, stamped=stamped)
+                durations = [row[0] for row in rows]
+                assert (min(durations), max(durations), _near(sum(durations), len(durations))) == expected
+                if skew < 0:
+                    assert rows[0][2] == -2999999
+
+    def test_work_variable_spacing_simulations(self):
+        for skew, expected in ((0, 599764), (3600000, 599752), (-3600000, 599771)):
+            with self.subTest(skew=skew):
+                durations = [row[0] for row in simulate_work(10000, 10080, skew=skew, variable=True)]
+                assert _near(sum(durations), len(durations)) == expected
+                if skew == 0:
+                    groups = [_near(sum(durations[i:i+144]), 144) for i in range(0, len(durations), 144)]
+                    assert (len(groups), min(groups), max(groups)) == (70, 575378, 630798)
+
+    def test_work_threshold_and_delay(self):
+        high = WORK_PARAMETERS["WorkMax"]
         for work in (8, 6000000, high):
             threshold = 2**64 // work
             assert solves(u64(threshold-1)+b"\xff"*24, work)
             assert not solves(u64(threshold)+bytes(24), work)
+        assert solves(u64(3074457345617) + b"\xff" * 24, 6000000)
+        assert not solves(u64(3074457345618) + bytes(24), 6000000)
         assert solves(b"\xff" * 32, 1)
         start, ends, domain = delay(5, Z)
         x = H("draw-input", start)
@@ -455,7 +710,7 @@ class ConsensusVectors(TestCase):
             tally({0: a, 1: b}, votes, [(2, 1)], mask)
         old = inventory()
         assert compatible_work(old, old)
-        for name in ("Median", "BlockDrift", "BlockMillis", "WorkWindow", "InitialWork", "WorkMin", "WorkMax"):
+        for name in ("Median", "BlockDrift", "BlockMillis", "WorkMemory", "InitialWork", "WorkMin", "WorkMax"):
             key = 6, name
             val, low, high, unit = old[key]
             assert not compatible_work(old, old | {key: (val+1, low, high, unit)})

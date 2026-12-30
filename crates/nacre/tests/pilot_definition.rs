@@ -2,6 +2,8 @@
 mod fixture;
 #[path = "../src/genesis.rs"]
 mod genesis;
+#[path = "fixtures/text_catalog.rs"]
+mod text_catalog;
 
 use std::{
     cell::Cell,
@@ -467,11 +469,11 @@ fn parameter_ranges(tiny: &Fixture, launch: &Fixture) {
     // spec/traces/00-genesis.json.
     assert_eq!(
         tiny.hash(),
-        id("e9ae6e1acae25bbaf782ce82eaf57f818acde80db323bb404e9d113ab3dc92b9")
+        id("4127c1db83e2135c6b1744f766061f4a497fd09b4eaef9fc98107f8b17f03fe7")
     );
     assert_eq!(
         launch.hash(),
-        id("5af0cb2bd871ba39bd4cb2f99af303bcd0772eefc1632dd7e403199ad9a9cb5c")
+        id("33dd59090255bfe5347f25c37812912783b439712d70837ab92cfad835ed3b03")
     );
     assert_eq!(tiny.rows().len(), 176);
     assert_eq!(launch.rows().len(), 176);
@@ -613,6 +615,38 @@ fn calibration(launch: &mut Fixture, tokenizer: &Path) {
     };
     assert_eq!(genesis::initial_work(original_rate, 0).unwrap(), 6_000_000);
     assert!(genesis::initial_work(original_rate, 1).is_err());
+    // The measured rate sets the value: 960000 at 1600/s. A rate inside the
+    // reference value's band calibrates its own value, not the reference.
+    for (hashes, seconds, work) in [
+        (1_600, 1, 960_000),
+        (16_000, 10, 960_000),
+        (1_601, 1, 960_600),
+        (9_000, 1, 5_400_000),
+        (11_000, 1, 6_600_000),
+        (10_001, 1, 6_000_600),
+    ] {
+        let rate = Rate { hashes, seconds };
+        assert_eq!(
+            genesis::initial_work(rate, 0).unwrap(),
+            work,
+            "{hashes}/{seconds}"
+        );
+        assert!(genesis::in_time_band(work, rate).unwrap());
+        // No later height takes a calibration.
+        for height in [1, 2, u64::MAX] {
+            assert!(genesis::initial_work(rate, height).is_err());
+        }
+    }
+    assert!(
+        genesis::in_time_band(
+            6_000_000,
+            Rate {
+                hashes: 9_000,
+                seconds: 1
+            }
+        )
+        .unwrap()
+    );
     for (hashes, work) in [
         (24_000_000, 12_000_000),
         (24_000_001, 12_000_001),
@@ -856,8 +890,9 @@ fn founding_definition(tokenizer: &Path) {
 
     // The founding definition launches network 1 on the production model
     // profile, and private test networks. No definition takes 0, 2 or 3,
-    // and network 1 never takes the tiny profile.
-    let launch = Fixture::founding(Profile::Nacre);
+    // and network 1 never takes the tiny profile. Production founds on the
+    // Pool 4 policy 3 catalog.
+    let launch = production_founding();
     let revision = launch.source_revision();
     let launch_docs: [Document<'static>; 16] = std::array::from_fn(|i| Document {
         name: FILES[i],
@@ -889,7 +924,7 @@ fn founding_definition(tokenizer: &Path) {
     }
     let reference = founding.reference(1, TIME);
     let pins = Pins {
-        revision,
+        revision: founding.source_revision(),
         network: 1,
         ..reference.pins(founding.profile)
     };
@@ -931,6 +966,155 @@ fn founding_definition(tokenizer: &Path) {
         ..mainnet
     };
     assert_refusal(launch.run(&mixed, &pins, tokenizer), FILES[1]);
+}
+
+/// The production founding definition on the test-only Pool 4 policy 3
+/// text catalog, whose report names the policy's 1008 draw rows.
+fn production_founding() -> Fixture {
+    let catalog = text_catalog::text_catalog();
+    let mut launch =
+        Fixture::founding_with_catalog(Profile::Nacre, &catalog.pool_wire, &catalog.suites_wire);
+    let rows = nacre_codec::exam::rows(nacre_codec::exam::TEXT_POLICY);
+    let report = String::from_utf8(launch.raw[SPEC].clone())
+        .unwrap()
+        .replace("\"draw_rows\":1552", &format!("\"draw_rows\":{rows}"));
+    launch.raw.insert(SPEC, report.into_bytes());
+    launch
+}
+
+// A production founding definition binds the InitialWork measured at
+// founding: the operator's parameters.nbe carries the value calibrated from
+// the definition's rate (960000 at 1600/s) and every other row is the
+// reference. The node derives the same value from the same rate, refuses a
+// table or rate that disagrees, keeps tiny settings separate and opens the
+// history on the committed value.
+fn founding_calibration(tokenizer: &Path) {
+    let money = nacre_rules::SafetyMoney::default();
+    let mut launch = production_founding();
+    let reference_table = launch.raw["parameters.nbe"].clone();
+    let measured = ParameterTable::founding_measured(money, 960_000).unwrap();
+    launch
+        .raw
+        .insert("parameters.nbe", measured.encode_to_vec());
+    let revision = launch.source_revision();
+    let docs: [Document<'static>; 16] = std::array::from_fn(|i| Document {
+        name: FILES[i],
+        version: fixture::FOUNDING_VERSIONS[i],
+        revision,
+    });
+    let definition = Definition {
+        network: 1,
+        spec_revision: revision,
+        ..fixture::definition(launch.profile, &docs)
+    };
+    let reference = launch.reference(1, TIME);
+    let pins = Pins {
+        revision,
+        network: 1,
+        ..reference.pins(launch.profile)
+    };
+    let rate = |hashes| Some(Rate { hashes, seconds: 1 });
+    // No rate, or a rate that calibrates another value, refuses the table.
+    for calibration in [None, rate(1_601), rate(10_000), rate(9_000)] {
+        let pins = Pins {
+            calibration,
+            ..pins
+        };
+        assert_refusal(
+            launch.run(&definition, &pins, tokenizer),
+            "ParameterTable values",
+        );
+    }
+    let calibrated = Pins {
+        calibration: rate(1_600),
+        ..pins
+    };
+    let checked = launch.run(&definition, &calibrated, tokenizer).unwrap();
+    assert_checked(&checked, &calibrated);
+    assert_eq!(checked.parameters, measured);
+    assert_eq!(checked.history.next_work().unwrap(), 960_000);
+    assert_eq!(checked.parameters.founding_policy(), Some(3));
+    assert_eq!(checked.bundle.genesis.parameters, measured.hash());
+    assert_eq!(checked.bundle.genesis.network.id(), 1);
+    assert!(checked.history.active().parameters.is_founding());
+    // The same rate over its own integer ratio.
+    let ratio = Pins {
+        calibration: Some(Rate {
+            hashes: 16_000,
+            seconds: 10,
+        }),
+        ..calibrated
+    };
+    assert_eq!(
+        launch
+            .run(&definition, &ratio, tokenizer)
+            .unwrap()
+            .bundle
+            .genesis,
+        checked.bundle.genesis
+    );
+    // A measured table with one other changed row, under its own pins.
+    let work_min = measured.with_values(&[(6, "WorkMin", 1_025)]).unwrap();
+    launch
+        .raw
+        .insert("parameters.nbe", work_min.encode_to_vec());
+    let repinned = launch.reference(1, TIME);
+    let mut changed = repinned.pins(launch.profile);
+    (changed.revision, changed.network, changed.calibration) = (revision, 1, rate(1_600));
+    assert_refusal(
+        launch.run(&definition, &changed, tokenizer),
+        "ParameterTable values",
+    );
+    // The reference table under the reference pins needs no rate, and the
+    // 10000/s rate calibrates exactly that table.
+    launch.raw.insert("parameters.nbe", reference_table);
+    let uncalibrated = launch.reference(1, TIME);
+    let mut plain = uncalibrated.pins(launch.profile);
+    (plain.revision, plain.network) = (revision, 1);
+    let base = launch.run(&definition, &plain, tokenizer).unwrap();
+    assert_eq!(base.history.next_work().unwrap(), 6_000_000);
+    assert_ne!(base.bundle.genesis.hash(), checked.bundle.genesis.hash());
+    assert_eq!(base.bundle.genesis.pool, checked.bundle.genesis.pool);
+    assert_eq!(
+        base.bundle.genesis.zero_model,
+        checked.bundle.genesis.zero_model
+    );
+    plain.calibration = rate(10_000);
+    assert_eq!(
+        launch
+            .run(&definition, &plain, tokenizer)
+            .unwrap()
+            .bundle
+            .genesis,
+        base.bundle.genesis
+    );
+    plain.calibration = rate(1_600);
+    assert_refusal(
+        launch.run(&definition, &plain, tokenizer),
+        "ParameterTable values",
+    );
+
+    // Tiny settings stay separate: the tiny founding takes no rate.
+    let tiny = Fixture::founding(Profile::NacreTiny);
+    let revision = tiny.source_revision();
+    let tiny_docs: [Document<'static>; 16] = std::array::from_fn(|i| Document {
+        name: FILES[i],
+        version: fixture::FOUNDING_VERSIONS[i],
+        revision,
+    });
+    let tiny_definition = Definition {
+        spec_revision: revision,
+        ..fixture::definition(tiny.profile, &tiny_docs)
+    };
+    let tiny_reference = tiny.reference(NETWORK, TIME);
+    let mut tiny_pins = tiny_reference.pins(tiny.profile);
+    tiny_pins.revision = revision;
+    tiny.run(&tiny_definition, &tiny_pins, tokenizer).unwrap();
+    tiny_pins.calibration = rate(1_600);
+    assert_refusal(
+        tiny.run(&tiny_definition, &tiny_pins, tokenizer),
+        "tiny calibration",
+    );
 }
 
 struct Temp(PathBuf);
@@ -1203,6 +1387,7 @@ fn pilot_domain_raw_definition() {
     profile_tables(&mut launch, &tokenizer);
     calibration(&mut launch, &tokenizer);
     author_vesting_row_refused(&mut launch, &tokenizer);
+    founding_calibration(&tokenizer);
     founding_definition(&tokenizer);
     budgets(&mut tiny, &tokenizer);
 }

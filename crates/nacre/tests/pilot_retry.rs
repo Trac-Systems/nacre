@@ -1726,8 +1726,11 @@ process.stdin.once('end', async () => {
             .max(value(7, "Maturity"))
             .max(finality + 1)
             .max(value(6, "TrialBlocks") + finality);
-        let work_duty = value(6, "WorkWindow") + value(6, "Median");
+        // The work check needs the parent and max(Median,4) timestamps
+        // through it, well inside the separate retained depth below.
+        let work_duty = value(6, "Median").max(4);
         assert_eq!(finality, 24);
+        assert!(work_duty < finality && work_duty < retained);
         let mut late = definition.publisher(&late_path);
         let time = definition.checked.bundle.genesis.time_ms;
         let at = Select::Height(1);
@@ -1808,16 +1811,13 @@ process.stdin.once('end', async () => {
         assert_eq!(stage.quota.reserved(), 0);
 
         let input = leader.read(at).unwrap().inputs().unwrap().clone();
-        let longest = retained.max(work_duty);
-        for height in (finality + 3)..=(longest + 2) {
+        for height in (finality + 3)..=(retained + 2) {
             extend(&mut leader, [45; 32], time + height * 600_000);
-            for duty in [retained, work_duty] {
-                if [duty - 1, duty, duty + 1].contains(&(height - 1)) {
-                    let read = leader.read(at).unwrap();
-                    assert_eq!(read.inputs().unwrap().header, input.header);
-                    assert_eq!(read.inputs().unwrap().body, input.body);
-                    assert_eq!(read.release().block_id, older.ids[1]);
-                }
+            if [retained - 1, retained, retained + 1].contains(&(height - 1)) {
+                let read = leader.read(at).unwrap();
+                assert_eq!(read.inputs().unwrap().header, input.header);
+                assert_eq!(read.inputs().unwrap().body, input.body);
+                assert_eq!(read.release().block_id, older.ids[1]);
             }
         }
         let tip = leader.tip().release;
@@ -1829,7 +1829,7 @@ process.stdin.once('end', async () => {
             input.body
         );
         println!(
-            "Finality at {finality} descendants, pinned conflict retained, archive inputs retained through {retained} and {work_duty} descendants"
+            "Finality at {finality} descendants, pinned conflict retained, archive inputs retained through {retained} descendants beyond the {work_duty} work timestamps"
         );
     }
 

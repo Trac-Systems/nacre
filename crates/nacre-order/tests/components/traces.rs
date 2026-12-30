@@ -216,9 +216,48 @@ fn extend_rowless(branch: &mut BlockHistory, height: u64) {
     }
 }
 
+/// The trace's own WorkWindow row, present only on a definition before the
+/// per-block rule.
+fn archived_window(traces: &Traces) -> Option<u64> {
+    let genesis = traces.genesis().unwrap();
+    let record = traces
+        .get(Stage::Genesis, "ParameterTable", &genesis.parameters)
+        .unwrap();
+    let rows = nacre_codec::Versioned::<
+        nacre_codec::SortedSet<nacre_rules::ParameterRow, { nacre_rules::MAX_ROWS }>,
+        1,
+    >::decode_exact(record.wire())
+    .unwrap();
+    rows.0
+        .as_slice()
+        .iter()
+        .find(|row| (row.file, row.name.as_str()) == (6, "WorkWindow"))
+        .map(|row| row.value as u64)
+}
+
+/// The archived periodic rule: from 2·WorkWindow every WorkWindow blocks,
+/// scale by the clamped span between the medians a window apart.
+fn archived_work(table: &OrderParameters, window: u64, times: &[u64], work: u64) -> u64 {
+    let p = times.len() as u64 - 1;
+    if p < 2 * window || !p.is_multiple_of(window) {
+        return work;
+    }
+    let goal = u128::from(window * table.get("BlockMillis"));
+    let span = nacre_order::median_time(table, times, p).unwrap()
+        - nacre_order::median_time(table, times, p - window).unwrap();
+    let scaled = u128::from(work) * goal / u128::from(span).clamp(goal / 2, goal * 2);
+    scaled.clamp(
+        u128::from(table.get("WorkMin")),
+        u128::from(table.get("WorkMax")),
+    ) as u64
+}
+
+/// New fork rows follow the current per-block rule. An archived summary
+/// keeps the periodic rule of its own definition.
 fn check_retarget(traces: &Traces, table: &OrderParameters) {
     let fork = traces.file(Stage::Retry).summary("fork").unwrap();
     let genesis_ms = traces.genesis().unwrap().time_ms;
+    let window = archived_window(traces);
     for case in fork["retarget"].as_array().unwrap() {
         let step = case["step_ms"].as_u64().unwrap();
         let height = case["height"].as_u64().unwrap();
@@ -226,7 +265,10 @@ fn check_retarget(traces: &Traces, table: &OrderParameters) {
         let mut work = table.get("InitialWork");
         let mut chainwork = 0u128;
         for h in 1..=height {
-            work = nacre_order::next_work(table, &times, work).unwrap();
+            work = match window {
+                Some(window) => archived_work(table, window, &times, work),
+                None => nacre_order::next_work(table, &times, work).unwrap(),
+            };
             chainwork += u128::from(work);
             times.push(genesis_ms + h * step);
         }
@@ -235,6 +277,24 @@ fn check_retarget(traces: &Traces, table: &OrderParameters) {
             case["chainwork"].as_number().unwrap().as_u128(),
             Some(chainwork)
         );
+    }
+}
+
+#[test]
+fn archived_rule_reproduces_the_published_fork_rows() {
+    let table = OrderParameters::private_tiny();
+    for (height, step, expected) in [(241, 300_000, (16, 1936)), (242, 1_200_000, (4, 1928))] {
+        let mut times = vec![0];
+        let (mut work, mut chainwork) = (table.get("InitialWork"), 0u128);
+        for h in 1..=height {
+            work = archived_work(&table, 120, &times, work);
+            chainwork += u128::from(work);
+            times.push(h * step);
+        }
+        assert_eq!((work, chainwork), expected);
+        // The per-block rule moves work from the second block.
+        let times: Vec<_> = (0..=2).map(|h| h * step).collect();
+        assert_ne!(nacre_order::next_work(&table, &times[..2], 8).unwrap(), 8);
     }
 }
 

@@ -9,6 +9,7 @@ use nacre_codec::{
 
 use nacre_rewards::SafetyTerms;
 
+use crate::inventory::LEGACY_WORK_WINDOW;
 use crate::{
     FOUNDING_ADDITIONS, FOUNDING_VERSION, MONEY_RANGES, PARAMETER_DEFINITIONS, ParameterDefinition,
     require_version,
@@ -68,6 +69,10 @@ impl Schema {
             if self == Self::Founding && (def.file, def.name) == (6, "Version") {
                 (def.value, def.low, def.high) =
                     (FOUNDING_VERSION, FOUNDING_VERSION, FOUNDING_VERSION);
+            }
+            // Legacy bytes keep the row of the periodic work definition.
+            if self == Self::Legacy && (def.file, def.name) == (6, "WorkMemory") {
+                def = LEGACY_WORK_WINDOW;
             }
             def
         })
@@ -378,19 +383,33 @@ impl ParameterTable {
     /// the tiny profile, Version (8,8,8), the fixed additions and this
     /// table's own six money terms. Schema, ranges and joint predicates alone
     /// admit the other profile's puzzle values as well.
+    ///
+    /// The production table also binds the InitialWork measured at founding
+    /// (06 Network measurements): its own InitialWork value within the row
+    /// range and WorkMin..=WorkMax, with every other row the production
+    /// reference. The tiny table admits only its fixed overrides.
     pub fn check_founding_profile(&self, tiny: bool) -> Result<(), Error> {
         let terms = self
             .founding_terms()
             .ok_or(Error::InvalidValue("founding parameter table"))?;
         let required = if tiny {
-            Self::founding_tiny(terms.money)?
+            Some(Self::founding_tiny(terms.money)?)
         } else {
+            let work = self.required_value(6, "InitialWork");
             Self::founding(terms.money)?
+                .with_values(&[(6, "InitialWork", work)])
+                .ok()
         };
-        if required != *self {
+        if required.as_ref() != Some(self) {
             return Err(Error::InvalidValue("founding profile parameters"));
         }
         Ok(())
+    }
+
+    /// The production founding table of these money terms with the
+    /// InitialWork measured at founding and every other row unchanged.
+    pub fn founding_measured(money: SafetyMoney, initial_work: u64) -> Result<Self, Error> {
+        Self::founding(money)?.with_values(&[(6, "InitialWork", u128::from(initial_work))])
     }
 
     /// Decode a table selected by an authenticated founding definition.
@@ -409,8 +428,9 @@ impl ParameterTable {
 
     /// The founding Pool policy of a founding table, None for any earlier
     /// schema. The founding derivation binds the model profile to both the
-    /// table and the Pool policy: the production founding table founds on
-    /// policy 3 and every other founding table (the tiny profile) on 2.
+    /// table and the Pool policy: the production founding table, with the
+    /// reference or a measured InitialWork, founds on policy 3 and every
+    /// other founding table (the tiny profile) on 2.
     pub fn founding_policy(&self) -> Option<u16> {
         if !self.is_founding() {
             return None;
@@ -489,7 +509,10 @@ impl ParameterTable {
         let retention = maturity.max(add(finality, 1)?).max(add(trial, finality)?);
         if !(c("WorkMin")..=c("WorkMax")).contains(&c("InitialWork"))
             || median.is_multiple_of(2)
-            || c("WorkWindow") < median
+            // Only the legacy periodic work row has a width predicate.
+            || self
+                .value(6, "WorkWindow")
+                .is_some_and(|window| window < median)
             || c("BlockDrift") < mul(add(median / 2, 1)?, c("BlockMillis"))?
             || earliest > trial
             || mul(register, c("Registrations"))? < winners

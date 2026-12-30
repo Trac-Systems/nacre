@@ -30,7 +30,7 @@ fn full_default_and_private_inventory_matches_independent_reference() {
     assert_eq!(&bytes[..4], &[1, 0, 0xb0, 1]);
     assert_eq!(
         table.hash().as_slice(),
-        hex("5af0cb2bd871ba39bd4cb2f99af303bcd0772eefc1632dd7e403199ad9a9cb5c")
+        hex("33dd59090255bfe5347f25c37812912783b439712d70837ab92cfad835ed3b03")
     );
     assert_eq!(ParameterTable::decode_exact(&bytes).unwrap(), table);
     assert_eq!(PARAMETER_DEFINITIONS.len(), 176);
@@ -67,7 +67,7 @@ fn full_default_and_private_inventory_matches_independent_reference() {
     assert_eq!(private.encode_to_vec(), expected_private);
     assert_eq!(
         private.hash().as_slice(),
-        hex("e9ae6e1acae25bbaf782ce82eaf57f818acde80db323bb404e9d113ab3dc92b9")
+        hex("4127c1db83e2135c6b1744f766061f4a497fd09b4eaef9fc98107f8b17f03fe7")
     );
     assert_eq!(
         ParameterTable::decode_exact(expected_private).unwrap(),
@@ -123,7 +123,7 @@ fn python_subtable_diagnostics_use_complete_nbe_order() {
         (
             6,
             3771,
-            "8638f5e8290a0b489f404b423a1489bec528c43d7d4a3d34b5e8eea579aff734",
+            "6ff4967f5b83321aa5b6fd8c6fe6075b4c6082f9425bac0fbba2b57fc0e3f906",
         ),
         (
             7,
@@ -158,7 +158,7 @@ fn python_subtable_diagnostics_use_complete_nbe_order() {
     assert_eq!(&wire[..3], &[1, 0, 0x7b]);
     assert_eq!(
         h(HashContext::Parameters, &wire).as_slice(),
-        hex("ec7a499ad8166751038a01eb426b8503aecfdcd9b57fec3a48576201d0049bea")
+        hex("3c124195c8180783f3fc3bace3b93d84d48436350450199bb8840184d29c3b95")
     );
     assert!(ParameterTable::decode_exact(&wire).is_err());
 }
@@ -235,7 +235,7 @@ fn check_joint_constraints_and_atomic_overrides() {
         &[(6, "Version", 1)],
         &[(6, "BlockDrift", 14_399_999)],
         &[(6, "BlockMillis", 599_999)],
-        &[(6, "WorkWindow", 31)],
+        &[(6, "WorkMemory", 10)],
         &[(6, "ImprovementBlocks", 7)],
         &[(6, "ImprovementBlocks", 19)],
         &[(6, "TrialBlocks", 7)],
@@ -296,7 +296,6 @@ fn check_joint_constraints_and_atomic_overrides() {
             (6, "TrialBlocks", 76),
             (6, "MessageLimit", 1_048_646),
             (6, "Median", 31),
-            (6, "WorkWindow", 32),
             (7, "ScoreBond", 4),
             (7, "BaseInitial", 5),
             (7, "BaseMin", 5),
@@ -381,7 +380,7 @@ fn prepared_and_active_profiles_match_the_python_wire() {
     assert_eq!(&wire[..4], &[1, 0, 0xb0, 1]);
     assert_eq!(
         active.hash().as_slice(),
-        hex("3afa1b25ebbb047cb9dfad2b7a373a38c6a436269538890c17b8cf87c2441921")
+        hex("4ad87ad255af24f9ef1bb55f8370c1ba345b7f4291f2df8a5ea7a89f23740cca")
     );
     assert_eq!(ParameterTable::decode_exact(&wire).unwrap(), active);
     assert_eq!(
@@ -406,7 +405,7 @@ fn prepared_and_active_profiles_match_the_python_wire() {
         .unwrap();
     assert_eq!(
         tiny_active.hash().as_slice(),
-        hex("e8f28e0f87c6aa81c139276e3fb172c3b7ad14eb8c555132390797b1d9d67f14")
+        hex("6a2041e864898f042a2bce058e609390cb236baebeda5caffb8eae53c19708d0")
     );
     assert!(prepared.with_values(&[(5, "OutcomeEnabled", 1)]).is_err());
     assert!(active.with_values(&[(5, "OutcomeEnabled", 0)]).is_err());
@@ -502,7 +501,14 @@ fn each_selector_takes_exactly_its_table_shapes() {
             !(row.file == 5 && row.name.as_str().starts_with("Outcome")
                 || row.file == 4 && row.name.as_str().starts_with("Growth"))
         })
-        .cloned()
+        .map(|current| {
+            // Legacy bytes keep the periodic work row.
+            if (current.file, current.name.as_str()) == (6, "WorkMemory") {
+                row(6, "WorkWindow", (120, 32, 2016), "blocks")
+            } else {
+                current.clone()
+            }
+        })
         .collect();
     let founding = ParameterTable::founding(SafetyMoney::default()).unwrap();
     let tiny_founding = ParameterTable::founding_tiny(SafetyMoney::default()).unwrap();

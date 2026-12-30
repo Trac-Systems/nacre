@@ -18,7 +18,7 @@ from reference.py.nacre_ref import founding_check, parameters, rewards, scorer
 from reference.py.nacre_ref.blake3_fallback import blake3 as fallback
 from reference.py.nacre_ref.catalog import Catalog, SafetyCatalog
 from reference.py.nacre_ref.model import PRODUCTION, TINY, TOKENIZER, Model
-from reference.py.nacre_ref.nbe import H, u32, u64
+from reference.py.nacre_ref.nbe import H, V1, seq, u32, u64
 from reference.py.nacre_ref.network import Network
 from reference.py.nacre_ref.records import Records
 from reference.py.nacre_ref.trace_paths import ROOT, definition_document
@@ -27,7 +27,7 @@ TOKENIZER_DIR = os.environ.get("NACRE_TEXT_TOKENIZER_DIR")
 NETWORK = int.from_bytes(b"NT1\0", "little")
 TIME_MS = 1800000000000
 # G of `nacre-founding generate` on the same inputs (crates/nacre-founding/tests).
-RUST_GENESIS = "619a2bdac6a7969720bb13f1fa54048ad0d0d4d5b2a303af10fede10a85b735e"
+RUST_GENESIS = "48597a813f1744caa01ac497c6e06f508b4f251f534fc72093afac62bdc02ae8"
 CATALOG = ("Blob", "Source", "Document", "Problem", "Shard", "Suites", "Pool")
 
 
@@ -114,11 +114,12 @@ class InstallerBound(TestCase):
                 listed.read()
 
 
-def write_bundle(root, profile=TINY, draw_rows=None):
+def write_bundle(root, profile=TINY, draw_rows=None, initial_work=None):
     """Write a bundle and its inventory from the reference founding assembly.
 
     The tiny profile takes the Pool 4 policy 2 fixture catalog, the production profile the text
-    founding Pool 4 policy 3 fixture catalog.
+    founding Pool 4 policy 3 fixture catalog. initial_work: a production InitialWork measured at
+    founding, None for the reference value.
     """
     records = Records()
     if profile is TINY:
@@ -137,7 +138,8 @@ def write_bundle(root, profile=TINY, draw_rows=None):
     document = (ROOT / "spec" / "16-safety.md").read_bytes() + (
         "\n\n## Exam catalog report\n\n```json\n" + report + "\n```\n").encode()
     definitions = [definition_document(i) for i in range(16)]
-    table = parameters.founding_table(tiny=profile is TINY, money=dict(parameters.FOUNDING_MONEY))
+    table = parameters.founding_table(tiny=profile is TINY, money=dict(parameters.FOUNDING_MONEY),
+                                      initial_work=initial_work)
     revision = hashlib.sha256(b"".join(u64(len(x)) + x for x in (document, *definitions))).digest()
     network = Network.founding(document, definitions, table, profile, catalog=catalog,
                                net=u32(NETWORK) + u32(0), time_ms=TIME_MS, source_revision=revision)
@@ -288,6 +290,65 @@ class TextFoundingBundle(TestCase):
         pool = next(e for e in json.loads(path.read_text())["files"] if e["kind"] == "Pool")
         raw = bundle.joinpath(*pool["name"].split("/")).read_bytes()
         self.assertEqual(raw[:5], bytes.fromhex("0400000300"))
+
+    def test_measured_initial_work_verifies(self):
+        """The production table with the InitialWork measured at founding (960000 at 1600/s) verifies
+        with every other row the reference; the genesis commits that table, so a substituted InitialWork
+        or another changed row refuses."""
+        bundle, path, genesis, revision = self.bundle("measured", initial_work=960000)
+        report = founding_check.verify(bundle, path, genesis=genesis, revision=revision)
+        lines = dict(line.split(" ", 1) for line in report.splitlines() if line.startswith(("G ", "profile ")))
+        self.assertEqual((lines["profile"], lines["G"]), ("nacre", genesis.hex()))
+        table = bundle.joinpath("parameters.nbe").read_bytes()
+        self.assertIn(f"id ParameterTable {H('parameters', table).hex()}\n", report)
+        settings = parameters.decode(table, founding=True)
+        self.assertEqual(settings[6, "InitialWork"][0], 960000)
+        money = dict(parameters.FOUNDING_MONEY)
+        reference = parameters.founding_settings(money=money)
+        self.assertEqual({key for key in settings if settings[key] != reference[key]}, {(6, "InitialWork")})
+        self.assertEqual(settings[6, "InitialWork"][1:], reference[6, "InitialWork"][1:])
+        self.assertTrue(parameters.is_founding_profile(settings, tiny=False, money=money))
+        self.assertFalse(parameters.is_founding_profile(settings, tiny=True, money=money))
+        self.assertEqual(founding_check.check_table(table, PRODUCTION), settings)
+        with self.assertRaisesRegex(ValueError, "differs from the founding table"):
+            founding_check.check_table(table, TINY)
+        _, _, uncalibrated, _ = write_bundle(self.dir / "reference", PRODUCTION)
+        self.assertNotEqual(genesis, uncalibrated)
+
+        inventory = json.loads(path.read_text())
+        substitutes = {
+            "reference work": parameters.founding_table(money=money),
+            "other work": parameters.founding_table(money=money, initial_work=960001),
+            "tiny table": parameters.founding_table(tiny=True, money=money),
+            "work and another row": V1 + seq(parameters.encoded_rows(
+                settings | {(6, "WorkMin"): (1025,) + settings[6, "WorkMin"][1:]}), 8192),
+        }
+        for name, raw in substitutes.items():
+            changes = Changes(bundle, json.loads(json.dumps(inventory)))
+            try:
+                changes.rewrite("parameters.nbe", lambda _: raw)
+                changed = self.dir / "measured" / "changed-inventory.json"
+                changed.write_text(json.dumps(changes.inventory))
+                for expect in ({}, dict(genesis=genesis)):
+                    with self.subTest(name, **{k: v.hex() for k, v in expect.items()}), self.assertRaises(ValueError):
+                        founding_check.verify(bundle, changed, **expect)
+            finally:
+                changes.restore()
+        self.assertEqual(founding_check.verify(bundle, path, genesis=genesis), report)
+
+    def test_measured_initial_work_bounds(self):
+        money = dict(parameters.FOUNDING_MONEY)
+        for work, valid in ((1023, False), (1024, True), (2**48, True), (2**48 + 1, False)):
+            with self.subTest(work=work):
+                if valid:
+                    table = parameters.founding_table(money=money, initial_work=work)
+                    self.assertEqual(founding_check.check_table(table, PRODUCTION)[6, "InitialWork"][0], work)
+                else:
+                    with self.assertRaises(ValueError):
+                        parameters.founding_table(money=money, initial_work=work)
+        # Tiny settings stay separate: the tiny profile takes no measured value.
+        with self.assertRaisesRegex(ValueError, "founding initial work"):
+            parameters.founding_table(tiny=True, money=money, initial_work=8)
 
     def test_policy_three_with_1552_rows_refuses(self):
         with self.assertRaisesRegex(ValueError, "founding catalog report"):

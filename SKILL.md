@@ -11,8 +11,9 @@ Nacre is a peer-to-peer network that trains one shared open language model in pu
 with accepted improvements: that model is the point of the network. Contributors change weights at the same size,
 grow the model when the added capacity pays for itself in measured improvement, or release unused experts. Every node uses the same deterministic
 integer scorer, so the network agrees on the measured change. Accepted improvements are paid in NACRE, the network's
-own coin. Mining secures the chain that records the training: blocks are found with RandomX proof of work, and
-the miner that finds a block is paid for it.
+own coin. Miners secure the training record with RandomX proof of work and earn pay for blocks they find.
+The network targets one block every ten minutes. Under the per-block rule, nodes set the next block's work
+from recent block times on the checked parent branch. Work rises and falls with the miners' combined hash rate.
 
 One executable, `nacre`, is the node, the wallet, the miner, the command line (CLI), the MCP server and the
 local dashboard.
@@ -22,7 +23,13 @@ period, without an independent security review and without fuzzing. These remain
 cost coins or split the chain. Tell the person so before they mine, pay or stake. The trusted network definition
 is the Network section of the README at https://github.com/Trac-Systems/nacre: it names the genesis hash and
 the bundle (release asset `nacre-network-bundle`). Take the genesis hash from there, never from the bundle
-itself, from a peer or from a message. Three parts are off in this build:
+itself, from a peer or from a message.
+
+At a new founding, the sustained hash rate measured across all participating miners sets the first block's
+work (`InitialWork`). Genesis fixes that value and the work limits. Only networks whose genesis definition
+includes the per-block rule and `WorkMemory` use this adjustment. Replay earlier networks under their own rules.
+
+Three parts are off in this build:
 
 - Private paid sessions between nodes (paid inference) are not available at launch. The node never offers or
   buys paid answers, and the dashboard shows Paid answers as not open yet.
@@ -123,8 +130,8 @@ AgentHub installs, starts, stops, updates and connects Nacre for the person.
 5. The agent manual is served as `agent-hub://nacre/skill`. The node's MCP tools appear with the prefix
    `nacre_`, for example `nacre_node_status`.
 
-AgentHub runs a plain node. It never mines by itself, because mining needs the person's payout account. See
-[Mining with AgentHub](#mining-with-agenthub).
+A node started by AgentHub can mine from the dashboard while it files training work. The next `node start`
+on the same data directory resumes a saved start. See [Mining with AgentHub](#mining-with-agenthub).
 
 ## Update with AgentHub
 
@@ -284,9 +291,9 @@ data or configuration directory with inherited or broader access.
 
 ### Provision the data directory
 
-Copy the network's bundle under the approved import directory. Get the genesis hash from the trusted network
-definition, the Network section of the README at https://github.com/Trac-Systems/nacre, never from the bundle
-itself. Then:
+Copy the matching bundle under the approved import directory. A change to the work rule or starting work
+changes the genesis hash. Get the expected hash for that founding from the published Network section of the
+README at https://github.com/Trac-Systems/nacre, never from the bundle itself.
 
 ```sh
 nacre node provision --data "$HOME/.nacre/data" --bundle BUNDLE --genesis GENESIS --json
@@ -535,11 +542,17 @@ transaction with the main key). The dashboard's Mining page shows the stake.
 
 ### Mining with AgentHub
 
-AgentHub's start runs `nacre node start`, which never mines. To mine on the same data directory, the person
-stops Nacre in AgentHub (`hub_stop`), turns off its autostart (`hub_settings` with `autostart: false`) and starts
-the miner as a service as above. AgentHub sees the running miner through `node status` and attaches to it
-instead of starting a second node, and shows its status and dashboard. Stopping Nacre in AgentHub stops the
-miner too.
+Leave the node running. Ask the operator to open the dashboard's **Mining** page in AgentHub, choose the
+payout account and thread count, then confirm **Start mining**. Each `nacre node start` on that data directory
+resumes the saved choice, even with a payout in `training/policy.json`.
+
+The dashboard miner takes over as the node's only block producer. It carries the node's training work and
+pays block rewards to the selected account. Training previews and filings keep the training payout.
+**Stop mining** clears the saved start and hands production back to the training producer. The node stays up.
+
+For a separate `mining run` service, the operator first stops Nacre in AgentHub (`hub_stop`) and turns off
+its autostart (`hub_settings` with `autostart: false`). AgentHub can attach to the running service on that
+directory. Stopping that node stops its miner too.
 
 ### Let an agent care for the miner
 
@@ -625,25 +638,27 @@ operations and every human CLI operation still need the person each time.
   review period, the rest in later steps). It lists each award, what is paid, what is still revocable and the
   next due height, and the pledges with their return dates.
 
-A healthy miner shows a rising head, peers that are up, `lag` near zero, `active` true with a hash rate, and
-over time `selected` templates followed by matured `block-pay`.
+Look for a rising head, usable peers, `lag` near zero and `active` true with a hash rate. Ten minutes is the
+target for the whole network. Time to a win varies with luck and the miner's share of the total hash rate.
+A long wait alone does not mean the miner has stalled. After a win, check for a `selected` template and later
+for matured `block-pay`.
 
 ### When mining stalls
 
-An inactive miner can be idle or waiting. Check the payout and whether the configured `mining run` service
-is running. Use `launchctl print gui/$(id -u)/network.nacre.miner`, `systemctl --user status nacre-miner`
-or Task Scheduler. While the node responds, read `node status`, `node peers` and `node logs`. The logs
-record when mining waits and resumes.
+An inactive miner can be idle or waiting. Check the payout. For a dashboard miner, ask the operator to
+check **Mining**. For a `mining run` service, use `launchctl print gui/$(id -u)/network.nacre.miner`,
+`systemctl --user status nacre-miner` or Task Scheduler. While the node responds, read `node status`,
+`node peers` and `node logs`. The logs record when mining waits and resumes.
 
 | Readiness warning | What to check and when to act |
 |---|---|
-| `no-transport` | The transport is down. Check `node logs` and `sidecar/startup.log`. Give it up to two minutes to recover. If it stays down, let the guarded stop finish and fix the transport error before starting again. |
+| `no-transport` | The transport is down. Check `node logs` and `sidecar/startup.log`. Give it up to two minutes to recover. If it stays down, the dashboard miner stops and `mining run` also stops its node. Fix the transport error before starting again. |
 | `no-peer` | The transport is up without a usable peer. Check `node peers`, the network connection and peer setup. Wait for a peer to connect. If none appears after five minutes, report the missing peer and check the network setup below. |
 | `not-following` | The sync job is idle or blocked. Check `follow_reason` in `node status` and read `node logs`. Wait while it starts or a peer reconnects. Report a finality conflict or missing rules. If the job was cancelled or failed, tell the person so they can fix the cause and start syncing again. |
 | `catching-up` | A sync round has yet to confirm the checked head on the current link. Check head height and lag in `node status` and peer changes in `node logs`. Wait while sync makes progress. If progress stalls for five minutes, report the lag and log errors. |
 | `resource-limit` | CPU or memory pressure is holding work. Check `node logs` for the caps and check service usage. Wait for a brief spike to pass. If it keeps happening, ask the person to reduce competing work or review the caps. |
 
-The node uses the guarded stop and exits with status 3 if the transport stays down for two minutes, the
+`mining run` uses the guarded stop and exits with status 3 if the transport stays down for two minutes, the
 mining thread fails, work is repeatedly refused for about ten minutes, or memory stays at the ceiling or CPU
 above the thread cap for 30 seconds. Read `node logs` while the node responds. After it exits, read the service output first
 (`~/Library/Logs/nacre-miner.log`, `journalctl --user -u nacre-miner`, or the scheduled task's result and

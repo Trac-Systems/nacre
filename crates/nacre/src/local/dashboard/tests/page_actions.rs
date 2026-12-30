@@ -216,6 +216,107 @@ async fn mining_starts_and_stops_from_the_page() {
     );
 }
 
+/// A node with a training payout mines from the page too: the setup read
+/// offers the start, the start reaches the miner's control, and the page
+/// then shows the saved start as starting. The training producer waits
+/// while that miner runs.
+#[tokio::test]
+async fn a_node_with_a_training_payout_starts_its_miner_from_the_page() {
+    let rig = Rig::new(PAGE).await;
+    rig.admission
+        .update(|_, node| node.13.set_payout(Some([9; 32])))
+        .unwrap();
+    let session = rig.sign_in_as(OPERATOR, PAGE).await;
+    let setup = || async { accepted(&rig.send(&browser(SETUP, &session, "{}")).await) };
+    // Without page control, as under a foreground `mining run`, the page
+    // has no start to offer and says why.
+    let shown = setup().await;
+    assert_eq!(
+        (&shown["available"], &shown["state"]),
+        (&json!(false), &json!("mining-run"))
+    );
+    let (config, orders) = rig.orders();
+    let shown = setup().await;
+    assert_eq!(
+        (&shown["available"], &shown["state"], &shown["running"]),
+        (&json!(true), &json!("startable"), &json!(false))
+    );
+    let payout = hex([5; 32]);
+    let watched = json!({"account": payout, "label": "Miner"}).to_string();
+    accepted(
+        &rig.send(&browser("/v1/wallet/watch-add", &session, &watched))
+            .await,
+    );
+    let body = json!({"payout": payout, "threads": 1}).to_string();
+    assert_eq!(rig.confirm(&session, START, &body).await["accepted"], true);
+    let Ok(Order::Start(chosen, threads)) = orders.try_recv() else {
+        panic!("a start order");
+    };
+    // The miner mines for its own payout, not the training payout.
+    assert_eq!((chosen.payout, threads.get()), ([5; 32], 1));
+    assert!(Setup::read(&config).unwrap().unwrap().start);
+    let shown = setup().await;
+    assert_eq!(
+        (&shown["start"], &shown["state"], &shown["payout"]),
+        (&json!(true), &json!("starting"), &json!(payout))
+    );
+    rig.confirm(&session, STOP, "{}").await;
+    assert!(matches!(orders.try_recv(), Ok(Order::Stop)));
+    assert_eq!(setup().await["state"], "startable");
+}
+
+/// A host mining file that cannot be read as written refuses every start,
+/// so the page offers none: the setup read keeps the error as its problem
+/// and shows the miner stopped. A start is refused the same way.
+#[tokio::test]
+async fn an_invalid_mining_file_offers_no_start() {
+    let rig = Rig::new(PAGE).await;
+    let session = rig.sign_in_as(OPERATOR, PAGE).await;
+    let (config, orders) = rig.orders();
+    let payout = hex([5; 32]);
+    let watched = json!({"account": payout, "label": "Miner"}).to_string();
+    accepted(
+        &rig.send(&browser("/v1/wallet/watch-add", &session, &watched))
+            .await,
+    );
+    // Otherwise valid, with zero search threads.
+    let zero = json!({"version":1,"payout":payout,"threads":0,"start":false,"data":hex(DATA)});
+    crate::local::private::replace_durable(&config, miner::CONFIG, zero.to_string().as_bytes())
+        .unwrap();
+    let shown = accepted(&rig.send(&browser(SETUP, &session, "{}")).await);
+    assert_eq!(
+        (
+            &shown["available"],
+            &shown["state"],
+            &shown["problem"],
+            &shown["blocked"],
+            &shown["running"]
+        ),
+        (
+            &json!(true),
+            &json!("stopped"),
+            &json!("permission-denied"),
+            &json!(true),
+            &json!(false)
+        )
+    );
+    let body = json!({"payout": payout, "threads": 1}).to_string();
+    let reply = rig.send(&browser(START, &session, &body)).await;
+    no_confirmation(&reply);
+    refused(&reply, 403, "permission-denied");
+    assert!(orders.try_recv().is_err());
+
+    // A valid file offers the start again.
+    let one = json!({"version":1,"payout":payout,"threads":1,"start":false,"data":hex(DATA)});
+    crate::local::private::replace_durable(&config, miner::CONFIG, one.to_string().as_bytes())
+        .unwrap();
+    let shown = accepted(&rig.send(&browser(SETUP, &session, "{}")).await);
+    assert_eq!(
+        (&shown["state"], &shown["problem"], &shown["blocked"]),
+        (&json!("startable"), &Value::Null, &json!(false))
+    );
+}
+
 /// A start saved for another data directory under the same home is not a
 /// start of this node: the page shows mining off until a new start here.
 #[tokio::test]
@@ -413,7 +514,7 @@ async fn the_control_thread_starts_and_stops_the_miner() {
 
     let rig = Rig::new(PAGE).await;
     let config = Root::test_approved(&rig.tree.0.join("config"));
-    let control = miner::Controller::start(&rig.admission, None, config, DATA, 64).unwrap();
+    let control = miner::Controller::start(&rig.admission, None, config, (DATA, DATA), 64).unwrap();
     let state = || rig.admission.update(|_, node| node.22.running()).unwrap();
     let wait = |running: bool| {
         for _ in 0..600 {

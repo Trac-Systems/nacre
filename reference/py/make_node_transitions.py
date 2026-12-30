@@ -89,10 +89,10 @@ def funded_checkpoint(network, first):
     return replace(p, book=book, state=wire)
 
 
-def transaction(p, key, actions, *, policy=0, net=None, offset=0):
+def transaction(p, key, actions, *, policy=0, net=None, offset=0, limit=400_000):
     nonce = p.book.accounts[key.account].lanes[0] + offset
     tx = transactions.Tx(net or p.net, transactions.Participant(key.account, nonce=nonce),
-                         actions, 400_000, 0, p.height + 1, max_base=p.base, policy=policy)
+                         actions, limit, 0, p.height + 1, max_base=p.base, policy=policy)
     return tx.signed(key)
 
 
@@ -239,7 +239,9 @@ def transitions(network, detached, parent, pid, cases, archive, *, drift):
         activation = checked_activation(network, p, detached)
         transition = activation.transition
         require(transition.outcome == expected, label)
-        signed = transaction(p, key, (transfer,), policy=int(expected == 0), net=activation.domain(p))
+        # The transfer creates the recipient account (NEW_ACCOUNT_WORK units).
+        signed = transaction(p, key, (transfer,), policy=int(expected == 0), net=activation.domain(p),
+                             limit=2_000_000)
         if expected == 0:
             raw, result = active_block(network, p, detached, (signed,))
         else:

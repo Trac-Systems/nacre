@@ -2066,7 +2066,12 @@
     "zero_bond_counts_the_uncovered_test_at_41_positions",
     "migration_to_dense_22528_is_refused_at_posting",
     "post_decay_helper_passes_dense_22528",
-    "registration_and_landing_price_a_candidate_identically"
+    "registration_and_landing_price_a_candidate_identically",
+    "landing_retains_an_earlier_larger_service_maximum",
+    "snapshot_keeps_the_endpoint_that_reached_b",
+    "a_promised_bounty_does_not_reduce_the_landing_ceiling",
+    "an_uncovered_child_test_counts_before_the_private_draw",
+    "an_unaffordable_permanent_test_is_refused_before_it_runs"
    ],
    "compiled": [
     "crates/nacre-order/src/node/tests/suite.rs"

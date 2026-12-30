@@ -246,18 +246,18 @@ fn complete_parameters_and_joint_bounds() {
     let tiny = OrderParameters::private_tiny();
     assert_eq!(
         default.hash(),
-        parse_hash("5af0cb2bd871ba39bd4cb2f99af303bcd0772eefc1632dd7e403199ad9a9cb5c").unwrap()
+        parse_hash("33dd59090255bfe5347f25c37812912783b439712d70837ab92cfad835ed3b03").unwrap()
     );
     assert_eq!(
         tiny.hash(),
-        parse_hash("e9ae6e1acae25bbaf782ce82eaf57f818acde80db323bb404e9d113ab3dc92b9").unwrap()
+        parse_hash("4127c1db83e2135c6b1744f766061f4a497fd09b4eaef9fc98107f8b17f03fe7").unwrap()
     );
     assert!(BlockHistory::new(&genesis(&tiny, 0), &default).is_err());
     for (name, value) in [
         ("Version", 1),
         ("Median", 10),
         ("WorkMin", 9),
-        ("WorkWindow", 31),
+        ("WorkMemory", 12),
         ("RegisterBlocks", 1),
         ("K", 64),
         ("TrialBlocks", 4),
@@ -529,50 +529,333 @@ fn exact_median_time_bounds_and_checked_arithmetic() {
     assert!(extreme.stage(mine(template(&extreme, 0))).is_err());
 }
 
+/// W[1..=n] and chainwork through n for t[i] given at each height.
+fn work_path(table: &OrderParameters, times: &[u64]) -> (Vec<u64>, u128) {
+    let mut work = vec![table.get("InitialWork")];
+    for p in 1..times.len() - 1 {
+        work.push(next_work(table, &times[..=p], work[p - 1]).unwrap());
+    }
+    let total = work.iter().map(|&w| u128::from(w)).sum();
+    (work, total)
+}
+
 #[test]
-fn retarget_starts_at_241_then_every_window() {
-    let _work = crate::work::test_work();
+fn per_block_work_follows_the_first_block_and_spacing_vectors() {
     let main = OrderParameters::default();
     let initial = 6_000_000;
     assert_eq!(next_work(&main, &[0], 0).unwrap(), initial);
     assert!(next_work(&main, &[], 0).is_err());
     assert!(next_work(&main, &[0, 1], 0).is_err());
-    for (spacing, work, expected, total) in [
-        (300_000, 12_000_000, [8, 8, 8, 16, 16, 32], 3872),
-        (600_000, 6_000_000, [8, 8, 8, 8, 8, 8], 2888),
-        (1_200_000, 3_000_000, [8, 8, 8, 4, 4, 2], 2402),
-    ] {
-        let times: Vec<_> = (0..=240).map(|i| i * spacing).collect();
-        assert_eq!(next_work(&main, &times[..240], initial).unwrap(), initial);
-        assert_eq!(next_work(&main, &times, initial).unwrap(), work);
-        let mut branch = history();
-        extend(&mut branch, 361, spacing);
-        assert_eq!(
-            [1, 121, 240, 241, 360, 361].map(|i| branch.block(i).unwrap().header().work),
-            expected
-        );
-        assert_eq!(branch.chainwork(), total);
-        branch.truncate(240).unwrap();
-        assert_eq!(branch.next_work().unwrap(), expected[3]);
-        assert_eq!(branch.chainwork(), 1920);
-    }
-    let mut times = [1; 241];
-    assert_eq!(next_work(&main, &times, initial).unwrap(), initial * 2);
+    // A first block at 300000 ms.
+    let times = [0, 300_000];
+    assert_eq!(next_work(&main, &times, initial).unwrap(), 6_279_021);
+    assert_eq!(work_path(&main, &[0, 300_000, 300_001]).1, 12_279_021);
+    // The legal child range is 300001..=14700000 and its own time never
+    // changes its work.
+    let median = median_time(&main, &times, 1).unwrap();
     assert_eq!(
-        next_work(&main, &times, 281_474_976_710_656).unwrap(),
-        281_474_976_710_656
+        (median + 1, median + main.get("BlockDrift")),
+        (300_001, 14_700_000)
     );
-    times[121..].fill(u64::MAX);
-    assert_eq!(next_work(&main, &times, 1024).unwrap(), 1024);
-    assert_eq!(next_work(&main, &times, initial).unwrap(), initial / 2);
-    times.reverse();
-    assert!(next_work(&main, &times, initial).is_err());
+    for child in [300_001, 14_700_000] {
+        let (work, total) = work_path(&main, &[0, 300_000, child]);
+        assert_eq!((work[1], total), (6_279_021, 12_279_021));
+    }
+    for (spacing, expected, total) in [
+        (300_000, [6_279_021, 6_571_017, 6_876_592], 25_726_630),
+        (600_000, [6_000_000; 3], 24_000_000),
+        (1_200_000, [5_733_378, 5_235_152, 4_780_221], 21_748_751),
+    ] {
+        let times: Vec<_> = (0..=4).map(|i| i * spacing).collect();
+        let (work, chainwork) = work_path(&main, &times);
+        assert_eq!(work[0], initial);
+        assert_eq!(work[1..], expected, "{spacing}");
+        assert_eq!(chainwork, total, "{spacing}");
+    }
+}
 
-    // Both medians still have the same spacing when the last timestamp is
-    // above its neighbors. The raw endpoint span would change the result.
-    let mut jitter: Vec<_> = (0..=240).map(|i| i * MILLIS).collect();
-    jitter[240] += 5 * MILLIS;
-    assert_eq!(next_work(&main, &jitter, initial).unwrap(), initial);
+#[test]
+fn supplied_steps_give_the_exact_factor_and_both_bounds() {
+    use crate::clock::step_work;
+    let main = OrderParameters::default();
+    for (steps, factor, work) in [
+        (
+            &[-14_400_000, -14_400_001][..],
+            699_379_133_552_540_783,
+            58_235_011,
+        ),
+        (&[0], 78_915_274_901_199_434, 6_571_017),
+        (&[599_999], 72_057_604_955_767_588, 6_000_001),
+        (&[600_000], 72_057_594_037_927_936, 6_000_000),
+        (&[600_001], 72_057_583_120_089_892, 5_999_999),
+        (&[14_400_000, 14_400_001], 8_904_498_739_349_408, 741_448),
+    ] {
+        for &s in steps {
+            assert_eq!(
+                step_work(&main, 11, s, 6_000_000).unwrap(),
+                (factor, work),
+                "{s}"
+            );
+        }
+    }
+    let max = main.get("WorkMax");
+    let min = main.get("WorkMin");
+    assert_eq!(step_work(&main, 11, 300_000, max).unwrap().1, max);
+    assert_eq!(step_work(&main, 11, 900_000, min).unwrap().1, min);
+    assert!(step_work(&main, 11, 300_000, max + 1).is_err());
+    assert!(step_work(&main, 11, 300_000, min - 1).is_err());
+    let tiny = OrderParameters::private_tiny();
+    assert_eq!(step_work(&tiny, 11, 300_000, 1).unwrap().1, 2);
+    assert_eq!(step_work(&tiny, 11, 640_000, 8).unwrap().1, 8);
+    assert_eq!(step_work(&tiny, 11, 640_001, 8).unwrap().1, 7);
+    assert_eq!(step_work(&tiny, 11, 600_000, 8).unwrap().1, 8);
+    assert_eq!(step_work(&tiny, 11, 0, 8).unwrap().1, 9);
+    assert_eq!(step_work(&tiny, 11, 900_000, 1).unwrap().1, 1);
+    let top = 1u128 << 63;
+    let wide = main.with_values(&[(6, "WorkMax", top)]).unwrap();
+    assert_eq!(
+        step_work(&wide, 11, 14_400_000, top as u64).unwrap().1,
+        1_139_775_838_636_724_224
+    );
+    // The largest timestamps stay exact, and no child exceeds med(1).
+    let times = [u64::MAX - 1, u64::MAX];
+    assert_eq!(next_work(&main, &times, 6_000_000).unwrap(), 6_279_021);
+    assert_eq!(median_time(&main, &times, 1).unwrap(), u64::MAX);
+}
+
+#[test]
+fn reversal_uses_signed_filtered_steps_and_the_authenticated_tail() {
+    use crate::clock::{filtered_step, next_work_at};
+    let main = OrderParameters::default();
+    let mut times: Vec<u64> = (0..=10).map(|i| i * MILLIS).collect();
+    times.extend([17, 18, 13, 14].map(|n| n * MILLIS));
+    for i in 11..=14 {
+        let median = median_time(&main, &times, i - 1).unwrap();
+        let t = times[i as usize];
+        assert!(median < t && t <= median + main.get("BlockDrift"), "{i}");
+    }
+    let mut work = 6_000_000;
+    let mut expected = vec![];
+    for p in 11..=14 {
+        work = next_work(&main, &times[..=p], work).unwrap();
+        expected.push(work);
+    }
+    assert_eq!(expected, [5_733_378, 3_477_470, 3_639_184, 6_000_000]);
+    assert_eq!(filtered_step(&main, 14, &times[..=14]).unwrap(), -2_700_000);
+    // Only the authenticated tail of four at the page start, at the actual
+    // parent heights. Three are not enough.
+    let mut work = 6_000_000;
+    for (p, &expected) in (11..=14).zip(&expected) {
+        let tail = &times[p - 3..=p];
+        work = next_work_at(&main, p as u64, tail, work).unwrap();
+        assert_eq!(work, expected, "{p}");
+        assert!(next_work_at(&main, p as u64, &tail[1..], work).is_err());
+    }
+}
+
+#[test]
+fn tiny_children_take_one_work_at_either_time_bound() {
+    let _work = crate::work::test_work();
+    let mut branch = history();
+    pay(&mut branch, 300_000);
+    assert_eq!(branch.block(1).unwrap().header().work, 8);
+    assert_eq!(branch.next_work().unwrap(), 9);
+    for time in [300_000, 14_700_001] {
+        assert_eq!(
+            branch.stage(mine(template(&branch, time))).unwrap_err(),
+            Error::InvalidValue("block median time")
+        );
+    }
+    for time in [300_001, 14_700_000] {
+        let header = template(&branch, time);
+        assert_eq!(header.work, 9);
+        assert!(branch.stage(mine(header)).is_ok());
+        for work in [8, 10] {
+            // Rejected even with a passing puzzle at that work.
+            let header = mine(BlockHeader {
+                work,
+                ..template(&branch, time)
+            });
+            assert_eq!(
+                branch.stage(header).unwrap_err(),
+                Error::InvalidValue("block difficulty")
+            );
+        }
+    }
+}
+
+/// The 06 integer simulation: 20 blocks at T and `start` work, then one
+/// elapsed interval per block at `rate` hashes/s, each scaled by k/256 if
+/// draws are given. Each timestamp is the clock plus its skew, within the
+/// legal range. Returns each elapsed interval and the block's work.
+fn simulate(
+    start: u64,
+    rate: u128,
+    blocks: usize,
+    skew: impl Fn(usize) -> i128,
+    mut draws: Option<u32>,
+) -> Vec<(u64, u64)> {
+    let main = OrderParameters::default();
+    let mut times: Vec<u64> = (0..=20).map(|i| i * MILLIS).collect();
+    let mut clock = 20 * MILLIS;
+    let mut work = start;
+    let drift = main.get("BlockDrift");
+    let near = |a: u128, b: u128| (a + b / 2) / b;
+    (1..=blocks)
+        .map(|k| {
+            work = next_work(&main, &times[times.len() - 11..], work).unwrap();
+            let threshold = rate * (u128::from(u64::MAX) + 1).div_euclid(u128::from(work));
+            let (mut numerator, mut denominator) = (1000u128 << 64, threshold);
+            if let Some(u) = draws.as_mut() {
+                let mut count = 0;
+                loop {
+                    *u = u.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    count += 1;
+                    if *u < 1 << 24 {
+                        break;
+                    }
+                }
+                (numerator, denominator) = (numerator * count, denominator * 256);
+            }
+            let interval = near(numerator, denominator) as u64;
+            clock += interval;
+            let median = median_time(&main, &times, times.len() as u64 - 1).unwrap();
+            let time = (i128::from(clock) + skew(k))
+                .clamp(i128::from(median) + 1, i128::from(median + drift));
+            times.push(time as u64);
+            (interval, work)
+        })
+        .collect()
+}
+
+/// The first interval that stays in band through the run: its 1-based
+/// index, its start since the rate change and its duration.
+fn recovery(path: &[(u64, u64)], band: std::ops::RangeInclusive<u64>) -> (usize, u64, u64) {
+    let first = path
+        .iter()
+        .rposition(|(interval, _)| !band.contains(interval))
+        .map_or(0, |i| i + 1);
+    let start = path[..first].iter().map(|&(interval, _)| interval).sum();
+    (first + 1, start, path[first].0)
+}
+
+#[test]
+fn rate_changes_recover_on_the_06_schedule() {
+    let none = |_| 0;
+    for (start, rate, three, wide, narrow, steady) in [
+        (
+            6_000_000,
+            10_000,
+            [600_000; 3],
+            (1, 0, 600_000),
+            (1, 0, 600_000),
+            (600_000, 6_000_000),
+        ),
+        (
+            6_000_000,
+            1_000,
+            [6_000_000, 5_733_378, 2_529_757],
+            (4, 14_263_135, 1_168_120),
+            (9, 20_051_827, 614_858),
+            (600_000, 600_000),
+        ),
+        (
+            6_000_000,
+            100_000,
+            [60_000, 62_790, 68_144],
+            (25, 3_691_662, 303_422),
+            (49, 14_242_618, 544_577),
+            (600_000, 59_999_952),
+        ),
+        (
+            6_000_000,
+            1_600,
+            [3_750_000, 3_583_361, 2_223_380],
+            (5, 10_971_564, 1_106_318),
+            (21, 23_507_997, 655_813),
+            (600_000, 960_000),
+        ),
+    ] {
+        let path = simulate(start, rate, 1000, none, None);
+        assert_eq!(
+            path[..3].iter().map(|p| p.0).collect::<Vec<_>>(),
+            three,
+            "{rate}"
+        );
+        assert_eq!(recovery(&path, 300_000..=1_200_000), wide, "{rate}");
+        assert_eq!(recovery(&path, 540_000..=660_000), narrow, "{rate}");
+        assert_eq!(path[999], steady, "{rate}");
+    }
+    // After the tenfold drop the third timestamp stays within the drift.
+    let path = simulate(6_000_000, 1_000, 100, none, None);
+    let intervals: Vec<_> = path.iter().map(|p| p.0).collect();
+    assert_eq!(intervals[9], 593_704);
+    assert!(intervals[9..88].windows(2).all(|w| w[0] <= w[1]));
+    assert!(intervals[87..].iter().all(|&i| i == 600_000));
+    assert_ne!(intervals[86], 600_000);
+    let rise = simulate(6_000_000, 100_000, 1000, none, None);
+    assert!(rise[170..].iter().all(|p| p.0 == 600_000));
+    assert_ne!(rise[169].0, 600_000);
+    let measured = simulate(960_000, 1_600, 1000, none, None);
+    assert!(measured.iter().all(|p| p.0 == 600_000));
+}
+
+#[test]
+fn skewed_stamps_keep_the_mean_interval() {
+    const HOUR: i128 = 3_600_000;
+    let near = |a: u64, b: u64| (a + b / 2) / b;
+    for (pattern, skew, expected) in [
+        (5, HOUR, (573_338, 606_351, 599_964)),
+        (5, -HOUR, (593_481, 627_902, 600_038)),
+        (10, HOUR, (349_155, 682_172, 599_678)),
+        (10, -HOUR, (503_961, 1_030_868, 600_470)),
+    ] {
+        let skewed = move |k: usize| {
+            let at = (k - 1) % pattern;
+            if at == 0 || (pattern == 10 && at == 1) {
+                skew
+            } else {
+                0
+            }
+        };
+        let path = simulate(6_000_000, 10_000, 1440, skewed, None);
+        let intervals = path.iter().map(|p| p.0);
+        assert_eq!(
+            (
+                intervals.clone().min().unwrap(),
+                intervals.clone().max().unwrap(),
+                near(intervals.sum(), 1440),
+            ),
+            expected,
+            "{pattern} {skew}"
+        );
+    }
+}
+
+#[test]
+fn random_arrivals_vary_around_the_target() {
+    let near = |a: u64, b: u64| (a + b / 2) / b;
+    let intervals = |skew: i128| -> Vec<u64> {
+        let skewed = move |k: usize| if (k - 1).is_multiple_of(5) { skew } else { 0 };
+        simulate(6_000_000, 10_000, 10_080, skewed, Some(24_301))
+            .into_iter()
+            .map(|p| p.0)
+            .collect()
+    };
+    let plain = intervals(0);
+    assert_eq!(near(plain.iter().sum(), 10_080), 599_764);
+    let means: Vec<_> = plain
+        .chunks(144)
+        .map(|day| near(day.iter().sum(), 144))
+        .collect();
+    assert_eq!(means.len(), 70);
+    assert_eq!(
+        (*means.iter().min().unwrap(), *means.iter().max().unwrap()),
+        (575_378, 630_798)
+    );
+    for (skew, mean) in [(3_600_000, 599_752), (-3_600_000, 599_771)] {
+        assert_eq!(near(intervals(skew).iter().sum(), 10_080), mean, "{skew}");
+    }
 }
 
 #[test]
@@ -738,25 +1021,47 @@ fn shorter_heavier_history_wins_and_replaces_the_whole_suffix() {
     let _work = crate::work::test_work();
     let mut fast = history();
     let mut slow = fast.clone();
-    extend(&mut fast, 241, MILLIS / 2);
-    extend(&mut slow, 243, MILLIS * 2);
-    assert_eq!((fast.chainwork(), slow.chainwork()), (1936, 1932));
+    extend(&mut fast, 8, MILLIS / 2);
+    extend(&mut slow, 9, MILLIS * 2);
+    let works = |branch: &BlockHistory| -> Vec<u64> {
+        (1..=branch.height())
+            .map(|i| branch.block(i).unwrap().header().work)
+            .collect()
+    };
+    assert_eq!(works(&fast), (8..=15).collect::<Vec<_>>());
+    assert_eq!(works(&slow), [8, 7, 6, 5, 4, 3, 2, 1, 1]);
+    assert_eq!((fast.chainwork(), slow.chainwork()), (92, 37));
+    // Each sum again from the timestamps alone.
+    let table = OrderParameters::private_tiny();
+    for (branch, spacing) in [(&fast, MILLIS / 2), (&slow, MILLIS * 2)] {
+        let times: Vec<_> = (0..=branch.height()).map(|i| i * spacing).collect();
+        let (work, total) = work_path(&table, &times);
+        assert_eq!(work, works(branch));
+        assert_eq!(total, branch.chainwork());
+    }
+    assert_eq!(fast.next_work().unwrap(), 16);
+    assert_eq!(slow.next_work().unwrap(), 1);
     assert_eq!(fast.common_ancestor(&slow).unwrap(), 0);
     assert_eq!(fast.select([&slow]).unwrap(), None);
     let old_tip = slow.tip_id();
     let change = slow.select([&fast]).unwrap().unwrap();
     assert_eq!(change.common_height, 0);
-    assert_eq!(change.detach.len(), 243);
+    assert_eq!(change.detach.len(), 9);
     assert_eq!(change.detach[0], old_tip);
-    assert_eq!(change.attach.len(), 241);
+    assert_eq!(change.attach.len(), 8);
     assert_eq!(change.attach[0], fast.id_at(1).unwrap());
-    assert_eq!(change.attach[240], fast.tip_id());
+    assert_eq!(change.attach[7], fast.tip_id());
     assert_eq!(slow.tip_id(), fast.tip_id());
-    assert_eq!(slow.chainwork(), fast.chainwork());
+    assert_eq!(slow.chainwork(), 92);
     assert_eq!(slow.next_work().unwrap(), 16);
-    assert_eq!(slow.median_at(241).unwrap(), fast.median_at(241).unwrap());
-    assert_eq!(slow.common_ancestor(&fast).unwrap(), 241);
+    assert_eq!(slow.median_at(8).unwrap(), fast.median_at(8).unwrap());
+    assert_eq!(slow.common_ancestor(&fast).unwrap(), 8);
     assert_eq!(slow.pinned_height(), 0); // First sync still processing histories.
+    // Undo to genesis and reproduce the sum.
+    slow.truncate(0).unwrap();
+    assert_eq!((slow.chainwork(), slow.next_work().unwrap()), (0, 8));
+    extend(&mut slow, 8, MILLIS / 2);
+    assert_eq!((slow.chainwork(), slow.tip_id()), (92, fast.tip_id()));
 }
 
 #[test]
@@ -1355,10 +1660,7 @@ fn scheduled_transition_resets_r_even_on_failure_but_keeps_i_q_and_l() {
     let before = branch.active().clone();
     let mut split = branch.clone();
     let changed_work = ActiveRules {
-        parameters: before
-            .parameters
-            .with_values(&[(6, "WorkWindow", 32)])
-            .unwrap(),
+        parameters: before.parameters.with_values(&[(6, "Median", 9)]).unwrap(),
         ..before.clone()
     };
     assert!(transition(&mut branch, changed_work).is_err());

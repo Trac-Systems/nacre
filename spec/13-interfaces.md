@@ -1897,6 +1897,74 @@ work and unpaid service. Require human confirmation of the full lowercase 10
 split digest, expired training, pending payments, tab totals requiring
 new signatures and the new domain. No silent switch through MCP.
 
+### 3.1 Starting on a replacement network
+
+After founding network 1 and verifying its export, write
+`packaging/replaced-networks.json` outside the revision inputs
+(`founding.md` and 00..15 under 16). Embed it in each attested
+executable. Require `version` 1, `network` 1, the asset release
+`tag`, `source_revision`, current `genesis`,
+`bundle_bytes`, `bundle_sha256`, `inventory_bytes`, `inventory_sha256`
+and `replaced`, a unique list of earlier Genesis IDs excluding the
+current one. Each maps directly to this target. Require full 64-digit
+lowercase hex hashes. Never take pins from a download or peer.
+
+1. Keep attach and guarded stop rules. Only local `node start`
+   (including AgentHub) and `mining run` may switch. Check the
+   approved data identity. Recover any switch first under the writer
+   lock. Before loading rules, decode just the installed Genesis
+   exactly, including on flat roots. Require any archive identity
+   to agree. Start normally on the current ID.
+   Refuse any other ID outside `replaced` with `wrong-branch` and
+   “This release does not replace the network in this folder.”
+   Leave it untouched. Never infer replacement from a startup failure.
+2. For a listed ID hold the writer lock through startup. Recheck
+   identity and require proof of no outstanding duties. Record the
+   switch in the private data root. Automatically obtain
+   `nacre-network-bundle` and `nacre-network-bundle.inventory.json`
+   from `network-<genesis>/` under the pinned import root or, if absent,
+   by bounded credential-free HTTPS from the tagged project release
+   where permitted. If neither is available return `unavailable`.
+   Check both exact lengths and SHA-256 digests before parsing.
+   Accept only the inventory's regular files once each under
+   `founding/`. Check paths, kinds, lengths, digests and source revision.
+   Stage as for provision, rebuild and verify the target Genesis and
+   check capacity before moving anything. Failures here leave the
+   old installation intact. Manual provision still requires an empty root.
+3. Keep the data directory itself, host approvals, grants, mining
+   settings, grant usage and limits, wallet and node keys (including
+   `keys/`, `sidecar/keys/`, session and mining signer custody).
+   Preserve existing `training/policy.json`, `contributor/source-policy.json`,
+   `contributor/control.json` and `contributor/sources.json` byte for
+   byte. Require owner-only directories 0700 and files 0600 or
+   protected owner-only Windows ACLs. Refuse links and substitutions.
+4. Create an exclusive private same-volume sibling
+   `nacre-retired-<old-genesis>-<nonce>`. Recheck approvals and identities.
+   Flush the stage, sibling and a private plan in the data root
+   binding both IDs, pins, directory and entry identities. Move old
+   inputs to the sibling first, then all remaining network state,
+   including history, checkpoints, jobs, queues and caches. Never
+   delete or overwrite the sibling. Publish preserved files, then
+   the new `initial-inputs` last. Use no-replace renames and flush
+   both parents after each. Block all other store access until the
+   installed target is reverified and completion is durable.
+   Without a durable plan retry preparation.
+   Otherwise finish it on restart by matching each entry at source
+   or destination. Refuse ambiguity. Never open a mixed store.
+5. Start from the new Genesis with fresh sync. Carry over no balances,
+   signatures or on-chain authority. Resume the configured miner or
+   the dashboard start saved for this path once ready under 12 §2.
+   A saved stop stays off. Recheck any backing on the new ledger.
+
+During the switch keep the initiating start in the foreground. Show
+“Moving to the new network. Your keys and settings will stay here.”
+on stderr and in the dashboard launcher. Concurrent starts, `node status`,
+`node stop-check` and `node stop` return `busy` (`ok:false`, exit 3,
+no deadline). An error never permits a stop. Report success only at
+normal readiness. On the first successful run show in `Status.warning`
+and on Home “Moved to the new network. Your old chain is saved
+separately. Balances do not carry over.”
+
 ## 4. MCP and spending
 
 Use `nacre mcp` with rmcp over stdio. Attach to the selected running daemon. Report
@@ -2280,7 +2348,9 @@ run.start = `{binary} node start --data {data}`, run.stop = `{binary} node stop 
 run.status = `{binary} node status --json --data {data}`, mcp.argv = `{binary} mcp --data {data}`,
 dashboard.ticket = `{binary} dashboard --ticket --json --data {data}`. Attach to standalone
 on the same data directory. Honor busy stop guard. Declare p2p, localhost and all money
-tools for hub consent and spending caps. Ship manual as SKILL.md, reproducible attested
+tools for hub consent and spending caps. For the §3.1 release download, add only
+`github.com` and `release-assets.githubusercontent.com` to the manifest's network
+list and `curl` to its process list. Ship manual as SKILL.md, reproducible attested
 builds below 200 MiB with no weights. On each listed target measure the complete
 single executable including embedded assets and the bundled sidecar runtime
 before distribution compression. Include the pinned RandomX build and

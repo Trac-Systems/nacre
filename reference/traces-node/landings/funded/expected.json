@@ -1,6 +1,6 @@
 {
   "ancestor_model": "9e757cede46685c8a001911521088b92a4fddf5a99317fe211e17372ff5fa17f",
-  "block": "8cb62ea49c259f22f8d4b0961d444b91c04d02be7f010d9537c467aeb0f9e039",
+  "block": "ae0f320aee8220d00ac4f2dbac401301a8add233beca7d4c1fdaf972fe9e4222",
   "bond": 50771604,
   "capacity": [
     1,
@@ -11,30 +11,30 @@
   "charged": 206661,
   "columns": [
     [
-      "983c886431b981836bd6fbfc65d7caf984ccf89fd37f8f3787232dc33f5869ff",
-      "b0f008facd3a0d995ef468dcff512a1acc5dc64b77948cfe5bb9025459449a6f"
+      "197f39566e096b0a7b27e5c919d6c722f9207c044d7ec1ea3ea4f8621f40a68b",
+      "9724d0297e9f1b7cbd67967c73f05764243e3eb2790936d45e8162aa7db94240"
     ],
     [
-      "b0f008facd3a0d995ef468dcff512a1acc5dc64b77948cfe5bb9025459449a6f",
-      "b55fd0d24804a922e6bc7ef0b2c510195ea1c282dee1faa912c05a22e700fdeb"
+      "9724d0297e9f1b7cbd67967c73f05764243e3eb2790936d45e8162aa7db94240",
+      "d79741ba1b22a7d899e31a866454106b96a630ce235de4ad72c81d9cb67fe55f"
     ]
   ],
   "delivery_mode": "backed",
-  "draw": "f43d9a53b3b77ce6c3badd9d31dab4b405c193cc8a70a345af65213916887626",
+  "draw": "c7942baa3905651318b56794b9b144df06645a77b8f86599cff030ffd4defe53",
   "enabled": [
     0
   ],
-  "gain": 2140841634,
+  "gain": 2138425940,
   "height": 8084,
   "improvements": 1,
-  "item_root": "fe5cbdad837456f178c7043cedeed164a2cd3fb873ebb7ddf05cb8b551943e91",
+  "item_root": "5c35d7c45525d8d6360235e6294c91cf92a6b61e3d2ca2662bad7e611d8a3f18",
   "minimum": 5020566,
   "minted": 25385802,
   "model": "f4253f77ccb8ec298e03d44041caee3b9e0f33e7e3bccce53df4e562ea31553b",
   "rows": 3120,
-  "rules": "65e1125171fbf900910951fa61c303123748026b2f848c82a59b13e0cac4ecc3",
+  "rules": "af6b7687a3c190cee14872ab63f2c00f9ceb9bce545838ab69468ab3b66c36c9",
   "scale": 1,
-  "state": "46410fdacf674aed93db5f8b866368ab5caffffc5d676f3e9ffe31e9d68885ff",
+  "state": "330fbf8030707e10eca14771b164c39c53b66cdc898a51f60508a6c1d90b29b1",
   "supply": 50504383200,
   "target": 8590,
   "work": 23363034056640

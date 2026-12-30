@@ -939,12 +939,12 @@ mod unix {
         root: &Path,
         directory: &Path,
     ) {
-        // Use low work and a shortened retarget interval for
-        // this socket-free test. The loopback pair uses the pinned definition.
+        // Use low initial work for this socket-free test. The loopback pair
+        // uses the pinned definition.
         let parameters = definition
             .checked
             .parameters
-            .with_values(&[(6, "WorkWindow", 64), (6, "InitialWork", 2)])
+            .with_values(&[(6, "InitialWork", 2)])
             .unwrap();
         let reference = &definition.checked.bundle.genesis;
         let pool = definition
@@ -1002,24 +1002,25 @@ mod unix {
         let mut fast = open("fast");
         let mut slow_owners = Owners::new(hello.route.genesis);
         let mut fast_owners = Owners::new(hello.route.genesis);
-        for height in 1..=131 {
-            slow_owners.append(&extend(
-                &mut slow,
-                [5; 32],
-                reference.time_ms + height * 1_200_000,
-            ));
-            if height <= 129 {
-                fast_owners.append(&extend(
-                    &mut fast,
-                    [6; 32],
-                    reference.time_ms + height * 300_000,
-                ));
+        // Target spacing holds W=2 through a common run of 24 blocks. Only
+        // a short suffix varies: per block the fast branch rises 2,3,4,5
+        // and the slow one falls 2,1,1,1,1,1.
+        let common = 24;
+        let time = |height: u64, spacing: u64| {
+            reference.time_ms
+                + height.min(common) * 600_000
+                + height.saturating_sub(common) * spacing
+        };
+        for height in 1..=30 {
+            slow_owners.append(&extend(&mut slow, [5; 32], time(height, 1_200_000)));
+            if height <= 28 {
+                fast_owners.append(&extend(&mut fast, [6; 32], time(height, 300_000)));
             }
         }
-        assert_eq!(slow.tip().chainwork, 259);
-        assert_eq!(fast.tip().chainwork, 260);
-        assert_eq!(slow.tip().release.point.height, 131);
-        assert_eq!(fast.tip().release.point.height, 129);
+        assert_eq!(slow.tip().chainwork, 55);
+        assert_eq!(fast.tip().chainwork, 62);
+        assert_eq!(slow.tip().release.point.height, 30);
+        assert_eq!(fast.tip().release.point.height, 28);
         let quota =
             Arc::new(StagingQuota::new(directory.to_path_buf(), (2 * PART_BYTES) as u64).unwrap());
         let metadata = |context, id| {
@@ -1044,7 +1045,7 @@ mod unix {
                 .stage_page(
                     &mut less_branch,
                     &mut last_request,
-                    127,
+                    27,
                     &mut less,
                     &copies,
                     &mut budget
@@ -1056,7 +1057,7 @@ mod unix {
                 .stage_page(
                     &mut less_branch,
                     &mut last_request,
-                    127,
+                    27,
                     &mut less,
                     &copies,
                     &mut budget
@@ -1068,7 +1069,7 @@ mod unix {
                 .stage_page(
                     &mut more_branch,
                     &mut last_request,
-                    128,
+                    26,
                     &mut more,
                     &copies,
                     &mut budget
@@ -1086,7 +1087,7 @@ mod unix {
             follower.stage_page(
                 &mut more_branch,
                 &mut last_request,
-                128,
+                26,
                 &mut more,
                 &copies,
                 &mut budget
@@ -1102,22 +1103,22 @@ mod unix {
                 .stage_page(
                     &mut more_branch,
                     &mut last_request,
-                    128,
+                    26,
                     &mut more,
                     &copies,
                     &mut budget
                 )
                 .unwrap()
         );
-        assert_eq!(less.page_anchors[1].index, 127);
-        assert_eq!(more.page_anchors[1].index, 128);
+        assert_eq!(less.page_anchors[1].index, 27);
+        assert_eq!(more.page_anchors[1].index, 26);
         assert_eq!(follower.owner().tip().chainwork, 0);
         follower.follow(&[&less_branch, &more_branch], []).unwrap();
         compare(follower.owner(), &fast);
         drop(follower);
         compare(archive("heavier", true).owner(), &fast);
         assert_eq!(quota.reserved(), 0);
-        println!("Checked work 260 at height 129 selected over work 259 at height 131");
+        println!("Checked work 62 at height 28 selected over work 55 at height 30");
 
         let mut follower = archive("finality", false);
         let mut wire = Direct::new(&hello, &fast_owners, [28; 32]);
@@ -1199,11 +1200,7 @@ mod unix {
                 raw: BTreeMap::new(),
             };
             for height in 25..25 + blocks {
-                owners.append(&extend(
-                    &mut publisher,
-                    payout,
-                    reference.time_ms + height * 300_000,
-                ));
+                owners.append(&extend(&mut publisher, payout, time(height, 300_000)));
             }
             owners
         };

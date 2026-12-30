@@ -335,5 +335,23 @@ class ManifestTest(unittest.TestCase):
             bundle.release_manifest(self.manifest, digests)
 
 
+    def test_replaced_network_record_is_tracked_and_names_the_release_tag(self):
+        record = bundle.check_replaced_networks(self.manifest)
+        self.assertEqual(record["replaced"], [])
+        listed = dict(record, replaced=["5" * 64])
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "replaced-networks.json"
+            path.write_text(json.dumps(dict(listed, tag=self.manifest["source"]["tag"])), encoding="utf-8")
+            bundle.check_replaced_networks(self.manifest, path)
+            path.write_text(json.dumps(dict(listed, tag="v9.9.9")), encoding="utf-8")
+            with self.assertRaisesRegex(bundle.BundleError, "v9.9.9"):
+                bundle.check_replaced_networks(self.manifest, path)
+            path.write_text(json.dumps(dict(record, url="https://example.invalid/")), encoding="utf-8")
+            with self.assertRaisesRegex(bundle.BundleError, "fields"):
+                bundle.check_replaced_networks(self.manifest, path)
+            with self.assertRaisesRegex(bundle.BundleError, "unreadable"):
+                bundle.check_replaced_networks(self.manifest, Path(temp) / "absent.json")
+
+
 if __name__ == "__main__":
     unittest.main()

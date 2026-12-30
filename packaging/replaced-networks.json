@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "network": 1,
+  "tag": "v0.0.11",
+  "source_revision": "8ce3c794a6dbd46ae5e560234075ce4a481b0a391a46f04b16d87c1b961b165f",
+  "genesis": "74b06e8b0cf168058703709ca3b620ec76dc64d9ca5f3da4515aae0fb2de1ab2",
+  "bundle_bytes": 284973568,
+  "bundle_sha256": "20a169e9b6ccc7636ef38a208f2ac58d24e4884d519d2103989f12e1922f9cea",
+  "inventory_bytes": 14436694,
+  "inventory_sha256": "ad69adc8daeb584f216e8f120df2051786d94bc4d3e7b64057f0df9879d51ab0",
+  "replaced": [
+    "352c97de5427ad53a359468ef26b56a216c2270648e20bf2688a49cbcc266a53",
+    "edb60f4acc676ba6bc96e495a2f964941642d847772a5e6b60e23a640980b5da",
+    "7ae0088135dacebda0dd2f6b19d6637115b286a8d078e6c8ea22ac58347c7a72"
+  ]
+}

@@ -460,9 +460,11 @@ class Mirror:
             report[name] = self.transport.pull("%s/%s" % (self.remote_contributor, name), self.staged(name))
         if report["status.json"]:
             status = store.read_json(self.staged("status.json"), {})
-            store.write_json(os.path.join(self.contributor, "status.json"), status, mode=0o644)
+            store.write_json(os.path.join(self.contributor, "status.json"), status)
         if report["history.jsonl"]:
-            shutil.copyfile(self.staged("history.jsonl"), os.path.join(self.contributor, "history.jsonl"))
+            history = os.path.join(self.contributor, "history.jsonl")
+            shutil.copyfile(self.staged("history.jsonl"), history)
+            os.chmod(history, store.PRIVATE)
         remote_sources = registry.load(os.path.join(self.exchange, "staging")) if report["sources.json"] else []
 
         def change(local_sources):

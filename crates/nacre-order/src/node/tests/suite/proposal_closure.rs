@@ -382,7 +382,7 @@ fn closure_matches_reference_and_rechecks_custody() {
     assert_eq!(
         h(HashContext::UpgradeSpec, &encoded),
         nacre_replay::parse_hash(
-            "82236112cad0517c30bae74e5374e6f950e1fe621e83b4d437d71ecca9f43467"
+            "b7343d82e0e251f1e0e4b3ada65d793085e80358687ca93e193bfc7cf42bd746"
         )
         .unwrap(),
     );

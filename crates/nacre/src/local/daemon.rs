@@ -300,6 +300,9 @@ fn run_foreground(
     // The threads the file asks for, as the page saved them.
     let workers = checked.map_or_else(super::miner::workers, |(_, workers)| workers);
     let mining = checked.map(|(mining, _)| mining);
+    // Move a replaced network before any store opens (spec 13 §3.1). The
+    // writer lock of a switch stays held into startup.
+    let held = super::network_switch::start(launcher, job.is_none())?;
     if mining.is_some() {
         options.check = recorded_check(data)?.or(options.check);
     }
@@ -315,6 +318,7 @@ fn run_foreground(
             json,
             job,
             agent_reads.unwrap_or_default(),
+            held,
             ready,
         );
     }
@@ -328,6 +332,7 @@ fn run_foreground(
             json,
             job,
             agent_reads.unwrap_or_default(),
+            held,
             ready,
         );
     }
@@ -344,7 +349,7 @@ fn run_foreground(
     let storage = launcher.data_path();
     #[cfg(windows)]
     let mut transport = bundle.config(options, storage);
-    let (mut node, auth_lock, splits) = open_at(launcher, &options, &Host, storage)?;
+    let (mut node, auth_lock, splits) = open_at(launcher, &options, &Host, storage, held)?;
     #[cfg(all(windows, nacre_nt1_cli_test))]
     windows::fixture_pending(data, &mut node)?;
     let pin = node.0.read_status().map_err(startup_failure)?;
@@ -550,6 +555,9 @@ fn run_foreground(
         let output = output
             .map_err(output_failure)
             .and_then(|()| ready().map_err(output_failure));
+        if output.is_ok() {
+            super::network_switch::ready(data);
+        }
         #[cfg(windows)]
         if let Err(error) = output {
             imports.abort();
@@ -572,32 +580,11 @@ fn run_foreground(
         let exports = Exports::start_worker(&admission)?;
         // The host miner is the one producer of a mining process. It mines
         // the training producer's work itself (spec 08 §11.5).
-        let producer = miner
-            .is_none()
-            .then(|| training_host::start_worker(&admission));
-        // Without a foreground miner the page can start and stop one while
-        // the node runs. A saved start in the host mining file mines from
-        // the node start on, unless the training producer runs.
-        let control = if miner.is_none() {
-            // A saved start belongs to the data directory it was confirmed
-            // for. Another one under the same home waits for a new start.
-            let data = super::miner::data_identity(launcher.data_path());
-            let control = super::miner::Controller::start(
-                &admission,
-                monitor.clone(),
-                launcher.config().clone(),
-                data,
-                MINING_RANGE,
-            )?;
-            let producing = admission.update(|_, node| node.13.produces())?;
-            if let Some(setup) =
-                super::miner::autostart(launcher.config(), &data).filter(|_| !producing)
-            {
-                control.order(super::miner::Order::Start(setup.config(), setup.workers()));
-            }
-            Some(control)
+        let (producer, control) = if miner.is_none() {
+            let (producer, control) = start_producers(&admission, launcher, monitor.clone())?;
+            (Some(producer), Some(control))
         } else {
-            None
+            (None, None)
         };
         let chat = Chat::start_worker(&admission)?;
         let disputes = super::item_disputes::worker(Arc::clone(&admission));
@@ -757,6 +744,35 @@ impl Drop for Ended {
 /// The run's result once the node has stopped: the mining thread's error or
 /// panic, else the failure the supervision stopped the node for. Each is an
 /// operation failure the service manager sees in the exit status.
+/// The producers of a node start without a foreground miner: the training
+/// producer, and the control thread the page starts and stops the host
+/// miner through. A saved start in the host mining file mines from the
+/// node start on. While a page-started miner runs it is the one producer
+/// and the training producer waits (spec 08 §11.5).
+pub(super) fn start_producers(
+    admission: &Arc<Admission<Node>>,
+    launcher: &Launcher,
+    monitor: Option<Arc<super::limits::Monitor>>,
+) -> Result<(tokio::task::JoinHandle<()>, super::miner::Controller), Failure> {
+    // A saved start belongs to the data directory it was confirmed for:
+    // its approved path and the directory opened there. Another one under
+    // the same home, also at the same path, waits for a new start.
+    let path = launcher.data_path();
+    let start = super::miner::start_identity(path, launcher.root(RootKind::Data)?)
+        .map_err(|error| Failure::required_io(error, Code::Unavailable))?;
+    let control = super::miner::Controller::start(
+        admission,
+        monitor,
+        launcher.config().clone(),
+        (super::miner::data_identity(path), start),
+        MINING_RANGE,
+    )?;
+    if let Some(setup) = super::miner::autostart(launcher.config(), &start) {
+        control.order(super::miner::Order::Start(setup.config(), setup.workers()));
+    }
+    Ok((training_host::start_worker(admission), control))
+}
+
 fn exit_status(
     mined: Option<std::thread::Result<Result<(), Code>>>,
     outcome: &super::limits::Outcome,
@@ -778,12 +794,9 @@ pub(super) fn runtime() -> Result<tokio::runtime::Runtime, Failure> {
         .map_err(unavailable_io)
 }
 
-#[cfg_attr(
-    unix,
-    allow(
-        clippy::too_many_arguments,
-        reason = "The Unix follower also takes its storage path."
-    )
+#[allow(
+    clippy::too_many_arguments,
+    reason = "The follower also takes its storage path and the writer of a switch."
 )]
 fn run_follower(
     launcher: &Launcher,
@@ -793,12 +806,20 @@ fn run_follower(
     json: bool,
     job: Option<&str>,
     reads: super::agent_reads::AgentReads,
+    held: Option<DataLock>,
     ready: impl FnOnce() -> io::Result<()>,
 ) -> Result<(), Failure> {
     private::check_private_dir(data).map_err(data_root_io)?;
     data.check_writer_path(launcher.data_path())
         .map_err(data_root_io)?;
-    let lock = Auth::lock_data_for_start(data, launcher.config())?;
+    let lock = match held {
+        Some(lock) => lock,
+        None => Auth::lock_data_for_start(data, launcher.config())?,
+    };
+    // A switch plan found under the writer lock refuses before any store
+    // opens.
+    #[cfg(unix)]
+    super::network_switch::held_gate(data)?;
     let light = Light::open(data, kind == "sampler")?;
     let genesis = light.genesis.at;
     let net = Net::new(genesis.network, genesis.fork).map_err(|_| Code::Unverified)?;
@@ -839,6 +860,7 @@ fn run_follower(
         };
         output.map_err(|error| Failure::startup_io(error, Failure::OutputUnavailable))?;
         ready().map_err(output_failure)?;
+        super::network_switch::ready(data);
 
         #[cfg(unix)]
         let serving = listeners.serve_host(connection_limit, Arc::clone(&admission), shutdown);
@@ -1200,8 +1222,14 @@ pub(super) fn open(
     options: &Options,
     capacity_source: &dyn Source,
 ) -> Result<(Node, DataLock), Failure> {
-    open_at(launcher, options, capacity_source, launcher.data_path())
-        .map(|(node, auth_lock, _)| (node, auth_lock))
+    open_at(
+        launcher,
+        options,
+        capacity_source,
+        launcher.data_path(),
+        None,
+    )
+    .map(|(node, auth_lock, _)| (node, auth_lock))
 }
 
 #[cfg(test)]
@@ -1223,6 +1251,7 @@ fn open_at(
     options: &Options,
     capacity_source: &dyn Source,
     storage: &Path,
+    held: Option<DataLock>,
 ) -> Result<(Node, DataLock, Vec<Rejection>), Failure> {
     let check = options.check.ok_or(Code::Unsupported)?;
     let data = launcher.root(RootKind::Data)?;
@@ -1242,7 +1271,14 @@ fn open_at(
     } = installed;
     // A Windows writer takes its lease after the read-only preflight.
     #[cfg(unix)]
-    let auth_lock = Auth::lock_data_for_start(data, launcher.config())?;
+    let auth_lock = match held {
+        Some(lock) => lock,
+        None => Auth::lock_data_for_start(data, launcher.config())?,
+    };
+    // A switch plan found under the writer lock refuses before any store
+    // opens.
+    #[cfg(unix)]
+    super::network_switch::held_gate(data)?;
     // The coordinator owns these path-based stores. Reject redirected or
     // non-regular entries before handing it the private, approved directory.
     let stores = [
@@ -1302,7 +1338,10 @@ fn open_at(
         })?;
     let pager = Pager::new().map_err(unavailable_io)?;
     #[cfg(windows)]
-    let auth_lock = Auth::lock_data_for_start(data, launcher.config())?;
+    let auth_lock = match held {
+        Some(lock) => lock,
+        None => Auth::lock_data_for_start(data, launcher.config())?,
+    };
     // Repeat the mode check while holding the writer lease. Another node may
     // have initialized the archive during the read-only preflight.
     #[cfg(windows)]

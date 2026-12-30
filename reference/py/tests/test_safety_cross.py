@@ -38,7 +38,7 @@ FIXTURES = Path(__file__).with_name("fixtures")
 # directory. The fixtures are read under their respective selectors.
 LEGACY = {
     "reference/py/tests/fixtures/edit-registration.nbe":
-        "7462ebfe10f884f8db8d61b5da21403648755a1892f2d84c33ea4559d68b49b4",
+        "69530c5e6a2ec0440f692be738a5a8f11063e5e9d57948f2c711b4fb94a08310",
     "reference/py/tests/fixtures/node-settlement-proofs.nbe":
         "9e37e3c361b14c06bfeeac7fd05bc36258f1a7471218887ec84c0714c708c8c5",
     "reference/py/tests/fixtures/upgrade-closing.txt":
@@ -50,7 +50,7 @@ LEGACY = {
     "crates/nacre-ledger/tests/fixtures/author-vesting.json":
         "489fcf9e3bef0f211488c9723c7c1d19956c7158d221e3d6df8c84a9ea99654b",
 }
-TRACE_TREE = ("reference/traces-node", "378ea51ab3b25b735ed724ac16879ea424314d4cfd49b7093db5eb3a6fa36e8f")
+TRACE_TREE = ("reference/traces-node", "2cbf63342d8c06e6562e55c30a4a8e0f0914ee328e55ff9b46948506c1bbc85c")
 
 
 def tree_digest(directory):

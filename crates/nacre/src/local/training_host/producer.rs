@@ -654,11 +654,14 @@ pub(in crate::local) fn trial_rows(node: &Node, checked: TrialCheck) -> Result<V
     Ok(rows.into_iter().map(measured::metric_value).collect())
 }
 
+/// The training producer of a node with a training payout. It makes no
+/// block while a host miner the page started holds the turn, and starts
+/// again from a fresh candidate once that miner has stopped.
 pub(super) fn start(admission: &Arc<Admission<Node>>) -> tokio::task::JoinHandle<()> {
     let admission = Arc::clone(admission);
     tokio::spawn(async move {
-        let Ok((Some(_), mut shutdown)) =
-            admission.update(|_, node| (node.13.payout, node.6.subscribe()))
+        let Ok((Some(_), mut shutdown, turn)) =
+            admission.update(|_, node| (node.13.payout, node.6.subscribe(), node.13.turn()))
         else {
             return;
         };
@@ -667,17 +670,25 @@ pub(super) fn start(admission: &Arc<Admission<Node>>) -> tokio::task::JoinHandle
         let mut filing = None::<Candidate>;
         let mut timer = tokio::time::interval(Duration::from_millis(250));
         loop {
+            // A stop accepted before this task first ran is the current
+            // value already, so it ends the loop too.
             tokio::select! {
-                _ = shutdown.changed() => break,
+                biased;
+                _ = shutdown.wait_for(|requested| *requested) => break,
                 _ = timer.tick() => {}
             }
             let owner = Arc::clone(&admission);
             let stop = shutdown.clone();
+            let turn = Arc::clone(&turn);
             // The paid filing's one-row check is already reflected in this
             // template. Reuse it for nonce search while its parent stays current.
             let cached = filing.take();
             let step = tokio::task::spawn_blocking(
                 move || -> Result<(Option<Hash>, u128, Option<Candidate>), Code> {
+                    // A host miner mines this node's work meanwhile.
+                    let Some(_step) = turn.step() else {
+                        return Ok((None, 0, None));
+                    };
                     let stopping = || *stop.borrow();
                     let Some(mut work) = next_candidate(&owner, cached, &stopping)? else {
                         return Ok((None, 0, None));

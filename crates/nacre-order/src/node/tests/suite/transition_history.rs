@@ -84,7 +84,7 @@ fn genesis(
 ) -> (GenesisBundle, GenesisDocuments) {
     let spec = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec");
     let mut definitions: [Vec<u8>; 16] = std::array::from_fn(|file| {
-        let directory = if [5, 10, 15].contains(&file) {
+        let directory = if [5, 6, 10, 12, 13, 15].contains(&file) {
             spec.join("frozen/d24")
         } else {
             spec.clone()

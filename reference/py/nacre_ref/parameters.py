@@ -8,7 +8,8 @@ from .trace_paths import definition_document as document
 SPEC = Path(__file__).resolve().parents[3] / "spec"
 PUZZLE = dict(InitialWork=8, WorkMin=1, Segments=4, Steps=32, StampBits=8, FreeBits=1)
 COUNTS = {4: 20, 5: 18, 6: 56, 7: 29, 8: 29, 9: 3, 10: 11, 14: 10}
-WORK_FIELDS = ("Median", "BlockDrift", "BlockMillis", "WorkWindow", "InitialWork", "WorkMin", "WorkMax")
+WORK_FIELDS = ("Median", "BlockDrift", "BlockMillis", "WorkMemory", "InitialWork", "WorkMin", "WorkMax")
+HISTORICAL_WORK_FIELDS = tuple("WorkWindow" if name == "WorkMemory" else name for name in WORK_FIELDS)
 
 
 def rows(text, header="Name"):
@@ -23,8 +24,14 @@ def rows(text, header="Name"):
         yield [x.strip() for x in line[1:-1].split("|")]
 
 
+def table_source(i):
+    """The text that owns file i's table rows. The table follows the current 06;
+    the prepared replay keeps its earlier 06 definition bytes."""
+    return (SPEC / "06-consensus.md").read_bytes() if i == 6 else document(i)
+
+
 def inventory(*, active=False):
-    owner = document(6).decode().split("### Shared parameter table\n", 1)[1]
+    owner = table_source(6).decode().split("### Shared parameter table\n", 1)[1]
     result = {}
     for i, count in COUNTS.items():
         units = {}
@@ -41,7 +48,7 @@ def inventory(*, active=False):
         elif i == 6:
             records = rows(owner.split("### 06 parameters\n", 1)[1])
         else:
-            records = rows(document(i).decode().rsplit("Parameters\n", 1)[1])
+            records = rows(table_source(i).decode().rsplit("Parameters\n", 1)[1])
         for fields in records:
             if i == 5:
                 file, name, value, low, high, unit = fields[:6]
@@ -87,13 +94,27 @@ VESTING_FLAG = (7, "AuthorVesting")
 GROWTH_ROWS = frozenset(((4, "GrowthCells"), (4, "GrowthCellsPerTick")))
 
 
+def _historical_work(rows):
+    rows = dict(rows)
+    del rows[6, "WorkMemory"]
+    rows[6, "WorkWindow"] = (120, 32, 2016, "blocks")
+    return rows
+
+
 @cache
-def schema(active=False, legacy=False):
+def schema(active=False, legacy=False, *, historical=False):
     rows = inventory(active=active)
+    if historical or legacy:
+        rows = _historical_work(rows)
     if legacy:
         rows = {key: value for key, value in rows.items()
                 if (key[0] != 5 or not key[1].startswith("Outcome")) and key not in GROWTH_ROWS}
     return MappingProxyType(rows)
+
+
+def windowed(data):
+    """Whether an authenticated table carries the windowed work row of an earlier origin."""
+    return u8(6) + string("WorkWindow") in data
 
 
 def author_vesting(settings):
@@ -101,11 +122,12 @@ def author_vesting(settings):
     return settings.get(VESTING_FLAG, (0,))[0] == 1
 
 
-def decode(data, *, legacy=False, founding=False):
+def decode(data, *, legacy=False, founding=False, historical=False):
     """Validate a table under the schema selected by its authenticated origin.
 
     legacy: the 160-row schema without answer or growth rows. founding: the 193-row
-    16 founding profile. Otherwise the 176-row prepared or active table."""
+    16 founding profile. Otherwise the 176-row prepared or active table.
+    historical selects the windowed work row for an earlier prepared or founding origin."""
     r = Reader(data, 2097152)
     r.version()
     require(not (legacy and founding), "parameter selector")
@@ -128,16 +150,18 @@ def decode(data, *, legacy=False, founding=False):
         # The production or tiny upgrade rows; the exact profile check selects which.
         tiny = all(result.get(key, (None,))[0] == value for key, value in TINY_UPGRADE_TERMS.items())
         expected = founding_settings(tiny=tiny, money=terms)
+        if historical:
+            expected = _historical_work(expected)
     else:
-        expected = schema(active, legacy)
+        expected = schema(active, legacy, historical=historical)
     require(result.keys() == expected.keys()
             and all(v[1:] == expected[k][1:] for k, v in result.items()), "parameter schema")
     validate(result)
     return result
 
 
-DEFAULT_ID = "5af0cb2bd871ba39bd4cb2f99af303bcd0772eefc1632dd7e403199ad9a9cb5c"
-TINY_ID = "e9ae6e1acae25bbaf782ce82eaf57f818acde80db323bb404e9d113ab3dc92b9"
+DEFAULT_ID = "33dd59090255bfe5347f25c37812912783b439712d70837ab92cfad835ed3b03"
+TINY_ID = "4127c1db83e2135c6b1744f766061f4a497fd09b4eaef9fc98107f8b17f03fe7"
 
 
 def validate(settings):
@@ -153,9 +177,14 @@ def validate(settings):
     if enabled or c["Version"] == 8:
         require((c["SampleNumerator"], c["SampleDenominator"], c["SampleMin"]) == (1, 32, 1),
                 "outcome sample settings")
+    require(("WorkMemory" in c) != ("WorkWindow" in c), "work schema")
     require(c["WorkMin"] <= c["InitialWork"] <= c["WorkMax"]
-            and c["Median"] % 2 and c["WorkWindow"] >= c["Median"]
+            and c["Median"] % 2
             and c["BlockDrift"] >= (c["Median"] // 2 + 1) * c["BlockMillis"], "work bounds")
+    if "WorkWindow" in c:
+        require(c["WorkWindow"] >= c["Median"], "work window")
+    else:
+        require(c["WorkMemory"] == 11, "work memory")
     require(c["RegisterBlocks"] + exam["ExamDelay"] + c["K"] + 2 <= c["TrialBlocks"]
             and c["RegisterBlocks"] * c["Registrations"] >= c["Winners"] >= 1
             and c["Floor"] <= c["InitialTarget"] <= c["TargetMax"], "trial bounds")
@@ -222,14 +251,24 @@ def self_report_bound(money):
     return finder + money["RepairPayment"] < pledge
 
 
-def founding_settings(*, tiny=False, money):
+def founding_settings(*, tiny=False, money, initial_work=None):
+    """The founding table settings of one profile and its six money terms.
+
+    initial_work: the production InitialWork measured at founding (06 Network
+    measurements), None for the reference value. It changes only that row,
+    within its range and WorkMin..=WorkMax; the tiny profile takes none."""
     require(money.keys() == MONEY_BOUNDS.keys(), "founding money terms")
+    require(initial_work is None or (not tiny and type(initial_work) is int), "founding initial work")
     settings = inventory()
     _, _, _, unit = settings[BLOCK_VERSION]
     settings[BLOCK_VERSION] = (8, 8, 8, unit)
     for key, value in (PUZZLE.items() if tiny else ()):
         _, low, high, unit = settings[6, key]
         settings[6, key] = (value, low, high, unit)
+    if initial_work is not None:
+        _, low, high, unit = settings[6, "InitialWork"]
+        require(low <= initial_work <= high, "founding initial work")
+        settings[6, "InitialWork"] = (initial_work, low, high, unit)
     additions = FOUNDING_FIXED.copy()
     for key, value in money.items():
         low, high = MONEY_BOUNDS[key]
@@ -248,8 +287,25 @@ def founding_settings(*, tiny=False, money):
     return settings
 
 
-def founding_table(*, tiny=False, money):
-    return V1 + seq(encoded_rows(founding_settings(tiny=tiny, money=money)), 8192)
+def founding_table(*, tiny=False, money, initial_work=None):
+    return V1 + seq(encoded_rows(founding_settings(tiny=tiny, money=money, initial_work=initial_work)), 8192)
+
+
+def founding_initial_work(settings, tiny):
+    """The production InitialWork a decoded founding table commits, None on
+    the tiny profile, whose table admits only its fixed overrides."""
+    return None if tiny else settings[6, "InitialWork"][0]
+
+
+def is_founding_profile(settings, *, tiny, money):
+    """Whether decoded founding settings are exactly the profile's table:
+    the reference rows, the six money terms and, on production, the
+    committed InitialWork."""
+    try:
+        expected = founding_settings(tiny=tiny, money=money, initial_work=founding_initial_work(settings, tiny))
+    except ValueError:
+        return False
+    return settings == expected
 
 
 def table(*, puzzle=None, active=False):

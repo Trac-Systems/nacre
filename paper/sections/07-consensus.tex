@@ -29,15 +29,53 @@ worker normally holds the full dataset of about 2~GiB. A validator can
 instead use the 256~MiB cache at greater cost, and this light mode is still
 full puzzle verification.
 
-The timestamp must exceed the median of the last 11 block timestamps and
-lie at most 14400000 milliseconds above it. Difficulty tracks a 600-second
-target. After two complete intervals of 120 blocks it adjusts every 120
-blocks, scaling by the ratio of target span to observed median span. The
-observed span is clamped to between half and twice the target before
-division, and the result to fixed bounds. Only these work rules use
-timestamps. Trials, maturity, finality, delivery windows and voting count
-blocks. The founding network starts from the initial difficulty and bounds
-of the specification, which no public test network calibrated before launch.
+At a new founding, measure the miners' combined sustained hash rate on
+this puzzle. Choose the first block's work for a ten-minute mean interval
+using the success probability \(\lfloor 2^{64}/W\rfloor/2^{64}\) per hash.
+For example, rates of 1600 and 10000 hashes per second give \(W=960000\)
+and \(W=6000000\) respectively. Genesis fixes \(\mathrm{InitialWork}\)
+and the work bounds.
+The per-block rule below applies to networks whose genesis commits to
+it and \(\mathrm{WorkMemory}=11\). Earlier histories keep their own rules.
+
+Let \(t_i\) be the raw timestamp at height \(i\), with \(t_0\) from
+genesis. In milliseconds the target is \(T=600000\) and the drift limit
+is \(B=14400000\). Let \(M\) be the upper median of the last
+\(\min(p+1,\mathrm{Median})\) raw timestamps through parent height \(p\),
+with \(\mathrm{Median}=11\) by default. Require \(M<t_{p+1}\le M+B\).
+
+Starting with block 2, compute each block's work from its checked parent
+branch alone, even for empty blocks. A block's own timestamp first affects
+work for its child. For the adjustment, set \(F_0=t_0\). For \(i>0\) take
+the middle value \(m_i\) of \(t_i,t_{i-1}+T,t_{i-2}+2T\), repeating
+\(t_0+T\) in the last position at \(i=1\). Clamp \(t_i\) to
+\([m_i-T/2,m_i+T/2]\) to obtain \(F_i\). The signed step is
+\begin{equation}
+ s=\operatorname{clamp}(F_p-F_{p-1},-B,B),\qquad x=T-s.
+\end{equation}
+
+With \(H=11T\), \(D=2^{17}H\) and \(S=2^{56}\), approximate
+\(\exp(x/H)\) by \(f_{16}/S\) using integer arithmetic. At each step
+\(\operatorname{near}(a,b)\) rounds \(a/b\) to the nearest integer,
+with ties up.
+\begin{equation}
+ f_0=\operatorname{near}(S(D+x),D-x),\quad
+ f_{j+1}=\operatorname{near}(f_j^2,S)\quad(0\le j<16).
+\end{equation}
+Set \(v=\operatorname{near}(W_p f_{16},S)\). If \(v=W_p\) and
+\(2W_p|x|>\max(s,0)\), add one to \(v\) for positive \(x\) or
+subtract one for negative \(x\). Clamp \(v\) to
+\([\mathrm{WorkMin},\mathrm{WorkMax}]\) to obtain the child's work.
+
+The simulation in specification~06 starts at 10000 hashes per second
+and uses the mean time for each solve. After a tenfold drop, intervals
+stay between 5 and 20 minutes from minute 238 onward and within \(10\%\)
+of target from minute 334. A tenfold rise takes 62 and 237 minutes
+respectively. All four times are rounded to the nearest minute.
+Actual solves can take arbitrarily long. Work stays fixed until a block
+arrives, and the work bounds can prevent a return to target. Only these
+work rules use timestamps. Trials, maturity, finality, delivery windows
+and voting count blocks.
 
 \subsection{A trial from registration to landing}
 

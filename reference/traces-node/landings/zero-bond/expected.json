@@ -1,6 +1,6 @@
 {
   "ancestor_model": "9e757cede46685c8a001911521088b92a4fddf5a99317fe211e17372ff5fa17f",
-  "block": "05990fc688b3a967cd89670e698639129c8fa4ef1957abfdf5275a070dd87864",
+  "block": "7d48b4c1ea69b6db9d5da206670240a7bc0c3805da0cfef6971d382b279150ff",
   "bond": 0,
   "capacity": [
     0,
@@ -11,26 +11,26 @@
   "charged": 85029,
   "columns": [
     [
-      "b0c456915f2a35251ae6942bd96de14a6a5e6fab5f5dbb86adacc052e56468d1",
-      "3e5fb74604418f143165772cc5f4bbc466c83e718d47f0a8914f41615cba547e"
+      "932373d48df7c5aafb2a85e48f6d2261d760b31dd124e6631f5cf2f45b8b6977",
+      "28b698137d2c0a09fdc12281b947ee0ae8972e593433be13497189f277430779"
     ]
   ],
   "delivery_mode": "full",
-  "draw": "fb7ee851ea4ff3d0567c8dba58e38fbfa6c44aaeefd384c25482522821682c33",
+  "draw": "7aa18cbb28fc3cbd3b5195f92371bd1e0d7f127dfd2c374a481c47e8915f18e7",
   "enabled": [
     0
   ],
-  "gain": 1104772984,
+  "gain": 1103699860,
   "height": 8084,
   "improvements": 1,
-  "item_root": "51db3a38492ad57209310270d1024f74ea46b235239d2aafbaaa1a4ec148eee5",
+  "item_root": "60b1443a7c62dd7a52d7648b1cc2b0447572a070b3cfb5ed2ee77fc076c98e68",
   "minimum": 5020566,
   "minted": 25385802,
   "model": "8fdf0cdc1fe71b4a66ce2941d45db5f23c9cfd0b776fbb6515b951fa7bee753a",
   "rows": 1544,
-  "rules": "65e1125171fbf900910951fa61c303123748026b2f848c82a59b13e0cac4ecc3",
+  "rules": "af6b7687a3c190cee14872ab63f2c00f9ceb9bce545838ab69468ab3b66c36c9",
   "scale": 0,
-  "state": "d651119f05516c897996ce12c528a1b0e09d6d6630bb9c28f8156102cef9b50c",
+  "state": "5d77be39e04561ebde7ca141c2905e8121f5d4162dc23b0f2cabb77c80d68f24",
   "supply": 50504384501,
   "target": 8590,
   "work": 12017850915456

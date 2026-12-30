@@ -1146,7 +1146,7 @@ impl BlockHistory {
             return Err(Error::InvalidValue("ancestry context"));
         }
         let n = height as usize + 1;
-        let needed = (table.get("WorkWindow") + table.get("Median")) as usize;
+        let needed = usize::try_from(crate::clock::work_history(table)).map_err(|_| ARITHMETIC)?;
         let mut times = self.times[n.saturating_sub(needed)..n].to_vec();
         let mut work = self.block(height).map_or(0, |b| b.header().work);
         let mut ids = Vec::with_capacity(count as usize);

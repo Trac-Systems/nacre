@@ -345,6 +345,43 @@ async fn attaches_once_with_the_host_subject_and_passes_only_the_scoped_handle()
     assert!(matches!(result, Err(Failure::Interface(Code::Internal))));
 }
 
+/// A listener gone between the attachment and the request's own
+/// connection answers through the switch gate, as a missing first one does.
+#[tokio::test]
+async fn a_reconnect_without_a_listener_answers_busy_during_a_switch() {
+    use crate::local::client::tests::fixture_exchange;
+
+    let (data, _config, mut launcher) = attachment_fixture();
+    let switch = data.0.join(crate::local::network_switch::SWITCH_DIR);
+    fs::create_dir(&switch).unwrap();
+    fs::set_permissions(&switch, fs::Permissions::from_mode(0o700)).unwrap();
+    private::replace(&Root::test_approved(&switch), "plan.json", b"{}\n").unwrap();
+    let request_body = r#"{"client":"cli","fork":42,"network":7,"operations":["node/stop"],"principal":"operator","seconds":60}"#;
+    let request_head = format!(
+        "POST /v1/auth/attach HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nAccept: application/json\r\nContent-Length: {}\r\nAuthorization: Bearer {TEST_BOOTSTRAP}\r\nConnection: close\r\n\r\n",
+        request_body.len()
+    );
+    let response_body = format!(
+        r#"{{"ok":true,"data":{{"handle":"{TEST_HANDLE}","id":"{}","expires_ms":"1000"}}}}"#,
+        "0".repeat(64),
+    );
+    let attached = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nCache-Control: no-store\r\n\r\n{response_body}",
+        response_body.len()
+    );
+    // One stream for the attachment; the reconnect finds no listener.
+    let (stream, peer) = UnixStream::pair().unwrap();
+    launcher.use_test_streams([stream]);
+    let stop = OperationCodec::new("node/stop").unwrap();
+    let (result, ()) = tokio::join!(
+        launcher.request(&stop, b"{}", grants::Client::Cli),
+        fixture_exchange(peer, &request_head, request_body.as_bytes(), &attached)
+    );
+    let failure = result.err().expect("no listener answers");
+    assert_eq!(failure.details().1, Code::Busy);
+    assert_eq!(failure.details().2, crate::local::network_switch::MOVING);
+}
+
 #[tokio::test]
 async fn checks_the_approved_socket_before_loading_attachment_credentials() {
     let data = TestTree::new();

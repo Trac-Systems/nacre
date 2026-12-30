@@ -1869,6 +1869,14 @@ const flows = {
     await page.run("t.click('Stop mining', 'dialog[open]')");
     await page.wait(`(${MINER})?.textContent.includes('Mining is off')`, 'the stopped miner', 12);
     assert.deepEqual(await asked('work/mining-stop'), {});
+    // A node that refuses every start, here a read-only one, offers none and says why.
+    Object.assign(node.mining, { problem: 'unsupported', blocked: true });
+    await open('home');
+    await open('mining');
+    await page.wait(`(${MINER})?.textContent.includes('Mining cannot start here')`, 'the refused start', 12);
+    assert.ok((await page.run(`(${MINER}).textContent`)).includes('read-only'));
+    assert.equal(await page.run(`Boolean(t.button('Start mining', ${MINER}))`), false, 'a start form');
+    await shot('mine-blocked');
     await end();
     // A miner between two blocks has no problem.
     const busy = await session();

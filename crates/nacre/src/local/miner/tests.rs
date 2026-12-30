@@ -33,6 +33,36 @@ fn only_a_private_network_mines_without_peers() {
     assert_eq!(check_isolated(true, PRIVATE_NETWORKS), Ok(()));
 }
 
+/// A saved start is bound to the directory the node opened as well as its
+/// path: another directory moved to the same path, or a start bound to the
+/// path alone, does not resume it.
+#[cfg(unix)]
+#[test]
+fn a_saved_start_is_bound_to_the_opened_directory() {
+    use std::os::unix::fs::DirBuilderExt;
+    let tree = super::super::roots::tests::TestTree::new();
+    let path = tree.0.join("data");
+    let create = || {
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&path)
+            .unwrap()
+    };
+    let identity = || start_identity(&path, &Root::test_approved(&path)).unwrap();
+    create();
+    let first = identity();
+    assert_eq!(identity(), first, "the same directory");
+    assert_ne!(first, data_identity(&path), "the path alone");
+    std::fs::rename(&path, tree.0.join("aside")).unwrap();
+    create();
+    let second = identity();
+    assert_ne!(first, second, "another directory at the same path");
+    let (_tree, config) = config_with(&page_setup(Some(first), Some(1)));
+    assert!(autostart(&config, &first).is_some());
+    assert_eq!(autostart(&config, &second), None);
+    assert_eq!(autostart(&config, &data_identity(&path)), None);
+}
+
 /// A saved start resumes only for the data directory it was confirmed for.
 #[cfg(unix)]
 #[test]

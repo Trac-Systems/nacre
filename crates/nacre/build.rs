@@ -7,6 +7,8 @@ use std::{
 
 fn main() -> io::Result<()> {
     println!("cargo:rerun-if-changed=build.rs");
+    // The embedded record of replaced networks (spec 13 §3.1).
+    println!("cargo:rerun-if-changed=../../packaging/replaced-networks.json");
     println!("cargo:rustc-check-cfg=cfg(nacre_nt1_cli_test)");
     println!("cargo:rustc-check-cfg=cfg(nacre_debug_profile)");
     // Release builds link the runtime payload with `--cfg nacre_bundle`.

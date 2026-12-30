@@ -421,14 +421,15 @@ fn founding_parameters(raw: &[u8], pins: &Pins<'_>) -> Result<ParameterTable, Er
         .founding_terms()
         .ok_or(Error::Mismatch("founding money terms"))?
         .money;
+    // Without a rate the production table binds the reference InitialWork;
+    // with one, the value calibrated from it at height zero. The founding
+    // tool derives the same value from the same rate.
     let expected = match (pins.profile, pins.calibration) {
         (Profile::NacreTiny, None) => ParameterTable::founding_tiny(money)?,
         (Profile::Nacre, None) => ParameterTable::founding(money)?,
-        (Profile::Nacre, Some(rate)) => ParameterTable::founding(money)?.with_values(&[(
-            6,
-            "InitialWork",
-            u128::from(initial_work(rate, 0)?),
-        )])?,
+        (Profile::Nacre, Some(rate)) => {
+            ParameterTable::founding_measured(money, initial_work(rate, 0)?)?
+        }
         (Profile::NacreTiny, Some(_)) => return Err(Error::Mismatch("tiny calibration")),
     };
     if actual != expected || raw != expected.encode_to_vec() {
@@ -739,20 +740,23 @@ pub(crate) fn in_time_band(work: u64, rate: Rate) -> Result<bool, Error> {
     Ok(lower.is_some_and(|end| end <= numerator) && upper.is_none_or(|end| numerator <= end))
 }
 
+/// The height-zero InitialWork of a measured rate: the hashes expected in
+/// one BlockMillis interval at that rate, rounded half up and clamped to
+/// WorkMin..=WorkMax. A clamped value whose interval leaves the target band
+/// refuses. The reference value is not kept for a rate that differs from
+/// it, even one inside its band. No later height takes a calibration.
 pub(crate) fn initial_work(rate: Rate, height: u64) -> Result<u64, Error> {
     if height != 0 {
         return Err(Error::Mismatch("post-genesis InitialWork edit"));
     }
-    let table = ParameterTable::default();
-    let get = |name| table.value(6, name).expect("work parameter") as u64;
-    let default = get("InitialWork");
-    if in_time_band(default, rate)? {
-        return Ok(default);
+    if rate.hashes == 0 || rate.seconds == 0 {
+        return Err(Error::Mismatch("initial work or sustained rate"));
     }
-
+    let table = ParameterTable::default();
+    let get = |name| table.value(6, name).expect("work parameter");
     let seconds = u128::from(rate.seconds);
     let rounded = (TARGET_SECS * u128::from(rate.hashes) + seconds / 2) / seconds;
-    let work = rounded.clamp(u128::from(get("WorkMin")), u128::from(get("WorkMax"))) as u64;
+    let work = rounded.clamp(get("WorkMin"), get("WorkMax")) as u64;
     if !in_time_band(work, rate)? {
         return Err(Error::Mismatch(
             "InitialWork clamps cannot support the target",

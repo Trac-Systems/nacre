@@ -937,7 +937,7 @@ fn founding_production_profile_on_network_one_matches_in_both_verifiers() {
     );
     assert_eq!(
         line(&report, "G "),
-        "aa5e13052e4a604fdcbd3de9a1825cd532e94f6fd441ba6870a2fcc55b1f8228"
+        "3124f7bb4b42cd66218fdcb3bea23715c775bcbc68fdd26ba6333be42cb8eebf"
     );
     let python_report = text(&python(&bundle, &inventory, &[]));
     assert_eq!(python_report, report);
@@ -949,6 +949,230 @@ fn founding_production_profile_on_network_one_matches_in_both_verifiers() {
         error.to_string().contains("founds on Pool policy 3, not 2"),
         "{error}"
     );
+}
+
+/// The production founding with the InitialWork measured at founding. The
+/// operator prepares parameters.nbe with the value calibrated from the
+/// sustained rate (960000 at 1600/s) and generates with the same rate.
+/// Generation, export and both verifiers then agree on that table, which the
+/// genesis commits. A rate and table that disagree refuse before anything is
+/// written, and a bundle with a substituted InitialWork refuses in both
+/// verifiers.
+#[test]
+fn founding_measured_production_round_trip_matches_in_both_verifiers() {
+    let inputs = inputs_for(Profile::Nacre, 1);
+    let money = SafetyMoney::default();
+    let measured = ParameterTable::founding_measured(money, 960_000).unwrap();
+    let reference = ParameterTable::founding(money).unwrap();
+    let table = inputs.sources.join("parameters.nbe");
+    assert_eq!(fs::read(&table).unwrap(), reference.encode_to_vec());
+    fs::write(&table, measured.encode_to_vec()).unwrap();
+    let dir = Temp::new("measured");
+    let settings = inputs.settings.clone();
+    let generate = |rate: Option<&str>, out: &Path| {
+        let mut command = tool();
+        command
+            .arg("generate")
+            .arg("--sources")
+            .arg(&inputs.sources)
+            .arg("--objects")
+            .arg(&inputs.objects)
+            .arg("--tokenizer")
+            .arg(tokenizer_dir())
+            .args(["--spec", SPEC, "--network"])
+            .arg(settings.network.to_string())
+            .args(["--fork", "0", "--time-ms"])
+            .arg(settings.time_ms.to_string())
+            .args(["--profile", "nacre", "--revision"])
+            .arg(hex::encode(&settings.revision))
+            .arg("--out")
+            .arg(out);
+        if let Some(rate) = rate {
+            command.args(["--calibration", rate]);
+        }
+        command.output().unwrap()
+    };
+    let refused = |output: Output, reason: &str| {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains(reason), "{reason}: {stderr}");
+        println!("{}", stderr.trim());
+    };
+
+    // The measured table needs its own rate: no rate, a nearby rate or a
+    // rate inside the reference band (9000/s calibrates 5400000) refuses.
+    let out = dir.0.join("refused");
+    for (rate, reason) in [
+        (
+            None,
+            "parameters.nbe InitialWork 960000 differs from 6000000 of the reference",
+        ),
+        (
+            Some("1601/1"),
+            "parameters.nbe InitialWork 960000 differs from 960600 of the --calibration rate",
+        ),
+        (
+            Some("9000/1"),
+            "parameters.nbe InitialWork 960000 differs from 5400000 of the --calibration rate",
+        ),
+        (Some("0/1"), "initial work or sustained rate out of range"),
+        (
+            Some("1/1"),
+            "InitialWork clamps cannot support the target block time",
+        ),
+    ] {
+        refused(generate(rate, &out), reason);
+        assert!(!out.exists(), "{rate:?}");
+    }
+    // The reference table under a rate that calibrates another value, and a
+    // measured table with one more changed row.
+    fs::write(&table, reference.encode_to_vec()).unwrap();
+    refused(
+        generate(Some("1600/1"), &out),
+        "parameters.nbe InitialWork 6000000 differs from 960000 of the --calibration rate",
+    );
+    refused(
+        generate(Some("9000/1"), &out),
+        "parameters.nbe InitialWork 6000000 differs from 5400000 of the --calibration rate",
+    );
+    let work_min = measured.with_values(&[(6, "WorkMin", 1_025)]).unwrap();
+    fs::write(&table, work_min.encode_to_vec()).unwrap();
+    refused(
+        generate(Some("1600/1"), &out),
+        "parameters.nbe differs from the founding table of its money terms and profile",
+    );
+    assert!(!out.exists());
+
+    // The prepared table and the same rate agree.
+    fs::write(&table, measured.encode_to_vec()).unwrap();
+    let definition = dir.0.join("definition");
+    let generated = text(&generate(Some("1600/1"), &definition));
+    let genesis = hex::parse_hash(line(&generated, "G ")).unwrap();
+    let record: serde_json::Value =
+        serde_json::from_slice(&fs::read(definition.join("definition.json")).unwrap()).unwrap();
+    assert_eq!(
+        record["data"]["calibration"],
+        serde_json::json!({"hashes": 1600, "seconds": 1})
+    );
+    assert_eq!(
+        fs::read(definition.join("raw/parameters.nbe")).unwrap(),
+        measured.encode_to_vec()
+    );
+    let bundle = dir.0.join("founding");
+    let inventory = dir.0.join("founding.inventory.json");
+    let exported = text(
+        &tool()
+            .arg("export")
+            .arg("--definition")
+            .arg(&definition)
+            .arg("--objects")
+            .arg(&inputs.objects)
+            .arg("--tokenizer")
+            .arg(tokenizer_dir())
+            .arg("--bundle")
+            .arg(&bundle)
+            .arg("--inventory")
+            .arg(&inventory)
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(line(&exported, "G "), hex::encode(&genesis));
+    assert_eq!(
+        fs::read(bundle.join("parameters.nbe")).unwrap(),
+        measured.encode_to_vec()
+    );
+    let expect = Expectations {
+        genesis: Some(genesis),
+        revision: Some(settings.revision),
+    };
+    let verified = verify::verify(&bundle, &inventory, &expect).unwrap();
+    assert_eq!(verified.derived.genesis_id(), genesis);
+    assert_eq!(verified.derived.table, measured);
+    assert_eq!(verified.derived.table.founding_policy(), Some(3));
+    let bundled = &verified.derived.bundle;
+    assert_eq!(bundled.rules.parameters, measured.hash());
+    assert_eq!(bundled.genesis.parameters, measured.hash());
+    assert_eq!(bundled.rules.pool, inputs.pool);
+    let report = verified.report();
+    assert_eq!(line(&report, "network "), "1");
+    assert_eq!(line(&report, "profile "), "nacre");
+    assert_eq!(line(&report, "G "), hex::encode(&genesis));
+    assert_eq!(
+        line(&report, "id ParameterTable "),
+        hex::encode(&measured.hash())
+    );
+    let cli = text(
+        &tool()
+            .arg("verify")
+            .arg("--bundle")
+            .arg(&bundle)
+            .arg("--inventory")
+            .arg(&inventory)
+            .arg("--genesis")
+            .arg(hex::encode(&genesis))
+            .arg("--revision")
+            .arg(hex::encode(&settings.revision))
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(cli, report);
+    let python_report = text(&python(
+        &bundle,
+        &inventory,
+        &["--genesis".into(), hex::encode(&genesis)],
+    ));
+    assert_eq!(python_report, report);
+
+    // Export re-derives from the record: a changed recorded rate refuses.
+    let record_path = definition.join("definition.json");
+    let original = fs::read(&record_path).unwrap();
+    let changed = String::from_utf8(original.clone()).unwrap().replace(
+        "\"calibration\":{\"hashes\":1600,",
+        "\"calibration\":{\"hashes\":1601,",
+    );
+    assert_ne!(changed.as_bytes(), original);
+    fs::write(&record_path, changed).unwrap();
+    let changed_dir = dir.0.join("changed-rate");
+    fs::create_dir(&changed_dir).unwrap();
+    let error = export::export(&Export {
+        definition: definition.clone(),
+        objects: inputs.objects.clone(),
+        tokenizer: tokenizer_dir(),
+        bundle: changed_dir.join("founding"),
+        inventory: changed_dir.join("founding.inventory.json"),
+    })
+    .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("parameters.nbe InitialWork 960000 differs from 960600"),
+        "{error}"
+    );
+    assert!(!changed_dir.join("founding").exists());
+    fs::write(&record_path, original).unwrap();
+
+    // A substituted InitialWork in the public bundle refuses in both
+    // verifiers, with or without the expected G.
+    let exported = Exported {
+        _inputs: inputs,
+        dir,
+        definition,
+        bundle,
+        inventory,
+        genesis,
+        report,
+    };
+    for (work, expect) in [(6_000_000, Expectations::default()), (960_001, expect)] {
+        let mut case = Case::new(&exported);
+        let substituted = ParameterTable::founding_measured(money, work)
+            .unwrap()
+            .encode_to_vec();
+        case.rewrite("parameters.nbe", |raw| *raw = substituted);
+        let (rust, python) = case.refused(expect);
+        println!("InitialWork {work}: {rust} | {python}");
+        assert!(rust.contains("genesis.nbe differs"), "{rust}");
+    }
+    verify::verify(&exported.bundle, &exported.inventory, &expect).unwrap();
 }
 
 #[test]

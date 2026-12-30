@@ -131,10 +131,10 @@ fn new_wallet_password(root: &Root, password: &str) -> Result<()> {
 }
 
 /// The new host mining file of a start, checked: an account this node
-/// lists, a thread count within the cores this process may use, a node
-/// whose training producer does not make blocks already, and mining
+/// lists, a thread count within the cores this process may use, and mining
 /// without peers only on a private network. The file is bound to the data
-/// directory this node serves.
+/// directory this node serves. A node with a training payout takes the
+/// start too: its training producer waits while the page's miner runs.
 fn start_request(node: &Node, intent: &Local, input: &Value) -> Result<(Root, Vec<u8>, Setup)> {
     let payout = wallet_reads::hash(input, "payout")?;
     let threads = input
@@ -143,9 +143,6 @@ fn start_request(node: &Node, intent: &Local, input: &Value) -> Result<(Root, Ve
         .ok_or(Code::InvalidArgument)?;
     let threads = miner::check_threads(threads.into())?;
     known_payout(node, intent, payout)?;
-    if node.13.produces() {
-        return Err(Code::Busy);
-    }
     let config = node.22.config_root()?;
     let previous = Setup::read(&config).map_err(wallet_code)?;
     let setup = next_setup(previous, payout, threads, node.22.data()?);
@@ -413,17 +410,100 @@ fn accepted(accepted: bool) -> Value {
     Value::Object([("accepted".to_owned(), Value::Bool(accepted))].into())
 }
 
-/// What the page shows before it starts or stops the miner. It reads no
-/// chain state. `start` is a saved start for the data directory this node
-/// serves.
+/// Why the node refuses every start the page could make now: a read-only
+/// node, a host mining file that cannot be read as written, or one whose
+/// isolation, which every start keeps, is not this network's.
+fn start_refusal(node: &Node, read: Result<Option<Setup>>) -> Result<()> {
+    node.check_writable()?;
+    inherited_isolation(read?, || {
+        let pin = node
+            .0
+            .read(Select::Head)
+            .map_err(|error| read_code(&error))?;
+        Ok(pin.at().network)
+    })
+}
+
+/// A start keeps the file's isolation, so the file's choice is checked
+/// against the active network as [`checked_file`] checks a start.
+fn inherited_isolation(setup: Option<Setup>, network: impl FnOnce() -> Result<u32>) -> Result<()> {
+    match setup {
+        Some(setup) if setup.isolated => miner::check_isolated(true, network()?),
+        _ => Ok(()),
+    }
+}
+
+/// Where the page's miner stands, as [`mining_setup`] reports it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MinerState {
+    /// The miner the page started runs now.
+    Running,
+    /// A start for this data directory is saved and its miner has not
+    /// begun yet.
+    Starting,
+    /// The last miner the page started stopped by itself, or did not
+    /// start, or no start can succeed now. `problem` says why. Its saved
+    /// start stays until a stop.
+    Stopped,
+    /// Nothing runs. The page can start the miner.
+    Startable,
+    /// The node runs as one program with a foreground `mining run`. The
+    /// page can neither start nor stop that miner: only stopping the node
+    /// stops it.
+    MiningRun,
+}
+
+impl MinerState {
+    fn of(control: bool, running: bool, starts: bool, failed: bool) -> Self {
+        match (control, running) {
+            (false, _) => Self::MiningRun,
+            (true, true) => Self::Running,
+            (true, false) if failed => Self::Stopped,
+            (true, false) if starts => Self::Starting,
+            (true, false) => Self::Startable,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Starting => "starting",
+            Self::Stopped => "stopped",
+            Self::Startable => "startable",
+            Self::MiningRun => "mining-run",
+        }
+    }
+}
+
+/// What the page shows before it starts or stops the miner. `start` is a
+/// saved start for the data directory this node serves. `available` says
+/// whether the page's start and stop reach a miner here, also on a node
+/// with a training payout, and `state` where that miner stands, or why the
+/// page has none. `blocked` says that no start can succeed now, for the
+/// reason in `problem`: the page offers none while the miner is stopped.
+/// Setup and stop stay usable meanwhile, also on a read-only node.
 pub(super) fn mining_setup(call: Start<'_>) -> Result<Value> {
     let (node, _, _) = call.into_parts::<Node>()?;
-    let (running, problem) = node.22.running();
-    let setup = match node.22.config_root() {
-        Ok(config) => Setup::read(&config).ok().flatten(),
-        Err(_) => None,
-    };
-    let available = node.22.config_root().is_ok() && !node.13.produces();
+    setup_reply(node)
+}
+
+/// The [`mining_setup`] reply of `node`.
+pub(in crate::local) fn setup_reply(node: &Node) -> Result<Value> {
+    let (running, failure) = node.22.running();
+    let config = node.22.config_root();
+    let available = config.is_ok();
+    let read = config.map_or(Ok(None), |config| Setup::read(&config).map_err(wallet_code));
+    let setup = read.ok().flatten();
+    let starts = setup.is_some_and(|setup| node.22.data().is_ok_and(|data| setup.starts(&data)));
+    let mut state = MinerState::of(available, running, starts, failure.is_some());
+    let mut problem = failure;
+    let mut blocked = false;
+    // A start the page offers is one the node can make now.
+    if matches!(state, MinerState::Startable | MinerState::Stopped)
+        && let Err(code) = start_refusal(node, read)
+    {
+        (state, problem, blocked) = (MinerState::Stopped, Some(code), true);
+    }
     let number = |value: usize| Value::Integer(i64::try_from(value).unwrap_or(i64::MAX));
     Ok(Value::Object(
         [
@@ -437,12 +517,7 @@ pub(super) fn mining_setup(call: Start<'_>) -> Result<Value> {
                     .and_then(|setup| setup.threads)
                     .map_or(Value::Null, |threads| Value::Integer(threads.into())),
             ),
-            (
-                "start".to_owned(),
-                Value::Bool(
-                    setup.is_some_and(|setup| node.22.data().is_ok_and(|data| setup.starts(&data))),
-                ),
-            ),
+            ("start".to_owned(), Value::Bool(starts)),
             ("running".to_owned(), Value::Bool(running)),
             (
                 "problem".to_owned(),
@@ -454,6 +529,8 @@ pub(super) fn mining_setup(call: Start<'_>) -> Result<Value> {
                 number(miner::default_threads().get()),
             ),
             ("available".to_owned(), Value::Bool(available)),
+            ("state".to_owned(), Value::String(state.label().to_owned())),
+            ("blocked".to_owned(), Value::Bool(blocked)),
         ]
         .into(),
     ))

@@ -249,8 +249,11 @@ def check_table(raw, profile):
     settings = parameters.decode(raw, founding=True)
     money = {key: settings[7, key][0] for key in parameters.MONEY_BOUNDS}
     tiny = profile is TINY
-    check(settings == parameters.founding_settings(tiny=tiny, money=money)
-          and raw == parameters.founding_table(tiny=tiny, money=money),
+    # A production table commits the InitialWork measured at founding; every
+    # other row is the reference. The genesis pin authenticates the value.
+    work = parameters.founding_initial_work(settings, tiny)
+    check(parameters.is_founding_profile(settings, tiny=tiny, money=money)
+          and raw == parameters.founding_table(tiny=tiny, money=money, initial_work=work),
           "parameters.nbe differs from the founding table of its money terms and profile")
     check(settings[parameters.BLOCK_VERSION][0] == 8 and settings[parameters.OUTCOME_FLAG][0] == 0,
           "founding table selectors")

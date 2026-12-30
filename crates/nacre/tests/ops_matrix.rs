@@ -245,5 +245,12 @@ fn keyless_host() {
 /// `work/results` shows the landed edit.
 #[test]
 fn mined_training_work() {
-    feed::mined_training_work();
+    feed::mined_training_work(feed::Start::Foreground);
+}
+
+/// The same training work, mined by the host miner the dashboard page
+/// started, on a plain `node start` of a node with a training payout.
+#[test]
+fn page_mined_training_work() {
+    feed::mined_training_work(feed::Start::Page);
 }

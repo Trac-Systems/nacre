@@ -464,6 +464,8 @@ pub fn founding(
     if !table.is_founding() || table.outcome_enabled() {
         return Err(Error::InvalidValue("founding parameter table").into());
     }
+    // The production table may carry the InitialWork measured at founding;
+    // every other row is the profile's reference.
     table.check_founding_profile(profile.model == Profile::NacreTiny)?;
     if profile.network == Network::Mainnet && profile.model != Profile::Nacre {
         return Err(Error::InvalidValue("mainnet genesis model profile").into());
@@ -537,7 +539,7 @@ pub fn founding(
 /// Check that an authenticated genesis, its direct roots and its parameter
 /// table are exactly the founding derivation, verifying each typed edge even
 /// when hashes coincide. The table must be the starting inventory of the
-/// genesis model profile.
+/// genesis model profile, on production with its committed InitialWork.
 pub fn verify_founding(
     bundle: &FoundingBundle,
     genesis: &Genesis,

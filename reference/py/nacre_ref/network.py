@@ -23,7 +23,7 @@ LEGACY_FORMATS = bytes.fromhex("5dee356ce7d2baf914c59b00d58bdfb37632d5883be0381c
 LEGACY_FORMAT_VERSIONS = (7, 3, 5, 5, 7, 7, 7, 7, 7, 7, 8, 7, 7, 7, 5, 7)
 FOUNDING_FORMAT_VERSIONS = (10,) * 16
 SOURCE_REVISION = "8a3fd8df999432949c122f8cfecd65c3e2affd7099f0900560f588757ee02704"
-TINY_GENESIS = "3d22ed6954c21220bc6e97c4caae40921fa2e59889a34764843905929310cd7f"
+TINY_GENESIS = "96784fe4936286469716116fed317b7a7cbe8b9c27df564c499570568ff19b4b"
 
 
 @dataclass(frozen=True)
@@ -100,7 +100,9 @@ def check_genesis_profile(settings, pool, bridge, model, scoring):
         require(model.profile in (PRODUCTION, TINY) and not model.fields
                 and scoring == scorer.scorer_definition(model.profile), "founding zero model")
         money = {key: settings[7, key][0] for key in parameters.MONEY_BOUNDS}
-        require(settings == parameters.founding_settings(tiny=model.profile == TINY, money=money), "founding parameters")
+        # Production binds the InitialWork measured at founding; every other row is the reference.
+        require(parameters.is_founding_profile(settings, tiny=model.profile == TINY, money=money),
+                "founding parameters")
         return
     require((settings[parameters.BLOCK_VERSION][0], settings.get(parameters.OUTCOME_FLAG, (0,))[0],
              pool[:5], bridge) == (6, 0, V2 + bytes(3), None), "prepared genesis profile")

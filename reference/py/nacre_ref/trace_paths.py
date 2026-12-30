@@ -12,7 +12,7 @@ FIRST_LAYOUT_SOURCE_REVISION = "c7075513bac81226c5540477a9eedf60065c18ef60652a50
 def definition_document(i):
     """Read the frozen definition used to produce the trace."""
     directory = TRACES.parent
-    if i in (5, 10, 15):
+    if i in (5, 6, 10, 12, 13, 15):
         directory = directory / "frozen" / "d24"
     path, = directory.glob(f"{i:02}-*.md")
     return path.read_bytes()

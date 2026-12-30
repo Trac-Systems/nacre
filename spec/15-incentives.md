@@ -775,7 +775,7 @@ off. A report never changes a live share. Use 10.
 | GrowthCells, GrowthCellsPerTick | 549913472, 5124 | 04, fixed growth parameters |
 | BlockPay, ProducerDivisor | 25000000, 8 | 07 fixed founding values |
 | Key epoch, lag | 2048, 64 blocks | 06 fixed |
-| BlockMillis, WorkWindow | 600000 ms, 120 blocks | 06 work |
+| BlockMillis, WorkMemory | 600000 ms, 11 target intervals | 06 per-block work |
 | RegisterBlocks, ExamDelay, K, TrialBlocks | 2, 2, 2, 18 blocks | 05/06 |
 | ImprovementBlocks | 1 block | 06 feedback goal |
 | ExamPosts | 4 seal and 4 opening attempts per block, hence at most 4 successful seals per trial | 05/08 |

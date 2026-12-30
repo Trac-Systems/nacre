@@ -9,6 +9,7 @@ pub(crate) mod profile;
 
 use profile::{HistoricalDefinitions, HistoricalProfile};
 
+use crate::clock::WorkRule;
 use crate::narrow;
 
 static DEFAULTS: LazyLock<OrderParameters> = LazyLock::new(|| {
@@ -213,18 +214,34 @@ impl OrderParameters {
         narrow(self.value(5, "ExamDelay")).expect("05 ExamDelay fits u64")
     }
 
+    /// The per-block rule where the definition binds WorkMemory. Only the
+    /// legacy schema still carries the periodic WorkWindow row.
+    pub(crate) fn work_rule(&self) -> WorkRule {
+        match self.table.value(6, "WorkMemory") {
+            Some(memory) => WorkRule::PerBlock {
+                memory: narrow(memory).expect("fixed 06 WorkMemory"),
+            },
+            None => WorkRule::Periodic {
+                window: self.get("WorkWindow"),
+            },
+        }
+    }
+
+    /// Equal work rows under the same rule: WorkMemory for the per-block
+    /// definition and WorkWindow on earlier rules. A change between the two
+    /// rules is never the same work.
     pub(crate) fn same_work_rules(&self, other: &Self) -> bool {
-        [
-            "Median",
-            "BlockDrift",
-            "BlockMillis",
-            "WorkWindow",
-            "InitialWork",
-            "WorkMin",
-            "WorkMax",
-        ]
-        .iter()
-        .all(|name| self.get(name) == other.get(name))
+        self.work_rule() == other.work_rule()
+            && [
+                "Median",
+                "BlockDrift",
+                "BlockMillis",
+                "InitialWork",
+                "WorkMin",
+                "WorkMax",
+            ]
+            .iter()
+            .all(|name| self.get(name) == other.get(name))
     }
 }
 
@@ -287,6 +304,43 @@ mod tests {
             OrderParameters::from_checked(&ParameterTable::active()),
             Err(Error::InvalidValue("no approved answer credit activation"))
         );
+    }
+
+    #[test]
+    fn legacy_tables_keep_the_periodic_work_rule() {
+        use nacre_codec::{BoundedString, Encode, SortedSet, Versioned};
+        let mut rows: Vec<_> = ParameterTable::default()
+            .rows()
+            .iter()
+            .filter(|row| {
+                !(row.file == 5 && row.name.as_str().starts_with("Outcome")
+                    || row.file == 4 && row.name.as_str().starts_with("Growth"))
+            })
+            .cloned()
+            .collect();
+        let row = rows
+            .iter_mut()
+            .find(|row| row.name.as_str() == "WorkMemory")
+            .unwrap();
+        row.name = BoundedString::new("WorkWindow".to_owned()).unwrap();
+        (row.value, row.low, row.high) = (120, 32, 2_016);
+        rows.sort_by_cached_key(Encode::encode_to_vec);
+        let bytes = Versioned::<_, 1>(SortedSet::<_, 8192>::new(rows).unwrap()).encode_to_vec();
+        let legacy =
+            OrderParameters::project(&ParameterTable::decode_legacy(&bytes).unwrap(), None);
+        let current = OrderParameters::default();
+        assert_eq!(legacy.work_rule(), WorkRule::Periodic { window: 120 });
+        assert_eq!(current.work_rule(), WorkRule::PerBlock { memory: 11 });
+        assert!(!legacy.same_work_rules(&current));
+        assert!(legacy.same_work_rules(&legacy.clone()));
+        assert_eq!(crate::clock::work_history(&legacy), 131);
+        let times: Vec<_> = (0..=240).map(|i| i * 300_000).collect();
+        let work = |table: &OrderParameters, end: usize| {
+            crate::next_work(table, &times[..=end], 6_000_000)
+        };
+        assert_eq!(work(&legacy, 239), Ok(6_000_000));
+        assert_eq!(work(&legacy, 240), Ok(12_000_000));
+        assert_eq!(work(&current, 1), Ok(6_279_021));
     }
 
     #[test]

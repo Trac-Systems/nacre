@@ -17,8 +17,10 @@ const WAITING: &str = "Waiting for data";
 const CLAIMS: &str = "Peers advertise descendants";
 const SEED_LOSS: &str = "No usable direct peer";
 const REJECTED: &str = "failed its checks and was excluded";
-const SLOW: u64 = 242;
-const FAST: u64 = 241;
+/// Blocks at target spacing on both chains before their short divergence.
+const COMMON: u64 = 128;
+const SLOW: u64 = COMMON + 9;
+const FAST: u64 = COMMON + 8;
 
 fn data(reply: Value) -> Value {
     assert_eq!(reply["ok"], true, "{reply}");
@@ -62,26 +64,29 @@ fn resume_follow() {
         &["jobs/status", "node/status"],
     );
 
-    // Fixture chains on the test network definition. Work retargets at height 240
-    // (twice the 120-block window): the slow chain to 4 per block, the fast
-    // chain to 16. At heights 242 and 241 the shorter fast chain is heavier.
-    // One genesis child fails work. Two equal-work children of the fast tip
-    // break the tie. Earlier runs' 131- and 129-block prefixes are reused.
-    let time = home.genesis.time_ms;
-    let prefix = cached("resume-follow-v1", &home).unwrap_or_else(|| vec![Vec::new(); 4]);
-    let lists = mined("resume-follow-v2", &home, || {
+    // Fixture chains on the test network definition. Both keep the initial
+    // work at target spacing for COMMON blocks, enough for a full locator
+    // page. Then work moves on every parent: nine slow blocks fall
+    // 8,7,6,5,4,3,2,1,1 and eight fast ones rise 8 through 15, so the
+    // shorter fast chain is heavier. One genesis child fails work. Two
+    // equal-work children of the fast tip break the tie.
+    let start = home.genesis.time_ms;
+    let time = |height: u64, spacing: u64| {
+        start + height.min(COMMON) * 600_000 + height.saturating_sub(COMMON) * spacing
+    };
+    // The resumable-parts fixture caches the first blocks of this slow chain.
+    let prefix =
+        cached("resumable-parts-v2", &home).map_or_else(Vec::new, |mut lists| lists.remove(0));
+    let lists = mined("resume-follow-v3", &home, || {
         // Two light VMs: mine both branches at once.
         std::thread::scope(|scope| {
             let slow = scope.spawn(|| {
                 let mut slow = Producer::open(&home, &directory(&tree.0, "slow"));
-                let invalid = prefix[0]
-                    .first()
-                    .cloned()
-                    .unwrap_or_else(|| slow.invalid([0x53; 32], time + 300_000));
+                let invalid = slow.invalid([0x53; 32], start + 300_000);
                 for height in 1..=SLOW {
-                    match prefix[1].get(height as usize - 1) {
+                    match prefix.get(height as usize - 1) {
                         Some(block) => slow.replay(block),
-                        None => slow.extend([0x51; 32], time + height * 1_200_000),
+                        None => slow.extend([0x51; 32], time(height, 1_200_000)),
                     }
                 }
                 (invalid, slow.blocks)
@@ -89,12 +94,9 @@ fn resume_follow() {
             let fast = scope.spawn(|| {
                 let mut fast = Producer::open(&home, &directory(&tree.0, "fast"));
                 for height in 1..=FAST {
-                    match prefix[2].get(height as usize - 1) {
-                        Some(block) => fast.replay(block),
-                        None => fast.extend([0x52; 32], time + height * 300_000),
-                    }
+                    fast.extend([0x52; 32], time(height, 300_000));
                 }
-                let next = time + (FAST + 1) * 300_000;
+                let next = time(FAST + 1, 300_000);
                 let left = fast.sibling([0x61; 32], next);
                 let right = fast.sibling([0x62; 32], next);
                 (fast.blocks, left, right)
@@ -110,7 +112,8 @@ fn resume_follow() {
     let fast = Chain::from_inputs(genesis, &lists[2]);
     let (left, right) = (&lists[3][0], &lists[3][1]);
     let (slow_work, fast_work) = (slow.work(), fast.work());
-    assert!(fast_work > slow_work, "fast {fast_work} slow {slow_work}");
+    let common = u128::from(COMMON) * 8;
+    assert_eq!((slow_work, fast_work), (common + 37, common + 92));
     assert!(fast.height() < slow.height());
     println!(
         "fixture chains: slow height {} work {slow_work}, fast height {} work {fast_work}",

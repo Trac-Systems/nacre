@@ -66,19 +66,43 @@ fn install(launcher: &Launcher, member: &str, expected: Hash) -> Result<(), Fail
             Failure::input_io(error)
         }
     })?;
-    let installed = read_installed(&bundle_root)?;
+    let stage = build_stage(data, &bundle_root, expected)?;
+
+    launcher.check_install()?;
+    let current = import
+        .open_dir(member)
+        .map_err(|_| Failure::DataRootDenied)?;
+    if current.identity().map_err(Failure::input_io)?
+        != bundle_root.identity().map_err(Failure::input_io)?
+    {
+        return Err(Failure::DataRootDenied);
+    }
+    check_empty(data, Some(&stage.name))?;
+    let mut stage = stage;
+    stage.publish()
+}
+
+/// Stage the checked inputs of an import bundle in a private stage under
+/// `parent`, and re-read the copy as a start does. The stage is removed
+/// when dropped unless it was published or disowned.
+pub(super) fn build_stage<'a>(
+    parent: &'a Root,
+    bundle_root: &Root,
+    expected: Hash,
+) -> Result<Stage<'a>, Failure> {
+    let installed = read_installed(bundle_root)?;
     let founding = installed.founding();
     let (genesis, table, source) = (installed.bundle.genesis, installed.table, installed.objects);
     if genesis.hash() != expected {
         return Err(Code::WrongBranch.into());
     }
 
-    let mut stage = Stage::new(data)?;
+    let stage = Stage::new(parent)?;
     {
         let root = stage.root();
         write(root, "genesis.nbe", &genesis.encode_to_vec()).map_err(output_error)?;
         write(root, "parameters.nbe", &table.encode_to_vec()).map_err(output_error)?;
-        let tokenizer = copy_tokenizer(&bundle_root, root)?;
+        let tokenizer = copy_tokenizer(bundle_root, root)?;
         {
             let objects = create_private_dir(root, "objects").map_err(output_error)?;
             let mut catalog = InstallCatalog {
@@ -96,7 +120,7 @@ fn install(launcher: &Launcher, member: &str, expected: Hash) -> Result<(), Fail
             sync_dir(&objects).map_err(output_error)?;
         }
         if founding {
-            copy_documents(&bundle_root, root)?;
+            copy_documents(bundle_root, root)?;
         }
         sync_dir(root).map_err(output_error)?;
         // The node reads exactly this copy at every start. It must rebuild
@@ -110,17 +134,7 @@ fn install(launcher: &Launcher, member: &str, expected: Hash) -> Result<(), Fail
         // directory only when none is open.
     }
 
-    launcher.check_install()?;
-    let current = import
-        .open_dir(member)
-        .map_err(|_| Failure::DataRootDenied)?;
-    if current.identity().map_err(Failure::input_io)?
-        != bundle_root.identity().map_err(Failure::input_io)?
-    {
-        return Err(Failure::DataRootDenied);
-    }
-    check_empty(data, Some(&stage.name))?;
-    stage.publish()
+    Ok(stage)
 }
 
 /// Copy the founding document and definitions 00..15 of a founding
@@ -214,7 +228,7 @@ fn check_empty(data: &Root, stage: Option<&str>) -> Result<(), Failure> {
     Ok(())
 }
 
-struct Stage<'a> {
+pub(super) struct Stage<'a> {
     parent: &'a Root,
     /// Closed before publication and cleanup, which Windows needs.
     root: Option<Root>,
@@ -241,6 +255,21 @@ impl<'a> Stage<'a> {
 
     fn root(&self) -> &Root {
         self.root.as_ref().expect("open provisioning stage")
+    }
+
+    /// The stage's name in its parent.
+    #[cfg(unix)]
+    pub(super) fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Close the stage's handles and hand its cleanup to the caller, which
+    /// has durably recorded it for publication.
+    #[cfg(unix)]
+    pub(super) fn disown(mut self) -> EntryIdentity {
+        drop(self.root.take());
+        self.published = true;
+        self.identity
     }
 
     fn entry(&self) -> io::Result<Entry<'_>> {

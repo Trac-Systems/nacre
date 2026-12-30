@@ -6,7 +6,7 @@ from .catalog import rows as draw_rows
 from .crypto import V6, verify
 from .ledger_leaf import SAFETY_SESSION_ACTIONS
 from .nbe import H, MAX_U64, MAX_U128, NONE, Reader, V1, V2, Z, blob, checked_net, i64, root, option, require, seq, u8, u16, u32, u64, u128
-from .parameters import PUZZLE, WORK_FIELDS, inventory
+from .parameters import HISTORICAL_WORK_FIELDS, PUZZLE, WORK_FIELDS, inventory
 from .scorer import Work
 
 NET = b"NT1\0" + u32(0)
@@ -18,6 +18,7 @@ WORK_PARAMETERS = {key: _SETTINGS[6, key][0] for key in WORK_FIELDS}
 MILLIS, DRIFT = WORK_PARAMETERS["BlockMillis"], WORK_PARAMETERS["BlockDrift"]
 BUDGET = _SETTINGS[6, "ScoreUnit"][0]
 WORK_EPOCH, WORK_LAG = 2048, 64
+WORK_SCALE = 2**56
 V7 = u16(7)
 V8 = u16(8)
 HEADER_CORE_BYTES = 574
@@ -44,7 +45,8 @@ def rule_values(settings, owner, *names):
 def puzzle_values(settings):
     if settings is None:
         return PUZZLE
-    return {name: settings[6, name][0] for name in (*PUZZLE, *WORK_FIELDS, "StructureBits")}
+    fields = WORK_FIELDS if (6, "WorkMemory") in settings else HISTORICAL_WORK_FIELDS
+    return {name: settings[6, name][0] for name in (*PUZZLE, *fields, "StructureBits")}
 
 
 @dataclass(frozen=True)
@@ -209,23 +211,74 @@ def delay(s, block_id, net=NET, puzzle=PUZZLE):
     return start, ends, domain + x
 
 
-def difficulty(times, last, puzzle=PUZZLE):
+def _filtered_time(times, height, interval):
+    latest = times[-1]
+    if height == 0:
+        return latest
+    previous = times[-2] + interval
+    older = previous if height == 1 else times[-3] + 2 * interval
+    middle = sorted((latest, previous, older))[1]
+    return min(middle + interval // 2, max(middle - interval // 2, latest))
+
+
+def _near(numerator, denominator):
+    return (numerator + denominator // 2) // denominator
+
+
+def _work_factor(x, denominator):
+    factor = _near(WORK_SCALE * (denominator + x), denominator - x)
+    for _ in range(16):
+        factor = _near(factor * factor, WORK_SCALE)
+    return factor
+
+
+def _adjust_work(last, elapsed, settings):
+    interval, drift = settings["BlockMillis"], settings["BlockDrift"]
+    step = min(drift, max(-drift, elapsed))
+    x = interval - step
+    denominator = 2**17 * settings["WorkMemory"] * interval
+    require(denominator > abs(x), "work interval")
+    # Python integers preserve signed differences and full-width products exactly.
+    adjusted = _near(last * _work_factor(x, denominator), WORK_SCALE)
+    if adjusted == last and 2 * last * abs(x) > max(step, 0):
+        adjusted += 1 if x > 0 else -1
+    return min(settings["WorkMax"], max(settings["WorkMin"], adjusted))
+
+
+def _historical_difficulty(times, parent_height, last, settings):
+    window, width = settings["WorkWindow"], settings["Median"]
+    require(window >= width > 0 and settings["BlockMillis"] > 0, "work interval")
+    if parent_height < 2 * window or parent_height % window:
+        return last
+    if len(times) < window + width:
+        raise Pending("missing work timestamps")
     p = len(times) - 1
-    require(p >= 0, "missing parent time")
+    goal = window * settings["BlockMillis"]
+    span = median(times, p, width) - median(times, p - window, width)
+    scaled = last * goal // min(2 * goal, max(goal // 2, span))
+    return min(settings["WorkMax"], max(settings["WorkMin"], scaled))
+
+
+def difficulty(times, last, puzzle=PUZZLE, *, parent_height=None):
+    """Compute child work from the full parent history or an authenticated tail."""
+    p = len(times) - 1 if parent_height is None else parent_height
+    if not times:
+        raise Pending("missing work timestamps")
+    require(0 < len(times) <= p + 1, "work history height")
     settings = WORK_PARAMETERS | (puzzle or {})
     low, initial, high = (settings[name] for name in ("WorkMin", "InitialWork", "WorkMax"))
     require(1 <= low <= initial <= high <= 2**63, "work bounds")
     if p == 0:
         return initial
     require(low <= last <= high, "parent work bounds")
-    window, width = settings["WorkWindow"], settings["Median"]
-    require(window >= width > 0 and settings["BlockMillis"] > 0, "work interval")
-    if p < 2 * window or p % window:
-        return last
-    goal = window * settings["BlockMillis"]
-    span = median(times, p, width) - median(times, p - window, width)
-    scaled = last * goal // min(2 * goal, max(goal // 2, span))
-    return min(high, max(low, scaled))
+    if "WorkWindow" in settings:
+        return _historical_difficulty(times, p, last, settings)
+    if len(times) < min(p + 1, 4):
+        raise Pending("missing work timestamps")
+    tail = times[-4:]
+    interval = settings["BlockMillis"]
+    elapsed = _filtered_time(tail, p, interval) - _filtered_time(tail[:-1], p - 1, interval)
+    return _adjust_work(last, elapsed, settings)
 
 
 def work_key_height(height):
@@ -422,15 +475,17 @@ class Header:
 
     def check_work(self, ids, times, previous, net=NET, puzzle=PUZZLE, *, filing=False):
         self.check_empty_roots(receipts=not filing)
-        require(len(times) == self.height and self.height > 0)
+        require(len(times) <= self.height and self.height > 0)
         if len(ids) < self.height:
             raise Pending("missing work ancestry")
         require(len(ids) == self.height and self.net == net and self.genesis == _branch_id(ids, 0)
                 and self.parent == _branch_id(ids, self.height - 1), "wrong-branch")
         settings = WORK_PARAMETERS | (puzzle or {})
-        prior = median(times, self.height - 1, settings["Median"])
+        if len(times) < min(self.height, settings["Median"]):
+            raise Pending("missing work timestamps")
+        prior = median(times, len(times) - 1, settings["Median"])
         require(prior < self.time_ms <= prior + settings["BlockDrift"], "block time")
-        require(self.work == difficulty(times, previous, puzzle), "block work")
+        require(self.work == difficulty(times, previous, puzzle, parent_height=self.height - 1), "block work")
         require(solves(work_hash(work_key(ids, self.height), self.encode()), self.work), "block work")
 
 

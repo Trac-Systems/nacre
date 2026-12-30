@@ -276,8 +276,26 @@ class DaemonTest(unittest.TestCase):
         self.assertEqual(set(status["resources"]), {"memory_gb", "memory_cap_gb", "gpu"})
         self.assertEqual(status["resources"]["memory_cap_gb"], 24)
         self.assertEqual(status["machine"], "test-machine")
-        self.assertEqual(oct(os.stat(os.path.join(fixture.contributor, "status.json")).st_mode & 0o777), "0o644")
+        self.assertEqual(oct(os.stat(os.path.join(fixture.contributor, "status.json")).st_mode & 0o7777), "0o600")
         daemon.stop_training("test end")
+
+    def test_status_files_stay_owner_only_for_a_network_switch(self):
+        # A network switch keeps both files in place and refuses any mode but
+        # 0600, so the loop narrows earlier copies and writes new ones so.
+        fixture = Fixture(self)
+        paths = [os.path.join(fixture.contributor, name) for name in ("status.json", "history.jsonl")]
+        for path in paths:
+            with open(path, "w") as handle:
+                handle.write("")
+            os.chmod(path, 0o644)
+        daemon = fixture.start(approve=True)
+        for path in paths:
+            self.assertEqual(oct(os.stat(path).st_mode & 0o7777), "0o600", path)
+            os.remove(path)
+        daemon.write_status()
+        daemon.append_history({"cycle": 1, "outcome": "test"})
+        for path in paths:
+            self.assertEqual(oct(os.stat(path).st_mode & 0o7777), "0o600", path)
 
     def test_gate_failure_records_and_never_registers(self):
         failing = json.loads(json.dumps(PASS))

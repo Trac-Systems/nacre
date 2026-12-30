@@ -36,6 +36,8 @@ mod period;
 pub(super) mod prepare;
 mod producer;
 pub(super) mod reveal_operation;
+mod turn;
+pub(super) use turn::{Hold, Turn};
 
 pub(super) use enrollment::{commit, reveal};
 #[cfg(all(test, unix))]
@@ -189,6 +191,8 @@ pub(super) struct TrainingHost {
     models: Option<super::agent::Models>,
     /// Where each periodic grant's current period began.
     periods: period::Periods,
+    /// Whether the training producer or a host miner makes blocks.
+    turn: Arc<Turn>,
 }
 
 pub(in crate::local) fn principal_status(
@@ -224,12 +228,6 @@ fn principal_value(principal: &str, approval: super::codec::Value) -> super::cod
 }
 
 impl TrainingHost {
-    /// Whether this node's training producer makes blocks. A host miner
-    /// would then be a second producer.
-    pub(super) fn produces(&self) -> bool {
-        self.payout.is_some()
-    }
-
     pub(super) fn open(data: &Root) -> Result<Self, Code> {
         let root = match data.open_dir("training") {
             Ok(root) => {
@@ -248,6 +246,7 @@ impl TrainingHost {
             agents: agents::Agents::new(),
             inputs: Arc::default(),
             models: None,
+            turn: Arc::default(),
         })
     }
 
@@ -264,6 +263,12 @@ impl TrainingHost {
     #[cfg(all(test, unix))]
     pub(super) fn set_models(&mut self, models: Option<super::agent::Models>) {
         self.models = models;
+    }
+
+    /// A training payout, as `training/policy.json` names one.
+    #[cfg(all(test, unix))]
+    pub(super) fn set_payout(&mut self, payout: Option<Hash>) {
+        self.payout = payout;
     }
 
     /// Run reviewed agent fixtures in `data`'s training directory, the path
@@ -289,6 +294,12 @@ impl TrainingHost {
     /// commitment or released opening may change the next block.
     pub(super) fn inputs(&self) -> Arc<AtomicU64> {
         Arc::clone(&self.inputs)
+    }
+
+    /// Which producer makes blocks: a host miner the page started holds
+    /// the turn while it runs, and the training producer waits meanwhile.
+    pub(super) fn turn(&self) -> Arc<Turn> {
+        Arc::clone(&self.turn)
     }
 
     fn advance(&self) {

@@ -44,7 +44,7 @@ use super::{
     private,
     roots::Root,
     telemetry::{MiningEvent, TransportEvent},
-    training_host::{Decided, Request, first, record_decisions},
+    training_host::{Decided, Hold, Request, Turn, first, record_decisions},
 };
 
 /// The protected host mining configuration in the config root. Only the
@@ -108,17 +108,30 @@ pub(super) fn check_isolated(isolated: bool, network: u32) -> Result<(), Code> {
     Ok(())
 }
 
-/// The digest the page's saved start is bound to: the approved data
-/// directory path. Another approved directory under the same home does
-/// not resume it.
+/// The digest the host signer's custody is bound to: the approved data
+/// directory path.
 pub(super) fn data_identity(path: &std::path::Path) -> Hash {
     *blake3::hash(path.as_os_str().as_encoded_bytes()).as_bytes()
+}
+
+/// The digest the page's saved start is bound to: the approved data
+/// directory path and the pin of the directory the node opened there. A
+/// start saved for another directory, also one now at the same path, or
+/// bound to the path alone, waits for a new confirmation.
+pub(super) fn start_identity(path: &std::path::Path, data: &Root) -> io::Result<Hash> {
+    let pin = super::launcher::directory_pin(data)?;
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(path.as_os_str().as_encoded_bytes());
+    hasher.update(&[0]);
+    hasher.update(pin.as_bytes());
+    Ok(*hasher.finalize().as_bytes())
 }
 
 /// The whole host mining file. Absent, unreadable or malformed
 /// configuration permits no mining. `threads`, `start` and `data` are what
 /// the dashboard page sets: the search threads, whether a plain node start
-/// mines, and the data directory that start was confirmed for.
+/// mines, and the [`start_identity`] of the data directory that start was
+/// confirmed for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Setup {
     pub(super) payout: Hash,
@@ -220,8 +233,9 @@ impl Setup {
             .map_or(cap, |threads| threads.min(cap))
     }
 
-    /// Whether a plain node start of the data directory `data` mines: the
-    /// page confirmed a start for that directory.
+    /// Whether a plain node start of the data directory whose
+    /// [`start_identity`] is `data` mines: the page confirmed a start for
+    /// that directory.
     pub(super) fn starts(&self, data: &Hash) -> bool {
         self.start && self.data.as_ref() == Some(data)
     }
@@ -287,6 +301,7 @@ struct Orders(Mutex<Option<Control>>);
 
 struct Control {
     config: Root,
+    /// The [`start_identity`] a page start is saved with.
     data: Hash,
     send: std::sync::mpsc::Sender<Order>,
     running: Arc<AtomicBool>,
@@ -317,7 +332,8 @@ impl Statistics {
             .ok_or(Code::Unavailable)
     }
 
-    /// The data directory a page start is confirmed for.
+    /// The [`start_identity`] of the data directory a page start is
+    /// confirmed for.
     pub(super) fn data(&self) -> Result<Hash, Code> {
         self.orders()
             .as_ref()
@@ -384,45 +400,67 @@ impl Drop for Running {
 /// The thread that starts and stops the host miner for the page while the
 /// node runs. [`Controller::finish`] stops a running miner and waits for
 /// it before the stores are released.
+///
+/// The page's miner is the node's one producer while it runs, as the host
+/// runner of `mining run` is (spec 08 §11.5): it mines the training host's
+/// released openings, queued commitments and queued transfers before an
+/// empty block, for its own payout. A node with a training payout stops
+/// its training producer for that time and resumes it once the miner has
+/// stopped or failed.
 pub(super) struct Controller {
     send: std::sync::mpsc::Sender<Order>,
     thread: std::thread::JoinHandle<()>,
+    turn: Arc<Turn>,
+    /// The hold a start through [`Controller::order`] took, until the
+    /// thread has taken its own.
+    early: Arc<Mutex<Option<Hold>>>,
 }
 
 impl Controller {
+    /// `data` is the [`data_identity`] the signer's custody is bound to and
+    /// `start` the [`start_identity`] the page's starts are saved with.
     pub(super) fn start(
         admission: &Arc<Admission<Node>>,
         monitor: Option<Arc<Monitor>>,
         config: Root,
-        data: Hash,
+        (data, start): (Hash, Hash),
         range: u64,
     ) -> Result<Self, Failure> {
         let (send, receive) = std::sync::mpsc::channel();
         let running = Arc::new(AtomicBool::new(false));
         let failure = Arc::new(Mutex::new(None));
-        admission.update(|_, node| {
+        let turn = admission.update(|_, node| {
             *node.22.orders() = Some(Control {
                 config,
-                data,
+                data: start,
                 send: send.clone(),
                 running: Arc::clone(&running),
                 failure: Arc::clone(&failure),
             });
+            node.13.turn()
         })?;
         let admission = Arc::clone(admission);
+        let early = Arc::new(Mutex::new(None::<Hold>));
+        let (control_turn, taken) = (Arc::clone(&turn), Arc::clone(&early));
         let thread = std::thread::Builder::new()
             .name("nacre-mining-control".into())
             .spawn(move || {
+                let turn = control_turn;
                 let mut current = None::<(std::thread::JoinHandle<()>, Halt)>;
                 while let Ok(order) = receive.recv() {
+                    // A start takes production from the training producer
+                    // once its step in flight ends, before a miner it
+                    // replaces lets go. The new miner keeps the hold.
+                    let hold = matches!(order, Order::Start(..)).then(|| turn.hold());
+                    drop(lock(&taken).take());
                     if let Some((thread, halt)) = current.take() {
                         halt.request();
                         let _ = thread.join();
                     }
-                    let (config, workers) = match order {
-                        Order::Start(config, workers) => (config, workers),
-                        Order::Stop => continue,
-                        Order::End => break,
+                    let (config, workers, hold) = match (order, hold) {
+                        (Order::Start(config, workers), Some(hold)) => (config, workers, hold),
+                        (Order::End, _) => break,
+                        _ => continue,
                     };
                     // Nobody answers a terminal prompt here: a stake key
                     // opens only from the host's OS-protected store.
@@ -445,6 +483,9 @@ impl Controller {
                     let thread = std::thread::Builder::new()
                         .name("nacre-miner".into())
                         .spawn(move || {
+                            // Production returns to the training producer
+                            // when this miner ends, also by unwinding.
+                            let _hold = hold;
                             let _running = flag;
                             let result = miner.run(host_time, range, |_| false);
                             // Drain VM work and publish the stopped state.
@@ -464,11 +505,23 @@ impl Controller {
                 }
             })
             .map_err(|error| Failure::required_io(error, Code::Unavailable))?;
-        Ok(Self { send, thread })
+        Ok(Self {
+            send,
+            thread,
+            turn,
+            early,
+        })
     }
 
-    /// Hand the first order to the thread, for a node start that mines.
+    /// Hand the first order to the thread, for a node start that mines. A
+    /// start holds production before this returns, so a training producer
+    /// started after it makes no block before the miner runs. Never call
+    /// this under the admission lock: the hold waits for a producer step.
     pub(super) fn order(&self, order: Order) {
+        if matches!(order, Order::Start(..)) {
+            let hold = self.turn.hold();
+            *lock(&self.early) = Some(hold);
+        }
         let _ = self.send.send(order);
     }
 
@@ -567,6 +620,12 @@ impl Host for Hosted {
         self.admission.update_publishing(|auth, journal, node| {
             node.6.check_open()?;
             node.check_writable()?;
+            // A halted miner publishes nothing, also on a pass after its
+            // check ran with the lock released: a miner that replaces it
+            // mines that parent for its own payout.
+            if self.stopping() {
+                return Ok(Mined::Stale);
+            }
             // An admitted dispute relay is adjudicated before a found block
             // can move the checkpoint. The runner rebinds and mines again
             // (spec 06 Finality and recovery).

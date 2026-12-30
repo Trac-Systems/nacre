@@ -1097,7 +1097,7 @@ function checkParameterConstraints(values) {
   const earliest = register + delay + c('K') + 2n;
   // The frozen bounds keep all intermediate arithmetic within u128.
   if (!inRange(c('InitialWork'), c('WorkMin'), c('WorkMax')) ||
-      median % 2n === 0n || c('WorkWindow') < median ||
+      median % 2n === 0n ||
       c('BlockDrift') < (median / 2n + 1n) * c('BlockMillis') ||
       earliest > trial || register * c('Registrations') < winners || winners === 0n ||
       c('DeliveryDown') === 0n || c('DeliveryDown') >= c('DeliveryUp') ||

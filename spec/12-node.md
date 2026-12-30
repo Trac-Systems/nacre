@@ -578,9 +578,12 @@ state also retain the following.
   every return through unlock, and original posting inputs through all
   dependent exams, each plus rollback. Keep the 05 novelty index including
   retired posts and replaced bases. Restore counts even before assignment.
-- Keep work, median and retarget history including at least WorkWindow+Median
-  recent headers (131), and at least the last Window+Median success heights
-  (155), or all available if shorter. Preserve L[0]=0, I, Q, r, all live starts
+- For each parent needed for extension, page verification or rollback,
+  keep its work and at least the last max(Median,4) headers through it
+  (11 at defaults). Four timestamps suffice for both filtered times.
+  Keep at least the last Window+Median success heights (155). Use all
+  available back to genesis for shorter histories, including genesis time
+  in range. Preserve L[0]=0, I, Q, r, all live starts
   and anchors through a drought. Retain the delivery state and every
   observation since the last processed window, including its inputs and
   the 24-block lag (up to 167 unprocessed heights at defaults).
@@ -589,7 +592,7 @@ state also retain the following.
   snapshot at a, admission, signal mask and demand on each branch.
   Retain authenticated key IDs, ancestry and work definitions for every
   replay, sibling, reversible epoch and next prepared key. At height
-  4096 the active key still needs ID 1984, beyond 131 recent headers.
+  4096 the active key still needs ID 1984, beyond 11 recent headers.
   Rebuild disposable caches and datasets from the checked IDs.
 - Keep manifests, changes, canonical chunks and 04 payloads for all needed endpoints
   and intra-block prefixes. Pin 08 bounty before/after inputs through reveal_by plus

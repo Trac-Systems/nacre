@@ -95,6 +95,7 @@ const PRIVATE: &[&str] = &[
     SIDECAR_DIR,
     MODEL_PUBLICATIONS_DIR,
     MODEL_PUBLISHERS_FILE,
+    super::network_switch::SWITCH_DIR,
 ];
 
 fn denied() -> io::Error {
@@ -361,6 +362,22 @@ impl Root {
             dir: Arc::new(Directory::new(file)?),
             data: self.data.clone(),
         };
+        super::private::check_private_dir(&root)?;
+        Ok(root)
+    }
+
+    /// The private directory of a network switch, created on request.
+    pub(super) fn network_switch(&self, create: bool) -> io::Result<Self> {
+        let name = super::network_switch::SWITCH_DIR;
+        let file = if create {
+            self.storage_dir(name)?
+        } else {
+            if !self.dir.is_data(self.data.as_deref()) {
+                return Err(denied());
+            }
+            fs::openat(&self.dir.file, name, DIR_FLAGS, Mode::empty())?.into()
+        };
+        let root = self.storage_root(file)?;
         super::private::check_private_dir(&root)?;
         Ok(root)
     }

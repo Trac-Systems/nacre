@@ -435,6 +435,150 @@ fn founding_table_matches_its_profile() {
     }
 }
 
+/// A production founding table binds the InitialWork measured at founding
+/// (960000 at 1600/s here) with every other row the reference. It founds on
+/// policy 3 with the same catalog, scorer, tokenizer, formats and zero
+/// model roots as the reference table; only the table and the roots that
+/// commit it change. Verification takes the table the genesis commits and
+/// refuses a substituted InitialWork or any other changed row.
+#[test]
+fn measured_production_initial_work() {
+    let (document, definitions) = sources();
+    let raw = definitions.each_ref().map(Vec::as_slice);
+    let money = SafetyMoney::default();
+    let reference = ParameterTable::founding(money).unwrap();
+    let measured = ParameterTable::founding_measured(money, 960_000).unwrap();
+    let tiny = ParameterTable::founding_tiny(money).unwrap();
+    assert_eq!(reference.value(6, "InitialWork"), Some(6_000_000));
+    assert_eq!(measured.value(6, "InitialWork"), Some(960_000));
+    let changed: Vec<_> = reference
+        .rows()
+        .iter()
+        .zip(measured.rows())
+        .filter(|(a, b)| a != b)
+        .map(|(a, b)| (b.file, b.name.as_str(), a.value, b.value, b.low, b.high))
+        .collect();
+    assert_eq!(
+        changed,
+        [(6, "InitialWork", 6_000_000, 960_000, 1, 1 << 63)]
+    );
+    assert_eq!(
+        ParameterTable::founding_measured(money, 6_000_000).unwrap(),
+        reference
+    );
+    assert_eq!(
+        measured.encode_to_vec().len(),
+        reference.encode_to_vec().len()
+    );
+    assert_eq!(
+        ParameterTable::decode_founding(&measured.encode_to_vec()).unwrap(),
+        measured
+    );
+
+    // The profile check and the policy: production with either work on
+    // policy 3, the tiny table alone on policy 2.
+    for table in [&reference, &measured] {
+        table.check_founding_profile(false).unwrap();
+        assert!(table.check_founding_profile(true).is_err());
+        assert_eq!(table.founding_policy(), Some(3));
+    }
+    tiny.check_founding_profile(true).unwrap();
+    assert!(tiny.check_founding_profile(false).is_err());
+    assert_eq!(tiny.founding_policy(), Some(2));
+    // The measured value spans exactly WorkMin..=WorkMax.
+    for (work, valid) in [
+        (1_023, false),
+        (1_024, true),
+        (281_474_976_710_656, true),
+        (281_474_976_710_657, false),
+    ] {
+        let table = ParameterTable::founding_measured(money, work);
+        assert_eq!(table.is_ok(), valid, "{work}");
+        if let Ok(table) = table {
+            table.check_founding_profile(false).unwrap();
+            assert_eq!(table.founding_policy(), Some(3));
+        }
+    }
+    // Tiny settings stay separate: a tiny table with another InitialWork,
+    // or a measured table with one tiny override, is neither profile.
+    let tiny_work = tiny.with_values(&[(6, "InitialWork", 9)]).unwrap();
+    let mixed = measured.with_values(&[(6, "Steps", 32)]).unwrap();
+    let work_min = measured.with_values(&[(6, "WorkMin", 1)]).unwrap();
+    for table in [&tiny_work, &mixed, &work_min] {
+        assert!(table.check_founding_profile(false).is_err());
+        assert!(table.check_founding_profile(true).is_err());
+        assert_eq!(table.founding_policy(), Some(2));
+    }
+
+    let text = text_pool();
+    let founded = |table| founding(&document, raw, table, profile(Profile::Nacre, &text));
+    let base = founded(&reference).unwrap();
+    let bundle = founded(&measured).unwrap();
+    assert_eq!(founded(&measured).unwrap(), bundle);
+    let (a, b) = (&base.rules, &bundle.rules);
+    assert_eq!(
+        (
+            a.spec_hash,
+            a.formats,
+            a.tokenizer,
+            a.scorer,
+            a.pool,
+            a.guards
+        ),
+        (
+            b.spec_hash,
+            b.formats,
+            b.tokenizer,
+            b.scorer,
+            b.pool,
+            b.guards
+        )
+    );
+    assert_eq!(
+        (a.reward_table, a.predecessor, a.bridge),
+        (b.reward_table, b.predecessor, b.bridge)
+    );
+    assert_eq!(base.genesis.zero_model, bundle.genesis.zero_model);
+    assert_eq!(base.zero_model, bundle.zero_model);
+    assert_eq!(base.initial_target, bundle.initial_target);
+    assert_eq!(b.parameters, measured.hash());
+    assert_eq!(bundle.genesis.parameters, measured.hash());
+    assert_ne!(a.parameters, b.parameters);
+    assert_ne!(base.genesis.rules, bundle.genesis.rules);
+    assert_ne!(base.genesis.initial_state, bundle.genesis.initial_state);
+    assert_ne!(base.genesis.hash(), bundle.genesis.hash());
+
+    let verify = |table| {
+        verify_founding(
+            &bundle,
+            &bundle.genesis,
+            &bundle.rules,
+            bundle.formats(),
+            table,
+        )
+    };
+    verify(&measured).unwrap();
+    // A substituted InitialWork: the reference, one unit off the measured
+    // value, or the tiny table under the same genesis.
+    let off = ParameterTable::founding_measured(money, 960_001).unwrap();
+    for table in [&reference, &off, &tiny, &mixed, &work_min] {
+        assert!(verify(table).is_err());
+    }
+    // The reference genesis does not verify the measured table either.
+    assert!(verify_founding(&base, &base.genesis, &base.rules, base.formats(), &measured).is_err());
+    // The tiny model never takes a measured table.
+    let pool = pool4(2);
+    assert!(
+        founding(
+            &document,
+            raw,
+            &measured,
+            profile(Profile::NacreTiny, &pool)
+        )
+        .is_err()
+    );
+}
+
 fn raw_price(panel: u128, job: u128, service: u128, single: u128) -> SafetyPrice {
     SafetyPrice {
         load: single - job,

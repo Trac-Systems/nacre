@@ -103,7 +103,8 @@ pub(super) fn follower(light: &Light) -> Value {
         Ok(_) => (None, None),
         Err(_) => (None, Some(OBLIGATIONS_REOPEN)),
     };
-    let alerted = |mut warning: String| {
+    let alerted = |warning: String| {
+        let mut warning = super::network_switch::moved_warning(warning);
         if let Some(alert) = alert {
             if !warning.is_empty() {
                 warning.push(' ');
@@ -300,7 +301,7 @@ fn project(
 ) -> node::Result<Value> {
     let (claimed_work, improvements) = pin.head_counters()?;
     let options = node.3;
-    let mut warning = telemetry.warning();
+    let mut warning = super::network_switch::moved_warning(telemetry.warning());
     if let Some(alert) = super::upgrades::alert(pin.upgrade_status().as_ref()) {
         if !warning.is_empty() {
             warning.push(' ');

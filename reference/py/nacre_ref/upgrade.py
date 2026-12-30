@@ -3,7 +3,7 @@ from dataclasses import dataclass, replace
 
 from .consensus import BUDGET, Pending, fork_digest
 from .nbe import H, Reader, V1, Z, option, require, seq, u8, u32, u64, u128
-from .parameters import WORK_FIELDS, inventory
+from .parameters import HISTORICAL_WORK_FIELDS, WORK_FIELDS, inventory
 
 POSITION = 1 << 30
 CLOSURE_SETTINGS = inventory()
@@ -123,7 +123,8 @@ def threshold(votes):
 
 
 def compatible_work(old, new):
-    return all(old[6, key] == new[6, key] for key in WORK_FIELDS)
+    fields = WORK_FIELDS if (6, "WorkMemory") in old else HISTORICAL_WORK_FIELDS
+    return all((6, key) in new and old[6, key] == new[6, key] for key in fields)
 
 
 def check_founding_successor(prior, new):

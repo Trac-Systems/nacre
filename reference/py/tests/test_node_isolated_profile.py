@@ -179,11 +179,11 @@ class ProfileStaging(TestCase):
 
     def test_exact_profiles_and_genesis(self):
         self.assertEqual(self.unapproved.parent.id.hex(), TINY_GENESIS)
-        self.assertEqual(self.net.parent.id.hex(), "e3b1ef962a76d69af8ae9ba68799550a3487f12c3f4c3659709f6b2940251daf")
+        self.assertEqual(self.net.parent.id.hex(), "f697ed02160ec31833c29ba19dacec0c246c5c7573b538a3414b9f7cd01634fe")
         for enabled, puzzle, digest in (
                 (False, None, parameters.DEFAULT_ID), (False, parameters.PUZZLE, parameters.TINY_ID),
-                (True, None, "3afa1b25ebbb047cb9dfad2b7a373a38c6a436269538890c17b8cf87c2441921"),
-                (True, parameters.PUZZLE, "e8f28e0f87c6aa81c139276e3fb172c3b7ad14eb8c555132390797b1d9d67f14")):
+                (True, None, "4ad87ad255af24f9ef1bb55f8370c1ba345b7f4291f2df8a5ea7a89f23740cca"),
+                (True, parameters.PUZZLE, "6a2041e864898f042a2bce058e609390cb236baebeda5caffb8eae53c19708d0")):
             raw = parameters.table(puzzle=puzzle, active=enabled)
             self.assertEqual((len(raw), raw[:4], H("parameters", raw).hex()), (12084, b"\x01\0\xb0\x01", digest))
             self.assertEqual(len(parameters.decode(raw)), 176)
@@ -314,7 +314,7 @@ class ProfileStaging(TestCase):
         ordered = b"".join(u8(kind) + digest + u64(length) for (kind, digest), length in checked.visits)
         self.assertEqual(len(ordered), 300_981)
         self.assertEqual(H("upgrade-spec", ordered).hex(),
-                         "82236112cad0517c30bae74e5374e6f950e1fe621e83b4d437d71ecca9f43467")
+                         "b7343d82e0e251f1e0e4b3ada65d793085e80358687ca93e193bfc7cf42bd746")
         self.assertEqual(tuple(postings.stage.attempted.items()), rebuilt)
         self.assertEqual(checked.stage_usage, tuple(postings.stage.totals))
         with patch.object(staging.CatalogTraversal, "visit", side_effect=AssertionError("duplicate traversal")):

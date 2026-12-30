@@ -163,14 +163,14 @@ fn prepared_genesis_catalog_and_parameter_pins() {
             1_800_000_000_000,
             Profile::NacreTiny,
             ParameterTable::private_tiny(),
-            "e9ae6e1acae25bbaf782ce82eaf57f818acde80db323bb404e9d113ab3dc92b9",
+            "4127c1db83e2135c6b1744f766061f4a497fd09b4eaef9fc98107f8b17f03fe7",
         ),
         (
             Network::Mainnet,
             123,
             Profile::Nacre,
             ParameterTable::default(),
-            "5af0cb2bd871ba39bd4cb2f99af303bcd0772eefc1632dd7e403199ad9a9cb5c",
+            "33dd59090255bfe5347f25c37812912783b439712d70837ab92cfad835ed3b03",
         ),
     ] {
         let bytes = table.encode_to_vec();

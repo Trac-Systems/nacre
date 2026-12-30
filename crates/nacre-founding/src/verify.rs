@@ -317,7 +317,9 @@ pub fn verify_with(
             hex::encode(id)
         ))),
     };
-    let derived = derive::derive(
+    // A bundle carries no measured rate: the production table binds the
+    // InitialWork it commits, which the genesis pin authenticates below.
+    let derived = derive::derive_committed(
         &settings,
         &sources,
         &root(&genesis.pool, ObjectKind::Pool)?,

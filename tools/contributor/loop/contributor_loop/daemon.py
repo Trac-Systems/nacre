@@ -283,6 +283,13 @@ class Daemon:
         self.contributor = os.path.join(config["data"], "contributor")
         os.makedirs(self.work, mode=0o700, exist_ok=True)
         os.makedirs(self.contributor, mode=0o755, exist_ok=True)
+        # A network switch keeps these files in place and checks that they
+        # are owner-only, so earlier world-readable copies are narrowed.
+        for name in ("status.json", "history.jsonl"):
+            try:
+                os.chmod(os.path.join(self.contributor, name), store.PRIVATE)
+            except FileNotFoundError:
+                pass
         for box in ("inbox", "outbox"):
             os.makedirs(config["steer"][box], mode=0o700, exist_ok=True)
         limits = config["limits"]
@@ -417,7 +424,7 @@ class Daemon:
             return
         path = os.path.join(self.contributor, "history.jsonl")
         line = (json.dumps(entry, sort_keys=True) + "\n").encode()
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, store.PRIVATE)
         try:
             os.write(fd, line)
             os.fsync(fd)
@@ -427,7 +434,7 @@ class Daemon:
             if os.path.getsize(path) > HISTORY_LINES * 2048:
                 with open(path, "rb") as handle:
                     keep = handle.readlines()[-HISTORY_LINES:]
-                store.write_atomic(path, b"".join(keep), mode=0o644)
+                store.write_atomic(path, b"".join(keep))
         except FileNotFoundError:
             pass
 
@@ -465,7 +472,7 @@ class Daemon:
                           "gpu": self.config.get("gpu")},
             "machine": self.config.get("machine") or socket.gethostname(),
         }
-        store.write_json(os.path.join(self.contributor, "status.json"), status, mode=0o644)
+        store.write_json(os.path.join(self.contributor, "status.json"), status)
         return status
 
     def set_state(self, state, reason=None):

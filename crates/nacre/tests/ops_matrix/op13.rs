@@ -61,19 +61,19 @@ fn caught_up(home: &Home, install: &Install, chain: &Chain, what: &str) -> Value
     })
 }
 
-/// The fixture chain: a prefix of the cached follow fixture when present,
-/// otherwise mined here once and cached.
+/// The fixture chain: a prefix of the cached follow fixture's slow chain,
+/// at target spacing, when present, otherwise mined here once and cached.
 fn blocks(home: &Home, tree: &std::path::Path) -> Vec<BlockInput> {
-    if let Some(lists) = cached("resume-follow-v2", home)
+    if let Some(lists) = cached("resume-follow-v3", home)
         && lists[1].len() as u64 >= BLOCKS
     {
         return lists[1][..BLOCKS as usize].to_vec();
     }
     let time = home.genesis.time_ms;
-    mined("resumable-parts-v1", home, || {
+    mined("resumable-parts-v2", home, || {
         let mut producer = Producer::open(home, &directory(tree, "producer-archive"));
         for height in 1..=BLOCKS {
-            producer.extend([0x51; 32], time + height * 1_200_000);
+            producer.extend([0x51; 32], time + height * 600_000);
         }
         vec![producer.blocks]
     })

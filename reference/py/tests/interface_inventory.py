@@ -349,7 +349,7 @@ SCHEMAS = MappingProxyType({
     "NewAccount": '{account:Account,phrase:Text<1024>|null}',
     "MiningSetup": (
         '{payout:H|null,threads:U|null,start:B,running:B,problem:Label|null,cores:U,'
-        'default_threads:U,available:B}'
+        'default_threads:U,available:B,state:Label,blocked:B}'
     ),
     "PendingTx": (
         '{at:At,id:H,account:H,tags:[U,64],bytes:N,units:N,max_base_fee:A,tip:A,valid_until:N,'

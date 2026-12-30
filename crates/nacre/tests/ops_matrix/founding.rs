@@ -77,6 +77,10 @@ const NETWORK: u32 = u32::from_le_bytes(*b"FN1\0");
 /// Genesis time far enough in the past that every planned height, at
 /// genesis time plus BlockMillis per height, stays behind the local clock.
 const GENESIS_MS: u64 = 1_760_000_000_000;
+/// A sustained production rate measured at founding, in hashes per elapsed
+/// second, and the InitialWork it calibrates for one BlockMillis interval.
+const MEASURED_RATE: (u64, u64) = (1_600, 1);
+const MEASURED_WORK: u64 = 960_000;
 const BLOCK_MS: u64 = 600_000;
 /// The wait for every ledger node to verify a block that carries a scored
 /// comparison: each node scores it again.
@@ -412,6 +416,12 @@ struct Definition {
 
 impl Definition {
     fn new(scratch: &Path, model: Profile) -> Self {
+        Self::with_work(scratch, model, None)
+    }
+
+    /// The same definition whose production table binds `initial_work`
+    /// measured at founding instead of the reference value.
+    fn with_work(scratch: &Path, model: Profile, initial_work: Option<u64>) -> Self {
         // The NT1 definition names the fixture Pool and Suites records.
         let nt1 = fixture::write_node_definition(&directory(scratch, "nt1"));
         let traces = fixture::traces();
@@ -449,9 +459,13 @@ impl Definition {
                 )
             }
         };
-        let table = match model {
-            Profile::NacreTiny => ParameterTable::founding_tiny(SafetyMoney::default()),
-            Profile::Nacre => ParameterTable::founding(SafetyMoney::default()),
+        let table = match (model, initial_work) {
+            (Profile::NacreTiny, None) => ParameterTable::founding_tiny(SafetyMoney::default()),
+            (Profile::Nacre, None) => ParameterTable::founding(SafetyMoney::default()),
+            (Profile::Nacre, Some(work)) => {
+                ParameterTable::founding_measured(SafetyMoney::default(), work)
+            }
+            (Profile::NacreTiny, Some(_)) => panic!("the tiny profile takes no measured work"),
         }
         .unwrap();
         // The founding document is chapter 16 followed by the exam catalog
@@ -1560,7 +1574,17 @@ impl Network {
 fn pins(network: &mut Network, notes: &mut Notes) {
     let tiny = &network.definition;
     let production = Definition::new(&directory(&network.tree.0, "production"), Profile::Nacre);
-    for (name, definition) in [("tiny", tiny), ("production", &production)] {
+    // The production founding with the InitialWork measured at founding.
+    let measured = Definition::with_work(
+        &directory(&network.tree.0, "measured"),
+        Profile::Nacre,
+        Some(MEASURED_WORK),
+    );
+    for (name, definition) in [
+        ("tiny", tiny),
+        ("production", &production),
+        ("measured", &measured),
+    ] {
         let bundle = &definition.bundle;
         let formats = bundle.formats();
         assert_eq!(formats.catalog().len(), 16, "{name}");
@@ -1603,14 +1627,42 @@ fn pins(network: &mut Network, notes: &mut Notes) {
         );
     }
     assert_ne!(tiny.genesis().hash(), production.genesis().hash());
+    // The measured table changes InitialWork alone; it founds on policy 3
+    // on the same catalog and zero model under its own table and genesis.
+    let changed: Vec<_> = production
+        .table
+        .rows()
+        .iter()
+        .zip(measured.table.rows())
+        .filter(|(a, b)| a != b)
+        .map(|(_, b)| (b.file, b.name.as_str().to_owned(), b.value))
+        .collect();
+    assert_eq!(
+        changed,
+        [(6, "InitialWork".to_owned(), u128::from(MEASURED_WORK))]
+    );
+    assert_eq!(
+        (
+            production.table.founding_policy(),
+            measured.table.founding_policy()
+        ),
+        (Some(3), Some(3))
+    );
+    assert_eq!(measured.genesis().pool, production.genesis().pool);
+    assert_eq!(
+        measured.genesis().zero_model,
+        production.genesis().zero_model
+    );
+    assert_eq!(measured.genesis().parameters, measured.table.hash());
+    assert_ne!(measured.genesis().hash(), production.genesis().hash());
     // The test-only production founding on the synthetic policy 3 catalog.
     assert_eq!(production.genesis().pool, text_catalog::text_catalog().pool);
     assert_eq!(
         hex(production.genesis().hash()),
-        "84cd47cb982a7e378fd9f75e7e85181cf44ffdce3034bebff9b3c3fef0ec1288"
+        "8da95328f6dd13b4a33e955575f19ea71bdef24cecc179bc455b74419d89cfc7"
     );
     notes.pass(
-        "tiny and production founding definitions derived: 16 formats at version 10, 193-row \
+        "tiny, production and measured production founding definitions derived: 16 formats at version 10, 193-row \
          table of 13287 bytes from 01 00 c1 01, Version 8 without answers, Pool 4, genesis 274 \
          and State 131 bytes, empty ledger and zero supply",
     );
@@ -1618,8 +1670,15 @@ fn pins(network: &mut Network, notes: &mut Notes) {
     // and both verifiers; the tiny bundle is what the ledger nodes install.
     let root = directory(&network.tree.0, "generator");
     let mut reports = Vec::new();
-    for (name, definition) in [("tiny", tiny), ("production", &production)] {
-        let exported = export_definition(definition, &directory(&root, name));
+    let mut measured_export = None;
+    let (hashes, seconds) = MEASURED_RATE;
+    let rate = nacre_founding::derive::Rate { hashes, seconds };
+    for (name, definition, calibration) in [
+        ("tiny", tiny, None),
+        ("production", &production, None),
+        ("measured", &measured, Some(rate)),
+    ] {
+        let exported = export_calibrated(definition, &directory(&root, name), calibration);
         assert_eq!(exported.genesis, definition.genesis().hash(), "{name} G");
         network.evidence.write(
             &format!("generator-{name}.json"),
@@ -1635,14 +1694,66 @@ fn pins(network: &mut Network, notes: &mut Notes) {
                 .join(format!("generator-{name}.inventory.json")),
         )
         .unwrap();
-        if name == "tiny" {
-            network.exported = Some(exported);
+        match name {
+            "tiny" => network.exported = Some(exported),
+            "measured" => measured_export = Some(exported),
+            _ => {}
         }
     }
     notes.pass(format!(
         "offline generator, export and the Rust and Python verifiers agree with the \
          in-test derivation for each profile separately ({}), with identical reports",
         reports.join(", ")
+    ));
+    measured_node(network, &measured, &measured_export.unwrap(), notes);
+}
+
+/// Provision a node from the measured production bundle with the expected
+/// genesis, then start and restart it on the installed copy: each start
+/// rebuilds the same genesis from the committed table.
+fn measured_node(network: &Network, measured: &Definition, exported: &Exported, notes: &mut Notes) {
+    let genesis = hex(measured.genesis().hash());
+    let root = directory(&network.tree.0, "measured-ledger");
+    let mut ledger = Ledger::with_bundle(&root, "measured", measured.genesis().clone(), |dir| {
+        copy_tree(&exported.bundle, dir)
+    });
+    ledger
+        .provision(&network.install)
+        .expect("the measured production bundle provisions");
+    let inputs = ledger.home.data.join("initial-inputs");
+    assert_eq!(
+        fs::read(inputs.join("parameters.nbe")).unwrap(),
+        measured.table.encode_to_vec()
+    );
+    assert_eq!(
+        fs::read(inputs.join("genesis.nbe")).unwrap(),
+        measured.genesis().encode_to_vec()
+    );
+    ledger.home.grants(&LEDGER_OPERATIONS, &["node/status"]);
+    for start in ["start", "restart"] {
+        ledger
+            .start(&network.install)
+            .unwrap_or_else(|refusal| panic!("measured production {start}: {refusal}"));
+        let status = ledger.status(&network.install);
+        assert_eq!(
+            status["head"]["block_id"],
+            genesis.as_str(),
+            "{start}: {status}"
+        );
+        assert_eq!(status["head"]["height"], "0", "{start}: {status}");
+        ledger.stop(&network.install);
+    }
+    network.evidence.write(
+        "measured-production.json",
+        &json!({"genesis":genesis,"parameters":hex(measured.table.hash()),
+            "initial_work":MEASURED_WORK.to_string(),
+            "rate":{"hashes":MEASURED_RATE.0,"seconds":MEASURED_RATE.1}}),
+    );
+    notes.pass(format!(
+        "measured production founding: InitialWork {MEASURED_WORK} from {}/{} per second \
+         through the generator, export, both verifiers, node provision, start and restart \
+         at G {genesis}",
+        MEASURED_RATE.0, MEASURED_RATE.1
     ));
 }
 
@@ -1659,6 +1770,16 @@ struct Exported {
 /// fixture catalog, export the public bundle and verify it in Rust and in
 /// the independent Python reference, which must print the same report.
 fn export_definition(definition: &Definition, dir: &Path) -> Exported {
+    export_calibrated(definition, dir, None)
+}
+
+/// [`export_definition`] with the operator's measured rate, which the
+/// generator records and calibrates the production InitialWork from.
+fn export_calibrated(
+    definition: &Definition,
+    dir: &Path,
+    calibration: Option<nacre_founding::derive::Rate>,
+) -> Exported {
     use nacre_founding::{
         derive::Settings,
         export::{self, Export},
@@ -1755,7 +1876,7 @@ fn export_definition(definition: &Definition, dir: &Path) -> Exported {
             profile: definition.model,
             revision: definition.revision,
             spec: "founding.md".into(),
-            calibration: None,
+            calibration,
         },
         out: out.clone(),
     })

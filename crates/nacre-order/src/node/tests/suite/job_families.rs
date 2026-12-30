@@ -1881,7 +1881,7 @@ fn mined_delay_seed() -> Hash {
         .nth(2)
         .unwrap();
     let genesis =
-        parse_hash("3d22ed6954c21220bc6e97c4caae40921fa2e59889a34764843905929310cd7f").unwrap();
+        parse_hash("96784fe4936286469716116fed317b7a7cbe8b9c27df564c499570568ff19b4b").unwrap();
     let traces = Traces::load_archived(repo, genesis).unwrap();
     let stage = Stage::MainOne;
     let landing = traces.file(stage).blocks().last().unwrap();

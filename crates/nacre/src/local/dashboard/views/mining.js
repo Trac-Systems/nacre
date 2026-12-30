@@ -57,7 +57,9 @@ const UNMINED = {
   'limit-exceeded': ['This computer has less power for it.', 'Choose a lower setting.'],
   busy: ['This node makes training blocks already.', 'It cannot mine at the same time.'],
   unavailable: ['This node cannot mine.', ''],
-  'permission-denied': ['Mining is set up for a private network here.', ''],
+  // A private network's isolated choice on another network, or a mining file that cannot be read.
+  'permission-denied': ["This computer's mining settings do not allow it here.", ''],
+  unsupported: ['This node is read-only until it runs software with the new rules.', ''],
 };
 
 function unmined(error) {
@@ -133,7 +135,7 @@ function machine(scope) {
     load: async () => {
       const setup = hosted ? await call('work/mining-setup') : null;
       // Stop needs no chain state. Only the start form lists the accounts, all of them.
-      const accounts = setup?.available && !setup.running && !setup.start ? await everything('wallet/accounts') : [];
+      const accounts = setup?.available && !setup.running && !setup.start && !setup.blocked ? await everything('wallet/accounts') : [];
       const payout = (setup?.running || setup?.start) && setup.payout ? setup.payout : node.payout;
       const status = payout ? settled(await call('work/mining-status', { payout })) : null;
       return { setup, accounts, status: status && { ...status, paged: setup?.available === true, speeds: speed(payout, status), resync: follows(node.status).start && served('node/sync') } };
@@ -145,13 +147,15 @@ function machine(scope) {
       const on = state !== 'off';
       const [title, label, tone] = { on: ['Mining is on', 'On', 'ok'], waiting: ['Mining is waiting', 'Waiting', 'warn'], starting: ['Mining starts', 'Starting', 'warn'], off: ['Mining is off', 'Off', 'off'] }[state];
       const failed = setup?.problem && !setup.running;
+      // A node that refuses every start now offers none.
+      const blocked = setup?.blocked === true;
       const stop = () => order(STOP_MINING, {}, {
         title: 'Stop mining?', why: 'The node keeps running and stays in sync.', body: h('p', { class: 'say' }, 'It stays off until you start it here.'),
         yes: 'Stop mining', tone: 'warn', done: () => { toast('Mining stops'); reload(); },
       }).catch(error => toast(error.message, 'bad'));
       return [
         h('div', { class: 'line' }, h('div', null, h('b', { class: 'big' }, title), on && status && h('small', null, 'Pays ', account(status.payout, node.network))), pill(label, tone)),
-        failed && h('div', { class: 'notice' }, h('div', null, h('b', null, 'Mining stopped by itself'), h('p', null, (UNMINED[setup.problem] ?? ['Start it again.']).join(' ').trim()))),
+        failed && h('div', { class: 'notice' }, h('div', null, h('b', null, blocked ? 'Mining cannot start here' : 'Mining stopped by itself'), h('p', null, (UNMINED[setup.problem] ?? [blocked ? '' : 'Start it again.']).join(' ').trim()))),
         seen.problem && h('div', { class: 'notice' }, h('div', null, h('b', null, seen.problem), seen.next && h('p', null, seen.next),
           seen.more && h('div', { class: 'row' }, status.warning === 'not-following' && status.resync ? startFollowing(reload) : h('a', { class: 'btn sec small', href: seen.more[0] }, seen.more[1])))),
         on && status && [
@@ -160,7 +164,7 @@ function machine(scope) {
             lead(count(status.blocks_won ?? 0), 'Blocks found', undefined, 'All blocks in the chain that paid this account, also those from before a restart.'),
             lead(count(status.stale_work ?? 0), 'Too late', undefined, 'Someone else found the same block a moment earlier. Counted since mining was last started.')),
           state === 'on' && status.speeds.length > 2 && trace({ label: 'Mining speed', unit: 'tries per second', points: status.speeds, show: count })],
-        setup?.available ? on ? h('div', { class: 'row' }, button('Stop mining', stop, { glyph: 'stop' })) : starter({ setup, accounts }, reload)
+        setup?.available ? on ? h('div', { class: 'row' }, button('Stop mining', stop, { glyph: 'stop' })) : !blocked && starter({ setup, accounts }, reload)
           // A miner that is one program with the node ends with it.
           : on && !status.paged && served('node/stop') ? h('div', { class: 'row' }, button('Stop mining and the node', stopNode, { glyph: 'stop' }))
             : !on && empty('This node cannot mine from here', 'It is set up for something else.'),

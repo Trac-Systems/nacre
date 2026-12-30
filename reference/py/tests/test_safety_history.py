@@ -7,7 +7,8 @@ from unittest.mock import patch
 
 from reference.py.nacre_ref import capacity, market, parameters, rewards, safety, service, transactions, upgrade
 from reference.py.nacre_ref.catalog import Catalog, SafetyCatalog
-from reference.py.nacre_ref.consensus import Accepted, CoveragePage, NET, Pending, SafetyBody, SafetyHeader, V7, V8, work_hash
+from reference.py.nacre_ref.consensus import (Accepted, CoveragePage, NET, Pending, SafetyBody, SafetyHeader, V7, V8,
+                                            difficulty, puzzle_values, work_hash)
 from reference.py.nacre_ref.edits import repair_minimum
 from reference.py.nacre_ref.crypto import TestKey
 from reference.py.nacre_ref.guards import fixture_text
@@ -133,6 +134,36 @@ class SafetyHistory(TestCase):
             service.data_hello("nacre-data/8", V7+hello, NET, Z, policy=2)
         with self.assertRaises(ValueError):
             service.private_session("nacre-infer/1")
+
+    def test_measured_first_work(self):
+        """The first header honors the committed InitialWork measured at founding (960000 at 1600/s),
+        and the second takes the per-block rule over the observed first interval."""
+        document = b"# Founding report\n"
+        definitions = (b"# Definition\n",) * 16
+        table = parameters.founding_table(money=parameters.FOUNDING_MONEY, initial_work=960000)
+        settings = parameters.decode(table, founding=True)
+        network = Network.founding(document, definitions, table, PRODUCTION, catalog=self.founding_catalog(PRODUCTION),
+                                   net=u32(PRODUCTION.tag + 1) + u32(0), time_ms=1800000000000)
+        parent = network.parent
+        self.assertEqual(parent.book.settings[6, "InitialWork"][0], 960000)
+        body = SafetyBody().encode()
+        producer = bytes((17,)) * 32
+        puzzle = puzzle_values(settings)
+        # The production profile's work target is costly to mine in a unit test.
+        with patch.object(SafetyHeader, "mine", lambda header, **_: header), patch.object(SafetyHeader, "check_work"):
+            first = replay(network, parent, body, producer=producer,
+                           time_ms=parent.times[-1] + 2 * puzzle["BlockMillis"]).child
+            self.assertEqual(first.header.work, 960000)
+            second = replay(network, first, body, producer=producer).child
+        self.assertEqual(first.times[-1] - first.times[-2], 2 * puzzle["BlockMillis"])
+        self.assertEqual(second.header.work, difficulty(first.times, first.header.work, puzzle))
+        # The uncalibrated reference table starts from its own committed value.
+        reference = Network.founding(document, definitions,
+                                     parameters.founding_table(money=parameters.FOUNDING_MONEY), PRODUCTION,
+                                     catalog=self.founding_catalog(PRODUCTION),
+                                     net=u32(PRODUCTION.tag + 1) + u32(0), time_ms=1800000000000)
+        self.assertNotEqual(reference.id, network.id)
+        self.assertEqual(reference.parent.book.settings[6, "InitialWork"][0], 6000000)
 
     def test_first_work_and_archive(self):
         document = b"# Founding report\n"

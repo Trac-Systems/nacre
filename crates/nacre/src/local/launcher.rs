@@ -319,7 +319,11 @@ impl Launcher {
                 hint: "Add one grant for client dashboard to grants.json in the Nacre config directory. With several, choose one in dashboard.json. The manual has an example.".into(),
             }
         };
-        let stream = self.connect().await?;
+        // A ticket request during a network switch shows its message.
+        let stream = match self.connect().await {
+            Err(Failure::DaemonUnavailable) => return Err(self.absent_listener(false)),
+            result => result?,
+        };
         let subject =
             Self::subject_for_start(&self.config, grants::Client::Dashboard).map_err(denied)?;
         let scope = grants::approved_scope(&self.config, &subject).map_err(denied)?;
@@ -411,6 +415,20 @@ impl Launcher {
         body: &[u8],
         client: grants::Client,
     ) -> Result<Response, Failure> {
+        // Every missing listener, also one gone before a reconnect, answers
+        // through the switch gate.
+        match self.request_once(codec, body, client).await {
+            Err(Failure::DaemonUnavailable) => Err(self.absent_listener(false)),
+            result => result,
+        }
+    }
+
+    async fn request_once(
+        &self,
+        codec: &OperationCodec,
+        body: &[u8],
+        client: grants::Client,
+    ) -> Result<Response, Failure> {
         let operation = codec.operation().name;
         let stream = self.connect().await?;
         let subject = Self::subject_for_start(&self.config, client)?;
@@ -478,8 +496,28 @@ impl Launcher {
         match self.request(&codec, b"{}", grants::Client::Cli).await {
             Ok(response) => response.into_data().map(Some),
             Err(Failure::DaemonUnavailable) => Ok(None),
+            // A foreground start may finish an interrupted switch itself
+            // when no other writer holds the root.
+            Err(Failure::StatusRead {
+                code: super::manifest::schema::Code::Busy,
+                ..
+            }) if matches!(self.absent_listener(true), Failure::DaemonUnavailable) => Ok(None),
             Err(error) => Err(error),
         }
+    }
+
+    /// The reply when no listener answers: `busy` while a network switch
+    /// runs or waits for recovery (spec 13 §3.1), never a stopped node.
+    fn absent_listener(&self, starting: bool) -> Failure {
+        #[cfg(unix)]
+        if let Ok(data) = self.root(RootKind::Data)
+            && let Err(busy) = super::network_switch::gate(data, &self.config, starting)
+        {
+            return busy;
+        }
+        #[cfg(windows)]
+        let _ = starting;
+        Failure::DaemonUnavailable
     }
 
     async fn cached_client(&self, operation: &str, subject: &grants::Subject) -> Option<Client> {
@@ -516,6 +554,15 @@ impl Launcher {
         self.roots[kind as usize]
             .as_ref()
             .ok_or(Failure::DataRootDenied)
+    }
+}
+
+/// The pin of an opened directory, as the approvals record it for the
+/// confirmed data directory.
+pub(super) fn directory_pin(root: &Root) -> std::io::Result<String> {
+    match approvals::identity(root)? {
+        super::codec::Value::String(pin) => Ok(pin),
+        _ => Err(ErrorKind::InvalidData.into()),
     }
 }
 

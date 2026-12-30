@@ -17,6 +17,7 @@ import {
 import { decodeProvisionalOffer, encodeProvisionalOffer } from '../src/provisional.js';
 import { body, gossip, hello, locate, page, point, route } from './fixtures/gossip.js';
 import './founding-proposals.test.js';
+import './parameter-schema.test.js';
 
 const fs = (typeof Bare === 'undefined' ? await import('node:fs') : await import('bare-fs')).default;
 const { URL } = typeof Bare === 'undefined' ? await import('node:url') : await import('bare-url');
@@ -352,7 +353,7 @@ for (const [type, [decode]] of Object.entries(traceCodecs)) {
   rejects(() => decode(b4a.concat([bytes, b4a.alloc(1)])), type + ' trailing byte');
 }
 const header = decodeBlockHeader(traceBytes.get('BlockHeader'));
-check(header.height === 1n && header.work === 8n && header.nonce === 1n && header.scoreAuth === null,
+check(header.height === 1n && header.work === 8n && header.nonce === 16n && header.scoreAuth === null,
   'initial header work fields');
 const headerBytes = traceBytes.get('BlockHeader');
 rejects(() => decodeBlockHeader(changed(headerBytes, 574, 2)), 'v6 header authority option tag');
@@ -517,7 +518,7 @@ const tiny = traceBytes.get('ParameterTable');
 const defaults = b4a.from(fs.readFileSync(new URL('../../spec/parameters-v1.hex', import.meta.url), 'utf8').replace(/\s/g, ''), 'hex');
 rejectStaged(defaults, 32, 'parameters', 'historical parameter fixture');
 check(tiny.length === 12084 && hex(gossipId(route, 32, tiny)) ===
-  'e9ae6e1acae25bbaf782ce82eaf57f818acde80db323bb404e9d113ab3dc92b9', 'prepared parameter fixture');
+  '4127c1db83e2135c6b1744f766061f4a497fd09b4eaef9fc98107f8b17f03fe7', 'prepared parameter fixture');
 const tinyRows = decodeParameterTable(tiny);
 check(tinyRows.length === 176, 'prepared parameter row count');
 let rowOffset = 4;
@@ -570,7 +571,7 @@ const foundingRows = [
 ].sort(byKey);
 const founding = encodeParameterTable(foundingRows);
 check(founding.length === 13287 && hex(gossipId(route, 32, founding)) ===
-  '6b5463b3a55e356aa5bd80a8c99b06cbeb79b88ff2f2b2f3fbb6e1dfce98b2cd', 'founding parameter table');
+  'ab69a64937399236fe78c6fd200367f695c5e7bd59c09a7a1a736574797bdd00', 'founding parameter table');
 check(decodeParameterTable(founding).length === 193, 'founding parameter row count');
 const foundingChange = (change) => foundingRows.map(row => change(row) ?? row);
 for (const [rows, name] of [

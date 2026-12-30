@@ -45,6 +45,11 @@ const fn fixed(
     ranged(file, name, value, value, value, unit)
 }
 
+/// The 06 work row of the legacy 160-row schema, whose definition commits
+/// the periodic adjustment. Current definitions bind WorkMemory instead.
+pub(crate) const LEGACY_WORK_WINDOW: ParameterDefinition =
+    ranged(6, "WorkWindow", 120, 32, 2_016, "blocks");
+
 pub const PARAMETER_DEFINITIONS: &[ParameterDefinition] = &[
     // 04 Parameters and 06’s 04 index.
     fixed(4, "Version", 2, "version"),
@@ -113,7 +118,7 @@ pub const PARAMETER_DEFINITIONS: &[ParameterDefinition] = &[
     fixed(6, "Registrations", 4, "entries"),
     ranged(6, "Median", 11, 3, 31, "timestamps"),
     fixed(6, "BlockDrift", 14_400_000, "ms"),
-    ranged(6, "WorkWindow", 120, 32, 2_016, "blocks"),
+    fixed(6, "WorkMemory", 11, "blocks"),
     ranged(
         6,
         "InitialWork",

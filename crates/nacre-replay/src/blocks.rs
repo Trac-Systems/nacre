@@ -474,6 +474,10 @@ impl Traces {
         {
             return Err(Error::invalid("invalid fork cases"));
         }
+        // A definition binding WorkMemory recomputes each branch from
+        // genesis at its constant spacing. Archived summaries keep the
+        // periodic rule of their own definition.
+        let per_block = self.trace_parameter(6, "WorkMemory").is_ok();
         for branch in retarget {
             fields(
                 branch,
@@ -484,7 +488,18 @@ impl Traces {
             for key in ["height", "step_ms", "work"] {
                 number(branch, key)?;
             }
-            amount(branch, "chainwork")?;
+            let total = amount(branch, "chainwork")?;
+            if per_block {
+                let (work, chainwork) = self.spaced_branch(
+                    origin.time_ms,
+                    initial_work,
+                    number(branch, "height")?,
+                    number(branch, "step_ms")?,
+                )?;
+                if number(branch, "work")? != work || total != chainwork {
+                    return Err(Error::invalid("incorrect fork branch work"));
+                }
+            }
         }
         let winner = self.file(main).tip().min(self.file(retry).tip());
         let loser = if winner == self.file(main).tip() {
@@ -501,6 +516,36 @@ impl Traces {
             return Err(Error::invalid("incorrect fork summary"));
         }
         self.verify_funded_examples()
+    }
+
+    /// Work of the block at `height` and chainwork through it on a branch
+    /// with t[i] = genesis + i·step under the per-block rule.
+    fn spaced_branch(
+        &self,
+        genesis: u64,
+        initial: u64,
+        height: u64,
+        step: u64,
+    ) -> Result<(u64, u128)> {
+        let param = |name: &str| -> Result<u64> {
+            u64::try_from(self.trace_parameter(6, name)?)
+                .map_err(|_| Error::invalid("trace work parameter width"))
+        };
+        let time = |i: u64| {
+            i.checked_mul(step)
+                .and_then(|offset| offset.checked_add(genesis))
+                .ok_or_else(|| Error::invalid("time overflow"))
+        };
+        let mut times = vec![genesis];
+        let (mut work, mut chainwork) = (initial, 0);
+        for h in 1..=height {
+            if h > 1 {
+                work = per_block_work(&param, h - 1, &times, work)?;
+            }
+            chainwork = extend_chainwork(chainwork, work)?;
+            times.push(time(h)?);
+        }
+        Ok((work, chainwork))
     }
 
     // Isolated examples. Their balances never enter a selected history.
@@ -598,7 +643,8 @@ impl Traces {
         let body = self.get(stage, "BlockBody", &row.body)?;
         let state = State::decode_exact(self.get(stage, "State", &row.state)?.wire())?;
         let height = row.height;
-        // These short, evenly spaced tiny histories never reach a retarget.
+        // Exact target spacing gives s = T and an exact factor of one, so W
+        // stays fixed under the per-block rule as under the archived one.
         if header.net != *b"NT1\0\0\0\0\0"
             || header.genesis != origin.hash()
             || header.height != height
@@ -1298,6 +1344,63 @@ fn node_parameter(table: &ParameterTable, name: &str) -> Result<u64> {
     .map_err(|_| Error::invalid("test parameter width"))
 }
 
+/// 06 per-block work for the child of parent height `p` (at least 1) from
+/// t[p−3..=p] in height order, fewer only at genesis, before narrowing.
+fn per_block_work(
+    param: &dyn Fn(&str) -> Result<u64>,
+    p: u64,
+    times: &[u64],
+    parent: u64,
+) -> Result<u64> {
+    let invalid = || Error::invalid("test work arithmetic");
+    let lower = param("WorkMin")?;
+    let upper = param("WorkMax")?;
+    if !(lower..=upper).contains(&parent) || times.len() < (p.min(3) + 1) as usize {
+        return Err(Error::invalid("test parent work or history"));
+    }
+    let period = i128::from(param("BlockMillis")?);
+    let drift = i128::from(param("BlockDrift")?);
+    let t = |i: u64| i128::from(times[times.len() - 1 - (p - i) as usize]);
+    let filtered = |i: u64| -> Option<i128> {
+        if i == 0 {
+            return Some(t(0));
+        }
+        let b = t(i - 1).checked_add(period)?;
+        let c = if i == 1 {
+            b
+        } else {
+            t(i - 2).checked_add(2 * period)?
+        };
+        let mut three = [t(i), b, c];
+        three.sort_unstable();
+        Some(t(i).clamp(three[1] - period / 2, three[1] + period / 2))
+    };
+    let s = filtered(p)
+        .zip(filtered(p - 1))
+        .and_then(|(now, before)| now.checked_sub(before))
+        .ok_or_else(invalid)?
+        .clamp(-drift, drift);
+    let x = period - s;
+    let d = (1i128 << 17) * i128::from(param("WorkMemory")?) * period;
+    let near = |a: u128, b: u128| a.checked_add(b / 2).map(|a| a / b).ok_or_else(invalid);
+    let scale: u128 = 1 << 56;
+    let numerator = u128::try_from(d + x).map_err(|_| invalid())?;
+    let denominator = u128::try_from(d - x)
+        .ok()
+        .filter(|&d| d > 0)
+        .ok_or_else(invalid)?;
+    let mut f = near(scale * numerator, denominator)?;
+    for _ in 0..16 {
+        f = near(f.checked_mul(f).ok_or_else(invalid)?, scale)?;
+    }
+    let w = u128::from(parent);
+    let mut v = near(w.checked_mul(f).ok_or_else(invalid)?, scale)?;
+    if v == w && 2 * w * x.unsigned_abs() > s.max(0) as u128 {
+        v = if x > 0 { w + 1 } else { w - 1 };
+    }
+    u64::try_from(v.clamp(u128::from(lower), u128::from(upper))).map_err(|_| invalid())
+}
+
 fn check_node_work(
     header: &Header<'_>,
     wire: &[u8],
@@ -1307,37 +1410,30 @@ fn check_node_work(
     rules: &NodeRules,
 ) -> Result<u128> {
     let table = &rules.table;
-    let median = |id| -> Result<u64> {
-        let count = node_parameter(table, "Median")? as usize;
-        let mut times: Vec<_> = node_ancestry(checked, id)
-            .take(count)
-            .map(|(_, node)| {
-                node.header
-                    .as_ref()
-                    .map_or(origin.genesis.time_ms, |h| h.time)
-            })
-            .collect();
-        times.sort_unstable();
-        Ok(times[times.len() / 2])
-    };
-    let med = median(parent)?;
+    let count = node_parameter(table, "Median")? as usize;
+    // Ordered parent timestamps, oldest first, back to genesis if shorter.
+    let mut times: Vec<_> = node_ancestry(checked, parent)
+        .take(count.max(4))
+        .map(|(_, node)| {
+            node.header
+                .as_ref()
+                .map_or(origin.genesis.time_ms, |h| h.time)
+        })
+        .collect();
+    times.reverse();
+    let mut sorted = times[times.len().saturating_sub(count)..].to_vec();
+    sorted.sort_unstable();
+    let med = sorted[sorted.len() / 2];
     let parent_height = header.height - 1;
-    let mut work = checked[&parent]
-        .header
-        .as_ref()
-        .map_or(node_parameter(table, "InitialWork")?, |h| h.work);
-    let window = node_parameter(table, "WorkWindow")?;
-    if parent_height >= 2 * window && parent_height.is_multiple_of(window) {
-        let (base, _) = node_ancestor(checked, parent, parent_height - window)?;
-        let span = med
-            .checked_sub(median(base)?)
-            .ok_or_else(|| Error::invalid("test work median span"))?;
-        let goal = u128::from(window) * u128::from(node_parameter(table, "BlockMillis")?);
-        work = (u128::from(work) * goal / u128::from(span).clamp(goal / 2, goal * 2)).clamp(
-            table.value(6, "WorkMin").expect("validated table"),
-            table.value(6, "WorkMax").expect("validated table"),
-        ) as u64;
-    }
+    let work = match checked[&parent].header.as_ref() {
+        None => node_parameter(table, "InitialWork")?,
+        Some(h) => per_block_work(
+            &|name| node_parameter(table, name),
+            parent_height,
+            &times,
+            h.work,
+        )?,
+    };
     if header.work != work
         || header.time <= med
         || header.time - med > node_parameter(table, "BlockDrift")?

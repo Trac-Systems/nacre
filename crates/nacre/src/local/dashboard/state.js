@@ -189,6 +189,7 @@ export const canReadHeaders = () => served('chain/block') && served('jobs/read')
 export const CONFLICT = 'Two versions of the past disagree';
 /** What the node writes, word by word, with a title and the next step. The sample file holds its own sentences. */
 const WARNINGS = [
+  ['Moved to the new network. Your old chain is saved separately. Balances do not carry over.', 'Moved to the new network', 'Your old chain is saved separately. Balances do not carry over.'],
   ['Finality conflict. Advancement is stopped pending explicit recovery.', CONFLICT, 'Do not start anything new.'],
   ['RandomX VM preparation is in progress.', 'Getting ready to check blocks', 'This takes a few minutes.'],
   ['RandomX VM preparation failed.', 'Block checks could not start', 'Free some memory and restart Nacre.'],

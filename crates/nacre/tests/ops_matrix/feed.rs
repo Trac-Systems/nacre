@@ -1,4 +1,6 @@
-//! MINEM: the shipping `mining run` mines the training producer's work.
+//! MINEM: the shipping `mining run` mines the training producer's work,
+//! and so does the host miner the dashboard page started on a plain
+//! `node start`.
 //!
 //! A node with an inert committed edit mines the registration block, then
 //! on the fixture branch through the landing parent mines the scored
@@ -12,7 +14,7 @@ use nacre_order::node::{BlockInput, Select};
 use nacre_replay::Stage;
 use serde_json::Value;
 
-use super::keyless::{PAYOUT, Shipping, error_code, hex, open_archive};
+use super::keyless::{Miner, PAYOUT, Shipping, error_code, hex, open_archive};
 use super::{fixture, trainhost};
 
 /// The CLI principal's operations, in ascending order.
@@ -40,27 +42,65 @@ fn ok(reply: &Value) -> &Value {
     &reply["data"]
 }
 
-pub(super) fn mined_training_work() {
+/// How the host starts the miner that mines the training work.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Start {
+    /// A foreground `mining run`.
+    Foreground,
+    /// A plain `node start` that resumes the dashboard page's saved start.
+    /// The training policy's payout would let the node's training producer
+    /// make blocks: the page's miner is the one producer instead.
+    Page,
+}
+
+impl Start {
+    /// Start the miner and wait until it mines on a head at `height`.
+    fn run(self, host: &Shipping, height: u64) -> Miner {
+        let (miner, report) = match self {
+            Self::Foreground => host.start(),
+            Self::Page => host.start_node(),
+        };
+        println!("{self:?} start reported {report}");
+        let at = match self {
+            Self::Foreground => &ok(&report)["at"],
+            Self::Page => &ok(&report)["head"],
+        };
+        assert_eq!(at["height"], height.to_string());
+        if let Self::Foreground = self {
+            assert_eq!(report["data"]["active"], true);
+        }
+        // The page's miner starts beside the served node, once the local
+        // API serves.
+        let end = Instant::now() + Duration::from_secs(300);
+        while host.cli(&["work", "mining-status", &hex(PAYOUT)])["data"]["active"] != true {
+            assert!(Instant::now() < end, "the {self:?} miner is not active");
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        miner
+    }
+}
+
+pub(super) fn mined_training_work(start: Start) {
     let host = Shipping::new();
     let genesis = fixture::write_node_definition(&host.data);
     fixture::copy_node_catalog(&host.data);
     fixture::copy_tokenizer(&host.data);
     let network = genesis.network.id();
     host.grant_operations(network, OPERATIONS);
-    host.configure(PAYOUT, None);
+    match start {
+        Start::Foreground => host.configure(PAYOUT, None),
+        Start::Page => host.save_page_start(PAYOUT, 2),
+    }
     let traces = trainhost::archive(genesis.hash());
     let terms = trainhost::write(&host.data, traces, "operator", network);
     let commit = trainhost::hex(terms.commitment);
     // The training policy's own payout serves `node start`. The mining
-    // run mines for the host-configured payout.
+    // run and the page's miner mine for the host-configured payout.
     assert_ne!(terms.account, PAYOUT);
 
     // The runner starts on genesis and begins an empty block.
     let started = Instant::now();
-    let (mut miner, report) = host.start();
-    println!("mining run reported {report}");
-    assert_eq!(ok(&report)["at"]["height"], "0");
-    assert_eq!(report["data"]["active"], true);
+    let mut miner = start.run(&host, 0);
 
     // Build the inert edit and commit it. The queued commitment preempts
     // the empty block and the next block registers it.
@@ -138,8 +178,7 @@ pub(super) fn mined_training_work() {
     // opening preempts the empty block and the runner mines the scored
     // landing for its payout.
     let restarted = Instant::now();
-    let (mut miner, report) = host.start();
-    assert_eq!(ok(&report)["at"]["height"], (LANDING - 1).to_string());
+    let mut miner = start.run(&host, LANDING - 1);
     let opened = host.cli(&[
         "work",
         "reveal",

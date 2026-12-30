@@ -21,7 +21,10 @@ use nacre_p2p::{Control, Get, Hello, Locate, SidecarMessage};
 
 use super::{staging::Served, *};
 use crate::{
-    local::{follow, host_state::Warning, limits, manifest::schema::Code, miner, serve::Owner},
+    local::{
+        follow, host_state::Warning, launcher::RootKind, limits, manifest::schema::Code, miner,
+        serve::Owner,
+    },
     mining::host::{Host, Mined, stage_found},
     proofs::sync,
 };
@@ -30,6 +33,8 @@ const OPERATIONS: &[&str] = &["node/status"];
 const PAYOUT: Hash = [0x73; 32];
 const PEER: Hash = [0x71; 32];
 const SECOND: Hash = [0x74; 32];
+/// The training policy's own payout, which `node start` serves.
+const TRAINING: Hash = [0x61; 32];
 const JOB: Hash = [0x5a; 32];
 
 fn hex(hash: Hash) -> String {
@@ -69,6 +74,12 @@ fn start_miner(
     .unwrap();
     assert_eq!(config.isolated, isolated);
     miner::start(admission, config, NonZeroUsize::MIN, &[0; 32]).unwrap()
+}
+
+/// What a page start on this node's data directory is saved with.
+fn start_identity(launcher: &Launcher) -> Hash {
+    let data = launcher.root(RootKind::Data).unwrap();
+    miner::start_identity(launcher.data_path(), data).unwrap()
 }
 
 fn head(admission: &Admission<Node>) -> At {
@@ -231,6 +242,223 @@ fn blocks_won_counts_the_chain_and_not_the_mining_run() {
     assert_eq!(won(&admission), 1, "the undone block still counts");
 }
 
+/// On a node with a training payout a saved page start for this data
+/// directory resumes at node start and holds production before the
+/// training producer's first step. That producer makes no block while the
+/// page's miner runs, and stopping the miner returns production to it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_saved_page_start_holds_the_training_producer_until_it_stops() {
+    let (_tree, launcher) = node_tree();
+    let training = launcher
+        .root(RootKind::Data)
+        .unwrap()
+        .create_dir("training")
+        .unwrap();
+    let policy = json!({"version":1,"payout":TRAINING,"grants":[]});
+    private::replace(&training, "policy.json", policy.to_string().as_bytes()).unwrap();
+    // Without peers the page's miner waits for a transport and finds
+    // nothing, so only the turn tells the producers apart.
+    let setup = miner::Setup {
+        payout: PAYOUT,
+        grant: None,
+        isolated: false,
+        threads: Some(1),
+        start: true,
+        data: Some(start_identity(&launcher)),
+    };
+    private::replace(launcher.config(), miner::CONFIG, &setup.encode().unwrap()).unwrap();
+    let admission = Arc::new(reopen_daemon(&launcher, OPERATIONS));
+    let payout = admission.update(|_, node| node.13.payout()).unwrap();
+    assert_eq!(payout, Ok(TRAINING));
+
+    let (producer, control) =
+        crate::local::daemon::start_producers(&admission, &launcher, None).unwrap();
+    let turn = admission.update(|_, node| node.13.turn()).unwrap();
+    let running = || admission.update(|_, node| node.22.running()).unwrap();
+    let until = |what: &str, done: &dyn Fn() -> bool| {
+        let end = Instant::now() + Duration::from_secs(60);
+        while !done() {
+            assert!(Instant::now() < end, "{what}");
+            thread::sleep(Duration::from_millis(50));
+        }
+    };
+    until("the saved start runs the page's miner", &|| running().0);
+    assert_eq!(running(), (true, None));
+    assert_eq!(turn.seen(), (true, 0), "the producer stepped first");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(
+        turn.seen(),
+        (true, 0),
+        "the producer stepped beside the miner"
+    );
+
+    admission
+        .update(|_, node| node.22.send(miner::Order::Stop))
+        .unwrap()
+        .unwrap();
+    until("the producer steps again", &|| {
+        let (held, steps) = turn.seen();
+        !held && steps > 0
+    });
+    assert_eq!(running(), (false, None));
+    control.finish();
+    producer.abort();
+    let _ = producer.await;
+}
+
+/// A page start saved for the data directory's path alone does not
+/// resume at node start: it waits for a new confirmation on the
+/// directory the node opened.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_saved_for_the_path_alone_does_not_resume() {
+    let (_tree, launcher) = node_tree();
+    let setup = miner::Setup {
+        payout: PAYOUT,
+        grant: None,
+        isolated: false,
+        threads: Some(1),
+        start: true,
+        data: Some(miner::data_identity(launcher.data_path())),
+    };
+    private::replace(launcher.config(), miner::CONFIG, &setup.encode().unwrap()).unwrap();
+    let admission = Arc::new(reopen_daemon(&launcher, OPERATIONS));
+    let (producer, control) =
+        crate::local::daemon::start_producers(&admission, &launcher, None).unwrap();
+    // A resumed start holds production before the producers return.
+    let turn = admission.update(|_, node| node.13.turn()).unwrap();
+    assert!(!turn.seen().0, "a start bound to the path alone resumed");
+    let running = admission.update(|_, node| node.22.running()).unwrap();
+    assert_eq!(running, (false, None));
+    control.finish();
+    producer.abort();
+    let _ = producer.await;
+}
+
+/// A stop accepted after the producers start but before the training
+/// producer first runs ends that producer, on the daemon's one-thread
+/// runtime as well.
+#[tokio::test]
+async fn a_stop_before_the_first_producer_poll_ends_the_producer() {
+    let (_tree, launcher) = node_tree();
+    let training = launcher
+        .root(RootKind::Data)
+        .unwrap()
+        .create_dir("training")
+        .unwrap();
+    let policy = json!({"version":1,"payout":TRAINING,"grants":[]});
+    private::replace(&training, "policy.json", policy.to_string().as_bytes()).unwrap();
+    let admission = Arc::new(reopen_daemon(&launcher, OPERATIONS));
+    let (producer, control) =
+        crate::local::daemon::start_producers(&admission, &launcher, None).unwrap();
+    // Nothing has yielded to the spawned producer yet.
+    admission.update(|_, node| node.6.accept()).unwrap();
+    let ended = tokio::time::timeout(Duration::from_secs(10), producer).await;
+    assert!(
+        ended.is_ok_and(|joined| joined.is_ok()),
+        "the producer missed the stop"
+    );
+    control.finish();
+}
+
+/// The page's miner mines a transfer queued on a node with a training
+/// payout, as the host runner of `mining run` does: in the first block
+/// it finds, for the miner's own payout. The training producer never
+/// steps meanwhile.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_page_miner_mines_a_queued_transfer_for_its_own_payout() {
+    use super::payment::Funded;
+
+    let Funded {
+        _tree,
+        launcher,
+        mut node,
+        lock,
+        net,
+        sender,
+        ..
+    } = super::payment::funded();
+    node.13.set_payout(Some(TRAINING));
+    let data = launcher.root(RootKind::Data).unwrap().clone();
+    let (id, signed) = super::relay::signed_transfer(net, &sender, 0);
+    crate::local::human_tx::enqueue(&data, id, &signed, || Ok(())).unwrap();
+    let auth = Auth::start_locked(&data, launcher.config().clone(), net, lock).unwrap();
+    let admission = Arc::new(Admission::new(
+        auth,
+        Journal::open(&data).unwrap(),
+        node,
+        Hosting::Standalone,
+    ));
+    // The private fixture network mines without peers.
+    let setup = miner::Setup {
+        payout: PAYOUT,
+        grant: None,
+        isolated: true,
+        threads: Some(1),
+        start: true,
+        data: Some(start_identity(&launcher)),
+    };
+    private::replace(launcher.config(), miner::CONFIG, &setup.encode().unwrap()).unwrap();
+    let start = head(&admission);
+    let included = || {
+        admission
+            .update(|_, node| {
+                !node
+                    .0
+                    .read(Select::Head)
+                    .unwrap()
+                    .history_matches(id)
+                    .is_empty()
+            })
+            .unwrap()
+    };
+    assert!(!included());
+
+    let started = Instant::now();
+    let (producer, control) =
+        crate::local::daemon::start_producers(&admission, &launcher, None).unwrap();
+    let turn = admission.update(|_, node| node.13.turn()).unwrap();
+    while !included() {
+        let (_, failure) = admission.update(|_, node| node.22.running()).unwrap();
+        assert_eq!(failure, None, "the page's miner failed");
+        assert!(
+            started.elapsed() < Duration::from_secs(900),
+            "the transfer was not mined"
+        );
+        thread::sleep(Duration::from_millis(200));
+    }
+    println!(
+        "the page's miner mined the transfer after {:?}",
+        started.elapsed()
+    );
+    assert_eq!(turn.seen(), (true, 0), "the training producer stepped");
+    // The first block since the start carries the transfer, and every
+    // block since is the page miner's, paid to its payout.
+    let (first, paid) = admission
+        .update(|_, node| {
+            let first = node.0.read(Select::Height(start.height + 1)).unwrap();
+            let first = !first.history_matches(id).is_empty();
+            let top = node.0.read(Select::Head).unwrap().at().height;
+            let paid = ((start.height + 1)..=top)
+                .map(|height| {
+                    let pin = node.0.read(Select::Height(height)).unwrap();
+                    pin.header().unwrap().producer
+                })
+                .collect::<Vec<_>>();
+            (first, paid)
+        })
+        .unwrap();
+    assert!(first, "an empty block went before the queued transfer");
+    assert!(
+        !paid.is_empty() && paid.iter().all(|producer| *producer == PAYOUT),
+        "{paid:?}"
+    );
+    control.finish();
+    assert!(!turn.seen().0, "a stopped miner keeps production");
+    producer.abort();
+    let _ = producer.await;
+}
+
 /// A miner started with a running transport and no peer issues no
 /// template, produces no block and reports why it waits.
 #[test]
@@ -334,6 +562,28 @@ fn stale_restart_waits_for_a_current_checked_parent() {
                 .any(|text| text == "Mining resumed on a current checked parent."),
         "{texts:?}"
     );
+}
+
+/// A halted miner publishes no block it found, as when the page replaces
+/// it while its check runs with the lock released. The staging never
+/// runs, so the parent stays open for the miner that replaces it.
+#[test]
+fn a_halted_miner_publishes_no_found_block() {
+    let (_tree, launcher) = node_tree();
+    let admission = Arc::new(reopen_daemon(&launcher, OPERATIONS));
+    let before = head(&admission);
+    // Isolated, so only the halt keeps the block back.
+    let (miner, halt) = start_miner(&admission, &launcher, true);
+    halt.request();
+    let block = found(&admission);
+    let completed = std::cell::Cell::new(false);
+    let staged = stage_found(miner.host(), &[], None, |_| {
+        completed.set(true);
+        Ok(Some(block))
+    });
+    assert_eq!(staged, Ok(Mined::Stale));
+    assert!(!completed.get(), "a halted miner completed its block");
+    assert_eq!(head(&admission), before, "a halted miner published");
 }
 
 /// A lost link holds work and refuses a found block. The reconnected

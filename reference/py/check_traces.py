@@ -27,6 +27,8 @@ from nacre_ref.trace_paths import definition_document, trace_dir
 
 SPEC = Path(__file__).resolve().parents[2] / "spec"
 DOCS = [definition_document(i) for i in range(16)]
+# The owner table follows the current 06; the trace keeps its earlier 06 definition bytes.
+TABLE_06 = (SPEC / "06-consensus.md").read_bytes()
 DOCUMENT = (SPEC / "README.md").read_bytes()
 NET = bytes.fromhex("4e54310000000000")
 START = 1800000000000
@@ -103,7 +105,7 @@ class Output:
 
 def parameters(*, active=False):
     """Rebuild the owner rows and both hashes independently of the hex file."""
-    book = DOCS[6].decode()
+    book = TABLE_06.decode()
     rows = {}
     counts = Counter()
 
@@ -117,7 +119,7 @@ def parameters(*, active=False):
             r"^\| 05 \| (\w+) \| (\d+) \| (\d+) \| (\d+) \| (\S+) \|$", book, re.M):
         insert(5, name, int(value), int(lo), int(hi), unit)
     for i in [4, 6, 7, 8, 9, 10, 14]:
-        section = DOCS[i].decode().split("06 parameters\n" if i == 6 else " Parameters\n")[-1]
+        section = (TABLE_06 if i == 6 else DOCS[i]).decode().split("06 parameters\n" if i == 6 else " Parameters\n")[-1]
         section = section.split("| Name |", 1)[1].split("\n\n")[0]
         units = {}
         if i in (4, 7):
@@ -156,14 +158,14 @@ def parameters(*, active=False):
     default = encode()
     assert len(default) == 12084 and default[:4] == b"\x01\x00\xb0\x01"
     if not active:
-        assert digest("parameters", default).hex() == "5af0cb2bd871ba39bd4cb2f99af303bcd0772eefc1632dd7e403199ad9a9cb5c"
+        assert digest("parameters", default).hex() == "33dd59090255bfe5347f25c37812912783b439712d70837ab92cfad835ed3b03"
     for name, n in PUZZLE.items():
         key = b"\6" + field(name)
         rows[key] = (n, rows[key][1])
     tiny = encode()
     assert len(tiny) == len(default)
     if not active:
-        assert digest("parameters", tiny).hex() == "e9ae6e1acae25bbaf782ce82eaf57f818acde80db323bb404e9d113ab3dc92b9"
+        assert digest("parameters", tiny).hex() == "4127c1db83e2135c6b1744f766061f4a497fd09b4eaef9fc98107f8b17f03fe7"
     return tiny, sorted(counts)
 
 
@@ -1118,13 +1120,38 @@ def med(history, i):
     return times[len(times)//2]
 
 
-def expected_work(history):
+def expected_work(history, *, initial=PUZZLE["InitialWork"], low=PUZZLE["WorkMin"], high=2**48):
     p = len(history)-1
-    w = history[p].work if p else 8
-    if p >= 240 and p % 120 == 0:
-        actual = med(history, p)-med(history, p-120)
-        w = min(2**63, max(1, w*72000000//max(36000000, min(144000000, actual))))
-    return w
+    assert p >= 0 and 1 <= low <= initial <= high <= 2**63
+    if p == 0:
+        return initial
+    work = history[p].work
+    assert low <= work <= high
+    interval, drift = 600000, 14400000
+
+    def filtered(i):
+        now = history[i].time_ms
+        if i == 0:
+            return now
+        previous = history[i-1].time_ms + interval - now
+        older = history[i-2].time_ms + 2 * interval - now if i > 1 else previous
+        middle = sorted((0, previous, older))[1]
+        return now + max(0, middle - interval // 2) + min(0, middle + interval // 2)
+
+    def rounded(numerator, divisor):
+        quotient, remainder = divmod(numerator, divisor)
+        return quotient + (2 * remainder >= divisor)
+
+    elapsed = max(-drift, min(drift, filtered(p) - filtered(p-1)))
+    x = interval - elapsed
+    scale, denominator = 2**56, 2**17 * 11 * interval
+    factor = rounded(scale * (denominator + x), denominator - x)
+    for _ in range(16):
+        factor = rounded(factor**2, scale)
+    adjusted = rounded(work * factor, scale)
+    if adjusted == work and 2 * work * abs(x) > max(elapsed, 0):
+        adjusted += 1 if x > 0 else -1
+    return max(low, min(high, adjusted))
 
 
 def advance(history, new, interval):
@@ -1259,7 +1286,7 @@ def exam_vector(out, net):
 
 def retarget(net, genesis):
     forks = []
-    for interval, count in [(300000, 241), (1200000, 242)]:
+    for interval, count in [(300000, 8), (1200000, 9)]:
         history = [genesis]
         for _ in range(count):
             old = history[-1]
@@ -1272,7 +1299,7 @@ def retarget(net, genesis):
             history.append(new)
         forks.append(dict(step_ms=interval, height=count, chainwork=new.chainwork, work=new.work, block=new.id))
         mining_time(net, f"retarget {interval} ms")
-    assert forks[0]["chainwork"] > forks[1]["chainwork"]
+    assert [fork["chainwork"] for fork in forks] == [92, 37]
     return forks
 
 

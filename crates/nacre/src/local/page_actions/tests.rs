@@ -213,3 +213,54 @@ fn a_public_network_start_keeps_no_isolation() {
     };
     assert!(checked_file(&peers, 0).is_ok());
 }
+
+/// The setup read names one state: a running miner, a saved start that
+/// has not begun, a miner that stopped by itself, a start the page can
+/// make, or a node whose only miner is its own foreground `mining run`.
+#[test]
+fn the_setup_state_says_what_the_page_can_do() {
+    use MinerState::{MiningRun, Running, Startable, Starting, Stopped};
+    for (control, running, starts, failed, state, label) in [
+        (true, true, true, false, Running, "running"),
+        (true, true, false, true, Running, "running"),
+        (true, false, true, false, Starting, "starting"),
+        (true, false, true, true, Stopped, "stopped"),
+        (true, false, false, true, Stopped, "stopped"),
+        (true, false, false, false, Startable, "startable"),
+        (false, false, false, false, MiningRun, "mining-run"),
+        (false, false, true, false, MiningRun, "mining-run"),
+    ] {
+        let seen = MinerState::of(control, running, starts, failed);
+        assert_eq!(seen, state, "{control} {running} {starts} {failed}");
+        assert_eq!(seen.label(), label);
+    }
+}
+
+/// Every start keeps the file's isolation, so the setup read checks it
+/// against the active network before it offers a start: an isolated file
+/// refuses every start on a public network, also for another payout.
+#[test]
+fn an_isolated_file_refuses_starts_on_a_public_network() {
+    let isolated = setup(None, false);
+    assert!(isolated.isolated);
+    for public in 0..4 {
+        assert_eq!(
+            inherited_isolation(Some(isolated), || Ok(public)),
+            Err(Code::PermissionDenied)
+        );
+    }
+    assert_eq!(inherited_isolation(Some(isolated), || Ok(4)), Ok(()));
+    // Without isolation, or without a file, the network is not read.
+    let peers = Setup {
+        isolated: false,
+        ..isolated
+    };
+    let unread = || -> Result<u32> { panic!("the network was read") };
+    assert_eq!(inherited_isolation(Some(peers), unread), Ok(()));
+    assert_eq!(inherited_isolation(None, unread), Ok(()));
+    // A head that cannot be read refuses the start as a start would.
+    assert_eq!(
+        inherited_isolation(Some(isolated), || Err(Code::Unavailable)),
+        Err(Code::Unavailable)
+    );
+}

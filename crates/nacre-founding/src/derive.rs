@@ -247,17 +247,22 @@ fn in_time_band(work: u64, rate: Rate) -> Result<bool> {
     Ok(lower.is_some_and(|end| end <= numerator) && upper.is_none_or(|end| numerator <= end))
 }
 
-/// The calibrated height-zero InitialWork of the operator's measured rate.
+/// The height-zero InitialWork of the operator's measured rate: the hashes
+/// expected in one BlockMillis interval at that rate, rounded half up and
+/// clamped to WorkMin..=WorkMax. A clamped value whose interval leaves the
+/// target band refuses. Calibration sets only the genesis value; later
+/// heights follow the committed table and the per-block rule.
 fn initial_work(rate: Rate) -> Result<u64> {
     let table = ParameterTable::default();
-    let get = |name| table.value(6, name).expect("work parameter") as u64;
-    let default = get("InitialWork");
-    if in_time_band(default, rate)? {
-        return Ok(default);
+    let get = |name| table.value(6, name).expect("work parameter");
+    if rate.hashes == 0 || rate.seconds == 0 {
+        return Err(Error::refused(
+            "initial work or sustained rate out of range",
+        ));
     }
     let seconds = u128::from(rate.seconds);
     let rounded = (TARGET_SECS * u128::from(rate.hashes) + seconds / 2) / seconds;
-    let work = rounded.clamp(u128::from(get("WorkMin")), u128::from(get("WorkMax"))) as u64;
+    let work = rounded.clamp(get("WorkMin"), get("WorkMax")) as u64;
     if !in_time_band(work, rate)? {
         return Err(Error::refused(
             "InitialWork clamps cannot support the target block time",
@@ -266,13 +271,28 @@ fn initial_work(rate: Rate) -> Result<u64> {
     Ok(work)
 }
 
+/// How a production founding table binds its 06 InitialWork.
+#[derive(Clone, Copy)]
+enum Work {
+    /// The reference value of the production table.
+    Reference,
+    /// The value calibrated from the operator's measured rate.
+    Measured(Rate),
+    /// The value the authenticated table commits, for independent
+    /// verification of a bundle that carries no rate.
+    Committed,
+}
+
+impl Work {
+    fn of(calibration: Option<Rate>) -> Self {
+        calibration.map_or(Self::Reference, Self::Measured)
+    }
+}
+
 /// The exact founding table for this profile: the 193-row shape with the
-/// table's own six bound money values and nothing else changed.
-fn founding_table(
-    raw: &[u8],
-    profile: Profile,
-    calibration: Option<Rate>,
-) -> Result<ParameterTable> {
+/// table's own six bound money values, on production the selected
+/// InitialWork, and nothing else changed.
+fn founding_table(raw: &[u8], profile: Profile, work: Work) -> Result<ParameterTable> {
     check_length("parameters.nbe", raw.len(), TABLE_BYTES, TABLE_BYTES)?;
     let mut reader = Reader::new(raw);
     if u16::decode(&mut reader)? != 1 || VarU64::decode(&mut reader)?.0 != TABLE_ROWS {
@@ -285,22 +305,47 @@ fn founding_table(
         .founding_terms()
         .ok_or_else(|| Error::refused("parameters.nbe lacks the founding money terms"))?
         .money;
-    let expected = match (profile, calibration) {
-        (Profile::NacreTiny, None) => ParameterTable::founding_tiny(money)?,
-        (Profile::Nacre, None) => ParameterTable::founding(money)?,
-        (Profile::Nacre, Some(rate)) => ParameterTable::founding(money)?.with_values(&[(
-            6,
-            "InitialWork",
-            u128::from(initial_work(rate)?),
-        )])?,
-        (Profile::NacreTiny, Some(_)) => {
+    let differs = || {
+        Error::refused(
+            "parameters.nbe differs from the founding table of its money terms and profile",
+        )
+    };
+    let committed = actual
+        .value(6, "InitialWork")
+        .and_then(|work| u64::try_from(work).ok())
+        .ok_or_else(differs)?;
+    let expected = match (profile, work) {
+        (Profile::NacreTiny, Work::Reference | Work::Committed) => {
+            ParameterTable::founding_tiny(money)?
+        }
+        (Profile::NacreTiny, Work::Measured(_)) => {
             return Err(Error::refused("a tiny profile takes no calibration"));
+        }
+        (Profile::Nacre, Work::Reference) => ParameterTable::founding(money)?,
+        (Profile::Nacre, Work::Measured(rate)) => {
+            ParameterTable::founding_measured(money, initial_work(rate)?)?
+        }
+        (Profile::Nacre, Work::Committed) => {
+            ParameterTable::founding_measured(money, committed).map_err(|_| differs())?
         }
     };
     if actual != expected || raw != expected.encode_to_vec() {
-        return Err(Error::refused(
-            "parameters.nbe differs from the founding table of its money terms and profile",
-        ));
+        let expected_work = expected.value(6, "InitialWork");
+        // Name the work when it is the only difference.
+        if profile == Profile::Nacre
+            && expected_work != Some(u128::from(committed))
+            && ParameterTable::founding_measured(money, committed).is_ok_and(|t| t == actual)
+        {
+            let source = match work {
+                Work::Measured(_) => "the --calibration rate",
+                _ => "the reference; pass the measured --calibration",
+            };
+            return Err(Error::refused(format!(
+                "parameters.nbe InitialWork {committed} differs from {} of {source}",
+                expected_work.unwrap_or_default()
+            )));
+        }
+        return Err(differs());
     }
     Ok(actual)
 }
@@ -313,6 +358,40 @@ pub fn derive(
     sources: &Sources,
     pool: &[u8],
     suites: &[u8],
+) -> Result<Derived> {
+    derive_with(
+        settings,
+        sources,
+        pool,
+        suites,
+        Work::of(settings.calibration),
+    )
+}
+
+/// The same derivation of a public bundle, which carries no measured rate:
+/// a production table binds the InitialWork it commits and every other row
+/// must be the reference. The table, rules and genesis pins then
+/// authenticate that value. `settings.calibration` must be absent.
+pub fn derive_committed(
+    settings: &Settings,
+    sources: &Sources,
+    pool: &[u8],
+    suites: &[u8],
+) -> Result<Derived> {
+    if settings.calibration.is_some() {
+        return Err(Error::refused(
+            "a committed founding table takes no calibration",
+        ));
+    }
+    derive_with(settings, sources, pool, suites, Work::Committed)
+}
+
+fn derive_with(
+    settings: &Settings,
+    sources: &Sources,
+    pool: &[u8],
+    suites: &[u8],
+    work: Work,
 ) -> Result<Derived> {
     let network = Network::from_id(settings.network)
         .ok_or_else(|| Error::refused("network ID 0 is not a network"))?;
@@ -333,7 +412,7 @@ pub fn derive(
 
     catalog_roots(settings.profile, &sources.spec, pool, suites)?;
 
-    let table = founding_table(&sources.parameters, settings.profile, settings.calibration)?;
+    let table = founding_table(&sources.parameters, settings.profile, work)?;
 
     check_length(
         "tokenizer.nbe",

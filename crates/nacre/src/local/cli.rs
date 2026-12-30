@@ -1650,6 +1650,9 @@ pub(super) fn open_archive<T>(
     };
     root.check_writer_path(path)
         .map_err(|error| Failure::startup_io(error, Failure::DataRootDenied))?;
+    // A store mid-switch is never opened (spec 13 §3.1).
+    #[cfg(unix)]
+    super::network_switch::held_gate(root)?;
     let chain = root.open_dir("chain").map_err(Failure::input_io)?;
     super::private::check_private_dir(&chain).map_err(Failure::input_io)?;
     let chain_path = path.join("chain");
