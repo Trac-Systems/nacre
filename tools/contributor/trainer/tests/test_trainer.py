@@ -375,5 +375,22 @@ class Cli(unittest.TestCase):
         self.assertGreater(out["heldout"]["gain_per_token"], 0)
 
 
+class ValidationSplit(unittest.TestCase):
+    def test_short_sources_reserve_a_disjoint_validation_window(self):
+        import data
+
+        for size, cut in ((258, 129), (1024, 895), (2561, 2432), (4096, 3891)):
+            with self.subTest(size=size):
+                positions = np.arange(size)
+                mix = data.Mixture([positions], [1], length=128, seed=7)
+                np.testing.assert_array_equal(mix.train[0], positions[:cut])
+                np.testing.assert_array_equal(mix.valid[0], positions[cut:])
+                np.testing.assert_array_equal(mix.seen, positions[:cut])
+                self.assertLess(int(mix.batch(8).max()), cut)
+                self.assertGreaterEqual(int(mix.fixed(8).min()), cut)
+        with self.assertRaises(data.Refused):
+            data.Mixture([np.arange(257)], [1], length=128, seed=7)
+
+
 if __name__ == "__main__":
     unittest.main()
