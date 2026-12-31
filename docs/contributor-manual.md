@@ -548,6 +548,15 @@ cycle by cycle, as many as fit the recipe's 256 request IDs.
   low-rank updates on activations, with no gradient loop. It is fast and
   small and suits narrow, well-measured targets.
 
+With the bundled trainer, the default gradient plan starts a zero model
+with the embedding, final normalization and output head. Once the model
+is nonzero, the cycle number rotates the default selection through those
+three tensors together and each active decoder block in turn. A block
+selection covers attention and the dense or shared feed-forward network
+with their input norms. It skips bypassed blocks, the sparse indexer and
+routed experts. A trainer that lists explicit regions keeps its rotating
+window of up to four names.
+
 A plan names the method, regions, data sources and weights, a seed, a
 rationale and bounded hyperparameters. The daemon rejects any other field,
 an unapproved source, an unknown region and any value out of bounds.

@@ -101,6 +101,21 @@ class PlanTest(unittest.TestCase):
             {"method": "gradient", "outcome": "gate-failed"}] * 5 + [{"method": "grow", "outcome": "no-gain"}] * 5
         self.assertEqual(plans.default_plan(1, landed, SOURCES, {}, CAPS)["method"], "weight-space")
 
+    def test_default_gradient_rotation_requires_active_blocks_on_a_nonzero_model(self):
+        def regions(info, method="gradient"):
+            return plans.default_plan(1, [], SOURCES, info, CAPS, [method])["regions"]
+
+        block = {"index": 0, "attention": "linear", "ff": "dense", "bypass": False}
+        info = {"zero_model": False, "blocks": [block]}
+        bootstrap = list(plans.BOOTSTRAP_REGIONS)
+        self.assertNotEqual(regions(info), bootstrap)
+        self.assertEqual(regions(info, "weight-space"), bootstrap)
+        self.assertEqual(regions(dict(info, regions=["norm.weight"])), ["norm.weight"])
+        for other in (None, {}, {"blocks": [block]}, dict(info, zero_model=True),
+                      dict(info, blocks=[dict(block, bypass=True)]), dict(info, blocks=[dict(block, index="mtp")])):
+            with self.subTest(inspection=other):
+                self.assertEqual(regions(other), bootstrap)
+
     def test_a_source_object_is_a_plan_error(self):
         plan = copy.deepcopy(PLAN)
         plan["data"] = [{"source": {"id": "wiki-en"}, "weight": 1}]
