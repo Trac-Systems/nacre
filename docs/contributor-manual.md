@@ -463,6 +463,12 @@ and `heldout` at `DATASETS/prepared/heldout/heldout.bin`. The held-out
 `manifest.json` lists each held-out document and each document dropped
 for matching the catalog.
 
+Preparing fetched sources rebuilds the shared held-out set. Include every
+existing training shard in the rebuild or choose a fresh `--out` directory.
+This also applies to `--only`. If you already added teacher shards, prepare
+the fetched sources in a fresh directory, then add the teacher shards again
+so they are checked against the new held-out set.
+
 Teacher text comes from the person's `teacher` models through the node.
 `loop.py distill` writes checked shards by category from a categories
 file that the person writes:
