@@ -211,6 +211,20 @@ pub(in crate::local) const SCHEMAS: &[(&str, &str)] = &[
         "{guard:Label,kind:U,column:U,margin:Label,rows:N,baseline:i128,child:i128,change:i128,\
         allowance:i128,pass:B}",
     ),
+    (
+        "TrainingKeyItem",
+        r#"{kind:"local",label:Label,limit:A,end_ms:N,replace?:H} or {kind:"join",label:Label,limit:A,end_ms:N,replace?:H} or {kind:"import",file:bytes<16384>} or {kind:"revoke",fingerprint:H} or {kind:"payments",label:Label,limit:A,end_ms:N,recipients:[H,64]|null,replace?:H}"#,
+    ),
+    ("TrainingRequest", "{id:H,expires_ms:N}"),
+    ("TrainingJoin", "{file:bytes<16384>,fingerprint:H}"),
+    (
+        "TrainingMachines",
+        "{at:At,author:H,spendable:A,pledge:A,registration_fee:A,suggested_limit:A,suggested_end_ms:N,minimum_end_ms:N,prerequisites:[Label,64],combined_limit:A,pending_exposure:A,items:[TrainingMachine,100],next_cursor:Text|null}",
+    ),
+    (
+        "TrainingMachine",
+        "{label:Label|null,local:B,fingerprint:H,kind:Label,actions:N,recipients:[H,64]|null,limit:A,used:A,remaining:A,local_remaining:A|null,expiry:N,end_ms:N,state:Label,tx:H|null,blocker:Text|null,id:H|null,comparison:H|null}",
+    ),
     ("Ack", "{accepted:B}"),
     (
         "SignalWindow",
@@ -248,7 +262,7 @@ pub(in crate::local) const SCHEMAS: &[(&str, &str)] = &[
     (
         "Progress",
         "{job_id:H,state:Label,done:N,total:N,at:At,result:Ref<Artifact>|null,error:Code|null,operation?:Label|null,\
-        check?:CheckTiming}",
+        check?:CheckTiming,message?:Text<128>}",
     ),
     // A check-trial job's release deadline and scoring rate.
     (
@@ -259,7 +273,7 @@ pub(in crate::local) const SCHEMAS: &[(&str, &str)] = &[
     ("OpenAiStatus", "{enabled:B,address:Text|null}"),
     (
         "PrincipalStatus",
-        "{principal:Label,work_account:H,work_approval:WorkApproval|null}",
+        "{principal:Label,work_account:H,training_account:H|null,work_approval:WorkApproval|null}",
     ),
     (
         "WorkApproval",

@@ -3,12 +3,13 @@ import { coin, info, limits, segments } from '/charts.js';
 import { h, fill } from '/dom.js';
 import { NACRE, address, amount, count, date, money, short, until } from '/format.js';
 import { lockList, showLock } from '/locks.js';
-import { GRACE, KEYLESS, OFF, WEEK, allowance, allowed, balance, keep, move, moves, pay, secretOf, sessionKeys, unpayable } from '/money.js';
+import { GRACE, KEYLESS, OFF, WEEK, allowance, allowed, balance, keep, move, moves, pay, payDoor, payable, secretOf, sessionKeys, trains, unpayable } from '/money.js';
 import { recovery, tab } from '/nbe.js';
 import { holdings } from '/owner.js';
 import { editRewards, paymentList, showPayment } from '/payments.js';
 import { tabMove } from '/service.js';
 import { learnAccounts, learnPayout, node } from '/state.js';
+import { STATES, canSetUp, machineCard, machineRow, machinesIfAllowed, openRequests, requestRow, revoke, setUpPayments } from '/training-keys.js';
 import { openTx, owned } from '/tx.js';
 import { account, button, byName, confirm, copy, dialog, empty, explain, facts, failed, finding, form, id, kindName, kv, notice, paged, pages, pill, sections, table, toast, unlock } from '/ui.js';
 import { profile } from '/views/blocks.js';
@@ -41,6 +42,7 @@ function watch(done) {
 // ---- a new account
 
 const MAKE = 'wallet/new-account';
+const canSetUpLater = () => built('wallet/training-request');
 
 /** Why the node did not make the account, in its words. */
 const UNMADE = {
@@ -92,7 +94,7 @@ export function makeAccount(done) {
         confirm({
           title: 'Make this account?',
           why: 'If this is your first account, you see its recovery phrase next, once.',
-          body: facts(kv('Name', label || 'None'), kv('Kept', 'On this computer'), kv('Payments from this page', 'Off', 'You can receive and mine', KEYLESS)),
+          body: facts(kv('Name', label || 'None'), kv('Kept', 'On this computer'), kv('Payments from this page', 'Off', canSetUpLater() ? 'You can set them up later' : 'You can receive and mine', KEYLESS)),
           yes: 'Make account', tone: 'go',
           run: async () => {
             let made;
@@ -207,11 +209,15 @@ function accounts(scope, detail, draw) {
   return panel;
 }
 
+/** Requests for a key to pay with that nobody approved yet. */
+const asked = (account, items) => openRequests(account, items).filter(({ kind }) => kind === 'payments');
+/** The state of a key to pay with that is on its way. */
+const pending = (account, items) => (asked(account, items).length ? 'waiting' : items.find(row => row.kind === 'payments' && ['waiting', 'queued'].includes(row.state))?.state ?? null);
+
 /** What there is, and the ways to send and receive. */
 function overview(scope, item, reload) {
   const { network } = node;
-  const [main, ...rest] = moves();
-  const more = rest.length > 0 && h('select', { 'aria-label': 'More payments', class: 'more', onchange: event => {
+  const others = rest => rest.length > 0 && h('select', { 'aria-label': 'More payments', class: 'more', onchange: event => {
     const move = rest.find(option => option.operation === event.target.value);
     event.target.value = '';
     if (move) pay({ move, from: item.account, network, done: () => card?.reload() });
@@ -226,24 +232,27 @@ function overview(scope, item, reload) {
       run: async () => { await call('wallet/watch-remove', { account: item.account }); await learnAccounts(); chosen = null; toast('Account removed'); reload(); },
     }), { small: true, tone: 'ghost' }),
     load: async () => {
-      if (!served('wallet/session-keys') || !served('wallet/session-status')) return { now: await balance(item.account), keys: 0, off: null };
-      const { now, keys, others } = await sessionKeys(item.account);
-      return { now, keys: keys.length, off: unpayable(keys, others) };
+      if (!served('wallet/session-keys') || !served('wallet/session-status')) return { now: await balance(item.account), keys: 0, off: null, ways: null };
+      const { owner, now, keys, others } = await sessionKeys(item.account);
+      const off = unpayable(keys, others);
+      return { now, keys: keys.filter(key => !trains(key)).length, off, ways: moves().filter(move => payable(keys, move)).map(move => move.operation), coming: off && owner ? pending(item.account, await machinesIfAllowed(item.account)) : null };
     },
-    render: ({ now, keys, off }) => {
+    render: ({ now, keys, off, ways, coming }) => {
       // Someone else's account can still have a session key for this node.
       const known = keys > 0 || !item.watch_only;
-      const payable = known && !off;
+      const open = known && !off;
+      // Only what the key of this page allows.
+      const [main, ...rest] = moves().filter(({ operation }) => ways === null || ways.includes(operation));
       const parts = [['Ready to spend', now.spendable, 'var(--c3)'], ['Ready soon', now.immature, 'var(--c2)'], ['Held as deposits', now.locked, 'var(--c1)']];
       return [
         h('p', { class: 'sum' }, coin(now.spendable)),
         segments({ label: 'Balance', parts: parts.map(([name, units, color]) => ({ name, value: BigInt(units), color })) }),
         h('div', { class: 'row' },
-          payable && main && served('wallet/session-status') && button(main.title, () => pay({ move: main, from: item.account, network, done: () => card.reload() }), { tone: 'go', glyph: 'send', chain: true }),
+          open && main && served('wallet/session-status') && button(main.title, () => pay({ move: main, from: item.account, network, done: () => card.reload() }), { tone: 'go', glyph: 'send', chain: true }),
           button('Receive', () => receive(item), { glyph: 'receive' }),
           served('wallet/payment-request') && button('Request payment', () => ask(item)),
-          payable && more),
-        known && off && h('div', { class: 'row' }, pill(OFF), info(off)),
+          open && others(rest)),
+        known && off && h('div', { class: 'row' }, pill(OFF), info(off), coming ? [pill(...STATES[coming].slice(0, 2)), h('a', { class: 'btn sec small', href: '#/wallet/security' }, 'See the request')] : payDoor(item.account, () => card.reload())),
       ];
     },
   });
@@ -275,19 +284,43 @@ function scheduled(scope, item) {
   return [recurring(scope, item, () => {}), locks(scope, item, () => {}), tabs(scope, item)];
 }
 
+/** The entry of a key in the list that can renew and end it. Two alike differ in what they used today. */
+function entryOf(key, items) {
+  const { limit } = key.limits.find(({ asset }) => asset === NACRE) ?? { limit: 0n };
+  const alike = items.filter(row => row.kind !== 'training' && BigInt(row.actions) === key.actions && BigInt(row.limit) === limit && BigInt(row.expiry) === (key.chainExpiry ?? key.expiry) && JSON.stringify(row.recipients) === JSON.stringify(key.recipients));
+  const exact = alike.filter(row => key.today && BigInt(row.used) === key.today.cap - key.today.left);
+  return alike.length > 1 ? (exact.length === 1 ? exact[0] : null) : alike[0] ?? null;
+}
+
 /** The keys that can pay for this account, and whether someone tries to take it over. */
 function security(scope, item) {
   return [
+    machineCard(scope, item),
     scope.panel({
       title: 'Spending keys',
-      why: 'This page and your agents never hold the main key. They pay with a spending key that has a daily limit and an end.',
+      why: 'This page and your agents never hold the main key. They pay with a spending key that has a daily limit and an end. You approve each key once.',
       needs: ['wallet/session-status', 'wallet/session-keys', 'wallet/balance', 'jobs/read'],
       wide: true,
       live: true,
-      load: () => sessionKeys(item.account),
-      render: ({ keys, others, at }) => (keys.length + others.length
-        ? [keys.map(key => sessionRow(key, at.height)), others.map(key => strangerRow(key, at.height))]
-        : empty(item.watch_only ? 'No spending key' : [OFF, ' ', info(KEYLESS)], item.watch_only ? 'You only watch this account.' : 'You can receive and mine.')),
+      load: async () => {
+        const { owner, keys, others, at } = await sessionKeys(item.account);
+        // An account that never received anything has no keys to ask about.
+        const items = owner ? await machinesIfAllowed(item.account) : [];
+        const pays = list => list.filter(key => !trains(key));
+        return { keys: pays(keys), others: pays(others), at, items, open: asked(item.account, items) };
+      },
+      render: ({ keys, others, at, items, open }, reload) => {
+        const tools = key => keyTools(item, entryOf(key, items), reload);
+        const coming = items.filter(row => row.kind === 'payments' && ['waiting', 'queued', 'incomplete', 'displaced'].includes(row.state));
+        const off = unpayable(keys, others);
+        const door = off && !coming.length && !open.length && payDoor(item.account, reload);
+        if (!keys.length && !others.length && !coming.length && !open.length) return empty(item.watch_only ? 'No spending key' : [OFF, ' ', info(KEYLESS)], item.watch_only ? 'You only watch this account.' : 'You can receive and mine.', door);
+        return [
+          open.map(request => requestRow(request, reload)),
+          coming.map(row => machineRow(item.account, row, at.height, reload)),
+          keys.map(key => sessionRow(key, at.height, tools(key))), others.map(key => strangerRow(key, at.height, tools(key))),
+          door && h('div', { class: 'row' }, door)];
+      },
     }),
     scope.panel({
       title: 'Recovery',
@@ -510,26 +543,36 @@ function tabRow(row, height, payable, go) {
     payable && over && button('Close it', () => go('wallet/tab-close', { id: row.id }), { small: true, chain: true }));
 }
 
+/** What a person can do about a key. Both need the wallet of the account on this computer. */
+function keyTools({ account: owner }, row, reload) {
+  if (!row || !canSetUp(owner) || ['revoking', 'revoked'].includes(row.state)) return null;
+  return h('div', { class: 'row' },
+    row.kind === 'payments' && row.local && button('Renew', () => setUpPayments({ account: owner, old: row, done: reload }), { small: true, tone: row.state === 'expiring' ? 'go' : 'sec', chain: true }),
+    button(row.state === 'expired' ? 'Remove' : 'Revoke', () => revoke(owner, row, reload), { small: true, tone: 'ghost', chain: true }));
+}
+
 /** What a payment under this key still fits into. A daily limit frees up by itself, an approval does not. */
-function sessionRow(key, head) {
+function sessionRow(key, head, tools) {
   const used = ({ cap, left }) => ({ used: cap - left, limit: cap });
-  return h('div', { class: 'host' },
-    h('div', { class: 'line' }, h('div', null, h('b', null, `Spending key ${key.number}`), h('small', null, 'For this page')), key.active ? pill('Active', 'ok') : pill('Ended', 'bad')),
-    key.active && limits({ label: `Limits of spending key ${key.number}`, show: units => coin(units), rows: [
+  return h('div', { class: 'host key-row' },
+    h('div', { class: 'line' }, h('div', null, h('b', null, 'Spending key'), h('small', null, 'For this page')), key.active ? pill('Active', 'ok') : pill('Ended', 'bad')),
+    key.active && limits({ label: 'Limits of this spending key', show: units => coin(units), rows: [
       { name: 'Spent today', ...used(key.today) }, { name: 'Spent in all', ...used(key.spend) }, { name: 'Fees in all', ...used(key.fees) }].filter(row => row.limit > 0n) }),
-    facts(kv('May', allowed(key).join(', ') || 'Nothing'), kv('Can pay', reach(key)), key.active && kv('Payments left', `${count(key.requests.left)} of ${count(key.requests.cap)}`), kv(key.active ? 'Ends' : 'Ended', `Block ${count(key.expiry)}`, until(key.expiry, head))));
+    facts(kv('May', allowed(key).join(', ') || 'Nothing'), kv('Can pay', reach(key)), key.active && kv('Payments left', `${count(key.requests.left)} of ${count(key.requests.cap)}`), kv(key.active ? 'Ends' : 'Ended', `Block ${count(key.expiry)}`, until(key.expiry, head))),
+    tools);
 }
 
 const reach = ({ recipients }) => (recipients === null ? 'Anyone' : recipients.length ? `${count(recipients.length)} chosen ${recipients.length === 1 ? 'account' : 'accounts'}` : 'Only this account');
 
 /** A key on the chain that this page has no approval for, for example one of an agent. */
-function strangerRow(key, head) {
+function strangerRow(key, head, tools) {
   const today = allowance(key, head);
   const over = key.expiry <= BigInt(head);
-  return h('div', { class: 'host' },
-    h('div', { class: 'line' }, h('div', null, h('b', null, key.number === null ? 'Another spending key' : `Spending key ${key.number}`), h('small', null, 'For an agent or another program')), over ? pill('Ended') : pill('Active', 'ok')),
+  return h('div', { class: 'host key-row' },
+    h('div', { class: 'line' }, h('div', null, h('b', null, 'Another spending key'), h('small', null, 'For an agent or another program')), over ? pill('Ended') : pill('Active', 'ok')),
     today.cap > 0n && !over && limits({ label: 'Spent today', show: units => coin(units), rows: [{ name: 'Spent today', used: today.cap - today.left, limit: today.cap }] }),
-    facts(kv('May', allowed(key).join(', ') || 'Nothing'), kv('Can pay', reach(key)), kv(over ? 'Ended' : 'Ends', `Block ${count(key.expiry)}`, until(key.expiry, head))));
+    facts(kv('May', allowed(key).join(', ') || 'Nothing'), kv('Can pay', reach(key)), kv(over ? 'Ended' : 'Ends', `Block ${count(key.expiry)}`, until(key.expiry, head))),
+    tools);
 }
 
 function recovering(pending) {

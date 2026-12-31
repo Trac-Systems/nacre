@@ -11,6 +11,8 @@ import { join } from 'node:path';
 
 import { launch } from './chrome.mjs';
 import { ASKED, WAITS, fake } from './fake.mjs';
+import { codeOf, joinFile } from './keys.mjs';
+import { RULES } from './rules.mjs';
 
 const [out, ...only] = process.argv.slice(2);
 if (!out) throw new Error('Name an output directory.');
@@ -92,6 +94,11 @@ const pills = where => `[...(${where}).querySelectorAll('.pill')].map(item => it
 
 /** The card with this title. */
 const cardOf = title => `[...document.querySelectorAll('main .card')].find(item => item.querySelector('h2')?.textContent.trim() === ${JSON.stringify(title)})`;
+
+/** Where a request stands, one entry for each step. */
+const STAGES = "[...document.querySelectorAll('dialog[open] .job-list')].at(-1) && [...[...document.querySelectorAll('dialog[open] .job-list')].at(-1).querySelectorAll('.line')].map(row => `${row.querySelector('div').firstChild.textContent}: ${row.querySelector('.pill').textContent}`)";
+/** An address as this page writes it. */
+const addressHere = (page, account) => page.run(`import('/format.js').then(f => f.address('${account}', 4))`);
 
 /** The part of this node in the training, on Home. */
 const PART = cardOf('Your part in training');
@@ -229,26 +236,26 @@ const flows = {
     // Only what this computer uses: no spending, no limits on it and no service by name.
     for (const part of ['$', 'Planning', 'Examples']) assert.equal(uses.includes(part), false, part);
     assert.deepEqual(await page.run("[...document.querySelectorAll('main select[name=steering] option')].map(item => item.textContent)"), ['Automatic', 'example-model-a', 'example-model-b', 'Nobody, built-in plans only']);
-    await page.run("t.click('Stop training')");
-    await page.wait("t.top().includes('Stop training?')", 'the question');
+    await page.run("t.click('Pause training')");
+    await page.wait("t.top().includes('Pause training?')", 'the question');
     assert.ok((await page.run('t.why()')).includes('The current attempt is dropped'));
     assert.equal(await asked('work/training-control'), null, 'nothing is sent before the answer');
     await shot('training-stop');
     await page.run("t.click('Deny')");
     await page.wait("!document.querySelector('dialog[open]')", 'the page');
     assert.equal(await asked('work/training-control'), null, 'a denial sends nothing');
-    await page.run("t.click('Stop training')");
-    await page.wait("t.top().includes('Stop training?')", 'the question again');
-    await page.run("t.click('Stop training', 'dialog[open] footer')");
-    await page.wait("t.button('Start training')", 'the other button');
+    await page.run("t.click('Pause training')");
+    await page.wait("t.top().includes('Pause training?')", 'the question again');
+    await page.run("t.click('Pause training', 'dialog[open] footer')");
+    await page.wait("t.button('Resume training')", 'the other button');
     assert.deepEqual(await asked('work/training-control'), { run: false, steering: 'auto' });
-    assert.ok((await text('Your training')).includes('Stopping…'));
+    assert.ok((await text('Your training')).includes('Pausing…'));
     // The limits keep the switch where it is.
     await open('home');
     await open('training');
     await page.run("t.set('Memory limit', '32'); t.set('Plans come from', 'off'); t.click('Save')");
     await page.wait("t.top().includes('Change how it trains?')", 'the review');
-    for (const part of ['TrainingStops', '32 GB', 'Nobody, built-in plans only']) assert.ok((await page.run('t.top()')).includes(part), part);
+    for (const part of ['TrainingPaused', '32 GB', 'Nobody, built-in plans only']) assert.ok((await page.run('t.top()')).includes(part), part);
     await page.run("t.click('Save', 'dialog[open]')");
     await page.wait("!document.querySelector('dialog[open]')", 'the page');
     assert.deepEqual(await asked('work/training-control'), { run: false, steering: 'off', max_memory: '32000000000' });
@@ -1640,7 +1647,7 @@ const flows = {
     assert.ok((await show(sha('returned'))).includes('Deposit comes back atBlock 51,350'));
     await end();
   },
-  // An account made here can receive and mine. Paying from it takes a key only its main key can make, so the page says that it is off.
+  // An account made here can receive and mine. Paying from it takes a key of this page, so the page says that it is off and offers the way there.
   async payless() {
     const { page, open, asked, shot, end } = await session();
     await open('wallet');
@@ -1649,8 +1656,8 @@ const flows = {
     await page.wait("t.top().includes('Wallet password')", 'the form');
     await page.run("t.set('Name', 'Savings'); t.set('Wallet password', 'one'); t.set('Password again', 'one'); t.click('Make account', 'dialog[open]')");
     await page.wait("t.top().includes('Make this account?')", 'the question');
-    assert.ok((await page.run('t.top()')).includes('Payments from this page OffYou can receive and mine'), await page.run('t.top()'));
-    assert.ok((await page.run('t.why()')).includes('this page never holds that key'));
+    assert.ok((await page.run('t.top()')).includes('Payments from this page OffYou can set them up later'), await page.run('t.top()'));
+    assert.ok((await page.run('t.why()')).includes('You approve it once with your wallet password'));
     await shot('account-review');
     await page.run("t.click('Make account', 'dialog[open]')");
     await page.wait(`${cardOf('Balance')}?.textContent.includes('Payments from this page are off')`, 'the state of the new account', 12);
@@ -1659,10 +1666,12 @@ const flows = {
     assert.equal(/\bnacre [a-z]+ [a-z]|--[a-z]|terminal/i.test(text), false, 'no command');
     assert.deepEqual(await page.run(`['Send', 'Receive', 'Request payment'].map(name => Boolean(t.button(name, ${cardOf('Balance')})))`), [false, true, true]);
     assert.equal(await page.run(`${cardOf('Balance')}.querySelector('select')`), null);
-    assert.ok((await page.run('t.why()')).includes('Only the main key of the account can make one'));
+    assert.ok((await page.run('t.why()')).includes('You approve it once with your wallet password'));
+    assert.ok(await page.run(`Boolean(t.button('Set up payments from this page', ${cardOf('Balance')}))`), 'the way out');
     await shot('account-payless');
     await open('wallet/security');
     await page.wait(`${cardOf('Spending keys')}?.textContent.includes('Payments from this page are off')`, 'the same words with the keys');
+    await page.wait(`${cardOf('Training machines')}?.textContent.includes('No computer trains for this account yet')`, 'the same for training');
     await end();
   },
   async nokey() {
@@ -2480,9 +2489,10 @@ const flows = {
     // The spending keys with their limits, and a warning when someone takes the account over.
     const { node, page, open, shot, end } = await session({ served: 'today' });
     await open('wallet/security');
-    // Both keys have a number, because the list has no gap.
-    await page.wait(`${cardOf('Spending keys')}?.textContent.includes('Spending key 1')`, 'the keys');
-    assert.deepEqual(await page.run(`[...${cardOf('Spending keys')}.querySelectorAll('.line b')].map(item => item.textContent)`), ['Spending key 0', 'Spending key 1']);
+    // The key that trains pays nobody, so it is not among them.
+    await page.wait(`${cardOf('Spending keys')}?.textContent.includes('Another spending key')`, 'the keys');
+    assert.deepEqual(await page.run(`[...${cardOf('Spending keys')}.querySelectorAll('.line b')].map(item => item.textContent)`), ['Spending key', 'Another spending key']);
+    assert.equal((await page.run(`${cardOf('Spending keys')}.textContent`)).includes('MayNothing'), false);
     assert.ok((await page.run(`${cardOf('Recovery')}.textContent`)).includes('No recovery is running'));
     // Someone started a recovery.
     node.recover();
@@ -2498,12 +2508,12 @@ const flows = {
     node.twin();
     await open('wallet/security');
     const card = "[...document.querySelectorAll('.card')].find(node => node.querySelector('h2')?.textContent.trim() === 'Spending keys')";
-    await page.wait(`${card}?.textContent.includes('Spending key 0')`, 'the keys');
+    await page.wait(`${card}?.textContent.includes('Spending key')`, 'the keys');
     const text = await page.run(`${card}.textContent`);
     // The approved key pays anyone, 200 a day. The other one pays one account, 70 a day, and has to show up as itself.
     for (const part of ['12.5 NACRE of 200 NACRE', 'Can payAnyone', '0 NACRE of 70 NACRE']) assert.ok(text.includes(part), `shows ${part}: ${text}`);
     assert.equal(text.match(/12\.5 NACRE of 200 NACRE/g).length, 1, 'the approved key shows up once');
-    assert.equal(text.match(/Another spending key/g).length, 2, 'the others have no known number');
+    assert.equal(text.match(/Another spending key/g).length, 2, 'the others show up as others');
     await page.run(`${card}.scrollIntoView()`);
     await shot('twins');
     await end();
@@ -2644,7 +2654,7 @@ const flows = {
     // The samples come from the node's own encoders. A Rust test keeps them so.
     const samples = readFileSync(new URL('records.json', import.meta.url), 'utf8');
     const { page, end } = await session();
-    const wrong = await page.run(`Promise.all([import('/nbe.js'), import('/hash.js'), import('/money.js'), import('/state.js')]).then(async ([n, hash, { RECORD }, state]) => {
+    const wrong = await page.run(`Promise.all([import('/nbe.js'), import('/hash.js'), import('/money.js'), import('/state.js'), import('/training-keys.js')]).then(async ([n, hash, { RECORD }, state, keys]) => {
       const all = ${samples};
       const plain = value => JSON.stringify(value, (_, item) => (typeof item === 'bigint' ? String(item) : item instanceof Uint8Array ? n.base64(item) : item));
       const sorted = value => (Array.isArray(value) ? value.map(sorted) : value && typeof value === 'object' ? Object.fromEntries(Object.keys(value).sort().map(key => [key, sorted(value[key])])) : value);
@@ -2669,6 +2679,7 @@ const flows = {
       same('offer ID', hash.quoteId(quoted.subarray(0, n.offer(quoted).core)), all.quote);
       for (const [name, { bytes, fields }] of Object.entries(all.records)) same(name, n[name](bytes), fields);
       same('sizes', RECORD, all.sizes);
+      same('join code', keys.codeOf(n.unbase64(all.join.file)), all.join.code);
       const secret = n.unbase64(all.secret.plain);
       const test = n.bountyTest(new TextEncoder().encode(JSON.stringify(all.test.texts)));
       same('bounty test', [n.base64(test.bytes), test.texts, test.tokens], [all.test.bytes, 2, 329]);
@@ -3317,6 +3328,412 @@ const flows = {
     await page.run("t.click('Deny', 'dialog.review')");
     await page.wait(`${main}.includes('You denied it.')`, 'the denial');
     await clean('the denied request');
+    await end();
+  },
+  // ---- keys that train, and the key this page pays with
+  // From an empty Training screen to a computer that trains, with one command and one approval.
+  async trainkey() {
+    const { node, page, open, asked, shot, end } = await session();
+    node.machines.items = node.machines.items.filter(item => item.kind !== 'training');
+    node.training.status.loop = null;
+    await open('training');
+    assert.ok((await page.run(`${cardOf('Your training')}.textContent`)).includes('This computer can look for improvements'));
+    await shot('train-empty');
+    await page.run("t.click('Train with this machine', 'main')");
+    await page.wait("t.top().includes('Locked each time')", 'the form');
+    const text = await page.run('t.top()');
+    for (const part of [await addressHere(page, node.account), '0.04 NACRE', 'It cannot send payments', 'Enough for 1 improvement a day.', 'My wallet is on another computer']) assert.ok(text.includes(part), `${part}: ${text}`);
+    assert.deepEqual(await page.run(RULES), []);
+    await shot('train-form');
+    // A limit that is too low says so while it is typed, and an end that is too early is refused.
+    await page.run("t.set('Name of this computer', 'Studio'); t.set('Daily limit', '0.01')");
+    assert.ok((await page.run('t.top()')).includes('Too low. One improvement needs 0.04 NACRE.'));
+    await page.run("t.set('Daily limit', '0.12'); window.end = document.querySelector('dialog input[type=date]').value; t.set('Ends on', '2020-01-01'); t.click('Prepare for review')");
+    await page.wait("t.top().includes('or later. An attempt that starts now needs that long.')", 'the refused end');
+    assert.equal(await asked('wallet/training-request'), null);
+    await page.run("t.set('Ends on', window.end); t.click('Prepare for review')");
+    await page.wait("t.top().includes('Approve this computer')", 'the command');
+    const [sent] = (await asked('wallet/training-request')).items;
+    assert.deepEqual([sent.kind, sent.label, sent.limit, 'replace' in sent], ['local', 'Studio', '12000000', false]);
+    assert.ok(Number(sent.end_ms) > Date.now() + 6 * 86400000);
+    const [id] = node.machines.drafts.keys();
+    assert.equal(await page.run("document.querySelector('dialog[open] .copybox code').textContent"), `nacre wallet approve-request --id ${id}`);
+    for (const part of ['Wait for the password prompt', 'passphrase if it asks for one', 'type yes once', 'Never type your recovery words', 'Ends in 1', '0.12 NACRE']) assert.ok((await page.run('t.top()')).includes(part), part);
+    assert.deepEqual(await page.run(RULES), []);
+    assert.deepEqual(await page.run(STAGES), ['Queued: Next', 'Key active: Next', 'Training: Next']);
+    await shot('train-command');
+    node.machines.slow = true;
+    node.machines.approve();
+    await page.wait(`${STAGES}[0] === 'Queued: Now'`, 'the approval', 8);
+    assert.equal(await page.run("Boolean(document.querySelector('dialog[open] .copybox'))"), false, 'the command is used up');
+    await shot('train-queued');
+    // The block has the key before this computer has it in place. That is no failure.
+    node.tick();
+    await page.run("new Promise(resolve => setTimeout(resolve, 3200))");
+    assert.equal(await page.run(`${STAGES}[0]`), 'Queued: Now');
+    node.machines.install();
+    await page.wait(`${STAGES}[1] === 'Key active: Done'`, 'the key', 8);
+    assert.ok((await page.run('t.top()')).includes('Your agent can set up the training program now.'));
+    await shot('train-active');
+    await end();
+  },
+  // A program that already runs takes the key by itself. A request can be closed, opened again and taken back.
+  async trainagain() {
+    const { node, page, open, asked, shot, end } = await session();
+    node.machines.items = node.machines.items.filter(item => !(item.kind === 'training' && item.local));
+    await open('wallet/security');
+    const card = cardOf('Training machines');
+    const prepare = async () => {
+      await page.run("t.click('Train with this machine', 'main')");
+      await page.wait("t.top().includes('Locked each time')", 'the form');
+      // The training program knows what this computer is called.
+      assert.equal(await page.run("document.querySelector('dialog input[name=label]').value"), 'studio');
+      await page.run("t.click('Prepare for review')");
+      await page.wait("t.top().includes('Approve this computer')", 'the command');
+    };
+    await prepare();
+    await page.run("document.querySelector('dialog[open] header button').click()");
+    // The Training screen has it too, before anybody approved it.
+    await open('training');
+    assert.ok(await page.run(`Boolean(t.button('Continue', ${cardOf('Key of this computer')}))`));
+    await open('wallet/security');
+    await page.wait(`${card}.textContent.includes('Waiting for you')`, 'the request in the list', 8);
+    await shot('train-waiting');
+    await page.run(`t.button('Continue', ${card}).click()`);
+    await page.wait("t.top().includes('Approve this computer')", 'the same request');
+    await page.run("t.click('Cancel request', 'dialog[open]')");
+    await page.wait(`!document.querySelector('dialog[open]') && !${card}.textContent.includes('Waiting for you')`, 'the cancelled request', 8);
+    assert.ok((await asked('wallet/training-cancel')).id);
+    await prepare();
+    node.machines.approve();
+    node.tick();
+    await page.wait(`${STAGES}[2] === 'Training: Done'`, 'the training', 10);
+    await shot('train-done');
+    await page.run("t.click('Done', 'dialog[open]')");
+    await page.wait(`${card}.textContent.includes('This computer')`, 'the new machine', 8);
+    // One that nobody approves runs out, and says that nothing happened.
+    node.machines.lives = 1500;
+    await page.run(`t.button('Renew', ${card}).click()`);
+    await page.wait("t.top().includes('Renew this key')", 'the renewal');
+    await page.run("t.click('Prepare for review')");
+    await page.wait("t.top().includes('The time for this request is over')", 'the end of the request', 10);
+    await shot('train-over');
+    await end();
+  },
+  // This computer has no wallet. It makes a key, shows its code and gives a file for the other computer.
+  async joinkey() {
+    const { node, page, open, asked, shot, end } = await session({ keyless: 'paid' });
+    node.machines.items = node.machines.items.filter(item => item.kind !== 'training');
+    node.training.status.loop = null;
+    await page.run('window.saved = []; URL.createObjectURL = blob => { window.saved.push(blob); return "blob:none"; }; HTMLAnchorElement.prototype.click = function () { window.saved.push(this.download); }');
+    await open('training');
+    await page.run("t.click('Train with this machine', 'main')");
+    await page.wait("t.top().includes('Address of your account')", 'the address');
+    assert.deepEqual(await page.run(RULES), []);
+    await shot('join-address');
+    await page.run(`t.set('Address of your account', '${await addressHere(page, node.account)}'); t.click('Next')`);
+    await page.wait("t.top().includes('Locked each time')", 'the form');
+    await page.run("t.set('Name of this computer', 'Garage 2'); t.click('Prepare for review')");
+    await page.wait("t.top().includes('Join with this computer')", 'the command');
+    const [id] = node.machines.drafts.keys();
+    assert.equal((await asked('wallet/training-request')).items[0].kind, 'join');
+    assert.equal(await page.run("document.querySelector('dialog[open] .copybox code').textContent"), `nacre wallet join-request --id ${id}`);
+    assert.ok((await page.run('t.top()')).includes('It needs no password.'));
+    await shot('join-command');
+    // Too early: there is no key yet.
+    await page.run("t.click('Save join file', 'dialog[open]')");
+    await page.wait("document.querySelector('.toasts')?.textContent.includes('Run the command first.')", 'the refusal');
+    node.machines.make();
+    const code = codeOf(joinFile(id)).slice(0, 20).match(/.{4}/g).join(' ');
+    await page.wait("document.querySelector('dialog[open] .sum.code')", 'the code', 8);
+    assert.equal(await page.run("document.querySelector('dialog[open] .sum.code').textContent"), code);
+    await page.run("t.click('Save join file', 'dialog[open]')");
+    await page.wait('window.saved.length === 2', 'the file');
+    assert.equal(await page.run('window.saved[1]'), 'nacre-join-garage-2.bin');
+    assert.equal(await page.run('window.saved[0].size'), joinFile(id).length);
+    assert.deepEqual(await page.run(RULES), []);
+    await page.run("document.querySelector('.toasts')?.replaceChildren()");
+    await shot('join-code');
+    // It can be closed and opened again from here, also when this computer does not list the account.
+    await page.run("document.querySelector('dialog[open] header button').click()");
+    await page.wait(`t.button('Continue', ${cardOf('Key of this computer')} ?? document.createElement('i'))`, 'the open request', 8);
+    await page.run(`t.button('Continue', ${cardOf('Key of this computer')}).click()`);
+    await page.wait("document.querySelector('dialog[open] .sum.code')", 'the same code', 8);
+    // The other computer approves it just in time. This one sees that only later, with the block, and never says that nothing happened.
+    await page.run("Date.now = (real => () => real() + 16 * 60000)(Date.now)");
+    await page.wait("t.top().includes('it shows up here with the next block.')", 'the end of the time', 8);
+    node.machines.joined();
+    await page.wait(`${STAGES}[0] === 'Queued: Now'`, 'the approval', 8);
+    node.tick();
+    await page.wait(`${STAGES}[1] === 'Key active: Done'`, 'the key', 8);
+    await shot('join-active');
+    page.problems.splice(0, page.problems.length, ...page.problems.filter(text => !text.includes('404')));
+    await end();
+  },
+  // On the computer with the wallet: two files, their codes, and one approval for both.
+  async addkeys() {
+    const { node, page, open, asked, shot, end } = await session();
+    await open('wallet/security');
+    await page.run("t.click('Add another computer', 'main')");
+    await page.wait("t.top().includes('Join files')", 'the form');
+    await page.run("t.click('Prepare for review')");
+    await page.wait("t.top().includes('Choose at least one join file.')", 'the empty list');
+    const files = ['Attic', 'Office'].map(name => ({ name, bytes: joinFile(name) }));
+    const drop = list => page.run(`(() => {
+      const data = new DataTransfer();
+      for (const [name, text] of ${JSON.stringify(list)}) data.items.add(new File([Uint8Array.from(atob(text), c => c.charCodeAt(0))], name));
+      document.querySelector('dialog[open] .drop').dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: data }));
+    })()`);
+    // The same file twice is one computer.
+    await drop([...files, files[0]].map(({ name, bytes }) => [`nacre-join-${name.toLowerCase()}.bin`, bytes.toString('base64')]));
+    await page.wait("document.querySelectorAll('dialog[open] .job-list .code').length === 2", 'both files');
+    for (const { bytes } of files) assert.ok((await page.run('t.top()')).includes(codeOf(bytes).slice(0, 20).match(/.{4}/g).join(' ')));
+    await drop([['picture.png', Buffer.alloc(20000).toString('base64')]]);
+    await page.wait("document.querySelector('.toasts')?.textContent.includes('this is not a join file')", 'the wrong file');
+    await page.run("document.querySelector('.toasts').replaceChildren()");
+    assert.deepEqual(await page.run(RULES), []);
+    await shot('add-files');
+    await page.run("t.click('Prepare for review')");
+    await page.wait("t.top().includes('Approve the other computers')", 'the command');
+    assert.deepEqual((await asked('wallet/training-request')).items, files.map(({ bytes }) => ({ kind: 'import', file: bytes.toString('base64url') })));
+    for (const part of ['Compare each code', 'Stop if one is different', 'type yes once']) assert.ok((await page.run('t.top()')).includes(part), part);
+    assert.deepEqual(await page.run(RULES), []);
+    await shot('add-command');
+    node.machines.approve();
+    await page.wait(`${STAGES}.includes('Queued: Now')`, 'the approval', 8);
+    node.tick();
+    await page.wait("t.top().includes('The other computers have their keys')", 'both keys', 8);
+    await shot('add-active');
+    await page.run("t.click('Done', 'dialog[open]')");
+    await page.wait(`${cardOf('Training machines')}.querySelectorAll('.key-row').length === 4`, 'all four machines', 8);
+    await end();
+  },
+  // Every state of a key in words, the way to renew it and the way to end it.
+  async machinelist() {
+    const { node, page, open, asked, shot, end } = await session();
+    const { items, machine } = node.machines;
+    items.push(machine('Attic', false, 'limit-reached', { used: '8000000', remaining: '0' }), machine('Old laptop', false, 'expired'), machine('Lent out', false, 'revoked'),
+      machine('Office', true, 'incomplete', { blocker: 'Run nacre wallet training-access on this host.' }), machine('Shed', false, 'displaced'), machine(null, false, 'queued'));
+    await open('wallet/security');
+    const card = cardOf('Training machines');
+    const rows = Object.fromEntries((await page.run(`[...${card}.querySelectorAll('.key-row')].map(row => [row.querySelector('b').textContent, row.textContent])`)));
+    for (const [name, ...parts] of [['Studio', 'This computer', 'Active', '0.04 NACRE of 0.08 NACRE', 'Renew', 'Revoke'], ['Garage', 'Another computer', 'Ends soon', 'Renew it on that computer'], ['Attic', 'Limit reached', 'It goes on by itself'],
+      ['Old laptop', 'Ended', 'Remove'], ['Lent out', 'Revoked'], ['Office', 'Not finished', 'It cannot be used'], ['Shed', 'Undone'], ['Without a name', 'Queued', 'It waits for the next block.']]) for (const part of parts) assert.ok(rows[name]?.includes(part), `${name} ${part}: ${rows[name]}`);
+    assert.equal(rows.Garage.includes('RenewRevoke'), false, 'only its own computer renews a key');
+    assert.deepEqual(await page.run(RULES), []);
+    await page.run(`${card}.scrollIntoView()`);
+    await shot('machines');
+    // The new key takes the place of the old one.
+    await page.run(`t.button('Renew', ${card}).click()`);
+    await page.wait("t.top().includes('Renew this key')", 'the renewal');
+    assert.ok((await page.run('t.why()')).includes('the old one ends'));
+    await shot('renew');
+    await page.run("t.click('Prepare for review')");
+    await page.wait("t.top().includes('Approve this computer')", 'the command');
+    assert.equal((await asked('wallet/training-request')).items[0].replace, items[0].fingerprint);
+    await page.run("t.click('Cancel request', 'dialog[open]')");
+    await page.wait("!document.querySelector('dialog[open]')", 'the list');
+    // A lost computer: its key ends from here.
+    const garage = `[...${card}.querySelectorAll('.key-row')].find(row => row.textContent.includes('Garage'))`;
+    await page.run(`t.button('Revoke', ${garage}).click()`);
+    await page.wait("t.top().includes('It cannot be undone')", 'the question');
+    assert.ok((await page.run('t.top()')).startsWith('Revoke the key of Garage?'));
+    assert.deepEqual(await page.run(RULES), []);
+    await shot('revoke');
+    await page.run("t.click('Prepare for review')");
+    await page.wait("t.top().includes('Approve the end of this key')", 'the command');
+    assert.deepEqual((await asked('wallet/training-request')).items, [{ kind: 'revoke', fingerprint: items.find(item => item.label === 'Garage').fingerprint }]);
+    node.machines.approve();
+    await page.wait(`${STAGES}[0] === 'Queued: Now'`, 'the approval', 8);
+    node.tick();
+    await page.wait("t.top().includes('The key has ended')", 'the end of the key', 8);
+    await end();
+  },
+  // The dead end of an account that cannot pay from here is the way to a key that can.
+  async paykey() {
+    const { node, page, open, asked, shot, end } = await session({ unpaid: true, without: ['chain/head'] });
+    await open('wallet');
+    const card = cardOf('Balance');
+    assert.ok((await page.run(`${card}.textContent`)).includes('Payments from this page are off'), 'a key that trains pays nobody');
+    assert.equal(await page.run(`Boolean(t.button('Send', ${card}))`), false);
+    await shot('pay-off');
+    await page.run(`t.button('Set up payments from this page', ${card}).click()`);
+    await page.wait("t.top().includes('You still confirm every payment here.')", 'the form');
+    assert.deepEqual(await page.run(RULES), []);
+    // An end that is over is refused before anything goes out.
+    await page.run("window.end = document.querySelector('dialog input[type=date]').value; t.set('Daily limit', '1'); t.set('Ends on', '2020-01-01'); t.click('Prepare for review')");
+    await page.wait("/choose .* or later\\.$/.test(document.querySelector('dialog[open] .form-error').textContent)", 'the refused end');
+    await page.run("t.set('Ends on', window.end)");
+    // Only chosen accounts, and each has to be an address.
+    await page.run("t.set('Daily limit', '200'); t.set('Can pay', 'list'); t.set('Accounts', 'nobody'); t.click('Prepare for review')");
+    await page.wait("t.top().includes('number 1 is not a valid address')", 'the wrong address');
+    await shot('pay-list');
+    const friend = 'ab'.repeat(32);
+    await page.run(`t.set('Accounts', '${await addressHere(page, friend)}'); t.click('Prepare for review')`);
+    await page.wait("t.top().includes('Approve payments from this page')", 'the command');
+    assert.deepEqual((await asked('wallet/training-request')).items.map(({ kind, limit, recipients }) => [kind, limit, recipients]), [['payments', '20000000000', [friend]]]);
+    assert.ok((await page.run('t.top()')).includes(await addressHere(page, friend)));
+    await page.run("t.click('Cancel request', 'dialog[open]')");
+    await page.wait("!document.querySelector('dialog[open]')", 'the wallet');
+    // Anyone, within the limit.
+    await page.run(`t.button('Set up payments from this page', ${card}).click()`);
+    await page.wait("t.top().includes('You still confirm every payment here.')", 'the form again');
+    await page.run("t.set('Daily limit', '200')");
+    await shot('pay-form');
+    await page.run("t.click('Prepare for review')");
+    await page.wait("t.top().includes('Approve payments from this page')", 'the command again');
+    assert.equal((await asked('wallet/training-request')).items[0].recipients, null);
+    assert.deepEqual(await page.run(RULES), []);
+    await shot('pay-command');
+    node.machines.approve();
+    await page.wait(`${STAGES}[0] === 'Queued: Now'`, 'the approval', 8);
+    node.tick();
+    await page.wait("t.top().includes('You can pay from this page now')", 'the key', 8);
+    await shot('pay-active');
+    await page.run("t.click('Done', 'dialog[open]')");
+    await page.wait(`t.button('Send', ${card})`, 'the way to pay', 8);
+    // The key only sends, so nothing else is offered. The approval of this page does not need `chain/head` for it.
+    assert.equal(await page.run(`${card}.querySelector('select')`), null);
+    await page.run(`t.button('Send', ${card}).click()`);
+    await page.wait("t.top().includes('ready to spend')", 'the send form');
+    await page.run(`t.set('To', '${friend}'); t.set('Amount', '1'); t.click('Review')`);
+    await page.wait("t.top().includes('Highest fees')", 'the review of the payment');
+    await page.run("t.click('Send 1 NACRE')");
+    await page.wait("document.querySelector('.toasts')?.textContent.includes('Sent.')", 'the payment');
+    assert.ok(await asked('wallet/send'));
+    await end();
+    // Everything else says what the key may do.
+    const other = await session({ unpaid: true });
+    const { items, machine } = other.node.machines;
+    items.push(machine('This page', true, 'queued', { kind: 'payments', recipients: null, actions: '1' }));
+    other.node.tick();
+    await other.open('wallet/scheduled');
+    await other.page.run("t.click('Pay over time', 'main')");
+    await other.page.wait("t.top().includes('This page may: Send.')", 'what this key cannot do');
+    await other.end();
+  },
+  // What this computer lacks comes first, and only then the form.
+  async trainaccess() {
+    const { node, page, open, shot, end } = await session();
+    node.machines.items = node.machines.items.filter(item => item.kind !== 'training');
+    node.machines.missing = ['chain/block', 'chain/tx', 'service-setup', 'work/commit'];
+    await open('wallet/security');
+    await page.run("t.click('Train with this machine', 'main')");
+    await page.wait("t.top().includes('One step first')", 'the missing permission');
+    assert.equal(await page.run("document.querySelector('dialog[open] .copybox code').textContent"), 'nacre wallet training-access');
+    assert.ok((await page.run('t.why()')).includes('Missing here: chain/block, chain/tx, work/commit.'));
+    assert.deepEqual(await page.run(RULES), []);
+    await shot('train-access');
+    // Asking again without the command says so.
+    await page.run("t.click('Check again', 'dialog[open]')");
+    await page.wait("t.top().includes('Something is still missing')", 'the same step');
+    assert.deepEqual(await page.run(RULES), []);
+    // The training program can be set up later, so it does not hold up its key.
+    node.machines.missing = ['service-setup'];
+    await page.run("t.click('Check again', 'dialog[open]')");
+    await page.wait("t.top().includes('Locked each time')", 'the form');
+    await page.run("document.querySelector('dialog[open]').close()");
+    // What only the training program needs does not hold up another computer or the end of a key.
+    node.machines.missing = ['service-setup', 'work/commit', 'jobs/read'];
+    await page.run("t.click('Add another computer', 'main')");
+    await page.wait("t.top().includes('Join files')", 'the form for other computers');
+    await end();
+    // Without its own permission the page still shows the way.
+    const barred = await session({ unpaid: true, without: ['wallet/training-machines', 'wallet/training-request', 'wallet/training-join', 'wallet/training-cancel'] });
+    await barred.open('wallet/security');
+    assert.ok((await barred.page.run(`${cardOf('Training machines')}.textContent`)).includes('This page needs your permission first'));
+    await barred.page.run("t.click('Show how', 'main')");
+    await barred.page.wait("t.top().includes('One step first')", 'the same step');
+    await barred.shot('train-locked');
+    await barred.page.run("document.querySelector('dialog[open]').close()");
+    // The same from Training and from the wallet that cannot pay yet.
+    await barred.open('training');
+    assert.ok((await barred.page.run(`${cardOf('Key of this computer')}.textContent`)).includes('This page needs your permission first'));
+    await barred.open('wallet');
+    await barred.page.run("t.click('Set up payments from this page', 'main')");
+    await barred.page.wait("t.top().includes('One step first')", 'the step before payments');
+    assert.equal(await barred.page.run("document.body.textContent.includes('Not allowed on this page')"), false);
+    // The command was run: the page goes on by itself, without loading it again.
+    barred.node.permit();
+    await barred.page.run("t.click('Check again', 'dialog[open]')");
+    await barred.page.wait("t.top().includes('You still confirm every payment here.')", 'the form');
+    await barred.end();
+  },
+  // Only a person pauses training. Every other wait says what for, in plain words.
+  async trainwaits() {
+    const { node, page, open, shot, end } = await session();
+    const { status } = node.training;
+    const mine = cardOf('Your training');
+    const says = async (state, reason, run = true) => {
+      Object.assign(status.loop, { state, paused_reason: reason });
+      status.control = { ...status.control, run };
+      await open('wallet');
+      await open('training');
+      return page.run(`[${mine}.querySelector('b.big').textContent, ${mine}.querySelector('.pill').textContent, ${mine}.textContent]`);
+    };
+    for (const [state, reason, title, pill = 'Waiting'] of [
+      ['paused', 'the inference service is busy', 'Waiting: the AI model on this computer is busy'],
+      ['paused', 'no approved data source', 'Waiting: no training data is approved yet'],
+      ['paused', 'waiting before retrying the current parent and inputs', 'Waiting: a short break before the next try'],
+      ['paused', "The training service's node permission is missing: work/commit. Add it to this service's grant.", 'Waiting: this computer needs your permission first'],
+      ['paused', 'No installed session key holds the training permissions this filing needs.', 'Waiting: this computer has no key for it yet'],
+      ['paused', 'waiting for a colder room', 'Waiting: a colder room'],
+      ['paused', 'internal: /private/state.json is odd', 'Waiting: something on this computer is not ready yet'],
+      ['error', 'node unavailable: busy', 'Waiting: the node on this computer does not answer yet'],
+      ['submitted', 'Registration is unconfirmed. Checking the signed ID again. The next check is in 30 seconds.', 'Waiting: a block that takes your improvement', 'Running'],
+      ['waiting-window', null, 'Waiting: the next round', 'Running']]) {
+      const [big, label, all] = await says(state, reason);
+      assert.deepEqual([big, label], [title, pill], reason);
+      assert.equal(/paused/i.test(all), false, `${reason}: ${all}`);
+      if (/permission is missing/.test(reason)) { assert.ok(await page.run(`Boolean(t.button('Show how', ${mine}))`)); await shot('train-waits'); }
+      if (/session key/.test(reason)) assert.ok(await page.run(`Boolean(t.button('Train with this machine', ${mine}))`));
+      if (/no approved data/.test(reason)) assert.ok(await page.run(`Boolean(t.button('Choose data', ${mine}))`));
+    }
+    const [big, label] = await says('stopped', 'control.json run is false', false);
+    assert.deepEqual([big, label], ['Training paused', 'Paused']);
+    assert.ok(await page.run(`Boolean(t.button('Resume training', ${mine}))`));
+    assert.deepEqual(await page.run(RULES), []);
+    await shot('train-paused');
+    await end();
+  },
+  // A phone in the light look: nothing scrolls sideways, and the keyboard reaches every control with a visible ring.
+  async keyphone() {
+    const { node, page, open, shot, end } = await session({ unpaid: true }, { width: 390, height: 844, scale: 2, mobile: true, theme: 'light' });
+    const fits = async name => {
+      assert.equal(await page.run("[...document.querySelectorAll('.scroller, main, .card-body, dialog[open], dialog[open] .dialog-body, dialog[open] footer')].filter(node => node.scrollWidth > node.clientWidth + 1).map(node => node.className || node.tagName).join(', ')"), '', name);
+      assert.deepEqual(await page.run(RULES), [], name);
+      await shot(`phone-${name}`);
+    };
+    await open('wallet/security');
+    await page.run(`${cardOf('Training machines')}.scrollIntoView()`);
+    await fits('machines');
+    await page.run(`t.button('Renew', ${cardOf('Training machines')}).click()`);
+    await page.wait("t.top().includes('Locked each time')", 'the form');
+    await fits('train-form');
+    // Tab from the first field: each stop is a control of this dialog, and it is outlined.
+    await page.run("document.querySelector('dialog[open] input[name=label]').focus()");
+    const stops = [];
+    for (let i = 0; i < 12; i += 1) {
+      await page.on('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
+      await page.on('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
+      stops.push(await page.run(`(() => { const at = document.activeElement; const ring = getComputedStyle(at).outlineStyle !== 'none' || getComputedStyle(at.closest('.control') ?? at).borderColor === getComputedStyle(document.querySelector('dialog[open] .control:focus-within') ?? at).borderColor;
+        return [at.textContent.trim() || at.name || at.getAttribute('aria-label'), ring || at === document.body]; })()`));
+    }
+    assert.ok(stops.some(([name]) => name === 'Prepare for review'), JSON.stringify(stops));
+    assert.ok(stops.every(([, ring]) => ring), JSON.stringify(stops));
+    await page.run("t.click('Prepare for review')");
+    await page.wait("t.top().includes('Approve this computer')", 'the command');
+    await fits('train-command');
+    await page.run("t.click('Cancel request', 'dialog[open]')");
+    await page.wait("!document.querySelector('dialog[open]')", 'the list');
+    await page.run("t.click('Add another computer', 'main')");
+    await page.wait("t.top().includes('Join files')", 'the files');
+    await fits('add-files');
+    await page.run("document.querySelector('dialog[open]').close()");
+    await open('wallet');
+    await page.run("t.click('Set up payments from this page', 'main')");
+    await page.wait("t.top().includes('You still confirm every payment here.')", 'the payments form');
+    await fits('pay-form');
     await end();
   },
   async codec() {

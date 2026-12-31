@@ -79,7 +79,7 @@ pub(in crate::local) fn core(
     core_with_limit(net, sender, sponsor, action, 500_000)
 }
 
-pub(super) fn core_with_limit(
+pub(in crate::local) fn core_with_limit(
     net: Net,
     sender: TxParticipant,
     sponsor: Option<TxParticipant>,

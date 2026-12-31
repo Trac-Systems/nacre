@@ -5,7 +5,7 @@ use std::io;
 
 use nacre_codec::Hash;
 use nacre_crypto::{HybridSecretKey, Net};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::{
     journal::{Budget, Debit, GrantId, Journal},
@@ -18,14 +18,14 @@ use super::{
 
 const POLICY_BYTES: u64 = 256 * 1024;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct PolicyFile {
     version: u8,
     grants: Vec<Grant>,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Grant {
     principal: String,
@@ -42,7 +42,7 @@ struct Grant {
     expiry: u64,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct AssetCap {
     asset: Hash,
@@ -75,7 +75,7 @@ impl Grant {
 
 /// The approved local session policy in the data directory, if any.
 pub(super) struct Sessions {
-    root: Option<Root>,
+    data: Root,
 }
 
 impl Sessions {
@@ -91,12 +91,19 @@ impl Sessions {
     }
 
     pub(super) fn open(data: &Root) -> Result<Self, Code> {
-        let root = match data.wallet_sessions() {
-            Ok(root) => Some(root),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-            Err(error) => return Err(storage(error)),
-        };
-        Ok(Self { root })
+        let sessions = Self { data: data.clone() };
+        sessions.root()?;
+        Ok(sessions)
+    }
+
+    // Reopen from the pinned parent. The first seed can arrive while the
+    // node is running, and a substituted link must never redirect custody.
+    fn root(&self) -> Result<Option<Root>, Code> {
+        match self.data.wallet_sessions() {
+            Ok(root) => Ok(Some(root)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(storage(error)),
+        }
     }
 
     /// Register each approved accounting grant for the active domain.
@@ -114,7 +121,7 @@ impl Sessions {
     }
 
     fn policy(&self) -> Result<Vec<Grant>, Code> {
-        let Some(root) = &self.root else {
+        let Some(root) = &self.root()? else {
             return Ok(Vec::new());
         };
         let bytes = match private::read(root, "policy.json", POLICY_BYTES) {
@@ -122,7 +129,11 @@ impl Sessions {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(error) => return Err(storage(error)),
         };
-        let policy: PolicyFile = serde_json::from_slice(&bytes).map_err(|_| Code::Unverified)?;
+        Self::parse_policy(&bytes)
+    }
+
+    fn parse_policy(bytes: &[u8]) -> Result<Vec<Grant>, Code> {
+        let policy: PolicyFile = serde_json::from_slice(bytes).map_err(|_| Code::Unverified)?;
         let mut ids = std::collections::BTreeSet::new();
         let mut owners = std::collections::BTreeSet::new();
         if policy.version != 1
@@ -189,7 +200,7 @@ impl Sessions {
     /// and Ed25519 seeds in `key-<account>-<key_id>.seed`. Without one the
     /// node cannot sign, and the request needs the human path.
     pub(super) fn signer(&self, account: Hash, key_id: u32) -> Result<HybridSecretKey, Code> {
-        let root = self.root.as_ref().ok_or(Code::HumanActionRequired)?;
+        let root = &self.root()?.ok_or(Code::HumanActionRequired)?;
         let name = format!(
             "key-{}-{key_id}.seed",
             blake3::Hash::from_bytes(account).to_hex()
@@ -223,3 +234,82 @@ fn storage(error: io::Error) -> Code {
 mod status;
 pub(super) use status::{STATUS, start as status};
 pub(super) mod training;
+
+/// Add exactly one approved accounting row to an otherwise unchanged policy.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Addition {
+    pub principal: String,
+    pub account: Hash,
+    pub grant: Hash,
+    pub network: u32,
+    pub fork: u32,
+    pub requests: u32,
+    pub fees: u128,
+    pub spend: u128,
+    pub expiry: u64,
+}
+impl Addition {
+    fn matches(&self, row: &Grant, id: u32) -> bool {
+        row.key_id == id
+            && row.grant == self.grant
+            && row.account == self.account
+            && row.principal == self.principal
+            && row.network == self.network
+            && row.fork == self.fork
+            && row.fees == self.fees
+            && row.spend == self.spend
+            && row.requests == self.requests
+            && row.expiry == self.expiry
+            && row.assets.is_empty()
+    }
+    pub(super) fn include(&self, current: Option<&[u8]>, id: u32) -> Result<Vec<u8>, Code> {
+        let mut grants = current
+            .map(Sessions::parse_policy)
+            .transpose()?
+            .unwrap_or_default();
+        if grants.iter().any(|row| {
+            row.grant == self.grant
+                || (row.key_id == id
+                    && row.account == self.account
+                    && row.network == self.network
+                    && row.fork == self.fork)
+        }) {
+            return Err(Code::Busy);
+        }
+        grants.push(Grant {
+            principal: self.principal.clone(),
+            account: self.account,
+            grant: self.grant,
+            key_id: id,
+            network: self.network,
+            fork: self.fork,
+            requests: self.requests,
+            fees: self.fees,
+            spend: self.spend,
+            expiry: self.expiry,
+            assets: vec![],
+        });
+        let bytes =
+            serde_json::to_vec(&PolicyFile { version: 1, grants }).map_err(|_| Code::Internal)?;
+        if bytes.len() as u64 > POLICY_BYTES {
+            return Err(Code::TooLarge);
+        }
+        Sessions::parse_policy(&bytes)?;
+        Ok(bytes)
+    }
+    pub(super) fn check(&self, sessions: &Sessions, id: u32) -> Result<Limits, Code> {
+        let rows = sessions.policy()?;
+        let mut found = rows.iter().filter(|row| {
+            row.key_id == id
+                && row.account == self.account
+                && row.network == self.network
+                && row.fork == self.fork
+        });
+        let row = found.next().ok_or(Code::PermissionDenied)?;
+        if !self.matches(row, id) || found.next().is_some() {
+            return Err(Code::PermissionDenied);
+        }
+        row.limits()
+    }
+}

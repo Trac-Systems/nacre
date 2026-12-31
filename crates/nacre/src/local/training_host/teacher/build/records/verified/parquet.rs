@@ -1,3 +1,4 @@
+use crate::local::Verification as Verify;
 use std::io::{self, Read, Seek, SeekFrom};
 
 use super::{
@@ -11,7 +12,7 @@ mod page;
 
 fn io_read(error: io::Error) -> Code {
     if error.kind() == io::ErrorKind::UnexpectedEof {
-        Code::Unverified
+        Verify::ParquetEof.refuse()
     } else {
         io_code(error)
     }
@@ -39,13 +40,13 @@ fn metadata(
 ) -> Result<footer::Footer, Code> {
     const MAGIC: [u8; 4] = *b"PAR1";
     if pin.bytes < 12 {
-        return Err(Code::Unverified);
+        return Err(Verify::ParquetLength.refuse());
     }
     input.seek(SeekFrom::Start(0)).map_err(io_code)?;
     let mut marker = [0; 4];
     input.read_exact(&mut marker).map_err(io_read)?;
     if marker != MAGIC {
-        return Err(Code::Unverified);
+        return Err(Verify::ParquetStart.refuse());
     }
     input
         .seek(SeekFrom::Start(pin.bytes - 8))
@@ -54,16 +55,19 @@ fn metadata(
     input.read_exact(&mut length).map_err(io_read)?;
     input.read_exact(&mut marker).map_err(io_read)?;
     if marker != MAGIC {
-        return Err(Code::Unverified);
+        return Err(Verify::ParquetEnd.refuse());
     }
     let size = u32::from_le_bytes(length);
     let start = (pin.bytes - 8)
         .checked_sub(u64::from(size))
         .filter(|&start| start >= 4)
-        .ok_or(Code::Unverified)?;
+        .ok_or_else(|| Verify::FooterLength.refuse())?;
     input.seek(SeekFrom::Start(start)).map_err(io_code)?;
     let raw = read_bytes(input, size as usize, resources)?;
-    let name = pin.column.as_deref().ok_or(Code::Unverified)?;
+    let name = pin
+        .column
+        .as_deref()
+        .ok_or_else(|| Verify::TextPin.refuse())?;
     footer::read(&raw, start, name, resources)
 }
 
@@ -75,7 +79,11 @@ pub(in super::super) fn read(
 ) -> Result<ResultPin, Code> {
     let resources = replay.resources;
     let limit = replay.limits.record_bytes;
-    let basename = pin.path.rsplit('/').next().ok_or(Code::Unverified)?;
+    let basename = pin
+        .path
+        .rsplit('/')
+        .next()
+        .ok_or_else(|| Verify::FetchPath.refuse())?;
     let mut budget = Budget::new(replay.remaining, pin.bytes, replay.limits.ratio);
     let footer = metadata(input, pin, resources)?;
     if u128::from(footer.rows) * 2 > u128::from(budget.allowance()) {
@@ -102,11 +110,11 @@ pub(in super::super) fn read(
             resources.check(0)?;
             let text = text
                 .next(input, &mut budget, limit, resources)?
-                .ok_or(Code::Unverified)?;
+                .ok_or_else(|| Verify::TextRows.refuse())?;
             let id = match &mut id {
                 Some(id) => id
                     .next(input, &mut budget, limit, resources)?
-                    .ok_or(Code::Unverified)?,
+                    .ok_or_else(|| Verify::IdRows.refuse())?,
                 None => None,
             };
             for value in [text.as_deref(), id.as_deref()] {
@@ -136,7 +144,7 @@ pub(in super::super) fn read(
         }
         for column in std::iter::once(&mut text).chain(id.as_mut()) {
             if column.next(input, &mut budget, limit, resources)?.is_some() {
-                return Err(Code::Unverified);
+                return Err(Verify::ColumnEnd.refuse());
             }
             page_bytes = page_bytes
                 .checked_add(column.page_bytes)

@@ -259,6 +259,7 @@ impl Samples {
                     })
                 }
                 (_, "[H,128]" | "[PredictedLink,128]") => json!([]),
+                (_, "[TrainingKeyItem,16]") => json!([{"kind":"revoke","fingerprint":ABSENT}]),
                 (_, "Agent") => {
                     json!({"source":select,"profile":"inert","budget":budget,"signals":0})
                 }
@@ -1157,6 +1158,10 @@ fn check_mcp_without_decisions(
             "approval/list" | "approval/show" | "approval/approve" | "approval/deny" => "not-found",
             "wallet/new-account" | "work/mining-setup" | "work/mining-start"
             | "work/mining-stop" => "not-found",
+            "wallet/training-machines"
+            | "wallet/training-request"
+            | "wallet/training-join"
+            | "wallet/training-cancel" => "not-found",
             _ if CLOSED.contains(&name) => "unsupported",
             _ if row["human_guarded"] == true || row["handler_registered"] == true => {
                 "human-action-required"

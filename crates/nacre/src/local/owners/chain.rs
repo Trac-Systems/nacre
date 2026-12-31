@@ -22,7 +22,7 @@ pub(super) const CODECS: &[Codec] = &[
         "Receipt",
         Id::Transport(57),
         cap::<{ 79 + 32 * 290 }>,
-        nbe::<Receipt>,
+        receipt,
     ),
     Codec::new(
         "SnapshotIndex",
@@ -31,6 +31,14 @@ pub(super) const CODECS: &[Codec] = &[
         snapshot,
     ),
 ];
+
+fn receipt(context: &Context<'_>, bytes: u64, input: &mut dyn Read) -> Result<()> {
+    if context.block_authority()?.safety {
+        nbe::<nacre_ledger::evidence::SafetyReceipt>(context, bytes, input)
+    } else {
+        nbe::<Receipt>(context, bytes, input)
+    }
+}
 
 fn genesis(context: &Context<'_>, bytes: u64, input: &mut dyn Read) -> Result<()> {
     let raw = read_bytes(bytes, input)?;

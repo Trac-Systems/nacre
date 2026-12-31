@@ -91,6 +91,7 @@ mod tab_keys;
 mod tab_redeem;
 #[path = "local/human_tx/op69.rs"]
 mod tabs;
+mod training_keys;
 mod trials;
 mod verification;
 mod wallet_accounting;
@@ -180,6 +181,7 @@ mod stop;
 mod telemetry;
 mod title;
 mod training_host;
+pub(crate) use training_host::teacher::Verification;
 #[allow(dead_code, reason = "Some items await typed operation consumers.")]
 pub(crate) mod units;
 mod upgrades;

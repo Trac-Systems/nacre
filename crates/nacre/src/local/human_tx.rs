@@ -191,7 +191,7 @@ pub(super) fn run(
     let mut terminal = human_terminal()?;
     let launcher = approved(data)?;
     let root = launcher.root(RootKind::Data)?;
-    let subject = Launcher::subject(launcher.config(), Client::Cli)?;
+    let subject = crate::local::grants::access::prepare(&launcher, &mut terminal)?;
     let (result, shape) = with_wallet_archive(&launcher, |node, same_archive| {
         if node.conflict().is_some() {
             return Err(Code::Unverified.into());
@@ -785,7 +785,7 @@ fn signing_key(pin: &ReadPin<'_>, party: &TxParticipant, role: &Signer) -> Resul
     rule_key(rule, role)
 }
 
-fn rule_key(rule: &AuthRule, role: &Signer) -> Result<PublicKey, Code> {
+pub(super) fn rule_key(rule: &AuthRule, role: &Signer) -> Result<PublicKey, Code> {
     let primary = match (rule, role) {
         (AuthRule::Recovery { primary, .. }, Signer::Master) => primary.as_ref(),
         (AuthRule::Recovery { recovery, .. }, Signer::Recovery) => recovery.as_ref(),
@@ -1009,7 +1009,7 @@ pub(super) struct Waiting {
     pub(super) transfer: Option<(Hash, Hash, u128)>,
 }
 
-/// Queued payments in the order of their IDs. Exam openings and score reports
+/// Queued payments by ID, preserving session-change nonce order. Exam openings and score reports
 /// stay private until a block carries them, so they are not listed. The queue
 /// itself is not pruned here.
 pub(super) fn waiting(data: &Root, pin: &ReadPin<'_>) -> Result<Vec<Waiting>, Code> {
@@ -1135,6 +1135,7 @@ fn pending_at(data: &Root, pin: &ReadPin<'_>, prune: bool) -> Result<Pending, Co
     let at = pin.at();
     let finalized = pin.finalized().map_or(0, |point| point.height);
     let mut available = Pending::default();
+    let mut reviews = std::collections::BTreeMap::<_, Vec<_>>::new();
     for name in queue_names(&queue)? {
         let stored = match private::read(
             &queue,
@@ -1181,8 +1182,30 @@ fn pending_at(data: &Root, pin: &ReadPin<'_>, prune: bool) -> Result<Pending, Co
             } else if op62::is_exam(tx.unsigned.tags()) {
                 available.exams.push(tx.raw.to_vec());
             } else {
+                if matches!(tx.unsigned.tags(), [3 | 4])
+                    && tx.unsigned.sender().signer == Signer::Master
+                {
+                    let sender = &tx.unsigned.sender().participant;
+                    reviews
+                        .entry((sender.account, sender.lane))
+                        .or_default()
+                        .push((sender.nonce, available.payments.len()));
+                }
                 available.payments.push(tx.raw.to_vec());
             }
+        }
+    }
+    // A list approved together can use consecutive nonces. Preserve ID
+    // order for unrelated queue entries and ties on the same nonce.
+    for changes in reviews.values_mut().filter(|v| v.len() > 1) {
+        let slots = changes.iter().map(|&(_, slot)| slot).collect::<Vec<_>>();
+        changes.sort_unstable();
+        let ordered = changes
+            .iter()
+            .map(|&(_, slot)| std::mem::take(&mut available.payments[slot]))
+            .collect::<Vec<_>>();
+        for (slot, raw) in slots.into_iter().zip(ordered) {
+            available.payments[slot] = raw;
         }
     }
     Ok(available)
@@ -1263,6 +1286,64 @@ fn discard_damaged(queue: &Root, name: &str) {
     let _ = writeln!(io::stderr().lock(), "{message}");
 }
 
+/// Serialize a reviewed sequence against every local queue writer. Recheck
+/// competing senders and sponsors under the same lock used for publication.
+pub(super) fn with_session_queue<T>(
+    data: &Root,
+    pin: &ReadPin<'_>,
+    author: Hash,
+    count: usize,
+    run: impl FnOnce(&mut dyn FnMut(Hash, &[u8]) -> Result<(), Code>) -> Result<T, Failure>,
+) -> Result<T, Failure> {
+    let queue = data.wallet_pending(true).map_err(queue_io)?;
+    let _guard = lock_queue(data, &queue)?;
+    remove_staging(&queue)?;
+    let names = queue_names(&queue)?;
+    if names.len().saturating_add(count) > MAX_PENDING {
+        return Err(Code::LimitExceeded.into());
+    }
+    let policy = AuthorityPolicy::from_table(pin.parameters()).map_err(fees::quote_error)?;
+    for name in names {
+        let bytes = private::read(
+            &queue,
+            &name,
+            policy.large_tx_bytes as u64 + ANCHORED as u64,
+        )
+        .map_err(queue_io)?;
+        let tx = QueuedTx::read(&bytes, &name, policy)?;
+        if tx.domain != (pin.at().network, pin.at().fork)
+            || tx.unsigned.valid_until() <= pin.at().height
+            || !pin.history_matches(tx.id).is_empty()
+        {
+            continue;
+        }
+        if std::iter::once(&tx.unsigned.sender().participant)
+            .chain(tx.unsigned.sponsor())
+            .any(|p| p.account == author)
+            || matches!(
+                tx.unsigned.authority_action(),
+                Some(nacre_ledger::AuthorityAction::RevokeSessionKey { account, .. }
+                    | nacre_ledger::AuthorityAction::FinishRecovery { account }) if *account == author
+            )
+        {
+            return Err(Code::Busy.into());
+        }
+    }
+    run(&mut |id, bytes| {
+        let name = hex(id);
+        if QueuedTx::read(bytes, &name, policy)?
+            .unsigned
+            .sender()
+            .participant
+            .account
+            != author
+        {
+            return Err(Code::PermissionDenied);
+        }
+        publish(&queue, &name, bytes).map_err(queue_io)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use hyper::{HeaderMap, Method, header};
@@ -1319,7 +1400,15 @@ mod tests {
         let (sender_key, sender) = participant(1);
         let (sponsor_key, sponsor) = participant(2);
         let mut tx = policy.transaction_version().encode_to_vec();
-        let legacy = core(net, sender, Some(sponsor.clone()), &transfer());
+        // Both parties reveal their initial rules. Size the review against
+        // both maximum proofs instead of the single-party fixture budget.
+        let legacy = crate::local::daemon::tests::payment::core_with_limit(
+            net,
+            sender,
+            Some(sponsor.clone()),
+            &transfer(),
+            nacre_ledger::TX_UNITS,
+        );
         tx.extend_from_slice(&legacy[2..]);
         let history = |_| panic!("a transfer needs no dispute history");
         let make_review =

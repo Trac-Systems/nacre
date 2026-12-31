@@ -181,6 +181,9 @@ pub(super) trait PrivateTerminal {
     fn show_recovery_phrase(&mut self, phrase: &str) -> Result<()>;
     /// The terminal owns and clears any secret input buffers.
     fn secret(&mut self, prompt: Prompt) -> Result<&str>;
+    fn required_passphrase(&mut self) -> Result<&str> {
+        self.secret(Prompt::RecoveryPassphrase)
+    }
     fn recovery_phrase(&mut self) -> Result<&str> {
         Err(Error::Cancelled)
     }
@@ -204,8 +207,11 @@ pub(super) trait PrivateTerminal {
     reason = "The standalone wallet fixture uses a terminal double"
 )]
 pub(super) struct ConsoleTerminal {
-    tty: File,
+    // Drop order matters. Restore the terminal before closing the descriptor.
     input: SecretLine,
+    _mode: TerminalMode,
+    tty: File,
+    deadline: Instant,
     input_bytes: usize,
 }
 
@@ -299,7 +305,9 @@ impl ConsoleTerminal {
             }
         };
         Ok(Self {
+            _mode: TerminalMode::private(tty.as_raw_fd())?,
             tty,
+            deadline: Instant::now() + INTERACTION,
             input: SecretLine::default(),
             input_bytes: 0,
         })
@@ -352,6 +360,9 @@ impl ConsoleTerminal {
     pub(super) fn check_foreground(&self) -> Result<()> {
         use std::os::fd::AsRawFd;
 
+        if Instant::now() >= self.deadline {
+            return Err(Error::Expired);
+        }
         if foreground(self.tty.as_raw_fd()) {
             Ok(())
         } else {
@@ -359,18 +370,38 @@ impl ConsoleTerminal {
         }
     }
 
-    fn read(&mut self, prompt: &str, budget: usize) -> Result<SecretLine> {
-        use std::os::fd::AsRawFd;
+    // Discard type-ahead without losing a cancellation during preparation.
+    pub(super) fn discard_early_input(&mut self) -> Result<()> {
+        self.check_foreground()?;
+        while self.unlock_input_ready(Duration::ZERO)? {
+            self.check_foreground()?;
+            let mut byte = [0];
+            let count = self.tty.read(&mut byte).map_err(|_| Error::Cancelled)?;
+            let cancelled = matches!(byte[0], 3 | 4 | 27);
+            erase(&mut byte[0]);
+            if cancelled || count == 0 {
+                return Err(Error::Cancelled);
+            }
+        }
+        Ok(())
+    }
 
+    fn read(&mut self, prompt: &str, budget: usize) -> Result<SecretLine> {
         self.clear_secret();
-        let mut mode = TerminalMode::private(self.tty.as_raw_fd())?;
+        self.check_foreground()?;
+        self.discard_early_input()?;
         let result = (|| {
             self.tty
                 .write_all(prompt.as_bytes())
+                .and_then(|()| self.tty.flush())
                 .map_err(|_| Error::Io)?;
             let mut line = SecretLine::default();
             loop {
                 let mut byte = [0];
+                self.check_foreground()?;
+                if !self.unlock_input_ready(Duration::from_secs(1))? {
+                    continue;
+                }
                 let count = self.tty.read(&mut byte).map_err(|_| Error::Cancelled)?;
                 let value = byte[0];
                 erase(&mut byte[0]);
@@ -383,7 +414,6 @@ impl ConsoleTerminal {
                 }
             }
         })();
-        mode.restore()?;
         self.tty.write_all(b"\n").map_err(|_| Error::Io)?;
         result
     }
@@ -415,13 +445,27 @@ impl PrivateTerminal for ConsoleTerminal {
         self.read_secret(prompt, self.input_bytes)
     }
 
+    fn required_passphrase(&mut self) -> Result<&str> {
+        let mut prompt =
+            "This wallet has a recovery passphrase. Enter it now. Do not enter recovery words. ";
+        loop {
+            if !self.read_secret(prompt, self.input_bytes)?.is_empty() {
+                break;
+            }
+            prompt = "Passphrase required. Enter it or cancel. ";
+        }
+        std::str::from_utf8(&self.input.0).map_err(|_| Error::Cancelled)
+    }
+
     fn recovery_phrase(&mut self) -> Result<&str> {
         self.read_secret("Recovery phrase: ", self.input_bytes.min(24 * 9 * 4))
     }
 
     fn warn(&mut self, message: &str) -> Result<()> {
         self.check_foreground()?;
-        writeln!(self.tty, "{message}").map_err(Error::native_io)
+        writeln!(self.tty, "{message}")
+            .and_then(|()| self.tty.flush())
+            .map_err(Error::native_io)
     }
 
     fn repeat_password(&mut self) -> Result<&str> {
@@ -459,10 +503,8 @@ impl ConsoleTerminal {
         &mut self,
         primary: &mut UnlockedPrimary<'_, impl Fn() -> Instant>,
     ) -> Result<()> {
-        use std::os::fd::AsRawFd;
-
         self.clear_secret();
-        let mut mode = TerminalMode::private(self.tty.as_raw_fd())?;
+        self.discard_early_input()?;
         self.warn("Wallet unlocked for this terminal interaction. Press Enter to lock it.")?;
         loop {
             self.check_foreground()?;
@@ -486,7 +528,7 @@ impl ConsoleTerminal {
             }
         }
         primary.key = None;
-        mode.restore()
+        Ok(())
     }
 
     fn unlock_input_ready(&self, timeout: Duration) -> Result<bool> {
@@ -561,11 +603,14 @@ struct TerminalMode {
 #[allow(unsafe_code)]
 impl TerminalMode {
     fn private(fd: std::os::fd::RawFd) -> Result<Self> {
-        use nix::libc;
-
         if !foreground(fd) {
             return Err(Error::Cancelled);
         }
+        Self::protect(fd)
+    }
+
+    fn protect(fd: std::os::fd::RawFd) -> Result<Self> {
+        use nix::libc;
         let mut original = std::mem::MaybeUninit::uninit();
         // SAFETY: tcgetattr initializes the termios on success. The
         // changed settings are kept in a guard tied to this open terminal.
@@ -589,9 +634,26 @@ impl TerminalMode {
     }
 
     fn restore(&mut self) -> Result<()> {
-        // SAFETY: The terminal is still open and the settings came from it.
-        if unsafe { nix::libc::tcsetattr(self.fd, nix::libc::TCSAFLUSH, &self.original) } != 0 {
-            return Err(Error::Io);
+        use nix::libc;
+        // A terminal taken out of the foreground must still regain its
+        // original mode. Block SIGTTOU only on this thread while restoring.
+        // SAFETY: the saved settings came from this still-open terminal.
+        // Both signal masks are initialized by libc before they are read.
+        unsafe {
+            let mut mask = std::mem::MaybeUninit::uninit();
+            let mut saved = std::mem::MaybeUninit::uninit();
+            if libc::sigemptyset(mask.as_mut_ptr()) != 0
+                || libc::sigaddset(mask.as_mut_ptr(), libc::SIGTTOU) != 0
+                || libc::pthread_sigmask(libc::SIG_BLOCK, mask.as_ptr(), saved.as_mut_ptr()) != 0
+            {
+                return Err(Error::Io);
+            }
+            let status = libc::tcsetattr(self.fd, libc::TCSAFLUSH, &self.original);
+            if libc::pthread_sigmask(libc::SIG_SETMASK, saved.as_ptr(), std::ptr::null_mut()) != 0
+                || status != 0
+            {
+                return Err(Error::Io);
+            }
         }
         self.restore = false;
         Ok(())
@@ -609,9 +671,9 @@ impl Drop for TerminalMode {
 
 #[cfg(windows)]
 pub(super) struct ConsoleTerminal {
+    input: Option<PrivateLine>,
     console: PrivateConsole,
     output: std::fs::File,
-    input: Option<PrivateLine>,
     max_input_bytes: usize,
     deadline: Instant,
     cancel: &'static Cancellation,
@@ -629,6 +691,7 @@ impl ConsoleTerminal {
     }
 
     fn read(&mut self, prompt: &str, max_bytes: usize) -> Result<PrivateLine> {
+        self.discard_early_input()?;
         let input = self.console.begin_input().map_err(windows_io)?;
         input.write_prompt(prompt).map_err(windows_io)?;
         input
@@ -705,6 +768,9 @@ impl ConsoleTerminal {
     /// attached to the console it opened. Windows has no background process
     /// group, so this is the counterpart of the Unix foreground check.
     pub(super) fn check_foreground(&self) -> Result<()> {
+        if Instant::now() >= self.deadline {
+            return Err(Error::Expired);
+        }
         if cancellation_requested(self.cancel).unwrap_or(true)
             || self.console.check_attached().is_err()
         {
@@ -755,7 +821,7 @@ impl ConsoleTerminal {
     }
 
     fn with_console(
-        console: PrivateConsole,
+        mut console: PrivateConsole,
         max_input_bytes: usize,
         deadline: Instant,
         cancel: Option<&'static Cancellation>,
@@ -779,6 +845,7 @@ impl ConsoleTerminal {
             Some(cancel) => cancel,
             None => install_console_cancel().map_err(windows_io)?,
         };
+        console.protect_interaction().map_err(windows_io)?;
         Ok(Self {
             console,
             output,
@@ -817,11 +884,26 @@ impl ConsoleTerminal {
     }
 }
 
-/// The longest human interaction on the Windows private console. Unix input
-/// has no deadline; this bound only keeps an abandoned console from waiting
-/// forever.
 #[cfg(windows)]
+impl ConsoleTerminal {
+    pub(super) fn discard_early_input(&mut self) -> Result<()> {
+        self.check_foreground()?;
+        self.console
+            .discard_early_input()
+            .map_err(|_| Error::Cancelled)
+    }
+}
+
 const INTERACTION: Duration = Duration::from_secs(24 * 60 * 60);
+
+impl ConsoleTerminal {
+    #[allow(dead_code, reason = "Standalone custody tests omit local enrollment")]
+    pub(super) fn shorten_interaction(&mut self, remaining: Duration) {
+        if let Some(deadline) = Instant::now().checked_add(remaining) {
+            self.deadline = self.deadline.min(deadline);
+        }
+    }
+}
 
 #[cfg(windows)]
 impl PrivateTerminal for ConsoleTerminal {
@@ -846,6 +928,18 @@ impl PrivateTerminal for ConsoleTerminal {
         };
         let line = self.read(label, self.max_input_bytes)?;
         Ok(self.input.insert(line).as_str())
+    }
+
+    fn required_passphrase(&mut self) -> Result<&str> {
+        let mut prompt =
+            "This wallet has a recovery passphrase. Enter it now. Do not enter recovery words. ";
+        loop {
+            if !self.read_secret(prompt, self.max_input_bytes)?.is_empty() {
+                break;
+            }
+            prompt = "Passphrase required. Enter it or cancel. ";
+        }
+        Ok(self.input.as_ref().ok_or(Error::Cancelled)?.as_str())
     }
 
     fn recovery_phrase(&mut self) -> Result<&str> {
@@ -2391,7 +2485,7 @@ impl LockedWallet {
     ) -> Result<T> {
         require_signing_net(known.net, installed)?;
         let duration = limits.duration()?;
-        let key = self.unlock_primary(known, &mut limits.available, terminal)?;
+        let key = self.unlock_primary(known, &mut limits.available, terminal, true)?;
         timed_primary(key, known.net, duration, now, use_primary)
     }
 
@@ -2409,7 +2503,7 @@ impl LockedWallet {
         use_primary: impl FnOnce(TrainingPrimary<'_>, &mut Terminal) -> T,
     ) -> Result<T> {
         require_signing_net(known.net, installed)?;
-        let key = self.unlock_primary(known, available, terminal)?;
+        let key = self.unlock_primary(known, available, terminal, true)?;
         Ok(use_primary(
             TrainingPrimary {
                 key: &key,
@@ -2435,7 +2529,7 @@ impl LockedWallet {
         use_primary: impl FnOnce(GrantPrimary<'_>, &mut Terminal) -> T,
     ) -> Result<T> {
         require_signing_net(known.net, installed)?;
-        let key = self.unlock_primary(known, available, terminal)?;
+        let key = self.unlock_primary(known, available, terminal, true)?;
         Ok(use_primary(
             GrantPrimary {
                 key: &key,
@@ -2459,11 +2553,40 @@ impl LockedWallet {
         use_primary: impl FnOnce(TransactionPrimary<'_>, &mut Terminal) -> T,
     ) -> Result<T> {
         require_signing_net(known.net, installed)?;
-        let key = self.unlock_primary(known, available, terminal)?;
+        let key = self.unlock_primary(known, available, terminal, true)?;
         Ok(use_primary(
             TransactionPrimary {
                 key: &key,
                 net: known.net,
+            },
+            terminal,
+        ))
+    }
+
+    /// One short foreground unlock. The caller reviews the account together
+    /// with the changes and can only sign sole session adds and revocations.
+    #[allow(dead_code, reason = "Standalone custody tests omit local enrollment")]
+    pub(super) fn with_session_primary<T>(
+        self,
+        known: Account,
+        installed: InstalledNet,
+        available: &mut Available,
+        terminal: &mut ConsoleTerminal,
+        author: Hash,
+        review: impl FnOnce(SessionPrimary<'_>, &mut ConsoleTerminal) -> T,
+    ) -> Result<T> {
+        require_signing_net(known.net, installed)?;
+        let key = self.unlock_primary(known, available, terminal, false)?;
+        let deadline = Instant::now()
+            .checked_add(Duration::from_secs(900))
+            .ok_or(Error::Duration)?;
+        terminal.deadline = terminal.deadline.min(deadline);
+        Ok(review(
+            SessionPrimary {
+                key: &key,
+                net: known.net,
+                author,
+                deadline,
             },
             terminal,
         ))
@@ -2474,6 +2597,7 @@ impl LockedWallet {
         known: Account,
         available: &mut Available,
         terminal: &mut impl PrivateTerminal,
+        confirm: bool,
     ) -> Result<HybridSecretKey> {
         let file = self.read_bytes(available)?;
         let file_len = file.len();
@@ -2484,17 +2608,24 @@ impl LockedWallet {
             available.charge(keystore_work(work, password.len()))
         });
         terminal.clear_secret();
+        if matches!(decrypted, Err(Error::Authentication)) {
+            terminal.warn("Check your wallet password.")?;
+        }
         let decrypted = decrypted?;
         drop(file);
         available.charge(1)?;
         let wallet = Wallet::parse(decrypted.expose())?;
-        let index = wallet
-            .inspect(known, None, available, &cancelled)?
-            .ok_or(Error::WatchOnly)?;
+        let selected = wallet.inspect(known, None, available, &cancelled);
+        if matches!(selected, Err(Error::WrongAccount)) {
+            terminal.warn("Check the recovery passphrase and selected account.")?;
+        }
+        let index = selected?.ok_or(Error::WatchOnly)?;
         let entropy = wallet.entropy.ok_or(Error::InvalidDescriptor)?;
-        terminal.confirm_account(known)?;
+        if confirm {
+            terminal.confirm_account(known)?;
+        }
         let passphrase = if wallet.needs_passphrase {
-            let passphrase = terminal.secret(Prompt::RecoveryPassphrase)?;
+            let passphrase = terminal.required_passphrase()?;
             if passphrase.is_empty() {
                 terminal.clear_secret();
                 return Err(Error::PassphraseRequired);
@@ -2506,7 +2637,11 @@ impl LockedWallet {
         let seed = recovery_seed(entropy, passphrase, file_len, available, &cancelled);
         terminal.clear_secret();
         let seed = seed?;
-        wallet.inspect(known, Some(&seed), available, &cancelled)?;
+        let checked = wallet.inspect(known, Some(&seed), available, &cancelled);
+        if matches!(checked, Err(Error::WrongAccount)) {
+            terminal.warn("Check the recovery passphrase and selected account.")?;
+        }
+        checked?;
         checkpoint(&cancelled)?;
         available.charge(HYBRID_KEY_WORK)?;
         Ok(seed.derive_hybrid(index, 0)?)
@@ -2640,6 +2775,46 @@ impl GrantPrimary<'_> {
             return Err(Error::UnsupportedDescriptor);
         }
         Ok(self.key.sign(message)?)
+    }
+}
+
+#[allow(dead_code, reason = "Standalone custody tests omit local enrollment")]
+pub(super) struct SessionPrimary<'a> {
+    key: &'a HybridSecretKey,
+    net: Net,
+    author: Hash,
+    deadline: Instant,
+}
+
+#[allow(dead_code, reason = "Standalone custody tests omit local enrollment")]
+impl SessionPrimary<'_> {
+    pub(super) fn public_key(&self) -> Result<PublicKey> {
+        Ok(self.key.public_key()?)
+    }
+    pub(super) fn sign_change(
+        &self,
+        core: &[u8],
+        policy: nacre_ledger::AuthorityPolicy,
+    ) -> Result<nacre_crypto::Witness> {
+        let tx = nacre_ledger::UnsignedTx::read(core, policy)?;
+        if tx.sender().participant.account != self.author
+            || tx.sender().signer != nacre_ledger::Signer::Master
+            || tx.sponsor().is_some()
+            || !matches!(tx.tags(), [3 | 4])
+            || tx.tip() != 0
+        {
+            return Err(Error::UnsupportedDescriptor);
+        }
+        let message = nacre_crypto::SigningMessage::from_core_version(
+            self.net,
+            nacre_crypto::SigningPurpose::Tx,
+            policy.transaction_version(),
+            core,
+        )?;
+        if Instant::now() >= self.deadline {
+            return Err(Error::Expired);
+        }
+        Ok(self.key.sign(&message)?)
     }
 }
 
@@ -2998,4 +3173,52 @@ fn coordinates(
         }
     }
     Ok(primary)
+}
+
+#[cfg(all(test, unix))]
+#[test]
+#[allow(unsafe_code)]
+fn private_mode_covers_the_wait_and_flushes_typeahead_on_exit() {
+    use nix::libc;
+    use std::{
+        os::fd::{AsRawFd, FromRawFd},
+        ptr,
+    };
+    let (mut master, mut slave) = (-1, -1);
+    // SAFETY: openpty writes two distinct, owned descriptors on success.
+    let (mut master, slave) = unsafe {
+        assert_eq!(
+            libc::openpty(
+                &mut master,
+                &mut slave,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut()
+            ),
+            0
+        );
+        (File::from_raw_fd(master), File::from_raw_fd(slave))
+    };
+    let fd = slave.as_raw_fd();
+    let mode = || {
+        let mut settings = std::mem::MaybeUninit::uninit();
+        // SAFETY: the slave is open and tcgetattr initializes settings.
+        unsafe {
+            assert_eq!(libc::tcgetattr(fd, settings.as_mut_ptr()), 0);
+            settings.assume_init().c_lflag
+        }
+    };
+    let before = mode();
+    {
+        let _guard = TerminalMode::protect(fd).unwrap();
+        assert_eq!(mode() & (libc::ECHO | libc::ICANON | libc::ISIG), 0);
+        master.write_all(b"early\n").unwrap();
+    }
+    assert_eq!(mode(), before);
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+    let mut fds = [
+        PollFd::new(&slave, PollFlags::IN),
+        PollFd::new(&master, PollFlags::IN),
+    ];
+    assert_eq!(poll(&mut fds, Some(&Timespec::default())).unwrap(), 0);
 }

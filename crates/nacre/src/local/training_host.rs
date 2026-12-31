@@ -58,7 +58,7 @@ pub(super) use producer::{publish, trial_hold};
 
 const POLICY_BYTES: u64 = 256 * 1024;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct PolicyFile {
     version: u8,
@@ -85,7 +85,11 @@ struct Grant {
     #[serde(default)]
     opening_millis: Option<u64>,
     build_payload: Option<Hash>,
-    #[serde(default, deserialize_with = "present_teacher_methods")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_teacher_methods"
+    )]
     teacher_build: Option<Vec<teacher::Method>>,
     #[serde(
         default,
@@ -356,7 +360,7 @@ pub(in crate::local) fn principal_status(
         else {
             return Err(Code::Internal);
         };
-        return Ok(principal_value(principal, super::codec::Value::Null));
+        return Ok(principal_value(principal, super::codec::Value::Null, None));
     }
     let (node, intent, _, control) = call.into_parts_with_control::<Node>()?;
     let read = intent.read()?;
@@ -364,10 +368,19 @@ pub(in crate::local) fn principal_status(
     let approval = node
         .13
         .work_approval(&read.principal, net, read.at.height, control.journal)?;
-    Ok(principal_value(&read.principal, approval))
+    let author = match node.13.grant(&read.principal, net) {
+        Ok(grant) => Some(grant.account),
+        Err(Code::HumanActionRequired) => None,
+        Err(code) => return Err(code),
+    };
+    Ok(principal_value(&read.principal, approval, author))
 }
 
-fn principal_value(principal: &str, approval: super::codec::Value) -> super::codec::Value {
+fn principal_value(
+    principal: &str,
+    approval: super::codec::Value,
+    author: Option<Hash>,
+) -> super::codec::Value {
     use super::{
         jobs::principal_key,
         title::{hash, object, text},
@@ -375,6 +388,10 @@ fn principal_value(principal: &str, approval: super::codec::Value) -> super::cod
     object([
         ("principal", text(principal)),
         ("work_account", hash(principal_key(principal))),
+        (
+            "training_account",
+            author.map_or(super::codec::Value::Null, hash),
+        ),
         ("work_approval", approval),
     ])
 }
@@ -668,6 +685,10 @@ impl TrainingHost {
             Err(Code::HumanActionRequired) => Ok(false),
             Err(code) => Err(code),
         }
+    }
+
+    pub(super) fn configured(&self) -> bool {
+        self.root.is_some()
     }
 
     fn root(&self) -> Result<&Root, Code> {
@@ -1059,7 +1080,13 @@ pub(super) fn dedicated_filing(
         return Ok(());
     };
     let grant = match node.13.grant(owner, check.net) {
-        Ok(grant) if grant.teacher_build.is_some() => grant,
+        Ok(grant)
+            if grant.teacher_build.is_some()
+                || super::training_keys::install::training_id(&node.2, grant.account)?
+                    .is_some() =>
+        {
+            grant
+        }
         Ok(_) | Err(Code::HumanActionRequired) => return Ok(()),
         Err(code) => return Err(code),
     };
@@ -1067,6 +1094,29 @@ pub(super) fn dedicated_filing(
         return Err(Code::PermissionDenied);
     }
     dedicated_cli(check, &grant)?;
+    if let Some(key_id) = super::training_keys::install::training_id(&node.2, grant.account)? {
+        if !matches!(check.identity, Identity::Scoped { invoking, .. }
+            if invoking.client == super::grants::Client::Cli)
+        {
+            return Err(Code::PermissionDenied);
+        }
+        let pin = snapshot(node)?;
+        let row = super::training_keys::install::managed(
+            node,
+            &pin,
+            owner,
+            grant.account,
+            key_id,
+            false,
+        )?
+        .ok_or(Code::PermissionDenied)?;
+        let limits = row.check(&node.20, key_id)?;
+        if check.operation == "work/reveal"
+            && journal.usage(limits.grant)?.requests >= limits.caps.requests
+        {
+            return Err(Code::LimitExceeded);
+        }
+    }
     if check.operation == "work/reveal" {
         let id = super::branch::hash(check.input, "commit")?;
         let usage = journal.metered().map_err(journal_error)?;
@@ -1289,5 +1339,256 @@ mod payload_tests {
             read_exact_chunks(Counted(8), 8, Instant::now(), |_| {}),
             Err(Code::LimitExceeded)
         );
+    }
+}
+
+/// Only existing dedicated service subjects participate in host setup.
+pub(super) fn services(data: &Root, net: Net) -> Result<Vec<(String, String)>, Code> {
+    let root = match data.open_dir("training") {
+        Ok(root) => root,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(vec![]),
+        Err(error) => return Err(storage(error)),
+    };
+    private::check_private_dir(&root).map_err(storage)?;
+    policy(Some(&root))?.into_iter().flat_map(|file|file.grants)
+        .filter(|grant|grant.matches(net) && grant.teacher_build.is_some())
+        .map(|grant| {
+            let author=super::training_keys::review::address(net, grant.account)?;
+            let fees=super::training_keys::review::money(grant.fees);
+            Ok((grant.principal, format!("Training account {author}. {} requests, {fees} in fees, {} device ms including {} opening ms, expiry block {}.",
+                grant.requests,grant.device_millis,grant.opening_millis.unwrap_or(0),grant.expiry)))
+        }).collect()
+}
+
+pub(super) fn service_for(data: &Root, net: Net, author: Hash) -> Result<String, Code> {
+    let root = match data.open_dir("training") {
+        Ok(root) => root,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok("training".into()),
+        Err(error) => return Err(storage(error)),
+    };
+    private::check_private_dir(&root).map_err(storage)?;
+    let mut matches = policy(Some(&root))?
+        .into_iter()
+        .flat_map(|file| file.grants)
+        .filter(|g| g.matches(net) && g.account == author && g.teacher_build.is_some());
+    let Some(grant) = matches.next() else {
+        return Ok("training".into());
+    };
+    if matches.next().is_some() {
+        return Err(Code::PermissionDenied);
+    }
+    Ok(grant.principal)
+}
+
+impl TrainingHost {
+    /// The first approved grant can land after daemon startup.
+    pub(super) fn open_if_created(&mut self, data: &Root) -> Result<(), Code> {
+        if self.root.is_none() {
+            let root = data.open_dir("training").map_err(storage)?;
+            private::check_private_dir(&root).map_err(storage)?;
+            self.enrollment = enrollment::Enrollments::open(Some(&root))?;
+            self.periods = period::Periods::open(Some(&root))?;
+            self.root = Some(root);
+        }
+        Ok(())
+    }
+    pub(super) fn binding(&self, principal: &str, net: Net) -> Result<Hash, Code> {
+        let grant = self.grant(principal, net)?;
+        Ok(*blake3::hash(&serde_json::to_vec(&grant).map_err(|_| Code::Internal)?).as_bytes())
+    }
+}
+
+/// Keep existing approvals and their counters. A new standalone grant is
+/// reviewed separately from model, data, payout and source approvals.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ServicePlan {
+    grant: Grant,
+    create: bool,
+    replace: Option<Hash>,
+}
+impl ServicePlan {
+    pub(super) fn build(
+        data: &Root,
+        session: &super::session::Addition,
+        interval: u64,
+        blocks: u64,
+        ids: [Hash; 2],
+        replace: Option<Hash>,
+    ) -> Result<Self, Code> {
+        let net = Net::new(session.network, session.fork).map_err(|_| Code::WrongBranch)?;
+        let root = match data.open_dir("training") {
+            Ok(root) => {
+                private::check_private_dir(&root).map_err(storage)?;
+                Some(root)
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(storage(error)),
+        };
+        if let Some(grant) = policy(root.as_ref())?
+            .into_iter()
+            .flat_map(|file| file.grants)
+            .find(|g| g.matches(net) && g.principal == session.principal)
+        {
+            if grant.account != session.account
+                || grant.teacher_build.is_none()
+                || grant.opening_millis.is_none_or(|v| v == 0)
+                || grant.work == grant.filing
+            {
+                return Err(Code::PermissionDenied);
+            }
+            let existing = Self {
+                grant,
+                create: false,
+                replace: None,
+            };
+            if let Some(expected) = replace {
+                if existing.binding()? != expected {
+                    return Err(Code::StaleReference);
+                }
+            } else {
+                return Ok(existing);
+            }
+        } else if replace.is_some() {
+            return Err(Code::StaleReference);
+        }
+        let grant = Grant {
+            principal: session.principal.clone(),
+            network: session.network,
+            fork: session.fork,
+            account: session.account,
+            work: ids[0],
+            filing: ids[1],
+            requests: session.requests,
+            expiry: session.expiry,
+            fees: session.fees,
+            device_millis: blocks.checked_mul(interval).ok_or(Code::LimitExceeded)?,
+            opening_millis: Some(interval),
+            build_payload: None,
+            teacher_build: Some(vec![
+                teacher::Method::WeightSpace,
+                teacher::Method::Gradient,
+            ]),
+            provision: Some(teacher::Provision::Teacher),
+            fetch_limits: None,
+            rebase: false,
+            objectives: Objectives {
+                repair: false,
+                bounties: false,
+                safety_reports: false,
+            },
+            reporter: None,
+            bounty: None,
+            period: None,
+            starts: Default::default(),
+        };
+        Ok(Self {
+            grant,
+            create: true,
+            replace,
+        })
+    }
+    pub(super) fn renewable(&self) -> Result<Option<Hash>, Code> {
+        self.create.then(|| self.binding()).transpose()
+    }
+    pub(super) fn expiry(&self) -> u64 {
+        self.grant.expiry
+    }
+    pub(super) fn describe(&self) -> String {
+        let g = &self.grant;
+        let methods = g
+            .teacher_build
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .map(|method| match method {
+                teacher::Method::WeightSpace => "weight space",
+                teacher::Method::Gradient => "gradient",
+                teacher::Method::Grow => "grow",
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let provision = match g.provision_mode() {
+            teacher::Provision::Teacher => "teacher",
+            teacher::Provision::Fetched => "fetched data",
+        };
+        let period = g
+            .period
+            .map_or_else(|| "in total".to_owned(), |n| format!("per {n} blocks"));
+        let enabled = |value| if value { "on" } else { "off" };
+        format!(
+            "{} training policy. Methods {methods}, provision {provision}, rebase {}, repair {}, bounties {}, reports {}. {} requests, {} in fees and {} device ms including {} opening ms {period}, first invalid block {}.",
+            if self.replace.is_some() {
+                "Renew with fresh accounting IDs for the"
+            } else if self.create {
+                "Create"
+            } else {
+                "Keep"
+            },
+            enabled(g.rebase),
+            enabled(g.objectives.repair),
+            enabled(g.objectives.bounties),
+            enabled(g.objectives.safety_reports),
+            g.requests,
+            super::training_keys::review::money(g.fees),
+            g.device_millis,
+            g.opening_millis.unwrap_or(0),
+            g.expiry
+        )
+    }
+    pub(super) fn binding(&self) -> Result<Hash, Code> {
+        Ok(*blake3::hash(&serde_json::to_vec(&self.grant).map_err(|_| Code::Internal)?).as_bytes())
+    }
+    pub(super) fn include(&self, current: Option<&[u8]>) -> Result<Vec<u8>, Code> {
+        let mut policy: PolicyFile = if let Some(raw) = current {
+            serde_json::from_slice(raw).map_err(|_| Code::Unverified)?
+        } else {
+            PolicyFile {
+                version: 1,
+                payout: None,
+                grants: vec![],
+            }
+        };
+        if !self.create {
+            return current.map(Vec::from).ok_or(Code::PermissionDenied);
+        }
+        let g = &self.grant;
+        if let Some(expected) = self.replace {
+            let position = policy
+                .grants
+                .iter()
+                .position(|row| {
+                    row.network == g.network
+                        && row.fork == g.fork
+                        && row.principal == g.principal
+                        && row.account == g.account
+                })
+                .ok_or(Code::StaleReference)?;
+            let previous = policy.grants.remove(position);
+            if (Self {
+                grant: previous,
+                create: false,
+                replace: None,
+            })
+            .binding()?
+                != expected
+            {
+                return Err(Code::StaleReference);
+            }
+        }
+        if policy.grants.iter().any(|row| {
+            row.network == g.network
+                && row.fork == g.fork
+                && (row.principal == g.principal
+                    || (row.teacher_build.is_some() && row.account == g.account))
+        }) {
+            return Err(Code::Busy);
+        }
+        policy.grants.push(g.clone());
+        let bytes = serde_json::to_vec(&policy).map_err(|_| Code::Internal)?;
+        if bytes.len() as u64 > POLICY_BYTES {
+            return Err(Code::TooLarge);
+        }
+        Ok(bytes)
     }
 }

@@ -34,7 +34,7 @@ from . import catalog as exam, chat, distill, evidence, filing, gate, inputs, no
 TRAINER_EXIT = {0: "ok", 2: "refused", 3: "out-of-budget", 4: "no-gain"}
 # Filing replies that leave open whether the node holds the signed record.
 AMBIGUOUS = ("filing-unconfirmed", "filing-in-progress", "timeout", "no-reply")
-STATES = ("training", "evaluating", "waiting-window", "submitted", "paused", "stopped", "error")
+STATES = ("training", "evaluating", "waiting", "waiting-window", "submitted", "paused", "stopped", "error")
 PAUSE_TIMEOUT = 10
 # One plain next step per finished attempt or filing, by outcome.
 NEXT_STEPS = {
@@ -79,6 +79,7 @@ def refusal_reason(status):
 # result is kept, rebuilt and rechecked at the current head and filed again.
 KEEP_CODES = ("busy", "unavailable", "missing-data", "filing-unconfirmed", "timeout", "no-reply")
 # Typed preparation refusals that wait for another head or a relevant change.
+KEY_WAIT = "Waiting for an installed session key with training permissions."
 SIGN_WAIT = ("human-action-required", "limit-exceeded", "busy", "unverified", "not-authorized",
              "permission-denied", "insufficient-funds", "expired", "unauthenticated", "missing-data", "unavailable")
 # Replies that leave a job read open: retry the read only.
@@ -110,8 +111,32 @@ class KeepResult(Exception):
     """A completed result refused for a reason other than its quality: keep it."""
 
 
+class TeacherRunWait(Exception):
+    """Recheck the node before dispatch without charging an attempt or rebuild."""
+
+
 class SizeRefusal(ConfigError):
     """The node refused this unsigned candidate for its payload size (typed too-large)."""
+
+
+def bounded_reason(text):
+    """One printable journal line of at most 300 UTF-8 bytes."""
+    line = " ".join("".join(c if c.isprintable() else " " for c in text[:300]).split())
+    return line.encode()[:300].decode(errors="ignore")
+
+
+def node_reason(operation, code, message):
+    """Keep only the operation, typed code and one bounded line of node text."""
+    if not isinstance(code, str) or len(code) > 64 or not nodes.CODE.fullmatch(code):
+        code = "unknown"
+    if not isinstance(message, str):
+        message = ""
+    return bounded_reason("%s (%s) %s" % (operation, code, message[:300]))
+
+
+def node_refusal(error, fallback):
+    operation = error.operation if error.operation in nodes.STANDING_OPERATIONS else fallback
+    return node_reason(operation, error.code, str(error).removeprefix(error.code + ": "))
 
 
 DEFAULTS = {
@@ -435,6 +460,7 @@ class Daemon:
         self.evidence = evidence.Journal(self.contributor, config["env"], config["data"])
         self.producer = (self_teach.Producer(config, self.contributor, self.node, clock, self.is_stopped, runner)
                          if self.teacher else None)
+        self.dependency_error = self_teach.dependency_reason() if self.teacher else None
         self.planner = None
         self.seed_sources()
         if not self.teacher:
@@ -530,13 +556,26 @@ class Daemon:
             self.record("sources-reconsidered", changed=changed, origin="teacher")
 
     def teacher_approvals(self, only=None):
-        return inputs.teacher_approvals(self.contributor, self.config["teacher_dir"], self.evidence, only=only)
+        return inputs.teacher_approvals(self.contributor, self.config["teacher_dir"], self.evidence, only=only,
+                                        log=self.producer.report_shard if self.producer else None)
 
-    def training_sources(self):
+    def training_sources(self, approvals=None, *, waiting=None):
+        if approvals is None:
+            approvals = self.teacher_approvals() if self.config["teacher_dir"] else {}
+        waits = self.evidence.teacher_waits({ident: shard for ident, (_, shard) in approvals.items()})
+        if waiting is not None:
+            waiting.update(waits)
+        if self.teacher:
+            return {ident: entry for ident, (entry, _) in approvals.items() if ident not in waits}
         approved = registry.approved(registry.load(self.contributor))
-        teachers = self.teacher_approvals() if self.config["teacher_dir"] else {}
-        return {ident: entry for ident, entry in approved.items() if
-                ident in teachers or (not self.teacher and entry.get("origin") != "teacher")}
+        return {ident: entry for ident, entry in approved.items()
+                if entry.get("origin") != "teacher" or (ident in approvals and ident not in waits)}
+
+    def require_finished_runs(self, streams):
+        waits = self.evidence.teacher_waits({ident: stream["teacher"] for ident, stream in streams.items()
+                                             if "teacher" in stream})
+        if waits:
+            raise TeacherRunWait(next(iter(waits.values())))
 
     def prepared_sources(self, approved, benchmark=None, teacher_approvals=None):
         available = {}
@@ -579,30 +618,42 @@ class Daemon:
         approved = {name: approved[name] for name in names if name in approved}
         available = self.prepared_sources(approved, training.get("benchmark"))
         selected = {}
-        for item in training["plan"]["data"]:
+        rebound = training.get("inputs")
+        plan = training["plan"]
+        for item in plan["data"]:
             ident = item["source"]
-            if ident not in available:
-                raise ConfigError("source %r needs current approval and an intact prepared training shard" % ident)
-            stream = dict(available[ident])
-            if "teacher" in stream:
-                try:
+            try:
+                if ident not in available:
+                    raise ValueError("missing approval or prepared shard")
+                stream = dict(available[ident])
+                if "teacher" in stream:
                     stream["recipe_input"] = inputs.recipe_input_hash(stream["path"], stream["sha256"])
-                except (OSError, ValueError):
-                    raise ConfigError("the selected prepared stream changed") from None
-            else:
-                try:
+                else:
                     path = stream["path"]
-                    stream["sha256"] = inputs.checked_file(path, inputs.REF_BYTES, private=False)[0]["sha256"]
+                    stream["sha256"] = inputs.checked_file(path, private=False)[0]["sha256"]
                     index = os.path.splitext(path)[0] + ".idx"
                     if os.path.lexists(index):
-                        stream["index_sha256"] = inputs.checked_file(
-                            index, inputs.MAX_INDEX_BYTES, private=False)[0]["sha256"]
-                except (OSError, ValueError):
-                    raise ConfigError("the selected prepared stream or index could not be pinned") from None
+                        stream["index_sha256"] = inputs.checked_file(index, private=False)[0]["sha256"]
+            except (OSError, ValueError):
+                reason = "Source %s needs current approval and a readable, intact stream and index." % ident
+                if rebound is not None or training.get("linked"):
+                    raise ConfigError(reason) from None
+                self.record("source-skipped", source=ident, reason=reason)
+                continue
             selected[ident] = stream
-        rebound = training.get("inputs")
+        if not selected:
+            raise ConfigError("No approved training stream could be pinned.")
+        if len(selected) != len(plan["data"]):
+            plan["data"] = [row for row in plan["data"] if row["source"] in selected]
+            if any("teacher" in stream for stream in selected.values()):
+                steering = training.get("steering") or {}
+                plan["assist"] = ([{"model": steering["model"], "request_ids": steering["request_ids"]}]
+                                  if steering.get("model") else [])
+                plan["assist"] = self.with_teacher_assist(plan, selected, steering)
         if rebound is not None and rebound != selected:
             raise ConfigError("the selected training inputs changed")
+        if rebound is None:
+            self.require_finished_runs(selected)
         training["inputs"] = selected
         path = os.path.join(training["dir"], "sources.json")
         store.write_json(path, self.trainer_snapshot(training, selected))
@@ -854,8 +905,9 @@ class Daemon:
             return
         self.advance_submission()
         if self.producer:
-            self.producer.tick()
-            self.producer.reconsider()
+            if not self.dependency_error:
+                self.producer.tick(point=self.head)
+                self.producer.reconsider()
         else:
             try:
                 if registry.take_incoming(self.contributor):
@@ -871,6 +923,8 @@ class Daemon:
             if reason := self.note_permission(error):
                 self.blocked(reason)
             self.record("node-error", phase="training", code=error.code)
+        if (self.state.get("submission") or {}).get("authority_wait") and not self.is_stopped():
+            self.blocked(KEY_WAIT)
         self.save()
         self.write_status()
 
@@ -1006,7 +1060,7 @@ class Daemon:
         return evidence.sha(json.dumps(scope, sort_keys=True).encode())
 
     def blocked(self, reason):
-        self.set_state("paused", reason)
+        self.set_state("waiting", reason)
         if self.state.get("blocker") != reason:
             self.state["blocker"] = reason
             self.record("waiting", reason=reason)
@@ -1057,31 +1111,36 @@ class Daemon:
 
     def start_cycle(self, control):
         cycle = self.state["cycle"]
-        if self.teacher and self.state.get("submission"):
+        submission = self.state.get("submission")
+        if submission and (self.teacher or self.node_signs() and submission["phase"] in ("build", "building", "prepare")):
+            return
+        if self.authority_waiting(self.state.get("capacity_wait", {})):
             return
         if not self.live_methods():
             self.blocked("the checked training grant allows no configured method")
             return
         approvals = self.teacher_approvals() if self.teacher else None
-        approved = ({ident: value[0] for ident, value in approvals.items()} if self.teacher
-                    else self.training_sources())
+        waiting = {}
+        approved = self.training_sources(approvals, waiting=waiting)
         if not approved:
             reason = "waiting for verified teacher source approvals" if self.teacher else "no approved data source"
-            self.blocked(reason)
+            if self.producer:
+                reason = self.producer.status().get("reason") or reason
+            self.blocked(next(iter(waiting.values()), reason))
             return
         benchmark = None
         if self.teacher:
             try:
                 benchmark = self.checked_benchmark(approvals)
             except nodes.NodeError as error:
-                self.blocked(self.note_permission(error) or str(error))
+                self.blocked(self.note_permission(error) or self.producer.status().get("reason") or str(error))
                 return
             except (OSError, ValueError, KeyError, TypeError):
-                self.blocked("waiting for an intact frozen teacher held-out set")
+                self.blocked(self.producer.status().get("reason") or "waiting for an intact frozen teacher held-out set")
                 return
         prepared = self.prepared_sources(approved, benchmark, approvals)
         if not prepared:
-            self.blocked("no approved data source has a prepared training shard")
+            self.blocked(next(iter(waiting.values()), "no approved data source has a prepared training shard"))
             return
         info = self.node.model()
         if not nodes.same_point(release_point(info), self.head):
@@ -1123,7 +1182,16 @@ class Daemon:
         args = ["inspect", "--node", self.config["data"]]
         try:
             args.extend(nodes.capacity_inspect_args(self, training, info))
+            self.state.pop("capacity_wait", None)
         except (OSError, ValueError, nodes.NodeError) as error:
+            if isinstance(error, nodes.NodeError) and error.code == "human-action-required":
+                # Capacity checks the installed signer before any attempt.
+                # Preserve the cycle and any pending linked run.
+                self.state.update(training=None, cycle=cycle)
+                if linked:
+                    self.state["linked"] = linked
+                self.defer_for_key(self.state.setdefault("capacity_wait", {}))
+                return
             moved = isinstance(error, nodes.NodeError) and error.code == "wrong-branch"
             permission = self.note_permission(error) if isinstance(error, nodes.NodeError) else None
             reason = permission or str(error)
@@ -1189,7 +1257,7 @@ class Daemon:
             return
         caps = self.config["caps"]
         reserve = self.config["evaluate_reserve_seconds"]
-        steering = control["steering"] != "off"
+        steering = control["steering"] != "off" and bool(approved)
         if self.teacher and steering:
             binding = training["retry_binding"]
             history = self.state.get("steering_offers")
@@ -1348,7 +1416,12 @@ class Daemon:
         A plan that no longer fits finishes with its reason."""
         linked = training["linked"]
         steering = linked.get("steering") or {}
-        approved = self.training_sources()
+        waiting = {}
+        approved = self.training_sources(waiting=waiting)
+        for row in linked["plan"]["data"]:
+            if row["source"] in waiting:
+                self.blocked(waiting[row["source"]])
+                return False
         available = self.prepared_sources(approved, training.get("benchmark"))
         approved = {ident: approved[ident] for ident in available}
         inspection = store.read_json(os.path.join(training["dir"], "inspection.json"), {})
@@ -1415,10 +1488,14 @@ class Daemon:
                     os.replace(path, os.path.join(training["dir"], os.path.basename(path)))
                 except FileNotFoundError:
                     pass
-        approved = self.training_sources()
+        waiting = {}
+        approved = self.training_sources(waiting=waiting)
         available = self.prepared_sources(approved, training.get("benchmark"))
         approved = {ident: approved[ident] for ident in available}
         if not available:
+            if waiting:
+                self.blocked(next(iter(waiting.values())))
+                return False
             self.finish_training(training, "refused", "no approved data source has a prepared training shard")
             return False
         inspection = store.read_json(os.path.join(training["dir"], "inspection.json"), {})
@@ -1825,7 +1902,8 @@ class Daemon:
         if busy and not training["paused"]:
             if self.config["pause_mode"] == "end":
                 self.end_process(training)
-                self.finish_training(training, "interrupted", "paused: the inference service is busy")
+                self.set_state("waiting", "the inference service is busy")
+                self.finish_training(training, "interrupted", "the inference service is busy")
                 return True
             group_signal(training["pid"], signal.SIGSTOP)
             training["paused"] = True
@@ -1848,10 +1926,13 @@ class Daemon:
                 self.finish_training(training, "interrupted", "stopped from control.json")
             self.set_state("stopped", "control.json run is false")
             return
+        if self.dependency_error and training is None and not self.state.get("submission"):
+            self.blocked(self.dependency_error)
+            return
         busy = self.busy()
         if training is None:
             if busy:
-                self.set_state("paused", "the inference service is busy")
+                self.set_state("waiting", "the inference service is busy")
                 return
             self.start_cycle(control)
             training = self.state.get("training")
@@ -1860,7 +1941,7 @@ class Daemon:
         if training.get("pid") and self.handle_pause(training, busy):
             return
         if training.get("paused"):
-            self.set_state("paused", "the inference service is busy")
+            self.set_state("waiting", "the inference service is busy")
             return
         phase = training["phase"]
         if phase == "inspecting":
@@ -1887,7 +1968,7 @@ class Daemon:
         if phase == "planning":
             self.set_state("training")
             if busy:
-                self.set_state("paused", "the inference service is busy")
+                self.set_state("waiting", "the inference service is busy")
                 return
             if not self.take_plan(training):
                 return
@@ -1913,7 +1994,7 @@ class Daemon:
                         raise ValueError("the frozen teacher benchmark changed")
                 except (OSError, KeyError, ValueError, TypeError, nodes.NodeError) as error:
                     reason = self.note_permission(error) if isinstance(error, nodes.NodeError) else None
-                    self.set_state("paused", reason or "the current exam inventory has not checked the training benchmark")
+                    self.set_state("waiting", reason or "the current exam inventory has not checked the training benchmark")
                     return
             plan = dict(training["plan"])
             if training.get("plan_source") == "default" and plan["method"] == "gradient" and not training.get("linked"):
@@ -1934,14 +2015,18 @@ class Daemon:
             plan["budget"] = {**plan["budget"],
                               "seconds": min(plan["budget"]["seconds"], caps["seconds"]),
                               "steps": min(plan["budget"]["steps"], caps["steps"])}
-            training["phase"] = "training"
             training["plan"] = plan
-            store.write_json(os.path.join(training["dir"], "plan.json"), plan)
             try:
                 sources = self.write_trainer_sources(training)
-            except ConfigError as error:
+            except TeacherRunWait as wait:
+                self.blocked(str(wait))
+                return
+            except (ConfigError, plans.PlanError) as error:
+                self.blocked(str(error))
                 self.finish_training(training, "refused", str(error))
                 return
+            training["phase"] = "training"
+            store.write_json(os.path.join(training["dir"], "plan.json"), plan)
             args = ["attempt", "--node", self.config["data"], "--plan", os.path.join(training["dir"], "plan.json"),
                     "--out", os.path.join(training["dir"], "out"), "--sources", sources,
                     "--inspection", os.path.join(training["dir"], "inspection.json")]
@@ -1983,7 +2068,7 @@ class Daemon:
             return
         if phase == "trained":
             if busy:
-                self.set_state("paused", "the inference service is busy")
+                self.set_state("waiting", "the inference service is busy")
                 return
             payload = os.path.join(training["dir"], "out", "edit-payload.nbe")
             if not os.path.isfile(payload):
@@ -2123,7 +2208,8 @@ class Daemon:
         if self.model_digest() != item["model"]:
             # Accepted history since O decides; a changed digest alone ends nothing.
             self.head_test(item)
-            raise KeepResult("the parent changed; the disjoint edit waits for a fresh comparison on the live parent")
+            if item.get("commit") and not nodes.same_point(self.head, item.get("build_point")):
+                raise KeepResult("the signed edit cannot change its application parent")
         try:
             benchmark = self.checked_benchmark(self.teacher_approvals())
         except (OSError, KeyError, ValueError, TypeError):
@@ -2148,20 +2234,25 @@ class Daemon:
         header = items[0]["header"]
         if not nodes.same_point(header.get("from"), origin) or not nodes.same_point(header.get("at"), self.head):
             raise nodes.NodeError("stale-reference", "the edit activity names another interval")
-        _, ours, structural = filing.payload_accesses(self.candidate_payload(item)[1])
+        raw = self.candidate_payload(item)[1]
+        _, ours, structural = filing.payload_accesses(raw)
         edits, blocks, transition, live = {}, 0, False, 0
+        repair = False
         for entry in items[1:]:
             if len(entry) != 1:
                 raise bad
             if isinstance(entry.get("block"), dict):
                 blocks += 1
-                transition = transition or entry["block"].get("outcome") == "activation"
+                outcome = entry["block"].get("outcome")
+                transition = transition or outcome == "activation"
+                repair = outcome == "repair"
             elif isinstance(entry.get("edit"), dict):
                 edit = entry["edit"]
                 if edit.get("commit") in edits:
                     raise bad
                 live += not blocks
-                edits[edit["commit"]] = {"accepted": blocks > 0, "declared": nodes.number(edit["accesses"]),
+                edits[edit["commit"]] = {"accepted": blocks > 0, "repair": repair,
+                                         "declared": nodes.number(edit["accesses"]),
                                          "accesses": [], "changes": 0}
             elif isinstance(entry.get("part"), dict):
                 part = entry["part"]
@@ -2191,7 +2282,13 @@ class Daemon:
         item["head_test"] = {"at": dict(self.head), "accepted": accepted, "overlap": overlap,
                              "rules": header.get("rules") if inputs.hash_ok(header.get("rules")) else None}
         if overlap:
-            raise KeepResult("An accepted edit wrote the same rows.")
+            if (any(edits[commit]["repair"] for commit in overlap)
+                    or (self.teacher_grant() or {}).get("rebase") is not True):
+                raise KeepResult("An accepted edit wrote the same rows.")
+            try:
+                filing.payload_accesses(raw, ordinary_only=True)
+            except ValueError as error:
+                raise KeepResult(str(error)) from None
 
     @staticmethod
     def grant_binding(grant):
@@ -2223,14 +2320,17 @@ class Daemon:
             raise ConfigError("the candidate payload is unsafe or exceeds the checked live limits") from None
         return header, bytes(payload)
 
-    def start_teacher_build(self, item, grant):
+    def start_teacher_build(self, item, grant, *, rebuild=False):
         header, payload = self.candidate_payload(item)
         ref = {"id": payload_id(payload), "bytes": header["bytes"]}
-        if item.get("payload") and item["payload"] != ref:
+        strict = item.get("strict_payload", item.get("payload"))
+        if strict and strict != ref:
             raise ConfigError("the candidate payload changed")
-        item["payload"] = ref
+        item["strict_payload"] = ref
         item["teacher_dir"] = self.config["teacher_dir"]
         item["authority_binding"] = self.grant_binding(grant)
+        # Pin the trained bytes and grant even if the run is still open.
+        self.require_finished_runs(item["inputs"])
         storage = self.config["limits"].get("storage_bytes")
         prior = item.get("stage")
         if storage is not None:
@@ -2241,7 +2341,7 @@ class Daemon:
                 raise ConfigError("the teacher service storage allowance is exhausted")
         # Until this attempt has staged its own review, a differing directory
         # for the same payload belongs to an ended attempt.
-        staged = filing.stage(self.config["data"], item, payload, grant, self.evidence, storage,
+        staged = filing.stage(self.config["data"], dict(item, payload=ref), payload, grant, self.evidence, storage,
                               settings=self.review_settings(grant), replace=not prior)
         item["stage"] = staged["dir"]
         item["review_digest"], item["review_heldout"] = staged["review"], staged["heldout"]
@@ -2251,22 +2351,33 @@ class Daemon:
             # and a version 2 review for H is staged beside the original.
             self.head_test(item)
             application = nodes.application_capacity(self, item, ref)
+            if item["head_test"]["overlap"]:
+                payload = payload[:3] + b"\x01" + payload[4:]
+                ref = {"id": payload_id(payload), "bytes": len(payload)}
+                application.update(rebase=True, payload_id=ref["id"])
             if storage is not None:
                 # The strict review just staged is stored now; the version 2
                 # directory is charged against what is left beside it.
                 storage = self.config["limits"]["storage_bytes"] - self.producer.storage_used()
             applied = filing.stage_application(self.config["data"], grant,
-                                               {"dir": staged["dir"], "payload": ref, "point": item["point"]},
+                                               {"dir": staged["dir"], "payload": item["strict_payload"],
+                                                "point": item["point"]},
                                                payload, application, storage)
             item["application"] = {"dir": applied["dir"], "review": applied["review"],
                                    "original_review": applied["original_review"], "point": self.head.copy(),
-                                   "payload": ref, "rebase": False}
-            # The node's gate reader still binds the original version 1
-            # review, so the gate keeps that digest; the review for H is
-            # kept with both digests for the node's version 2 lookup.
+                                   "payload": ref, "rebase": application["rebase"]}
+            item["review_digest"] = applied["review"]
+        if item.get("commit") and ref != item["payload"]:
+            raise KeepResult("the signed payload no longer matches the application")
+        item["payload"] = ref
         # Journal the dispatch first: a reply lost to a crash is recovered
         # from the node's admitted jobs, never dispatched again blindly.
         agent = self.agent_json(item, grant)
+        # Staging can take time. Recheck before spending a rebuild or
+        # recording a dispatch that would need reconciliation on restart.
+        self.require_finished_runs(item["inputs"])
+        if rebuild:
+            item["rebuilds"] = item.get("rebuilds", 0) + 1
         item["build_dispatch"] = {"point": self.head.copy(), "payload": ref, "known": self.known_jobs(item)}
         item.pop("check_job", None)
         item.pop("gate_binding", None)
@@ -2278,7 +2389,7 @@ class Daemon:
         except nodes.NodeError as error:
             if error.code == "too-large":
                 item.pop("build_dispatch", None)
-                raise self.size_refusal(item, None, "build admission") from None
+                raise self.size_refusal(item, None, "build admission", node_refusal(error, "work/build")) from None
             raise
         item["build_job"] = self.job_id(reply)
         item.pop("build_dispatch", None)
@@ -2332,7 +2443,9 @@ class Daemon:
         validation = dict(validation)
         analytic = recipe.get("analytic") if isinstance(recipe.get("analytic"), dict) else {}
         evaluated = reply.get("validation") if isinstance(reply.get("validation"), dict) else {}
-        if "loss_before_ticks" not in validation and "loss_before_ticks" in evaluated:
+        if item.get("rechecking") and "loss_before_ticks" not in evaluated:
+            raise ConfigError("the fresh evaluation lacks validation measurements")
+        if "loss_before_ticks" in evaluated:
             # The bound evaluation's integer sums on the application parent.
             if evaluated.get("targets") != validation.get("validation_targets"):
                 raise ConfigError("the trainer evaluation measured different validation targets")
@@ -2355,21 +2468,22 @@ class Daemon:
     def job_failure(self, item, status, stage):
         """KeepResult for a failed or cancelled job of this item, by its typed code."""
         code = status.get("error")
-        code = code if isinstance(code, str) and nodes.CODE.fullmatch(code) and len(code) <= 64 else None
+        operation = "work/build" if stage == "build" else "work/check-local"
+        fallback = "payload exceeds the limit" if code == "too-large" else "job " + status["state"]
+        reason = node_reason(operation, code, status.get("message") or fallback)
         if code == "too-large":
             # A confirmed size refusal of this exact payload: the result stays
             # pinned for one compact pass of the same delta.
             item["size_refused"] = {"payload": item["payload"], "job": status.get("job_id"), "stage": stage}
-            self.record("size-refused", cycle=item["cycle"], payload=item["payload"]["id"], stage=stage)
-            return KeepResult("the payload exceeds the current limit")
-        return KeepResult("the %s job ended %s (%s)" % (stage, status["state"], code or "no recognized code"))
+            self.record("size-refused", cycle=item["cycle"], payload=item["payload"]["id"], stage=stage, reason=reason)
+        return KeepResult(reason)
 
-    def size_refusal(self, item, job, stage):
+    def size_refusal(self, item, job, stage, reason):
         """A typed too-large refusal of this exact unsigned build: journal it
         and follow the one compact pass, which keeps the result otherwise."""
         item["size_refused"] = {"payload": item["payload"], "job": job, "stage": stage}
-        self.record("size-refused", cycle=item["cycle"], payload=item["payload"]["id"], stage=stage)
-        return SizeRefusal("the node refused the candidate payload for its size")
+        self.record("size-refused", cycle=item["cycle"], payload=item["payload"]["id"], stage=stage, reason=reason)
+        return SizeRefusal(reason)
 
     def teacher_build_complete(self, item):
         status = self.node.job(item["build_job"])
@@ -2378,7 +2492,8 @@ class Daemon:
         if status["state"] in ("failed", "cancelled") and status.get("job_id") == item["build_job"]:
             if (status["state"] == "failed" and status.get("error") == "too-large"
                     and nodes.same_point(status.get("at"), item["build_point"])):
-                raise self.size_refusal(item, status.get("job_id"), "build")
+                reason = node_reason("work/build", "too-large", status.get("message") or "payload exceeds the limit")
+                raise self.size_refusal(item, status.get("job_id"), "build", reason)
             raise self.job_failure(item, status, "build")
         if (status["state"] != "complete" or self.job_id(status) != item["build_job"]
                 or not nodes.same_point(status.get("at"), item["build_point"])):
@@ -2419,7 +2534,7 @@ class Daemon:
             try:
                 admitted = self.node.admitted_jobs()
             except nodes.NodeError as error:
-                self.filing_notice(item, key, error.code)
+                self.filing_notice(item, key, error.code, node_refusal(error, "jobs/list"))
                 return False
             matches = [job for job in admitted if job.get("operation") == operation
                        and job.get("job_id") not in dispatch["known"] and nodes.same_point(job.get("at"), dispatch["point"])]
@@ -2460,7 +2575,8 @@ class Daemon:
                     and verdict.get("refusal") in GROWTH_REFUSALS):
                 self.adjust_growth_scale(item, plans.GROW_CHARGE_REFUSAL, refused=True)
                 raise plans.PlanError(plans.GROW_CHARGE_REFUSAL)
-            raise ConfigError("the node did not verify the candidate")
+            detail = verdict.get("detail") or "the node did not verify the candidate"
+            raise ConfigError(node_reason("work/check-local", verdict.get("refusal") or "invalid", detail))
         # The 13 Verdict carries no payload or build: the loop started this
         # check job for the exact payload, and the node binds it to the build
         # and rechecks that binding when it reads the gate.
@@ -2491,8 +2607,11 @@ class Daemon:
     def teacher_gate(self, item, verdict):
         safety = self.checked_safety(verdict)
         reply, validation = self.comparison(item)
-        if (not isinstance(reply, dict) or reply.get("payload") != item["payload"]["id"]
-                or not isinstance(validation, dict) or validation.get("payload") != item["payload"]["id"]
+        # Evaluation reads the immutable trainer output on the application
+        # weights. Staging verifies that only the filing flag can differ.
+        original = item.get("strict_payload", item["payload"])
+        if (not isinstance(reply, dict) or reply.get("payload") != original["id"]
+                or not isinstance(validation, dict) or validation.get("payload") != original["id"]
                 or gate.integer_value(validation.get("bytes")) != item["payload"]["bytes"]
                 or (reply.get("heldout") or {}).get("sha256") != item["benchmark"]["binary"]["sha256"]
                 or (reply.get("heldout") or {}).get("index_sha256") != item["benchmark"]["index"]["sha256"]
@@ -2563,15 +2682,12 @@ class Daemon:
         self.keep_training_result(training, reason)
         return True
 
-    def count_rebuild(self, training):
-        """Charge one rebuild of the round, shared across phases and heads.
-        False (and the result kept) once the round's rebuilds are used."""
-        rebuilds = training.get("rebuilds", 0)
-        if rebuilds >= self.config["commit_attempts"]:
+    def rebuild_allowed(self, training):
+        """Check the round's rebuild limit across phases and heads."""
+        self.require_finished_runs(training["inputs"])
+        if training.get("rebuilds", 0) >= self.config["commit_attempts"]:
             self.keep_training_result(training, "the local check could not keep up with the checked point")
             return False
-        training["rebuilds"] = rebuilds + 1
-        self.save()
         return True
 
     def keep_training_result(self, training, reason):
@@ -2581,6 +2697,7 @@ class Daemon:
         (never pruned); jobs and gate of the old point are dropped and the
         same result is rebuilt and checked at the current head after
         min(3600, poll x 2^(n-1)) seconds. Nothing counts as a tried method."""
+        reason = bounded_reason(reason)
         kept = training.get("kept", 0) + 1
         for key in ("build_job", "check_job", "gate_binding", "rebuilds", "build_point", "built_at",
                     "build_dispatch", "check_dispatch"):
@@ -2606,7 +2723,7 @@ class Daemon:
             self.launch(training, compact["args"], "reexport")
             return
         if compact:
-            self.keep_training_result(training, "the compact payload was also refused for its size")
+            self.keep_training_result(training, reason + " (the compact payload was also refused for its size)")
             return
         local = store.read_json(attempt_output(training, "local-eval.json"), None) or {}
         saved = local.get("checkpoint") if isinstance(local, dict) else None
@@ -2653,7 +2770,8 @@ class Daemon:
         training["output"] = "compact"
         # Fresh build, exact check, evaluation and gate for the new bytes.
         self.invalidate_comparison(training)
-        for key in ("payload", "stage", "build_job", "build_point", "built_at", "review_digest", "review_heldout"):
+        for key in ("payload", "strict_payload", "stage", "build_job", "build_point", "built_at",
+                    "review_digest", "review_heldout"):
             training.pop(key, None)
         training["phase"] = "trained"
         self.save()
@@ -2702,14 +2820,31 @@ class Daemon:
         training["phase"] = "prebuild"
         self.save()
 
+    def queue_linked_retry(self, item):
+        if item.get("comparison_valid") and not item.get("linked"):
+            # A completed comparison failed on the live parent:
+            # one linked strict run of the same plan follows.
+            self.state["linked"] = {"origin_cycle": item["cycle"], "plan": item["plan"],
+                                    "plan_source": item.get("plan_source"),
+                                    "steering": item.get("steering"), "mix_method": item.get("mix_method")}
+            item["next_step"] = "Retry training once on the current parent."
+            self.record("linked-queued", cycle=item["cycle"])
+
     def advance_teacher_attempt(self, training, phase, busy):
         if busy and phase in ("trained", "prebuild", "kept"):
+            self.set_state("waiting", "the inference service is busy")
             return
         try:
             if phase == "kept":
-                if self.clock() < training["kept_until"]:
+                if self.authority_waiting(training):
                     return
-                if not os.path.isfile(attempt_output(training, "edit-payload.nbe")):
+                exported = os.path.isfile(attempt_output(training, "edit-payload.nbe"))
+                if exported:
+                    self.require_finished_runs(training["inputs"])
+                if self.clock() < training.get("kept_until", 0):
+                    self.set_state("waiting", training["kept_reason"])
+                    return
+                if not exported:
                     # A pinned checkpoint without an export waits for export
                     # recovery; it is never retrained or pruned.
                     self.keep_training_result(training, training.get("kept_reason") or "the export is missing")
@@ -2728,16 +2863,18 @@ class Daemon:
                         self.finish_training(training, "no-gain", "the payload already failed this gate")
                         return
                 if "build_job" not in training or not nodes.same_point(self.head, training.get("build_point")):
-                    if "build_job" in training and not self.count_rebuild(training):
+                    rebuild = "build_job" in training
+                    if rebuild and not self.rebuild_allowed(training):
                         return
-                    self.start_teacher_build(training, grant)
+                    self.start_teacher_build(training, grant, rebuild=rebuild)
                 training["phase"] = "prebuild"
+                self.set_state("evaluating")
                 return
             if phase == "prebuild":
                 self.set_state("evaluating")
                 if not nodes.same_point(self.head, training["build_point"]):
-                    if self.count_rebuild(training):
-                        self.start_teacher_build(training, self.current_teacher_binding(training))
+                    if self.rebuild_allowed(training):
+                        self.start_teacher_build(training, self.current_teacher_binding(training), rebuild=True)
                     return
                 # The local check holds admission during verification. The
                 # trainer's comparison first needs its checked model read.
@@ -2760,10 +2897,12 @@ class Daemon:
                 device = training["plan"]["hyper"].get("device")
                 if device:
                     args.extend(("--device", device))
-                if training.get("export"):
-                    args.extend(("--model-dir", training["export"]["path"]))
                 if nodes.same_point((training.get("live_inspection") or {}).get("point"), self.head):
+                    # Each inspection names its own export. An explicit
+                    # origin directory would override the live weights.
                     args.extend(("--application-inspection", training["live_inspection"]["path"]))
+                elif training.get("export"):
+                    args.extend(("--model-dir", training["export"]["path"]))
                 training["phase"] = "evaluating"
                 self.launch(training, args, "evaluate")
                 return
@@ -2787,7 +2926,7 @@ class Daemon:
                 if code is None:
                     if self.running_seconds(training) > self.config["evaluate_reserve_seconds"]:
                         self.end_process(training)
-                        self.finish_training(training, "out-of-budget", "the live parent inspection timed out")
+                        self.keep_training_result(training, "the live parent inspection timed out")
                     return
                 self.procs.pop(training["pid"], None)
                 training["pid"] = None
@@ -2804,15 +2943,32 @@ class Daemon:
                 training["pid"] = None
                 if code:
                     self.cut_outputs(training, "evaluate")
-                    self.finish_training(training, TRAINER_EXIT.get(code, "failed"), "the teacher evaluation failed")
+                    if training.get("rechecking") and code == 4 and nodes.same_point(self.head, training["build_point"]):
+                        # Evaluate returns no-gain for a completed validation
+                        # comparison that fails on the application weights.
+                        try:
+                            self.current_teacher_binding(training)
+                            if not nodes.same_point(self.node.head(), training["build_point"]):
+                                raise KeepResult("the parent moved during validation")
+                        except nodes.NodeError:
+                            raise KeepResult("the application parent could not be verified") from None
+                        training.update(comparison_valid=True, gate_passed=False)
+                        self.queue_linked_retry(training)
+                        self.state["training"] = None
+                        self.finish_submission(training, False, "validation lost its improvement on the live parent",
+                                               outcome="gate-failed")
+                    elif training.get("rechecking"):
+                        self.keep_training_result(training, "the live evaluation did not complete")
+                    else:
+                        self.finish_training(training, TRAINER_EXIT.get(code, "failed"), "the teacher evaluation failed")
                     return
                 training["phase"] = "checking"
             if not nodes.same_point(self.head, training["build_point"]):
-                if self.count_rebuild(training):
+                if self.rebuild_allowed(training):
                     # The comparison measured the old parent: repeat the build, the
                     # exact check and the evaluation at the new point.
                     self.invalidate_comparison(training)
-                    self.start_teacher_build(training, self.current_teacher_binding(training))
+                    self.start_teacher_build(training, self.current_teacher_binding(training), rebuild=True)
                     training["phase"] = "prebuild"
                 return
             if "check_job" not in training:
@@ -2824,15 +2980,36 @@ class Daemon:
             self.current_teacher_binding(training)
             passed, reasons = self.teacher_gate(training, verdict)
             if not passed:
+                if training.get("rechecking"):
+                    if not training.get("comparison_valid"):
+                        raise KeepResult("the live comparison could not be verified")
+                    self.queue_linked_retry(training)
+                    self.state["training"] = None
+                    self.finish_submission(training, False, ". ".join(reasons), outcome="gate-failed")
+                    return
                 self.finish_training(training, "gate-failed", ". ".join(reasons))
                 return
             self.adjust_growth_scale(training, "the grown candidate passed the gate")
             training["local_check_passed"] = True
+            training.pop("rechecking", None)
             training["phase"] = "prepare"
             training.setdefault("ready_at", self.clock())
             self.state["submission"] = training
             self.state["training"] = None
             self.state.pop("retry", None)
+            self.save()
+        except TeacherRunWait as wait:
+            # Keep the original result, including any admitted jobs. A
+            # readiness poll is not a failed build with exponential backoff.
+            if str(wait) == evidence.RUN_UNAVAILABLE and self.clock() < training.get("kept_until", 0):
+                # Lock contention alone cannot shorten an existing delay.
+                self.set_state("waiting", training["kept_reason"])
+                return
+            if training.get("kept_reason") != str(wait):
+                self.record("kept", cycle=training["cycle"], reason=str(wait),
+                            next="Recheck the teacher runs before building the same result.")
+            training.update(phase="kept", kept_reason=str(wait), kept_until=0)
+            self.blocked(str(wait))
             self.save()
         except KeepResult as kept:
             self.keep_training_result(training, str(kept))
@@ -2842,12 +3019,19 @@ class Daemon:
             self.finish_training(training, "no-gain", str(error))
         except (ConfigError, ValueError, OSError, TypeError, KeyError) as error:
             message = str(error) if isinstance(error, ConfigError) else "the teacher build or evaluation evidence is invalid"
-            self.finish_training(training, "refused", message)
+            if training.get("rechecking"):
+                self.keep_training_result(training, message)
+            else:
+                self.finish_training(training, "refused", message)
         except nodes.NodeError as error:
             # A failed read or job leaves the completed result in place.
             self.note_permission(error)
-            if error.code not in READ_RETRY:
-                self.keep_training_result(training, "the build or local check did not complete (%s)" % error.code)
+            operation = "work/check-local" if training.get("check_dispatch") or training.get("check_job") else "work/build"
+            if error.code == "human-action-required":
+                self.wait_for_key(training)
+                self.keep_training_result(training, node_refusal(error, operation) + " " + KEY_WAIT)
+            elif error.code not in READ_RETRY:
+                self.keep_training_result(training, node_refusal(error, operation))
 
     def cut_outputs(self, training, name):
         for suffix in ("out", "err"):
@@ -2884,6 +3068,8 @@ class Daemon:
         }
 
     def finish_training(self, training, outcome, why):
+        if outcome == "refused":
+            why = bounded_reason(why)
         training["outcome"] = outcome
         if self.teacher and training.get("retry_binding") and outcome in (
                 "no-gain", "gate-failed", "refused", "out-of-budget", "failed"):
@@ -3057,6 +3243,7 @@ class Daemon:
         moves aside under ARCHIVE, never resent. The retry waits
         min(3600, poll x 2^(n-1)) seconds for the n-th keep, and only the
         round's call limits and readiness clock renew."""
+        reason = bounded_reason(reason)
         kept = item.get("kept", 0) + 1
         if signed:
             for name in ("calls-commit.json", "prepared.json", "receipt.json"):
@@ -3065,8 +3252,8 @@ class Daemon:
                     os.replace(path, os.path.join(item["dir"], "%s.%s-%d" % (name, archive, kept)))
         for key in ("build_job", "check_job", "gate_binding", "commit", "register_by", "deadline",
                     "commit_attempts", "rebuilds", "preparation_wait_point", "build_point", "built_at",
-                    "preparations", "ready_at", "intent", "sign_refusal", "receipt", "reveals", "window_missed",
-                    "notices", "build_dispatch", "check_dispatch", "burn", "fee", "send_after", "reveal_after"):
+                    "preparations", "ready_at", "intent", "sign_refusal", "sign_refusal_reason", "receipt", "reveals",
+                    "window_missed", "notices", "build_dispatch", "check_dispatch", "burn", "fee", "send_after", "reveal_after"):
             item.pop(key, None)
         delay = min(3600, self.config["poll_seconds"] * 2 ** min(16, kept - 1))
         item.update(phase="prepare", kept=kept, kept_reason=reason, kept_until=self.clock() + delay)
@@ -3074,13 +3261,14 @@ class Daemon:
                     next="The same result is rebuilt and checked at the current head, then filed again.")
         self.save()
 
-    def filing_notice(self, item, phase, code):
+    def filing_notice(self, item, phase, code, reason=None):
         notices = item.setdefault("notices", [])
         key = phase + "/" + code
         if key not in notices:
             notices.append(key)
             del notices[:-32]
-            self.record("filing-wait", cycle=item["cycle"], phase=phase, code=code)
+            self.record("filing-wait", cycle=item["cycle"], phase=phase, code=code,
+                        **({"reason": reason} if reason else {}))
 
     def signing_ref(self, item):
         return nodes.Node.ref("EditPayload", item["payload"]["id"], item["payload"]["bytes"])
@@ -3090,7 +3278,8 @@ class Daemon:
         the saved intent, or ConfigError."""
         deadline = prepared["deadline"]
         end = nodes.number(prepared["register_by"])
-        if (not nodes.same_point(prepared.get("at"), point) or prepared.get("rebase") is not False
+        if (not nodes.same_point(prepared.get("at"), point)
+                or prepared.get("rebase") is not (item.get("application") or {}).get("rebase", False)
                 or prepared.get("payload") != item["payload"]["id"]
                 or nodes.number(prepared.get("payload_bytes")) != item["payload"]["bytes"]
                 or prepared.get("author") != grant["account"] or prepared.get("payer") != grant["account"]
@@ -3108,8 +3297,55 @@ class Daemon:
         calls = self.node_signed_calls(item, saved, grant=grant)
         item.update(phase="signed", deadline=deadline, register_by=end, commit=calls["commit"])
         item.pop("sign_refusal", None)
+        item.pop("sign_refusal_reason", None)
+        item.pop("authority_wait", None)
         self.save()
         self.record("signed", cycle=item["cycle"], commit=calls["commit"], register_by=end)
+
+    def session_hint(self, account):
+        """Check for a new local approval or on-chain key. Only the node can authorize signing."""
+        hint = {}
+        if not account:
+            return hint
+        try:
+            status = self.node.call("wallet", "session-status", timeout=2)
+            # Approvals can predate the account's first session transaction.
+            # Read at most one selector to detect a newly mined grant too.
+            key = max(nodes.number(row["key_id"]) for row in status["approved_sessions"]
+                      if row["account"] == account)
+            hint["key"] = key
+            selector = nodes.encode({"account": account, "key_id": key})
+            session = self.node.call("wallet", "session-status", "--session", selector, timeout=2)["session"]
+            if session["account"] == account and nodes.number(session["key_id"]) == key:
+                hint["next"] = nodes.number(session["session_key_next_id"])
+        except (nodes.NodeError, ValueError, TypeError, KeyError):
+            # Missing approval, key or wallet access leaves the timed retry.
+            pass
+        return hint
+
+    def wait_for_key(self, item):
+        grant = self.training_grant() or {}
+        account = grant.get("account")
+        item["authority_wait"] = {"account": account, "hint": self.session_hint(account)}
+        self.blocked(KEY_WAIT)
+
+    def defer_for_key(self, item):
+        self.wait_for_key(item)
+        item["kept"] = item.get("kept", 0) + 1
+        item["kept_until"] = self.clock() + self.retry_wait(item["kept"])
+
+    def authority_waiting(self, item):
+        wait = item.get("authority_wait")
+        if not wait:
+            return False
+        if self.clock() < item["kept_until"]:
+            current = self.session_hint(wait["account"])
+            if not any(value > wait["hint"].get(key, -1) for key, value in current.items()):
+                self.blocked(KEY_WAIT)
+                return True
+        item.pop("authority_wait")
+        item.pop("kept_until")
+        return False
 
     def recover_signing(self, item, grant):
         """A signing call whose outcome is open: only the non-signing lookup
@@ -3128,12 +3364,15 @@ class Daemon:
             prepared = self.node.commit_prepare(self.signing_ref(item), recover=True)
         except nodes.NodeError as error:
             if error.code != "not-found":
-                self.filing_notice(item, "prepare-signing", error.code)
+                self.filing_notice(item, "prepare-signing", error.code, node_refusal(error, "work/commit-prepare"))
                 return
             # No saved intent for this payload: the preparation never signed.
             refused = item.pop("sign_refusal", None)
+            reason = item.pop("sign_refusal_reason", None)
             item["phase"] = "prepare"
-            if refused in SIGN_WAIT:
+            if refused == "human-action-required":
+                self.keep_teacher_result(item, (reason + " " if reason else "") + KEY_WAIT)
+            elif refused in SIGN_WAIT:
                 item["preparation_wait_point"] = self.head.copy()
             self.record("unsigned", cycle=item["cycle"], code=refused)
             self.save()
@@ -3207,8 +3446,7 @@ class Daemon:
                 item["phase"] = "filed"
                 self.save()
                 return
-            item["rebuilds"] = item.get("rebuilds", 0) + 1
-            self.start_teacher_build(item, grant)
+            self.start_teacher_build(item, grant, rebuild=True)
             item["phase"] = "signed-check"
             self.save()
             return
@@ -3243,9 +3481,14 @@ class Daemon:
         self.record("filed", cycle=item["cycle"], commit=item["commit"])
 
     def advance_teacher_filing(self, item):
-        if item.get("kept_until") and self.clock() < item["kept_until"] and item["phase"] == "prepare":
-            return
         phase = item["phase"]
+        if phase == "prepare" and not self.is_stopped():
+            if self.authority_waiting(item):
+                return
+            if self.clock() < item.get("kept_until", 0):
+                self.blocked(item["kept_reason"])
+                return
+            self.set_state("waiting-window")
         try:
             if phase in TEACHER_RELEASE:
                 if phase == "filed":
@@ -3284,6 +3527,15 @@ class Daemon:
                     self.keep_teacher_result(item, "the result stayed unfiled for the readiness limit")
                     return
             if not nodes.same_point(self.head, item.get("build_point")):
+                if not signed:
+                    # Resume after the attempt itself. Rebuild, inspect and
+                    # measure on this parent before asking for a signature.
+                    self.invalidate_comparison(item)
+                    item.pop("live_inspection", None)
+                    item.update(phase="trained", rechecking=True)
+                    self.state["training"], self.state["submission"] = item, None
+                    self.save()
+                    return
                 if item.get("rebuilds", 0) >= self.config["commit_attempts"]:
                     if signed:
                         self.filing_notice(item, phase, "rebuild limit before sending")
@@ -3292,8 +3544,7 @@ class Daemon:
                         return
                     self.keep_teacher_result(item, "the checked point kept changing before filing")
                     return
-                item["rebuilds"] = item.get("rebuilds", 0) + 1
-                self.start_teacher_build(item, grant)
+                self.start_teacher_build(item, grant, rebuild=True)
                 item["phase"] = "signed-check" if signed else "review-check"
                 self.save()
                 return
@@ -3310,14 +3561,7 @@ class Daemon:
                         item["phase"] = "filed"
                         self.save()
                         return
-                    if item.get("comparison_valid") and not item.get("linked"):
-                        # A completed comparison failed on the live parent:
-                        # one linked strict run of the same plan follows.
-                        self.state["linked"] = {"origin_cycle": item["cycle"], "plan": item["plan"],
-                                                "plan_source": item.get("plan_source"),
-                                                "steering": item.get("steering"), "mix_method": item.get("mix_method")}
-                        item["next_step"] = "Retry training once on the current parent."
-                        self.record("linked-queued", cycle=item["cycle"])
+                    self.queue_linked_retry(item)
                     self.finish_submission(item, False, ". ".join(reasons), outcome="gate-failed")
                     return
                 item["phase"] = "signed" if signed else "prepare"
@@ -3351,15 +3595,20 @@ class Daemon:
                 # Any refusal is reconciled through the non-signing lookup
                 # before another signing call.
                 item["sign_refusal"] = error.code
-                self.filing_notice(item, "prepare-signing", error.code)
+                item["sign_refusal_reason"] = node_refusal(error, "work/commit-prepare")
+                if error.code == "human-action-required":
+                    self.wait_for_key(item)
+                self.filing_notice(item, "prepare-signing", error.code, node_refusal(error, "work/commit-prepare"))
                 self.save()
                 return
             if not isinstance(prepared, dict):
                 self.filing_notice(item, "prepare-signing", "malformed preparation")
                 return
             self.adopt_signed(item, prepared, grant)
+        except TeacherRunWait as wait:
+            self.blocked(str(wait))
         except nodes.NodeError as error:
-            self.filing_notice(item, item["phase"], error.code)
+            self.filing_notice(item, item["phase"], error.code, node_refusal(error, "work/commit-prepare"))
         except KeepResult as kept:
             if item["phase"] in ("signed", "signed-check") and item.get("commit_attempts", 0):
                 item["phase"] = "filed"
@@ -3552,6 +3801,8 @@ class Daemon:
                 return
             self.finish_submission(submission, False, "stopped from control.json", outcome="interrupted")
             return
+        if self.authority_waiting(submission):
+            return
         try:
             if phase == "build":
                 if self.model_digest() != submission["model"]:
@@ -3584,6 +3835,13 @@ class Daemon:
                     try:
                         prepared = self.node.commit_prepare(ref, sign=self.node_signs())
                     except nodes.NodeError as error:
+                        if error.code == "human-action-required" and self.node_signs():
+                            if not self.adopt_filed(submission):
+                                self.defer_for_key(submission)
+                                submission["phase"] = "build"
+                                submission["rebuilds"] = 0
+                                self.save()
+                            return
                         if error.code == "busy":
                             # After a restart the turn may be held by this
                             # submission's own earlier filing.
@@ -3647,7 +3905,8 @@ class Daemon:
                             self.save()
                         return
                     submission["commit_attempts"] += 1
-                    self.record("commit-refused", cycle=submission["cycle"], code=error.code)
+                    self.record("commit-refused", cycle=submission["cycle"], code=error.code,
+                                reason=node_refusal(error, "work/commit"))
                     if submission["commit_attempts"] >= self.config["commit_attempts"]:
                         self.finish_submission(submission, False, "work commit refused: %s" % error.code,
                                                outcome="not-registered")

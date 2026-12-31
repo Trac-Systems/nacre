@@ -1,3 +1,4 @@
+use crate::local::Verification as Verify;
 use std::{
     collections::BTreeSet,
     io::{self, BufRead, Read},
@@ -102,7 +103,7 @@ impl Page {
             _ => false,
         };
         if duplicate {
-            return Err(Code::Unverified);
+            return Err(Verify::WikiDuplicate.refuse());
         }
         Ok(())
     }
@@ -113,10 +114,17 @@ impl Page {
         documents: &mut Documents<F>,
         resources: &Resources,
     ) -> Result<(), Code> {
-        let title = field(self.title.ok_or(Code::Unverified)?, resources)?;
-        let ns = field(self.namespace.ok_or(Code::Unverified)?, resources)?;
+        let title = field(
+            self.title.ok_or_else(|| Verify::WikiTitle.refuse())?,
+            resources,
+        )?;
+        let ns = field(
+            self.namespace
+                .ok_or_else(|| Verify::WikiNamespace.refuse())?,
+            resources,
+        )?;
         if blank(&title) || !signed_integer(&ns) {
-            return Err(Code::Unverified);
+            return Err(Verify::WikiHeader.refuse());
         }
         if ns == "0"
             && !self.redirect
@@ -133,7 +141,7 @@ impl Page {
 }
 
 fn field(value: Vec<u8>, resources: &Resources) -> Result<String, Code> {
-    let value = String::from_utf8(value).map_err(|_| Code::Unverified)?;
+    let value = String::from_utf8(value).map_err(|_| Verify::WikiUtf8.refuse())?;
     resources.check(value.len() as u128 * 2)?;
     Ok(normalize_lines(&value))
 }
@@ -144,12 +152,12 @@ fn strip_bom(input: &mut impl BufRead) -> Result<(), Code> {
         // when the decoded reader returns a single byte at a time.
         for expected in [0xef, 0xbb, 0xbf] {
             if input.fill_buf().map_err(io_code)?.first() != Some(&expected) {
-                return Err(Code::Unverified);
+                return Err(Verify::XmlBom.refuse());
             }
             input.consume(1);
         }
         if input.fill_buf().map_err(io_code)?.first() == Some(&0xef) {
-            return Err(Code::Unverified);
+            return Err(Verify::XmlDoubleBom.refuse());
         }
     }
     Ok(())
@@ -185,7 +193,7 @@ pub(super) fn read<F: FnMut(u64, &str, &str) -> Result<(), Code>>(
             .read_event_into(&mut buffer)
             .map_err(|error| match error {
                 quick_xml::Error::Io(error) => super::super::checked::io_code_ref(&error),
-                _ => Code::Unverified,
+                _ => Verify::XmlEvent.refuse(),
             })?;
         let end = reader.buffer_position();
         let parent = stack.last().copied();
@@ -202,18 +210,18 @@ pub(super) fn read<F: FnMut(u64, &str, &str) -> Result<(), Code>>(
                 let element = match parent {
                     None => {
                         if root_namespace.is_some() || local.into_inner() != "mediawiki" {
-                            return Err(Code::Unverified);
+                            return Err(Verify::WikiRoot.refuse());
                         }
                         root_namespace = Some(match namespace {
                             "" => "",
                             EXPORT_10 => EXPORT_10,
                             EXPORT_11 => EXPORT_11,
-                            _ => return Err(Code::Unverified),
+                            _ => return Err(Verify::WikiExport.refuse()),
                         });
                         Element::Root
                     }
                     Some(Element::Title | Element::Namespace | Element::Text) => {
-                        return Err(Code::Unverified);
+                        return Err(Verify::WikiScalar.refuse());
                     }
                     Some(parent) if Some(namespace) == root_namespace => {
                         match (parent, local.into_inner()) {
@@ -241,12 +249,12 @@ pub(super) fn read<F: FnMut(u64, &str, &str) -> Result<(), Code>>(
                 } else {
                     namespaces.pop();
                     if element == Element::Page {
-                        return Err(Code::Unverified);
+                        return Err(Verify::WikiPage.refuse());
                     }
                 }
             }
             Event::End(_) => {
-                let element = stack.pop().ok_or(Code::Unverified)?;
+                let element = stack.pop().ok_or_else(|| Verify::XmlClose.refuse())?;
                 namespaces.pop();
                 if element == Element::Page {
                     std::mem::take(&mut page).emit(position, documents, resources)?;
@@ -256,7 +264,7 @@ pub(super) fn read<F: FnMut(u64, &str, &str) -> Result<(), Code>>(
             }
             Event::Text(text) => {
                 if text.contains("]]>") || parent.is_none() && !text.chars().all(xml_space) {
-                    return Err(Code::Unverified);
+                    return Err(Verify::XmlText.refuse());
                 }
                 check_chars(&text)?;
                 if let Some(value) = scalar(&mut page, parent) {
@@ -272,7 +280,7 @@ pub(super) fn read<F: FnMut(u64, &str, &str) -> Result<(), Code>>(
             }
             Event::CData(text) => {
                 if parent.is_none() {
-                    return Err(Code::Unverified);
+                    return Err(Verify::XmlCdata.refuse());
                 }
                 check_chars(&text)?;
                 if let Some(value) = scalar(&mut page, parent) {
@@ -288,7 +296,7 @@ pub(super) fn read<F: FnMut(u64, &str, &str) -> Result<(), Code>>(
             }
             Event::GeneralRef(reference) => {
                 if parent.is_none() {
-                    return Err(Code::Unverified);
+                    return Err(Verify::XmlRef.refuse());
                 }
                 let character = decode_reference(&reference)?;
                 if let Some(value) = scalar(&mut page, parent) {
@@ -300,20 +308,20 @@ pub(super) fn read<F: FnMut(u64, &str, &str) -> Result<(), Code>>(
             Event::Comment(comment) => {
                 check_chars(&comment)?;
                 if comment.ends_with('-') {
-                    return Err(Code::Unverified);
+                    return Err(Verify::XmlComment.refuse());
                 }
             }
             Event::PI(pi) => {
                 xml_name(pi.target(), true)?;
                 check_chars(pi.content())?;
                 if pi.target().eq_ignore_ascii_case("xml") {
-                    return Err(Code::Unverified);
+                    return Err(Verify::XmlInstruction.refuse());
                 }
             }
             Event::Decl(decl) if start == 0 => declaration(&decl)?,
-            Event::Decl(_) | Event::DocType(_) => return Err(Code::Unverified),
+            Event::Decl(_) | Event::DocType(_) => return Err(Verify::XmlProlog.refuse()),
             Event::Eof if stack.is_empty() && root_namespace.is_some() => return Ok(()),
-            Event::Eof => return Err(Code::Unverified),
+            Event::Eof => return Err(Verify::XmlEnd.refuse()),
         }
     }
 }
@@ -337,7 +345,7 @@ fn xml_char(c: char) -> bool {
 
 fn check_chars(text: &str) -> Result<(), Code> {
     if !text.chars().all(xml_char) {
-        return Err(Code::Unverified);
+        return Err(Verify::XmlCharacters.refuse());
     }
     Ok(())
 }
@@ -356,7 +364,7 @@ fn xml_name(text: &str, allow_colon: bool) -> Result<(), Code> {
     if !chars.next().is_some_and(start)
         || !chars.all(|c| start(c) || matches!(c, '-' | '.' | '0'..='9' | '\u{b7}' | '\u{300}'..='\u{36f}' | '\u{203f}'..='\u{2040}'))
     {
-        return Err(Code::Unverified);
+        return Err(Verify::XmlName.refuse());
     }
     Ok(())
 }
@@ -374,7 +382,7 @@ fn resolved(result: ResolveResult<'_>) -> Result<&str, Code> {
     match result {
         ResolveResult::Unbound => Ok(""),
         ResolveResult::Bound(Namespace(uri)) => Ok(uri),
-        ResolveResult::Unknown(_) => Err(Code::Unverified),
+        ResolveResult::Unknown(_) => Err(Verify::XmlNamespace.refuse()),
     }
 }
 
@@ -386,20 +394,22 @@ fn decode_reference(reference: &str) -> Result<char, Code> {
         "apos" => return Ok('\''),
         "quot" => return Ok('"'),
         _ => {
-            let number = reference.strip_prefix('#').ok_or(Code::Unverified)?;
+            let number = reference
+                .strip_prefix('#')
+                .ok_or_else(|| Verify::XmlEntity.refuse())?;
             number
                 .strip_prefix('x')
                 .map_or((10, number), |digits| (16, digits))
         }
     };
     if digits.is_empty() || !digits.chars().all(|c| c.is_digit(radix)) {
-        return Err(Code::Unverified);
+        return Err(Verify::XmlDigits.refuse());
     }
     u32::from_str_radix(digits, radix)
         .ok()
         .and_then(char::from_u32)
         .filter(|&c| xml_char(c))
-        .ok_or(Code::Unverified)
+        .ok_or_else(|| Verify::XmlCodepoint.refuse())
 }
 
 fn next_attribute<'a>(input: &mut &'a str) -> Result<Option<(&'a str, &'a str)>, Code> {
@@ -408,36 +418,40 @@ fn next_attribute<'a>(input: &mut &'a str) -> Result<Option<(&'a str, &'a str)>,
         return Ok(None);
     }
     if rest.len() == input.len() {
-        return Err(Code::Unverified);
+        return Err(Verify::XmlSpace.refuse());
     }
     let split = rest
         .find(|c| c == '=' || xml_space(c))
-        .ok_or(Code::Unverified)?;
+        .ok_or_else(|| Verify::XmlKey.refuse())?;
     let (key, tail) = rest.split_at(split);
     let tail = tail
         .trim_start_matches(xml_space)
         .strip_prefix('=')
-        .ok_or(Code::Unverified)?;
+        .ok_or_else(|| Verify::XmlEquals.refuse())?;
     let tail = tail.trim_start_matches(xml_space);
     let quote = tail
         .chars()
         .next()
         .filter(|c| matches!(c, '\'' | '"'))
-        .ok_or(Code::Unverified)?;
-    let (value, rest) = tail[1..].split_once(quote).ok_or(Code::Unverified)?;
+        .ok_or_else(|| Verify::XmlQuote.refuse())?;
+    let (value, rest) = tail[1..]
+        .split_once(quote)
+        .ok_or_else(|| Verify::XmlQuoteEnd.refuse())?;
     *input = rest;
     Ok(Some((key, value)))
 }
 
 fn declaration(raw: &str) -> Result<(), Code> {
-    let mut fields = raw.strip_prefix("xml").ok_or(Code::Unverified)?;
+    let mut fields = raw
+        .strip_prefix("xml")
+        .ok_or_else(|| Verify::XmlDeclaration.refuse())?;
     if next_attribute(&mut fields)? != Some(("version", "1.0")) {
-        return Err(Code::Unverified);
+        return Err(Verify::XmlVersion.refuse());
     }
     let mut next = next_attribute(&mut fields)?;
     if let Some(("encoding", value)) = next {
         if !value.eq_ignore_ascii_case("UTF-8") {
-            return Err(Code::Unverified);
+            return Err(Verify::XmlEncoding.refuse());
         }
         next = next_attribute(&mut fields)?;
     }
@@ -445,7 +459,7 @@ fn declaration(raw: &str) -> Result<(), Code> {
         next = next_attribute(&mut fields)?;
     }
     if next.is_some() {
-        return Err(Code::Unverified);
+        return Err(Verify::XmlFields.refuse());
     }
     Ok(())
 }
@@ -457,7 +471,7 @@ fn attributes(
 ) -> Result<bool, Code> {
     qualified_name(tag.name().0)?;
     if tag.name().prefix().is_some_and(|prefix| prefix.is_xmlns()) {
-        return Err(Code::Unverified);
+        return Err(Verify::XmlPrefix.refuse());
     }
     let mut raw = tag.attributes_raw();
     let mut keys = BTreeSet::new();
@@ -468,11 +482,13 @@ fn attributes(
         qualified_name(key)?;
         check_chars(value)?;
         if value.contains('<') || !keys.insert(key) {
-            return Err(Code::Unverified);
+            return Err(Verify::XmlAttributes.refuse());
         }
         let mut tail = value;
         while let Some((_, rest)) = tail.split_once('&') {
-            let (reference, rest) = rest.split_once(';').ok_or(Code::Unverified)?;
+            let (reference, rest) = rest
+                .split_once(';')
+                .ok_or_else(|| Verify::XmlSemicolon.refuse())?;
             decode_reference(reference)?;
             tail = rest;
         }
@@ -483,16 +499,16 @@ fn attributes(
                 value: value.into(),
             }
             .normalized_value(XmlVersion::Implicit1_0)
-            .map_err(|_| Code::Unverified)?;
+            .map_err(|_| Verify::XmlValue.refuse())?;
             if matches!(binding, PrefixDeclaration::Named(_)) && value.is_empty()
                 || matches!(binding, PrefixDeclaration::Default)
                     && matches!(value.as_ref(), XML | XMLNS)
             {
-                return Err(Code::Unverified);
+                return Err(Verify::XmlReserved.refuse());
             }
             namespaces
                 .add(binding, Namespace(&value))
-                .map_err(|_| Code::Unverified)?;
+                .map_err(|_| Verify::XmlBinding.refuse())?;
         } else {
             deleted |= key.0 == "deleted";
             resources.vec_room(&mut ordinary, 1)?;
@@ -505,7 +521,7 @@ fn attributes(
         resources.check(1024)?;
         let (namespace, local) = namespaces.resolve_attribute(key);
         if !expanded.insert((resolved(namespace)?, local.into_inner())) {
-            return Err(Code::Unverified);
+            return Err(Verify::XmlExpanded.refuse());
         }
     }
     Ok(deleted)

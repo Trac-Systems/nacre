@@ -382,6 +382,9 @@ pub(super) fn step(node: &Node, journal: &mut Journal) -> Result<Option<Hash>, C
         key_id,
     };
     let core = submission.core(net, nacre_ledger::Signer::Session { key_id }, None, policy)?;
+    if super::training_keys::install::is_managed(&node.2, provider.account, key_id)? {
+        return Err(Code::PermissionDenied);
+    }
     let proof = sign_core(node, &pin, net, session, &core, policy)?;
     let bytes = submission.signed(&core, &proof, policy)?;
     let checked = check_signed(node, &pin, net, &bytes)?;

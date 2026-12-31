@@ -39,6 +39,8 @@ with open(path + ".lock", "a+") as lock:
     manifest = hashlib.sha256(state["model"].encode()).digest()
     release = struct.pack("<HII", 1, 1, 0) + bytes.fromhex(at["block_id"]) + struct.pack("<Q", height) + manifest
     rules = "ad" * 32
+    if operation == "wallet/session-status":
+        reply({"approved_sessions": state.get("sessions", []), "session": state.get("session")})
     if operation == "chain/head":
         reply(at)
     if operation == "node/sync":

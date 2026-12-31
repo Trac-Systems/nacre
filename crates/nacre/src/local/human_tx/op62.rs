@@ -218,7 +218,7 @@ pub(super) fn run(
     let mut terminal = human_terminal()?;
     let launcher = approved(data)?;
     let root = launcher.root(RootKind::Data)?;
-    let subject = Launcher::subject(launcher.config(), super::Client::Cli)?;
+    let subject = crate::local::grants::access::prepare(&launcher, &mut terminal)?;
     let id = with_wallet_archive(&launcher, |node, same_archive| {
         if node.conflict().is_some() {
             return Err(Code::Unverified.into());

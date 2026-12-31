@@ -135,29 +135,34 @@ impl Checks {
             .update(|_, node| node.10.pending.pop_front())
             .ok()
             .flatten()?;
-        let result = check(admission, id, &plan);
-        admission
-            .update(|_, node| {
-                let mut result = result;
-                match result {
-                    Err(Code::Cancelled) => {
-                        if let Err(error) = node.7.cancel(&plan.principal, id) {
-                            node.10.pending.push_back((id, plan));
-                            result = Err(error);
+        // The worker has no enclosing connection. Keep its reason scoped to
+        // this job until the terminal state has been journaled.
+        crate::failure::with_request_refusal(|| {
+            let result = check(admission, id, &plan);
+            admission
+                .update(|_, node| {
+                    let mut result = result;
+                    match result {
+                        Err(Code::Cancelled) => {
+                            if let Err(error) = node.7.cancel(&plan.principal, id) {
+                                node.10.pending.push_back((id, plan));
+                                result = Err(error);
+                            }
                         }
+                        Err(code) => {
+                            let _ = node.7.fail(&plan.principal, id, code);
+                        }
+                        Ok(()) => {}
                     }
-                    Err(code) => {
-                        let _ = node.7.fail(&plan.principal, id, code);
+                    if !node.10.pending.is_empty() {
+                        node.10.ready.notify_one();
                     }
-                    Ok(()) => {}
-                }
-                if !node.10.pending.is_empty() {
-                    node.10.ready.notify_one();
-                }
-                Some(result)
-            })
-            .ok()
-            .flatten()
+                    Some(result)
+                })
+                .ok()
+                .flatten()
+        })
+        .0
     }
 }
 
@@ -353,15 +358,18 @@ fn check_size_at<S: CatalogSource, D: Clone>(
 /// node released, so the node keeps answering meanwhile (spec 13 §2).
 fn check(admission: &Admission<Node>, id: Hash, plan: &CheckIntent) -> Result<()> {
     // The edit headroom stays reserved until the Verdict is stored.
-    let (live, review, mut allowance, _reservation) =
-        admission.update(|auth, node| prepare(auth, node, id, plan))??;
+    let (live, review, mut allowance, _reservation) = admission
+        .update(|auth, node| prepare(auth, node, id, plan))?
+        .map_err(|code| Verify::CheckPrepare.context(code))?;
     let height = plan.build.at.height;
     let verdict = live.finish(&mut allowance, |input| {
         review.as_ref()?.input(height, input)
     });
     admission.update(|auth, node| {
         record_shortfall(node, plan, allowance.shortfall.take());
-        store(auth, node, id, plan, (verdict?, review), &allowance)
+        let verdict = verdict.map_err(|code| Verify::CheckFinish.context(code))?;
+        store(auth, node, id, plan, (verdict, review), &allowance)
+            .map_err(|code| Verify::CheckStore.context(code))
     })?
 }
 

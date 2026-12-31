@@ -1,6 +1,8 @@
 //! Private inputs of a verified teacher build.
 
 mod build;
+mod verification;
+pub(crate) use verification::Verification;
 pub(super) mod gate;
 #[cfg(all(test, unix))]
 pub(in crate::local) use build::tests::check_ordinary_overlap;
@@ -163,16 +165,19 @@ impl Objective {
             Self::Improvement => true,
             Self::Repair { open_since } => {
                 ledger.safety_terms().is_some()
-                    && ledger.behavior().map_err(|_| Code::Unverified)?.open_since
+                    && ledger
+                        .behavior()
+                        .map_err(|_| Verification::Behavior.refuse())?
+                        .open_since
                         == Some(open_since)
             }
             Self::Bounty { id, .. } => {
-                let next = pin
-                    .next_registration()
-                    .map_err(|error| crate::local::branch::read_code(&error))?;
+                let next = pin.next_registration().map_err(|error| {
+                    Verification::BranchRead.context(crate::local::branch::read_code(&error))
+                })?;
                 ledger
                     .bounty(id)
-                    .map_err(|_| Code::Unverified)?
+                    .map_err(|_| Verification::Bounty.refuse())?
                     .is_some_and(|record| record.accepts_tag(next.trial.heights.b))
             }
         };
@@ -327,8 +332,8 @@ impl Staged {
                     return Err(Code::MissingData);
                 }
                 let raw = private::read(&dir, "review.json", REVIEW_BYTES).map_err(storage)?;
-                let later: ApplicationReview =
-                    serde_json::from_slice(&raw).map_err(|_| Code::Unverified)?;
+                let later: ApplicationReview = serde_json::from_slice(&raw)
+                    .map_err(|_| Verification::ApplicationSchema.refuse())?;
                 if later.version != 2
                     || (later.network, later.fork, later.work) != (at.network, at.fork, grant.work)
                     || later.application.at(at) != at
@@ -377,10 +382,9 @@ impl Staged {
                 .checked_add(std::mem::size_of::<ApplicationReview>() as u64)
                 .ok_or(Code::LimitExceeded)?;
             let origin = later.origin.at(at);
-            if pin
-                .ancestor(origin.height)
-                .map_err(|error| crate::local::branch::read_code(&error))?
-                != origin
+            if pin.ancestor(origin.height).map_err(|error| {
+                Verification::BranchRead.context(crate::local::branch::read_code(&error))
+            })? != origin
             {
                 return Err(Code::StaleReference);
             }
@@ -393,7 +397,10 @@ impl Staged {
                         let origin_pin = node
                             .0
                             .read_on(pin.snapshot(), Select::At(origin))
-                            .map_err(|error| crate::local::branch::read_code(&error))?;
+                            .map_err(|error| {
+                                Verification::BranchRead
+                                    .context(crate::local::branch::read_code(&error))
+                            })?;
                         legacy_receipt(
                             node,
                             principal,
@@ -489,7 +496,9 @@ fn legacy_receipt<D>(
     let origin = node
         .0
         .read_on(pin.snapshot(), Select::At(pin.at()))
-        .map_err(|error| crate::local::branch::read_code(&error))?;
+        .map_err(|error| {
+            Verification::BranchRead.context(crate::local::branch::read_code(&error))
+        })?;
     node.7
         .build_receipt_for_review(principal, &node.0, &origin, payload, (work, digest))
         .map(|_| ())
@@ -540,7 +549,7 @@ impl Review {
         let measure = nacre_host::alloc::Scope::new(usize::MAX);
         let mut review: Self = measure
             .run(|| serde_json::from_slice(&raw))
-            .map_err(|_| Code::Unverified)?;
+            .map_err(|_| Verification::ReviewSchema.refuse())?;
         review.resident = u64::try_from(measure.live()).map_err(|_| Code::LimitExceeded)?;
         Ok((review, digest))
     }
@@ -625,12 +634,15 @@ impl Review {
                     || source.bytes == 0
                     || u128::from(source.bytes) > pin.edit_limits().ref_bytes
             })
-            || self.budget.device_millis == 0
+        {
+            return Err(Verification::ReviewInputs.refuse());
+        }
+        if self.budget.device_millis == 0
             || self.budget.device_millis > grant.device_millis
             || self.budget.memory_bytes == 0
             || self.budget.read_bytes == 0
         {
-            return Err(Code::Unverified);
+            return Err(Verification::Budget.refuse());
         }
         Ok(())
     }
@@ -661,17 +673,18 @@ impl Review {
             ..at
         });
         if origin.height > at.height
-            || application
-                .ancestor(origin.height)
-                .map_err(|error| crate::local::branch::read_code(&error))?
-                != origin
+            || application.ancestor(origin.height).map_err(|error| {
+                Verification::BranchRead.context(crate::local::branch::read_code(&error))
+            })? != origin
         {
             return Err(Code::StaleReference);
         }
         let pin = node
             .0
             .read_on(application.snapshot(), Select::At(origin))
-            .map_err(|error| crate::local::branch::read_code(&error))?;
+            .map_err(|error| {
+                Verification::BranchRead.context(crate::local::branch::read_code(&error))
+            })?;
         if pin.release().point.model != self.parent_manifest
             || rules_at(&pin) != self.parent_rules
             || pin.contributor_catalog().pins() != application.contributor_catalog().pins()
@@ -781,7 +794,8 @@ fn check_source_policy_for_size(
         vec!["starter".into(), "proposed-by-agent".into()]
     }
     let raw = private::read(contributor, "source-policy.json", 2 << 20).map_err(storage)?;
-    let policy: Policy = serde_json::from_slice(&raw).map_err(|_| Code::Unverified)?;
+    let policy: Policy =
+        serde_json::from_slice(&raw).map_err(|_| Verification::PolicySchema.refuse())?;
     let license = entry["license"].as_str().ok_or(Code::PermissionDenied)?;
     let origin = entry["origin"].as_str().ok_or(Code::PermissionDenied)?;
     let origin_allowed = policy

@@ -58,6 +58,26 @@ fn deadline(now: u64, seconds: usize) -> Result<u64, Code> {
 }
 
 impl Auth {
+    /// Releasing a browser grant also drops its private draft lease.
+    pub(in crate::local) fn draft_session(
+        &mut self,
+        id: &GrantId,
+    ) -> Result<crate::local::training_keys::Browser, Code> {
+        let grant = self.grants.get_mut(id).ok_or(Code::Unauthenticated)?;
+        if grant.csrf.is_none() || grant.subject.client != Client::Dashboard || grant.hub.is_some()
+        {
+            return Err(Code::PermissionDenied);
+        }
+        let browser = crate::local::training_keys::Browser {
+            session: *blake3::hash(id.as_str().as_bytes()).as_bytes(),
+            expires: grant.expires_ms,
+        };
+        if grant.draft_lease.is_none() {
+            grant.draft_lease = Some(browser.hold(&self.data)?);
+        }
+        Ok(browser)
+    }
+
     pub(in crate::local) fn issue_ticket(
         &mut self,
         bearer: &str,

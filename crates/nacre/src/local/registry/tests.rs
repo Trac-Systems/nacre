@@ -179,6 +179,7 @@ impl Scratch {
                 "src/local.rs",
                 "mod manifest;\nmod registry;\nmod codec { pub type Value = (); }\n\
                  mod admit { pub(super) struct LocalJobPermit; }\n\
+                 mod training_keys { pub(super) struct Browser; }\n\
                  mod journal { pub(super) struct Journal; }\n",
             ),
             ("src/local/registry.rs", include_str!("../registry.rs")),

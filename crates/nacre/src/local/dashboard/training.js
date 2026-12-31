@@ -10,6 +10,7 @@ import { ATTEMPT, showEdit } from '/edits.js';
 import { NACRE, big, compact, count, date, money, size, until, words } from '/format.js';
 import { did } from '/risk.js';
 import { node } from '/state.js';
+import { canTrain, mend, thisComputer, trainHere } from '/training-keys.js';
 import { button, dialog, empty, facts, form, id, kv, lead, notice, paged, pages, pill, stats, toast } from '/ui.js';
 
 const CONTROL = 'work/training-control';
@@ -32,12 +33,47 @@ const QUIET = 15;
 const STATES = {
   training: ['Learning', 'Running', 'ok'],
   evaluating: ['Testing the result', 'Running', 'ok'],
-  'waiting-window': ['Waiting for the next round', 'Running', 'ok'],
-  submitted: ['Waiting for the result', 'Running', 'ok'],
-  paused: ['Paused', 'Paused', 'warn'],
-  stopped: ['Stopped', 'Off', 'off'],
-  error: ['Stopped by an error', 'Error', 'bad'],
 };
+const UNREADY = 'something on this computer is not ready yet';
+/** States in which it waits, for what if nothing else is known, and whether that is part of its work. */
+const PAUSES = {
+  'waiting-window': ['the next round', 'Running', 'ok'],
+  submitted: ['the network tests your improvement', 'Running', 'ok'],
+  waiting: [UNREADY, 'Waiting', 'warn'],
+  paused: [UNREADY, 'Waiting', 'warn'],
+  error: [UNREADY, 'Waiting', 'warn'],
+};
+/**
+ * Why training waits, in the words of the training program or of the node, then in plain ones. Only a person pauses
+ * it. The third value is what a person can do about it, for the button next to it.
+ */
+const WAITS = [
+  [/node permission is missing|refused work\/edit-capacity/, 'this computer needs your permission first', 'access'],
+  [/No installed session key/i, 'this computer has no key for it yet', 'key'],
+  [/inference service is busy/, 'the AI model on this computer is busy'],
+  [/has a prepared training shard|teacher preparation/, 'the approved data is being prepared'],
+  [/no approved data source|teacher source approvals/, 'no training data is approved yet', 'data'],
+  [/held-out set|exam inventory|teacher benchmark/, 'the test questions are being prepared'],
+  [/checked point|^wrong-branch|next checked block/, 'the next block'],
+  [/before retrying/, 'a short break before the next try'],
+  [/work allowance|allows no configured method|training grant/, 'its limits for this computer are used up or not set'],
+  [/edit activity/, 'news about the improvements of others'],
+  [/inspection/, 'the model is being checked'],
+  [/Registration is unconfirmed/, 'a block that takes your improvement'],
+  [/blocked opening/, 'your improvement could not be published yet'],
+  [/edit is registered/, 'the time to publish your improvement'],
+  [/network verdict/, 'the network tests your improvement'],
+  [/^node unavailable|did not answer/, 'the node on this computer does not answer yet'],
+];
+/** A reason nobody wrote plain words for stays in its own, unless it is about files, codes or commands. */
+const readable = text => text.length <= 90 && !/nacre |--|[_/]|\.json|\b[a-z]+-[a-z]+\b.*:|[0-9a-f]{12}/.test(text);
+function because(reason) {
+  if (!reason) return { text: null };
+  const [, text, fix] = WAITS.find(([pattern]) => pattern.test(reason)) ?? [];
+  if (text) return { text, fix, missing: /is missing: ([^.]+)\./.exec(reason)?.[1].split(', ') ?? [] };
+  const said = reason.replace(/^([a-z-]+: |waiting for )/i, '').replace(/\.$/, '');
+  return { text: readable(said) ? said : UNREADY };
+}
 const METHODS = { gradient: 'Learning from data', grow: 'Growing the model', 'weight-space': 'Fine adjustments' };
 const method = name => (name ? METHODS[name] ?? words(name) : 'Not known');
 /** What an attempt is for, if the node says so. */
@@ -54,9 +90,20 @@ const planner = model => model ?? 'a built-in plan';
 export function trainer({ loop, control }) {
   if (!loop) return null;
   const quiet = silence(loop.written) >= QUIET;
-  const [title, label, tone] = STATES[loop.state] ?? [loop.state ? words(loop.state) : 'Not known', 'Not known', 'off'];
+  const why = because(loop.paused_reason);
+  const [waits, ...mark] = PAUSES[loop.state] ?? [];
+  const [title, label, tone] = STATES[loop.state] ?? (waits ? [`Waiting: ${why.text ?? waits}`, ...mark]
+    : loop.state === 'stopped' ? (control.run ? ['Not running', 'Off', 'off'] : ['Training paused', 'Paused', 'off']) : [loop.state ? words(loop.state) : 'Not known', 'Not known', 'off']);
   if (quiet && tone !== 'off') return { title: 'No answer', label: 'No answer', tone: 'warn', quiet, on: false };
-  return { title, label, tone, quiet, on: tone === 'ok', turning: control.run === (loop.state === 'stopped') };
+  return { title, label, tone, quiet, on: tone === 'ok', why, waits: Boolean(waits), turning: control.run === (loop.state === 'stopped') };
+}
+
+/** Whether this computer trains, and what it needs for that, in a few words. */
+export async function runs() {
+  if (!served('work/training-status')) return { on: false, text: 'See the Training screen.' };
+  const now = trainer(await status());
+  if (!now) return { on: false, text: 'Your agent can set up the training program now.' };
+  return { on: now.on, text: now.on ? null : now.label === 'Paused' ? 'It is paused. Resume it on the Training screen.' : `${now.title}.` };
 }
 
 const memory = control => (control.max_memory === null ? 'Automatic' : size(control.max_memory));
@@ -67,15 +114,15 @@ function change(control, next, { title, yes, why }, reload) {
   return ask({
     operation: CONTROL, input: { run, steering, ...(most !== null && { max_memory: most }) }, title, yes, network: node.network, free: true,
     terms: sent => ({
-      rows: [kv('Training', sent.run ? 'Runs' : 'Stops'), kv('Memory limit', memory({ max_memory: sent.max_memory ?? null })), kv('Plans come from', steers(sent.steering))],
+      rows: [kv('Training', sent.run ? 'Runs' : 'Paused'), kv('Memory limit', memory({ max_memory: sent.max_memory ?? null })), kv('Plans come from', steers(sent.steering))],
       note: why,
     }),
     run: () => { toast('Saved'); reload(); },
   });
 }
 
-const START = { title: 'Start training?', yes: 'Start training', why: 'It uses only data you approved, and it sends a result only when it passes the test on this computer.' };
-const STOP = { title: 'Stop training?', yes: 'Stop training', why: 'The current attempt is dropped. What was already sent stays.' };
+const START = { title: 'Resume training?', yes: 'Resume training', why: 'It uses only data you approved, and it sends a result only when it passes the test on this computer.' };
+const STOP = { title: 'Pause training?', yes: 'Pause training', why: 'The current attempt is dropped. What was already sent stays.' };
 
 const status = () => call('work/training-status');
 
@@ -111,10 +158,15 @@ async function registered(trial) {
   return null;
 }
 
-const ABSENT = () => empty('You do not take part yet', 'Your agent can set up training on this computer. It then shows up here.');
+/** The way in. A computer with a key only lacks the training program, which an agent sets up. */
+const ABSENT = (reload, keyed) => (keyed ? empty('This computer has its key', 'Your agent can set up the training program now. It then shows up here.')
+  : empty('You do not take part yet', canTrain() ? 'This computer can look for improvements and send them in by itself.' : 'Your agent can set up training on this computer. It then shows up here.',
+    canTrain() && button('Train with this machine', () => trainHere({ done: again }), { tone: 'go', glyph: 'train', chain: true })));
+/** Draw the screen again, because other cards come with the change. */
+const again = () => dispatchEvent(new HashChangeEvent('hashchange'));
 
 /** `alone` is the card while training is not set up. The others come with it once it is. */
-function machine(scope, alone) {
+function machine(scope, alone, keyed) {
   return scope.panel({
     title: 'Your training',
     why: 'What your computer does for the model right now.',
@@ -129,23 +181,25 @@ function machine(scope, alone) {
     render: (found, reload) => {
       const { loop, control, sent, head } = found;
       const now = trainer(found);
-      if (!now) return ABSENT();
-      if (alone) dispatchEvent(new HashChangeEvent('hashchange'));
+      if (!now) return ABSENT(reload, keyed);
+      if (alone) again();
       const { trial } = loop;
       return [
         h('div', { class: 'line' },
           h('div', null, h('b', { class: 'big' }, now.title), h('small', null, [loop.machine, loop.since && `since ${date(loop.since)}`].filter(Boolean).join(', '))),
           pill(now.label, now.tone)),
         now.quiet && loop.state !== 'stopped' && notice(`Nothing heard for ${count(silence(loop.written))} minutes`, `Check that training still runs${loop.machine ? ` on ${loop.machine}` : ''}.`),
-        loop.paused_reason && loop.state !== 'stopped' && facts(kv('Reason', words(loop.paused_reason))),
-        now.turning && h('p', { class: 'wait' }, control.run ? 'Starting…' : 'Stopping…'),
+        // A waiting program says why in its title.
+        now.why?.text && !now.waits && loop.state !== 'stopped' && facts(kv('Reason', words(now.why.text))),
+        now.why?.fix && loop.state !== 'stopped' && h('div', { class: 'row' }, now.why.fix === 'data' ? go('#/training/data', 'Choose data') : mend(now.why.fix, now.why.missing, reload)),
+        now.turning && h('p', { class: 'wait' }, control.run ? 'Starting…' : 'Pausing…'),
         trial?.start && facts(
           kv('Trial starts at block', count(trial.start), until(trial.start, head)),
           sent !== undefined && kv('Sent', sent ? `In block ${count(sent.height)}` : 'Not in a block yet'),
           trial.last && kv('Result at block', count(trial.last), until(trial.last, head))),
         served(CONTROL) && h('div', { class: 'row' }, control.run
-          ? button('Stop training', () => change(control, { run: false }, STOP, reload), { glyph: 'stop' })
-          : button('Start training', () => change(control, { run: true }, START, reload), { tone: 'go', glyph: 'play' })),
+          ? button('Pause training', () => change(control, { run: false }, STOP, reload), { glyph: 'stop' })
+          : button('Resume training', () => change(control, { run: true }, START, reload), { tone: 'go', glyph: 'play' })),
       ];
     },
   });
@@ -251,8 +305,9 @@ function choices(scope) {
 }
 
 export async function training(scope) {
-  const ready = served('work/training-status') && trainer(await status().catch(() => ({})));
-  return ready ? [machine(scope), plan(scope), results(scope), use(scope), choices(scope)] : machine(scope, true);
+  const [found, key] = await Promise.all([served('work/training-status') ? status().catch(() => ({})) : {}, thisComputer(scope)]);
+  if (trainer(found)) return [machine(scope), key?.card, plan(scope), results(scope), use(scope), choices(scope)];
+  return [machine(scope, true, key?.live), key?.rows > 0 && key.card];
 }
 
 // ---- attempts
@@ -507,7 +562,7 @@ export function part(scope) {
           h('div', { class: 'row' }, go('#/training', 'Open training', now.tone === 'off' ? 'go' : 'sec'), tries.length > 0 && go('#/training/results', 'All results', 'ghost')),
         ];
       }
-      if (!chain?.rows.length) return empty('You do not take part yet', 'Your agent can set up training on this computer. What it sends and earns then shows up here.', go('#/training', 'Open training'));
+      if (!chain?.rows.length) return empty('You do not take part yet', 'Let this computer look for improvements. What it sends and earns then shows up here.', go('#/training', canTrain() ? 'Train with this machine' : 'Open training'));
       const done = chain.rows.filter(row => row.kind !== 'live');
       return [
         stats(

@@ -342,9 +342,16 @@ while the node runs and open the link it prints. A link works once and expires a
 2 minutes. The browser session lasts up to 8 hours and ends when the node stops. Run
 the command again for a new link.
 
-Approve the dashboard first. In the protected `grants.json`, add a grant with client
-`dashboard`, the principal, network, fork and the operations the page may use, sorted
-by name. This grant covers everything the page can use in this build:
+For key setup on a standalone node, run `nacre wallet training-access` yourself on a
+private terminal. Check the client, principal, network, author if configured, resource
+ceilings and every permission to be added. Confirm once and reopen the dashboard.
+This pins the selected CLI and dashboard in the protected configuration and keeps the
+training service separate. A fresh installation grants the wallet CLI `node/status`,
+`chain/block` and `chain/tx`. The [permission table](../spec/training-keys.md)
+lists the setup operations. Other features need their own approvals.
+
+For a broader dashboard the operator can choose operations from this example grant in
+`grants.json`. Use the installed network and fork and the intended dashboard principal.
 
 ```json
 {"principal":"operator","client":"dashboard","network":4,"fork":0,"operations":[
@@ -371,7 +378,9 @@ by name. This grant covers everything the page can use in this build:
   "wallet/review-ownership","wallet/safety","wallet/schedule-claim","wallet/schedule-open",
   "wallet/send","wallet/session-keys","wallet/session-status","wallet/storage-price",
   "wallet/stream-open","wallet/stream-withdraw","wallet/swap-plan","wallet/tab-close",
-  "wallet/tab-open","wallet/tab-top-up","wallet/time-lock","wallet/watch-add",
+  "wallet/tab-open","wallet/tab-top-up","wallet/time-lock",
+  "wallet/training-cancel","wallet/training-join","wallet/training-machines","wallet/training-request",
+  "wallet/watch-add",
   "wallet/watch-remove","work/agent-profiles","work/agent-start","work/agent-status",
   "work/agent-stop","work/behavior-map","work/build","work/check-local","work/data-sources",
   "work/loss-map","work/mining-exposure","work/mining-setup","work/mining-start",
@@ -398,8 +407,9 @@ computer, and Settings changes it for the open browser tab.
 The page calls shared operations. Settings, Advanced, All functions lists them with
 their MCP names and shows whether this build runs them. Hosted and MCP requests to
 sensitive operations require a private terminal approval or one on the Approvals
-screen. The page never shows a command. What needs the main key is done in the
-terminal, and the page shows the result.
+screen. For key setup the standalone page shows a short command with a request ID.
+Open your own private terminal and use the installed CLI. The page cannot run the
+command or approve a main-key signature.
 
 The page asks before every request that can cost something. The node checks the request
 first and starts nothing. It then accepts exactly the request you approved, once and
@@ -412,25 +422,54 @@ payment, so another client that pays with the same approval in between asks for 
 
 ### Create a session key
 
-A session key lets the node pay or file for one account within limits you set, without the
-main key. Set one up once, on the private terminal:
+Choose the funded ledger account by its full address. In diagnostics, **Local job ID —
+never send money here** (`work_account`) identifies a work budget. **Training account**
+is the author in the service's `training/policy.json`.
 
-1. Find the account's next session key ID: 0 for its first session key, otherwise
-   `session_key_next_id` in `nacre wallet session-status` for one of its approved keys.
-   IDs are never reused, even after a revocation.
-2. Run `nacre wallet session-key-new --account ACCOUNT --key-id ID` with that ID. It asks
-   you to confirm, writes the secret seed as `sessions/key-<account>-<ID>.seed` in the
-   approved data directory (readable only by you; an existing seed is never replaced) and
-   prints only the public key.
-3. Install that public key with the main key: paste it into the page's "Add a session key"
-   form, which prepares `nacre wallet session-key-add` with its limits, and run that command.
-   The new key must get the same ID. If another key took that ID first, the node never signs
-   with the seed; create a new one for the next ID.
-4. Approve which principal may use it: add a grant naming that account and key ID with its
-   requests, expiry, fees and spend to `sessions/policy.json`.
+- For training choose **Train with this machine** in Training or **Training machines**
+  under Wallet → Security. Set a daily limit and end date. On the founding network
+  a filing key can pledge, register and open edits. Even a fee-free registration locks
+  0.04 NACRE. A fault can cost that pledge. This key cannot pay anyone.
+- For payments choose **Set up payments from this page** in Wallet. Set the daily
+  limit, end date and recipients, either anyone or a list of addresses. The key
+  allows ordinary NACRE transfers from this page. Confirm each payment separately.
+  Use this key for dashboard payments. There is no plain main-key send command.
 
-The seed signs only within the key's on-chain limits and the grant you wrote. Revoking the
-key with the main key ends it at once.
+Choose **Prepare for review**. The proposal expires within 15 minutes. Keep the
+session open. Run `nacre wallet approve-request --id ID` yourself in a private
+terminal, substituting only the displayed 64 lowercase hex digits. Wait for the
+password prompt. Enter the wallet password and, only if asked, the recovery
+passphrase. Never enter recovery words. Check the network, account, powers,
+recipients, limits, first invalid block, fees, deposits and any returns. Type
+`yes` once for the exact list. If the head moves, read the refreshed review before
+answering again. A password mismatch or cancellation leaves the request unsigned.
+
+The last 144 blocks are about a day. Session pledges and self-paid fees count
+once at registration. Refunds do not restore daily allowance. Dates are estimates.
+The first invalid block stays fixed. The proposed training limit covers one
+planned registration and the default end is about seven days away.
+
+For another computer, select **My wallet is on another computer** there. Enter the same
+public address and run `nacre wallet join-request --id ID` on that computer. Review
+its local limits and confirm. Save the public join file. Its seed stays on that
+machine. On the wallet computer choose **Add another computer**, import one or more
+files and prepare a review. Compare each five-group code directly between the two
+terminals. Stop on any difference. The full digest becomes a public transaction memo.
+
+One review can queue several separate transactions. Each is valid for one block.
+Some can succeed alone and a failed transaction can still cost its fee. Check each
+outcome before retrying. Each machine has its own limit against the same balance.
+After a matching successful receipt the node installs its local policies and seed
+automatically. No restart is needed. An incomplete installation stays disabled.
+Running a training service, paying for models and using data need separate approval.
+
+Renew on the original machine before the next trial outlasts the key. Let pending
+openings land first. Renewal revokes and adds separately. It can interrupt training
+or leave both keys live. Revoke a lost machine from the wallet even if it is offline.
+Revocation takes effect on chain and can prevent unfinished work from landing.
+Withdrawal stops local use. It cannot recall a copied join file or a queued transaction.
+Check the chain and revoke unwanted keys. Agents may explain the process and wait.
+They must never run these commands, answer prompts, handle secrets or edit protected files.
 
 To check a proof, a score report or a paid answer you got as a file, copy it into the
 approved import directory and choose the same file on the page. The proof can be about

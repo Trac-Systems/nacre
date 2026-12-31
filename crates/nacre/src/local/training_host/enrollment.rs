@@ -710,6 +710,7 @@ fn verified_filing(
         node,
         pin,
         net,
+        &grant.principal,
         grant.account,
         &permissions,
         (trial.heights.b, gross),
@@ -796,7 +797,7 @@ struct Retirement {
 
 /// Debits of still registerable local records which the checked ledger
 /// has not yet collected. Existing registrations are already in its balance.
-pub(super) fn pending_debits(
+pub(in crate::local) fn pending_debits(
     node: &Node,
     pin: &ReadPin<'_>,
     account: Hash,
@@ -1227,8 +1228,14 @@ pub(in crate::local) fn authorize_commit(
         if context.start != review.start {
             return Err(Code::StaleReference);
         }
-        let (core, declaration, _, repair_only) =
+        let (core, declaration, prefix, repair_only) =
             release::decode_registration_with_repair(&raw, &wire.edit).map_err(reveal_op::code)?;
+        if review.session_opening
+            && let Some(id) =
+                crate::local::training_keys::install::training_id(&node.2, grant.account)?
+        {
+            crate::local::session::training::check_tail(&raw[prefix.len()..], id, wire.authority)?;
+        }
         let filing_terms = FilingTerms::from_core(&core, repair_only);
         if core.author != grant.account || core.payer != grant.account || core.fee != review.fee {
             return Err(Code::PermissionDenied);
@@ -1239,6 +1246,7 @@ pub(in crate::local) fn authorize_commit(
                 node,
                 &pin,
                 check.net,
+                &grant.principal,
                 grant.account,
                 &[OPEN],
                 (trial.heights.b, 0),
@@ -1938,7 +1946,7 @@ pub(in crate::local) fn meter_reveal(
 }
 
 pub(in crate::local) fn reveal(call: Start<'_>) -> Result<Value, Code> {
-    let (node, intent, _) = call.into_parts::<Node>()?;
+    let (node, intent, control) = call.into_control::<Node>()?;
     let Intent::Reveal(prepared) = intent else {
         return Err(Code::Internal);
     };
@@ -1956,6 +1964,18 @@ pub(in crate::local) fn reveal(call: Start<'_>) -> Result<Value, Code> {
     let protected = preparation::protected_length(review.length).map_err(payload_error)?;
     node.5
         .check_edit_handoff(root, &[review.signed_length], protected)?;
+    if crate::local::training_keys::install::training_id(&node.2, review.author)?.is_some() {
+        let pin = snapshot(node)?;
+        crate::local::session::training::charge(
+            node,
+            &pin,
+            principal,
+            review.author,
+            control.journal,
+            review.opening,
+            None,
+        )?;
+    }
     let mut journal = node.5.disclosure_journal(principal, Some(*proof));
     // 13:924–929: the signed opening is durable in protected storage before
     // the decision that permits the producer to consume it. A crash or a

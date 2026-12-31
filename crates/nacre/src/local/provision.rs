@@ -79,7 +79,12 @@ fn install(launcher: &Launcher, member: &str, expected: Hash) -> Result<(), Fail
     }
     check_empty(data, Some(&stage.name))?;
     let mut stage = stage;
-    stage.publish()
+    stage.publish()?;
+    let network = crate::status::local_genesis(data)?.0.network.id();
+    super::grants::access::fresh(
+        launcher.config(),
+        nacre_crypto::Net::new(network, 0).map_err(|_| Code::WrongBranch)?,
+    )
 }
 
 /// Stage the checked inputs of an import bundle in a private stage under

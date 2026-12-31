@@ -55,7 +55,7 @@ const SCOPE: [&str; 9] = [
 ];
 
 /// Reads the launcher also grants. Only a handle that asks for them gets them.
-const READS: [&str; 2] = ["chain/head", "node/status"];
+const READS: [&str; 4] = ["chain/head", "node/status", "chain/receipts", "chain/tx"];
 
 fn hex(id: Hash) -> String {
     blake3::Hash::from_bytes(id).to_hex().to_string()
@@ -381,6 +381,20 @@ fn attach_for(
 
 /// A SignedTx 3 of the author's main key with these actions.
 fn main_key_tx(admission: &Admission<Node>, net: Net, nonce: u64, actions: &[&[u8]]) -> Vec<u8> {
+    account_tx(admission, net, nonce, actions, &author_key(), None)
+}
+
+fn account_tx(
+    admission: &Admission<Node>,
+    net: Net,
+    nonce: u64,
+    actions: &[&[u8]],
+    key: &HybridSecretKey,
+    initial: Option<nacre_ledger::AuthRule>,
+) -> Vec<u8> {
+    let account = initial.as_ref().map_or_else(author, |rule| {
+        h(HashContext::Account, &rule.encode_to_vec())
+    });
     let policy = admission
         .update(|_, node| {
             let pin = node.0.read(nacre_order::node::Select::Head).unwrap();
@@ -390,11 +404,11 @@ fn main_key_tx(admission: &Admission<Node>, net: Net, nonce: u64, actions: &[&[u
     let mut core = 3u16.encode_to_vec();
     net.network_id().encode(&mut core);
     net.fork_id().encode(&mut core);
-    author().encode(&mut core);
+    account.encode(&mut core);
     0u16.encode(&mut core);
     nonce.encode(&mut core);
     core.push(0);
-    core.push(0);
+    initial.encode(&mut core);
     1u128.encode(&mut core);
     0u128.encode(&mut core);
     3_000_000u64.encode(&mut core);
@@ -409,12 +423,12 @@ fn main_key_tx(admission: &Admission<Node>, net: Net, nonce: u64, actions: &[&[u
         net,
         SigningPurpose::Tx,
         SigningPurpose::Tx.signer_role(),
-        author(),
+        account,
         &core,
         policy,
     )
     .unwrap();
-    let proof = Proof::new(vec![author_key().sign(signing.message()).unwrap()]).unwrap();
+    let proof = Proof::new(vec![key.sign(signing.message()).unwrap()]).unwrap();
     let mut out = 3u16.encode_to_vec();
     out.extend(&core);
     proof.encode(&mut out);
@@ -1496,8 +1510,14 @@ fn install_training_session(
     automation: &HybridSecretKey,
 ) -> u128 {
     produce_here(admission, &[]).unwrap();
+    let grant = training_session_grant(automation);
+    produce_here(admission, &[main_key_tx(admission, net, 0, &[&grant])]).unwrap();
+    SafetyTerms::FOUNDING.author_pledge
+}
+
+fn training_session_grant(automation: &HybridSecretKey) -> Vec<u8> {
     let pledge = SafetyTerms::FOUNDING.author_pledge;
-    let grant = AuthorityAction::AddSessionKey(Box::new(SessionGrant {
+    AuthorityAction::AddSessionKey(Box::new(SessionGrant {
         key: Box::new(automation.public_key().unwrap()),
         co_key: None,
         expiry_height: 10_000,
@@ -1511,9 +1531,66 @@ fn install_training_session(
         lane: 1,
         calls: SortedSet::new(vec![]).unwrap(),
     }))
-    .encode_to_vec();
-    produce_here(admission, &[main_key_tx(admission, net, 0, &[&grant])]).unwrap();
-    pledge
+    .encode_to_vec()
+}
+
+#[test]
+fn historical_receipts_for_a_first_session_grant() {
+    use base64::Engine as _;
+    use nacre_codec::Decode;
+    use nacre_ledger::{AuthRule, Outcome, evidence::SafetyReceipt};
+
+    let tree = TempTree::new();
+    let (launcher, network) = founding_launcher(&tree, &[73; 64], &edit_payload());
+    let net = Net::new(network, 0).unwrap();
+    let admission = start(&launcher, net);
+    let bearer = attach_for(
+        &admission,
+        &launcher,
+        network,
+        &["chain/receipts", "chain/tx", "jobs/read"],
+    );
+    let _funds = nacre_order::node::fixture_funds(250_000_000);
+    produce_here(&admission, &[]).unwrap();
+    let key = HybridSecretKey::from_seeds(&[5; 32], &[6; 32]).unwrap();
+    let rule = AuthRule::Single(Box::new(key.public_key().unwrap()));
+    let account = h(HashContext::Account, &rule.encode_to_vec());
+    let mut transfer = vec![0];
+    account.encode(&mut transfer);
+    [0u8; 32].encode(&mut transfer);
+    50_000_000u128.encode(&mut transfer);
+    produce_here(&admission, &[main_key_tx(&admission, net, 0, &[&transfer])]).unwrap();
+    let session = HybridSecretKey::from_seeds(&[73; 32], &[73; 32]).unwrap();
+    let grant = training_session_grant(&session);
+    let tx = account_tx(&admission, net, 0, &[&grant], &key, Some(rule));
+    produce_here(&admission, &[tx]).unwrap();
+    let height = head(&admission);
+    with_ledger(&admission, |ledger| {
+        assert!(ledger.session(account, 0).unwrap().is_some())
+    });
+    produce_here(&admission, &[]).unwrap();
+
+    let read = |operation, input| dispatch(&admission, &bearer, operation, input);
+    let page = read(
+        "chain/receipts",
+        json!({"source":{"height":height.to_string()}}),
+    );
+    assert_eq!(page["ok"], true, "{page}");
+    let reference = &page["data"]["items"][0];
+    assert_eq!(reference["type"], "Receipt");
+    let result = read(
+        "jobs/read",
+        json!({"id":reference["id"],"offset":"0","length":4096}),
+    );
+    let raw = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(result["data"].as_str().unwrap())
+        .unwrap();
+    let receipt = SafetyReceipt::decode_exact(&raw).unwrap();
+    assert_eq!(receipt.outcome, Outcome::Success);
+    assert_eq!(
+        read("chain/tx", json!({"id":hex(receipt.tx_id)}))["data"]["type"],
+        "SignedTx"
+    );
 }
 
 #[test]

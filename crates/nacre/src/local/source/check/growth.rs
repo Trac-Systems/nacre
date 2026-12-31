@@ -1,5 +1,6 @@
 //! Arithmetic for reviewing a growth payload before signing.
 
+use crate::local::Verification as Verify;
 use nacre_rules::capacity::{Exponents, PanelPrice};
 use nacre_store::Manifest;
 
@@ -69,10 +70,10 @@ impl Projection {
         let ordinal = ledger
             .improvements()
             .checked_add(1)
-            .ok_or(Code::Unverified)?;
+            .ok_or_else(|| Verify::GrowthOrdinal.refuse())?;
         let subsidy = ledger
             .next_improvement_subsidy()
-            .map_err(|_| Code::Unverified)?;
+            .map_err(|_| Verify::Subsidy.refuse())?;
         let grant = head.mining_grant_parameters();
         let required = |tips| {
             grant

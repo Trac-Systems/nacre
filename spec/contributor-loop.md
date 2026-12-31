@@ -10,6 +10,8 @@ funded account, live authority and a trial. No program guarantees a gain.
 
 ## Standing authority
 
+The operator may use [Training keys](training-keys.md) to install a bounded filing key. Honor its exact machine binding, existing service approvals and shared author turn. A pending key grants nothing.
+
 Set up one host service for a specific data root, network, fork, account,
 CLI principal and checked node. An agent of any kind can explain the setup
 and observe it through its own allowed reads. No interactive agent needs
@@ -149,6 +151,12 @@ mode. Set `search:false`, omit starter sources, and filter to verified
 teacher sources even if unrelated approvals or files exist. A missing
 configuration leaves the existing manual mode unchanged.
 
+At startup check the imports needed by the configured mode under the
+service interpreter. Teacher preparation requires `tokenizers` there.
+If unavailable, name the interpreter and missing module in one waiting
+reason. Suspend new work until corrected and keep servicing obligations.
+Surface a bounded diagnostic from a failed preparer in the waiting reason.
+
 Run one producer at a time under a durable service lock. On startup and
 after each interval, recover finished shards, verify the catalog, run
 one bounded `loop.py distill` pass through the node and run
@@ -163,6 +171,18 @@ from the daemon. A teacher-only preparation requires its registry.
 An optional `--only` filter may narrow approved inputs, never expand
 them. After publication require the same split settings and check that
 the frozen set still supports the configured gate.
+Once the teacher set is frozen, check for a missing or stale
+`teacher-catalog.json` on each service poll. Promptly repeat the full
+inventory, export and preparation checks at most once per checked point
+for this refresh, even during distillation or between producer runs.
+Bound the refresh time and serialize it with shard preparation. Continue
+distilling while the check runs. Never wait for the next completed shard
+to start the check.
+Publish the stamp only for the still-current point, private inventory
+and export digests, and original frozen generation and catalog digest.
+On failure leave the stamp absent and report the reason. Require a
+current stamp for planning, training dispatch and filing.
+
 Run the producer independently of deadline polling. Never delay release on
 generation, preparation, export, inspection, a trainer or a planning call.
 Keep only one active attempt and one outstanding filing per author.
@@ -182,8 +202,10 @@ node's concurrency limit is no spending limit. Bound paid use at the
 provider or with an operator-approved metered service before enabling it.
 
 Honor the service run control, node stop and producer STOP before each
-dispatch and after waits. Suspend paid generation if policy cannot cover
-the configured origin and license or an operator limit is exhausted.
+dispatch and after waits. A requested stop ends the producer run without
+recording a failure or scheduling a retry delay. Suspend paid generation
+if policy cannot cover the configured origin and license or an operator
+limit is exhausted.
 Continue recovery without issuing new requests. A manually invoked
 distillation without standing policy still enters valid shards pending.
 
@@ -195,7 +217,9 @@ Never execute generated programs or tool calls. Keep the existing maximum
 250 requests and 8 MiB of JSON lines per distilled shard. Persist the run,
 step and request binding before dispatch. Retry an ambiguous request only
 under that binding and idempotency key, also across restart. Quarantine an
-unresolved run and report it once. Continue independent work within limits.
+unresolved run and report it once. Stop sending requests on a shard's
+runs before publishing it. Start the next shard with a fresh run at
+step zero. Continue independent work within limits.
 
 ## Source registration
 
@@ -245,7 +269,10 @@ contention and re-evaluate undecided pending teacher entries. For a legacy
 teacher license, matching directory and data file, one teacher in provenance
 and valid matching records. Recover and verify the corresponding node
 evidence, then migrate to the pinned form and apply the same policy.
-If evidence cannot be recovered leave pending. Never rewrite a human or
+For an older shard without a `requests` map, recover the ordered bindings
+from this node's private evidence only. Verify each receipt and replay
+every record as above. Preserve existing pins and decisions. If evidence
+cannot be recovered, skip the shard and report why. Never rewrite a human or
 policy approval or rejection. Discard stale mirrored changes that would
 swap a pin or undo a rejection. Recheck approval, current policy for
 policy-based use, license, byte length, digest and evidence before
@@ -304,20 +331,22 @@ required by the [verified local build](#verified-local-build).
    Normalize by NFKC, case folding, whitespace collapse and edge trim.
    Compare token sequences as little-endian u32. Use the same tests
    against held-out records, including for all future additions.
-3. For the first teacher-only set use `--heldout-fraction` f default
-   0.1 (fetched mode keeps 0.01), 0 < f < 1, and `--heldout-tokens`
-   a positive integer, default 1000000. For a missing record name use `data.jsonl:<line>`
-   with zero-based decimal line numbers. Reject duplicate names within
-   a source and embedded NUL. Compute u as little-endian unsigned
-   BLAKE2b with digest size 8 of UTF-8(source ID), one zero byte and
-   UTF-8(record name), concatenated. Select if u < f × 2^64 using the
-   exact decimal fraction. For source `shard-1` the keys `data.jsonl:0`
-   and `data.jsonl:5` give 6708135091526104420 and 1384530995093047895.
-   At f=0.1 only the second is selected. Keep selected records with at least
-   13 tokens while they fit the token cap, deduplicating normalized
-   text and token identity. Discard selected overflow and duplicates.
-   Make a second pass for training, excluding all selected records and
-   all held-out collisions, regardless of which record came first.
+3. Fill the first teacher-only set in source and line order. Take whole
+   eligible records of at least 13 tokens that fit `--heldout-tokens`
+   (positive, default 1000000), deduplicating normalized text and token
+   identity. Stop at the first full-window minimum in step 4. Mark this
+   selection as `minimum-first` in the manifest. In the training pass
+   use all eligible records outside the frozen set and its exclusions,
+   including all later additions. Apply the same exclusions in local
+   review. Preserve existing fraction-selected generations byte for
+   byte and verify their original selection. Keep the teacher fraction
+   setting (default 0.1) for compatibility with the split binding.
+   For a missing record name use `data.jsonl:<line>` with zero-based
+   decimal line numbers. Reject duplicate names within a source and
+   embedded NUL. For fetched data (default fraction 0.01) and legacy
+   selection, compute u as little-endian unsigned BLAKE2b with digest
+   size 8 of UTF-8(source ID), one zero byte and UTF-8(record name).
+   Select if u < f × 2^64 using the exact decimal fraction 0 < f < 1.
 4. An incomplete first batch is provisional. For evaluation length L,
    window limit W and minimum targets M use the daemon values
    `evaluate_seq_len` (2..2048), `evaluate_windows` (1..100000) and
@@ -360,6 +389,11 @@ the future trial draw or long-term usefulness.
 
 Pin the checked network, fork, block, rules, manifest, tokenizer,
 export index and hashes, approved input snapshot and held-out generation.
+Hash local prepared streams and indexes in bounded chunks without a
+fixed file size cutoff. Before binding a new plan omit any input that
+cannot be pinned, report the reason and use the remaining eligible
+sources. Wait if none remain. Never substitute inputs in a bound result.
+Keep all reviewed object, recipe and resource limits.
 Before live inspection obtain the [capacity document](#edit-size-and-delivery)
 at that point for either provisioning mode.
 Inspect the exported layout including actual main-path region names,
@@ -432,8 +466,13 @@ on fallback and when validating the effective plan at launch.
    main-path regions. Use seed `(cycle × 2654435761) mod 2^32`.
 6. Use a single compatible origin per plan. Rotate the sorted list of
    usable shards by cycle before taking up to 16, starting with the first
-   that fits. For teacher text require the same model. Keep within recipe
-   limits. Preserve rotation order. Use unit source weights by default.
+   that fits. For teacher text require the same model. Before offering a
+   shard for planning and again before training, check that each cited
+   teacher run has no pending step and no active scheduler reservation.
+   Completed receipts alone do not establish this. Exclude open runs,
+   report the wait if no usable shard remains and reconsider on each poll.
+   Preserve the frozen benchmark and its approval checks. Keep within
+   recipe limits. Preserve rotation order. Use unit source weights by default.
    Count prompt generation, replies and contributing steering requests,
    including repair turns. Include a shared prompt batch once. A repeated
    ID for different requests or conflicting evidence invalidates the run.
@@ -465,7 +504,9 @@ on fallback and when validating the effective plan at launch.
    recheck the full estimate and measured use. Never shrink the gate.
    On infeasibility try the next permitted method once in this cycle.
 
-No usable input, method or resource means a reasoned pause. An ordinary
+For an automatic wait publish `state:"waiting"` and the reason in
+`paused_reason` in `contributor/status.json`. Reserve `paused` for
+a person’s pause. Keep explicit stops and active duties distinct. An ordinary
 comparison without gain records `no-gain`. A completed quality gate
 failure records its figures and `gate-failed`. Neither files anything.
 Only a [verified quality failure](#result-retention) can send a trained
@@ -478,7 +519,13 @@ count and next retry time. Clear on changed parent, usable data, effective
 configuration or success. Keep producing within the approved schedule
 and monitoring filings during a wait. Retry transient contention with
 bounded backoff. On missing authority, depleted allowances or invalid
-configuration wait for a change or an approved period reset. Report each
+configuration wait for a change or an approved period reset. After a
+missing training key refusal, reconcile signing first. Retain the
+unsigned result and back off as in step 6 of [order and limits](#order-and-limits).
+Poll `wallet/session-status` cheaply when permitted. A new matching
+session can end this authority wait early. The node still verifies
+the key at use. Rebuild and recheck the same result at the current
+parent before filing, without another training attempt. Report each
 distinct blocker once. Never repeat a payload that failed quality on
 the same binding, repeat prompts, relax margins or change consent.
 
@@ -2260,6 +2307,7 @@ objective's thresholds throughout the table.
 | Interrupted evaluation with complete verified attempt and remaining budget | Retry evaluation under the saved binding if still current. |
 | Other interruption, pause or lowered cap | Retain completed work. Resume within the live limits. |
 | Busy service with work suspended, temporary inspection or lock failure | Retry the readiness check only. Keep the same work limits. |
+| A cited teacher run is still pending or active before build | Keep the trained result. Poll run status without dispatching a build or spending retries. Once all cited runs finish, recheck the original bindings and resume one build under the usual head and reconciliation rules. Never retrain for this wait. |
 | Author turn still occupied at the ready limit | Retain. Report the occupied turn and back off. |
 | Confirmed payload size refusal | Retain and follow [compact export](#compact-export-after-a-size-refusal). |
 | Invalid plan after fallback, ineligible method, failed provenance or other trainer exit 2 | Record `refused`. Retain pending verified eligibility. |

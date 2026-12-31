@@ -15,6 +15,7 @@ import { fileURLToPath } from 'node:url';
 
 import { address, baseFee } from '../../crates/nacre/src/local/dashboard/format.js';
 import { digest, objectId, testHash } from '../../crates/nacre/src/local/dashboard/hash.js';
+import { KEY_ASKED, KEY_ROWS, TRAINS, keys } from './keys.mjs';
 import { FIXTURE, safety } from './safety.mjs';
 import { TRAINING, training } from './training.mjs';
 
@@ -28,7 +29,7 @@ const TYPES = { html: 'text/html; charset=utf-8', css: 'text/css; charset=utf-8'
 const ASSETS = new Map([...readFileSync(`${root}dashboard.rs`, 'utf8').matchAll(/"(\/[^"]*)" (?:HTML|CSS|JS|"[^"]+") => "([^"]+)"/g)].map(m => [m[1], m[2]]));
 
 /** Changes the page confirms like a payment, though they cost nothing. */
-export const ASKED = ['approval/approve', 'approval/deny', 'wallet/new-account', 'work/mining-start', 'work/mining-stop', ...TRAINING];
+export const ASKED = ['approval/approve', 'approval/deny', 'wallet/new-account', 'work/mining-start', 'work/mining-stop', ...TRAINING, ...KEY_ASKED];
 
 /** Why a running miner holds its work, with what the rest of the node says then. The log line is the node's own. */
 export const WAITS = {
@@ -86,15 +87,15 @@ function manifest(served) {
   }
   operations['wallet/actions'] = { ...operations['wallet/send'], fields: [{ name: 'submit', schema: 'Submit', required: true }, { name: 'actions', schema: '[Wire<Action>,64]', required: true }] };
   if (served !== 'all') return { version: '0.0.1', operations };
-  const landed = Object.keys(FIXTURE).filter(name => operations[name]);
-  if (landed.length && !manifest.told) console.log(`In the manifest now, so its fixture in safety.mjs can go: ${landed.join(', ')}`);
+  const landed = Object.keys({ ...FIXTURE, ...KEY_ROWS }).filter(name => operations[name]);
+  if (landed.length && !manifest.told) console.log(`In the manifest now, so its fixture in safety.mjs or keys.mjs can go: ${landed.join(', ')}`);
   manifest.told = true;
   // The page shows the version in its corner, so every picture says that this is sample data.
-  return { version: '0.0.1, sample data', operations: { ...FIXTURE, ...operations } };
+  return { version: '0.0.1, sample data', operations: { ...FIXTURE, ...KEY_ROWS, ...operations } };
 }
 
 /** `better` lists the only blocks that made the model better, as blocks before the start. Without it about every fifth one did. */
-function world(scene, served, message = { role: 'assistant', content: 'Hello.' }, better = null) {
+function world(scene, served, message = { role: 'assistant', content: 'Hello.' }, better = null, unpaid = false) {
   let head = scene === 'empty' ? 0 : 51234;
   const base = head;
   const born = Date.now();
@@ -133,7 +134,7 @@ function world(scene, served, message = { role: 'assistant', content: 'Hello.' }
   const other = hash('other account');
   // Addresses watched here never received anything.
   const watched = [];
-  const fresh = account => [...data.made, ...watched].some(item => item.account === account);
+  const fresh = account => account !== me && [...data.made, ...watched].some(item => item.account === account);
   const header = height => {
     const bytes = Buffer.alloc(574);
     bytes.writeUInt16LE(6, 0);
@@ -318,6 +319,10 @@ function world(scene, served, message = { role: 'assistant', content: 'Hello.' }
     made: [],
     /** No account has its key here: the miner pays one from elsewhere (`paid`), or a person only watches one (`watched`). */
     keyless: null,
+    /** No key of this page pays from the account yet. */
+    unpaid,
+    /** What the key of this page may do. One a person sets up on the page only sends. */
+    acts: unpaid ? 1n : ACTS,
     ended: false,
     /** The newest block is replaced, and the other branch is one block longer. */
     switchBranch() {
@@ -342,6 +347,7 @@ function world(scene, served, message = { role: 'assistant', content: 'Hello.' }
       if (scene === 'empty') return;
       head += 1;
       if (data.queued) Object.assign(data, { next: data.next + 1, queued: false });
+      data.machines.block();
       for (const item of jobs.values()) if (item.state === 'running') {
         item.done = String(Math.min(Number(item.total), Number(item.done) + 1 + Math.floor(Number(item.total) / 12)));
         if (item.done === item.total) Object.assign(item, { state: 'complete', result: finish('Verdict', { at: at(head), valid: true, detail: 'Finished.' }) });
@@ -366,7 +372,7 @@ function world(scene, served, message = { role: 'assistant', content: 'Hello.' }
         if (fresh(input.account)) throw { code: 'not-found', message: 'The requested item was not found.', hint: '' };
         // The twin has the lane, the actions and the end of key 0. With a gap in the numbers only the rest tells them apart.
         const twin = data.twin ? [keep('SessionRecord', sessionRecord(base, Z, { to: [other], day: 70n, spent: 0n }))] : [];
-        return input.account === me ? [...twin, keep('SessionRecord', sessionRecord(base, Z)), ...(scene === 'busy' ? [keep('SessionRecord', sessionRecord(base, Z, { lane: 5, acts: 1n, to: [other], day: 40n }))] : [])] : [];
+        return input.account === me ? [...twin, keep('SessionRecord', sessionRecord(base, Z, { acts: data.acts })), ...(scene === 'busy' ? [keep('SessionRecord', sessionRecord(base, Z, { lane: 5, acts: 1n, to: [other], day: 40n })), keep('SessionRecord', sessionRecord(base, Z, { lane: 7, acts: TRAINS, to: [], day: 1n, spent: 4000000n }))] : [])].slice(data.unpaid ? 1 : 0) : [];
       },
       'work/mining-exposure': () => [{ at: at(head), grant: hash('grant'), limit: String(20n * COIN), lost: '0', closed: null, pinned: false, returned: '0', rollback_risk: String(20n * COIN) }, { at: at(head), grant: hash('old grant'), limit: String(COIN / 50n), lost: String(COIN / 100n), closed: String(base - 900), pinned: true, returned: String(COIN / 100n), rollback_risk: '0' }],
       // A real node lists them in the order they came in, which `oldestFirst` does here too.
@@ -459,7 +465,7 @@ function world(scene, served, message = { role: 'assistant', content: 'Hello.' }
       'node/stop': () => { if (trouble) throw { code: 'busy', message: 'The operation is busy.', hint: '', deadline: trials()[0] }; return { accepted: true }; },
       'wallet/balance': input => (fresh(input.account)
         ? { at: at(head), account: input.account, asset: Z, spendable: '0', immature: '0', locked: '0', proof: keep('BalanceProof', balanceProof(at(head).block_id, null)) }
-        : { at: at(head), account: input.account, asset: Z, spendable: String(1284n * COIN + 55120000n), immature: String(63n * COIN), locked: String(21n * COIN + 2110000n), proof: keep('BalanceProof', balanceProof(at(head).block_id, input.account === me ? (scene === 'busy' ? 2 : 1) + (data.twin ? 3 : 0) : 0, data.next)) }),
+        : { at: at(head), account: input.account, asset: Z, spendable: String(1284n * COIN + 55120000n), immature: String(63n * COIN), locked: String(21n * COIN + 2110000n), proof: keep('BalanceProof', balanceProof(at(head).block_id, input.account === me ? (scene === 'busy' ? 3 : 1) + (data.twin ? 3 : 0) - (data.unpaid ? 1 : 0) : 0, data.next)) }),
       'wallet/resolve': input => {
         if (input.name === 'old-shop') throw { code: 'expired', message: 'The item has expired.', hint: '' };
         if (input.name !== 'coffee-bar') throw { code: 'not-found', message: 'The requested item was not found.', hint: '' }; return { account: data.moved ? me : other, label: input.name, watch_only: true, address: '' }; },
@@ -529,12 +535,12 @@ function world(scene, served, message = { role: 'assistant', content: 'Hello.' }
       },
       'wallet/session-status': input => {
         const grant = { operations: data.operations, expires_ms: String(Date.now() + 28800000) };
-        const approved = scene === 'empty' ? [] : [{ account: me, key_id: 0 }];
+        const approved = scene === 'empty' || data.unpaid ? [] : [{ account: me, key_id: 0 }];
         if (!input.session) return { grant, approved_sessions: approved, session: null };
         const { used } = data;
         const caps = { fees: 200000000n, spend: 900n * COIN, requests: 500 };
         const left = 200n * COIN - used.spend;
-        return { grant, approved_sessions: approved, session: { at: at(head), account: me, key_id: 0, session_key_next_id: 2, lane: 2, lanes: Array.from({ length: 16 }, (_, i) => String(i === 2 ? data.next : i)), queued_lanes: Array.from({ length: 16 }, (_, i) => String(i === 2 ? data.next + (data.queued ? 1 : 0) : i)), actions: String(ACTS), recipients: null, chain_expiry: String(base + 900), budget_expiry: String(base + 700), active: true, period_blocks: 144,
+        return { grant, approved_sessions: approved, session: { at: at(head), account: me, key_id: 0, session_key_next_id: 2, lane: 2, lanes: Array.from({ length: 16 }, (_, i) => String(i === 2 ? data.next : i)), queued_lanes: Array.from({ length: 16 }, (_, i) => String(i === 2 ? data.next + (data.queued ? 1 : 0) : i)), actions: String(data.acts), recipients: null, chain_expiry: String(base + 900), budget_expiry: String(base + 700), active: true, period_blocks: 144,
           assets: [{ asset: Z, period_limit: String(200n * COIN), period_remaining: String(left > 0n ? left : 0n), grant_limit: null, grant_remaining: null }],
           fee_cap: String(caps.fees), fee_remaining: String(caps.fees - used.fees), spend_cap: String(caps.spend), spend_remaining: String(caps.spend - used.spend), requests: caps.requests, requests_remaining: caps.requests - used.requests } };
       },
@@ -597,6 +603,14 @@ function world(scene, served, message = { role: 'assistant', content: 'Hello.' }
   data.safety = safety({ at, height: () => head, base, me, other, hash, release, empty: scene === 'empty', coin: COIN });
   Object.assign(data.pages, data.safety.pages);
   Object.assign(data.single, data.safety.single);
+  data.machines = keys({ at, height: () => head, base, me, coin: COIN, spendable: 1284n * COIN, empty: scene === 'empty', pays: { actions: 1n, on: () => { data.unpaid = false; } } });
+  // The key of this page and one of an agent are in the same list. Without `unpaid` this page can pay.
+  if (scene === 'busy') data.machines.items.push(
+    ...(unpaid ? [] : [data.machines.machine('This page', true, 'active', { kind: 'payments', actions: String(ACTS), recipients: null, limit: String(200n * COIN), used: '1250000000', remaining: String(200n * COIN - 1250000000n) })]),
+    data.machines.machine(null, false, 'active', { kind: 'other', actions: '1', recipients: [other], limit: String(40n * COIN), used: '1250000000', remaining: String(40n * COIN - 1250000000n) }));
+  // An account that never received anything has no money and no keys.
+  const listed = data.machines.single['wallet/training-machines'];
+  Object.assign(data.single, data.machines.single, { 'wallet/training-machines': input => (fresh(input.account) ? { ...listed(input), spendable: '0', combined_limit: '0', items: [] } : listed(input)) });
   data.training = training(scene);
   Object.assign(data.pages, data.training.pages);
   Object.assign(data.single, data.training.single);
@@ -604,10 +618,10 @@ function world(scene, served, message = { role: 'assistant', content: 'Hello.' }
 }
 
 /** `without` lists operations the grant of the page leaves out. `kind` is the kind of node. */
-export function fake({ served = 'all', scene = 'busy', port = 0, kind = 'full', without = [], message, waits = null, keyless = null, idle = undefined, better = null, oldestFirst = false, earnings = null } = {}) {
+export function fake({ served = 'all', scene = 'busy', port = 0, kind = 'full', without = [], message, waits = null, keyless = null, idle = undefined, better = null, oldestFirst = false, earnings = null, unpaid = false } = {}) {
   const page = Buffer.from(JSON.stringify(manifest(served)));
   const operations = JSON.parse(page).operations;
-  const data = world(scene, served, message, better);
+  const data = world(scene, served, message, better, unpaid);
   if (keyless === 'watched') Object.assign(data.mining, { payout: null, start: false, running: false });
   Object.assign(data, { kind, waits, keyless, idle, oldestFirst, earnings, operations: Object.keys(operations).filter(name => operations[name].served && !without.includes(name)).sort() });
   const tickets = new Set();
@@ -720,7 +734,7 @@ export function fake({ served = 'all', scene = 'busy', port = 0, kind = 'full', 
   return new Promise(resolve => server.listen(port, '127.0.0.1', () => {
     origin = `http://127.0.0.1:${server.address().port}`;
     const link = () => { const ticket = token(); tickets.add(ticket); return `${origin}/#ticket=${ticket}`; };
-    resolve({ origin, link, tick: data.tick, leap: data.leap, height: data.height, switchBranch: data.switchBranch, moveName: () => { data.moved = true; }, endVote: () => { data.ended = true; }, halt: kind => { data.conflict = kind; }, rules: state => { data.rules = state; }, idle: reason => { data.idle = reason; }, miss: how => { data.missed = how; }, pause: () => { [...data.jobs()].forEach(item => { if (item.operation === 'work/agent-start') item.state = 'paused'; }); }, undo: () => { data.undone = true; }, scaleOff: () => { data.off = true; }, crowd: (count, lost = false) => Object.assign(data, { crowd: count, lost }), both: () => { data.both = true; }, say: text => { data.said = text; }, record: fields => { data.record = fields; }, erase: id => { data.erased = id; }, fillJobs: data.fillJobs, early: blocks => { data.early = blocks; }, between: (on = true) => { data.between = on; }, speed: rate => { data.speed = rate; }, attempts: rows => { data.attempts = rows; }, wait: reason => { data.waits = reason; }, twin: () => { data.twin = true; }, price: units => { data.price = units; }, settle: name => { data.settled.add(name); }, finish: id => { data.over.add(id); }, finishAgents: () => { [...data.jobs()].forEach(item => { if (item.operation === 'work/agent-start') item.state = 'complete'; }); }, unapprove: () => { data.unapproved = true; }, openai: () => { data.openai = true; }, agree: (price_in, price_out) => Object.assign(data.agreed, { price_in, price_out }), recover: () => { data.recovery = true; }, fail: (name, code) => { if (code) data.failing.set(name, code); else data.failing.delete(name); }, safety: data.safety, training: data.training, close: () => server.close(), terminalMiner: () => { Object.assign(data.mining, { available: false, payout: null, threads: null, start: false }); }, mining: data.mining, account: hash('operator account') });
+    resolve({ origin, link, tick: data.tick, leap: data.leap, height: data.height, switchBranch: data.switchBranch, moveName: () => { data.moved = true; }, endVote: () => { data.ended = true; }, halt: kind => { data.conflict = kind; }, rules: state => { data.rules = state; }, idle: reason => { data.idle = reason; }, miss: how => { data.missed = how; }, pause: () => { [...data.jobs()].forEach(item => { if (item.operation === 'work/agent-start') item.state = 'paused'; }); }, undo: () => { data.undone = true; }, scaleOff: () => { data.off = true; }, crowd: (count, lost = false) => Object.assign(data, { crowd: count, lost }), both: () => { data.both = true; }, say: text => { data.said = text; }, record: fields => { data.record = fields; }, erase: id => { data.erased = id; }, fillJobs: data.fillJobs, early: blocks => { data.early = blocks; }, between: (on = true) => { data.between = on; }, speed: rate => { data.speed = rate; }, attempts: rows => { data.attempts = rows; }, wait: reason => { data.waits = reason; }, twin: () => { data.twin = true; }, price: units => { data.price = units; }, settle: name => { data.settled.add(name); }, finish: id => { data.over.add(id); }, finishAgents: () => { [...data.jobs()].forEach(item => { if (item.operation === 'work/agent-start') item.state = 'complete'; }); }, unapprove: () => { data.unapproved = true; }, openai: () => { data.openai = true; }, agree: (price_in, price_out) => Object.assign(data.agreed, { price_in, price_out }), recover: () => { data.recovery = true; }, fail: (name, code) => { if (code) data.failing.set(name, code); else data.failing.delete(name); }, safety: data.safety, training: data.training, machines: data.machines, permit: () => { without = []; data.operations = Object.keys(operations).filter(name => operations[name].served).sort(); }, close: () => server.close(), terminalMiner: () => { Object.assign(data.mining, { available: false, payout: null, threads: null, start: false }); }, mining: data.mining, account: hash('operator account') });
   }));
 }
 

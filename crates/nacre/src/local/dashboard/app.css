@@ -158,6 +158,7 @@ main > [hidden] + * { margin-top: 0; }
 .kv > div { overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .say { max-width: 60ch; }
 .wait { color: var(--muted); }
+.code { font-family: var(--mono); }
 .sum { font-size: 28px; font-weight: 600; line-height: 1.2; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .state { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 10px 0; color: var(--muted); }
 .state b { color: var(--text); }
@@ -174,11 +175,15 @@ main > [hidden] + * { margin-top: 0; }
 .notice.bad .ic { color: var(--bad); }
 .host { display: flex; flex-direction: column; gap: 8px; }
 .host.wide, .host.fold { gap: 14px; }
+.key-row + .key-row { border-top: 1px solid var(--border-soft); padding-top: 14px; }
 .fold { margin-top: 12px; }
 .skeleton { height: 14px; border-radius: 4px; background: var(--raise); animation: wait 1.2s ease-in-out infinite alternate; }
 .skeleton.short { width: 45%; }
 @keyframes wait { to { opacity: .45; } }
 .dots { display: grid; gap: 6px; padding-left: 16px; list-style: disc; }
+.steps { gap: 11px; padding-left: 20px; list-style: decimal; }
+.steps li::marker { color: var(--muted); font-weight: 600; }
+.steps .copybox { margin-top: 7px; }
 .line > div .track { margin-top: 6px; }
 
 /* what a label means, next to it */

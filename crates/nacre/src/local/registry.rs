@@ -28,6 +28,7 @@ pub(super) struct Start<'a> {
 
 pub(super) struct Control<'a> {
     pub(super) grant_status: Option<Value>,
+    pub(super) browser: Option<super::training_keys::Browser>,
     pub(super) journal: &'a mut super::journal::Journal,
     pub(super) deadline: &'a mut Option<Value>,
     pub(super) local_job: Option<super::admit::LocalJobPermit>,

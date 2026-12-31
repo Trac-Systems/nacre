@@ -8,11 +8,13 @@ import os
 import shutil
 import struct
 import tempfile
+import threading
 import types
 import unittest
 from unittest.mock import patch
 
 from contributor_loop import daemon, distill, evidence, filing, inputs, node, plan, self_teach, sources, steer, store
+from tests.receipt_fixture import record_receipt
 from tests.test_distill import Teacher, categories, category
 
 MODEL = "example-model-a"
@@ -80,6 +82,8 @@ class CheckedNode:
         self.receipt = None
         self.sign_error = None
         self.sign_calls = 0
+        self.sessions = []
+        self.rebase = False
         self.queued = False
         self.reveal_error = None
         self.job_error = None
@@ -160,6 +164,8 @@ class CheckedNode:
         return {}
 
     def call(self, operation, action, *args, **kwargs):
+        if (operation, action) == ("wallet", "session-status"):
+            return {"approved_sessions": self.sessions}
         if (operation, action) == ("node", "principal"):
             return {"principal": "contributor", "work_account": daemon.job_account("contributor"),
                     "work_approval": {"requests_remaining": self.requests_remaining, "height": self.height, "expiry": 200,
@@ -268,7 +274,7 @@ class CheckedNode:
         self.signatures.append((payload, self.head()))
         start = self.height + 1
         self.prepared = {"at": self.head(), "payload": payload["id"], "payload_bytes": payload["bytes"],
-                         "prepared": "34" * 32, "register_by": start + 1, "rebase": False,
+                         "prepared": "34" * 32, "register_by": start + 1, "rebase": self.rebase,
                          "author": ACCOUNT, "payer": ACCOUNT, "authority": "test-authority",
                          "commit": {"type": "Commitment", "id": "56" * 32, "bytes": "120"},
                          "deadline": {"anchor": "78" * 32, "start": start, "seal": start + 1,
@@ -529,7 +535,8 @@ class TeacherServiceTest(unittest.TestCase):
                 self.assertEqual(application["source"]["head"], self.checked.head())
             self.assertEqual(args[args.index("--inspection") + 1], os.path.join(training["dir"], "inspection.json"))
             store.write_json(os.path.join(training["dir"], "evaluate.out"), {
-                "payload": training["payload"]["id"],
+                "payload": training["strict_payload"]["id"],
+                "validation": {"targets": 4, "loss_before_ticks": 400, "loss_after_ticks": 300},
                 "heldout": {"content_hash": "c4" * 32, "sha256": self.frozen["binary"]["sha256"], "tokens": 8,
                             "seq_len": 4, "index_sha256": self.frozen["index"]["sha256"],
                             "generation": self.frozen["generation"],
@@ -730,7 +737,7 @@ class TeacherServiceTest(unittest.TestCase):
     def start(self):
         self.service = daemon.Daemon(self.config, clock=self.clock, node=self.checked)
         self.service.launch = self.launch
-        def tick(recover_only=False):
+        def tick(recover_only=False, *, point=None):
             producer = self.service.producer
             if (recover_only or not self.frozen or producer.stopped()
                     or not os.path.exists(producer.catalog_file)):
@@ -754,6 +761,192 @@ class TeacherServiceTest(unittest.TestCase):
                 return
             self.service.step()
         self.fail((self.service.status_state, self.service.paused_reason, self.service.history()[-1:]))
+
+    def teacher_step(self, run, state):
+        """Continue a published run, moving its next request between the two node files."""
+        config = self.evidence.config
+        path = os.path.join(config, "agent-ledger-v1", evidence.digest(run.encode()), "head.json")
+        head = store.read_json(path)["Model"]
+        live_path = os.path.join(config, "agent-scheduler-v1.json")
+        live = store.read_json(live_path)
+        live["active"].pop(run, None)
+        head["pending"] = None
+        if state == "active":
+            live["active"][run] = {"model": MODEL, "attempt": {"status": "Active"}}
+        elif state == "pending":
+            head["pending"] = {"status": "Open"}
+        else:
+            self.assertEqual(state, "completed")
+        store.write_json(live_path, live)
+        if state == "completed":
+            job = {"run": run, "step": head["steps"], "chat": {"model": MODEL, "messages": []}}
+            record_receipt(config, "teacher", job, {"request_id": "later-step", "content": "Unused reply"})
+        else:
+            store.write_json(path, {"Model": head})
+
+    def test_open_teacher_runs_wait_and_only_the_completed_shard_is_offered(self):
+        service = self.start()
+        self.produce(service)
+        first, second = self.teacher.calls[0]["run"], self.teacher.calls[2]["run"]
+        self.assertNotEqual(first, second)
+        self.teacher_step(first, "pending")
+        self.teacher_step(second, "active")
+        for _ in range(2):
+            service.step()
+        self.assertEqual(service.status_state, "waiting")
+        self.assertIn("teacher run", service.paused_reason)
+        self.assertEqual(service.training_sources(), {})
+        self.assertEqual(self.inspections, [])
+        self.assertEqual(self.checked.builds, [])
+        self.assertEqual(service.state["cycle"], 0)
+
+        # A later unused receipt closes the first run. Both source approvals
+        # still bind the frozen set, but the second run remains in flight.
+        self.teacher_step(first, "completed")
+        ready, = service.training_sources()
+        self.assertEqual(ready, self.preparations[0][0])
+        control = os.path.join(self.contributor, "control.json")
+        store.write_json(control, {"run": True, "steering": "auto"})
+        offers = []
+        with patch.object(service, "start_steering", side_effect=offers.append):
+            self.until(lambda: bool(offers))
+        self.assertEqual(list(offers[0]["sources"]), [ready])
+        store.write_json(control, {"run": True, "steering": "off"})
+        self.until(lambda: service.state["submission"] is not None)
+        item = service.state["submission"]
+        self.assertEqual(list(item["inputs"]), [ready])
+        self.assertEqual(item["benchmark"], self.frozen)
+        review = store.read_json(os.path.join(item["stage"], "review.json"))
+        self.assertEqual([run["id"] for run in review["runs"]], [first])
+        self.assertEqual(self.checked.builds, [item["payload"]["id"]])
+        self.teacher_step(second, "completed")
+        self.assertEqual(sorted(service.training_sources()), self.preparations[-1])
+
+    def test_teacher_run_rechecked_between_planning_and_trainer_dispatch(self):
+        service = self.start()
+        self.produce(service)
+        run = self.teacher.calls[0]["run"]
+        write = service.write_trainer_sources
+
+        def continue_run(training):
+            self.teacher_step(run, "active")
+            return write(training)
+
+        with patch.object(service, "write_trainer_sources", side_effect=continue_run):
+            self.until(lambda: service.paused_reason == evidence.RUN_OPEN)
+        self.assertEqual(self.journal_events(service, "attempt"), [])
+        self.assertEqual(service.state["training"]["phase"], "planning")
+        self.assertEqual(self.checked.builds, [])
+        self.teacher_step(run, "completed")
+        self.until(lambda: service.state["submission"] is not None)
+        self.assertEqual(len(self.journal_events(service, "attempt")), 1)
+        self.assertEqual(len(self.checked.builds), 1)
+
+    def test_trained_result_survives_pending_and_active_steps_and_builds_once_after_restart(self):
+        service = self.start()
+        self.produce(service)
+        self.until(lambda: (service.state["training"] or {}).get("phase") == "training")
+        trained = service.state["training"]
+        run = self.teacher.calls[0]["run"]
+        self.teacher_step(run, "pending")
+        service.step()
+        self.assertEqual(trained["phase"], "kept")
+        payload = trained["strict_payload"]
+        self.assertEqual(service.paused_reason, evidence.RUN_OPEN)
+        service = self.start()
+        self.teacher_step(run, "active")
+        for _ in range(3):
+            service.step()
+        self.assertEqual(self.checked.builds, [])
+        self.assertEqual(service.state["training"]["phase"], "kept")
+        self.assertNotIn("rebuilds", service.state["training"])
+        self.assertNotIn("retry", service.state)
+        self.assertEqual(len(self.journal_events(service, "kept")), 1)
+        self.teacher_step(run, "completed")
+        service.step()
+        self.assertEqual(self.checked.builds, [payload["id"]])
+        self.assertIsNone(service.paused_reason)
+        self.until(lambda: service.state["submission"] is not None)
+        item = service.state["submission"]
+        self.assertEqual(self.checked.builds, [item["payload"]["id"]])
+        self.assertEqual(len(self.journal_events(service, "attempt")), 1)
+        for key in ("dir", "cycle", "plan", "inputs"):
+            self.assertEqual(item[key], trained[key])
+        self.assertEqual(service.history(), [])
+
+    def test_existing_kept_build_wakes_when_the_teacher_finishes(self):
+        service = self.start()
+        self.produce(service)
+        self.checked.build_failure = "unverified"
+        self.until(lambda: (service.state["training"] or {}).get("phase") == "kept")
+        item = service.state["training"]
+        item["kept_until"] = self.now + 3600
+        service.save()
+        self.checked.build_failure = None
+        with store.service_lock(os.path.join(self.evidence.config, "agent-scheduler-v1.lock")) as held:
+            self.assertTrue(held)
+            service.step()
+            self.assertEqual(item["kept_until"], self.now + 3600)
+        run = self.teacher.calls[0]["run"]
+        self.teacher_step(run, "active")
+        service = self.start()
+        service.step()
+        self.assertEqual(service.paused_reason, evidence.RUN_OPEN)
+        self.assertEqual(len(self.checked.builds), 1)
+        self.teacher_step(run, "completed")
+        self.until(lambda: service.state["submission"] is not None)
+        self.assertEqual(self.checked.builds, [item["payload"]["id"]] * 2)
+        self.assertEqual(len(self.journal_events(service, "attempt")), 1)
+
+    def test_a_run_reopened_during_staging_does_not_spend_a_rebuild(self):
+        service = self.start()
+        self.produce(service)
+        self.until(lambda: len(self.checked.builds) == 1)
+        self.checked.height += 1
+        run = self.teacher.calls[0]["run"]
+        stage = filing.stage
+
+        def reopen(*args, **kwargs):
+            staged = stage(*args, **kwargs)
+            self.teacher_step(run, "active")
+            return staged
+
+        with patch.object(filing, "stage", side_effect=reopen):
+            service.step()
+        item = service.state["training"]
+        self.assertEqual((item["phase"], service.paused_reason), ("kept", evidence.RUN_OPEN))
+        self.assertNotIn("build_dispatch", item)
+        self.assertNotIn("rebuilds", item)
+        self.assertEqual(len(self.checked.builds), 1)
+        self.teacher_step(run, "completed")
+        self.until(lambda: service.state["submission"] is not None)
+        self.assertEqual(len(self.checked.builds), 2)
+        self.assertEqual(item["rebuilds"], 1)
+        self.assertEqual(len(self.journal_events(service, "attempt")), 1)
+
+    def test_unavailable_teacher_scheduler_waits_without_invalidating_approvals(self):
+        service = self.start()
+        self.produce(service)
+        with store.service_lock(os.path.join(self.evidence.config, "agent-scheduler-v1.lock")) as held:
+            self.assertTrue(held)
+            service.step()
+            self.assertEqual(service.paused_reason, evidence.RUN_UNAVAILABLE)
+            self.assertEqual(self.inspections, [])
+        for marker in ("agent-scheduler-staged-v1.json", "agent-scheduler-next-v1.json"):
+            path = os.path.join(self.evidence.config, marker)
+            store.write_json(path, {})
+            self.assertEqual(service.training_sources(), {})
+            os.unlink(path)
+        live = os.path.join(self.evidence.config, "agent-scheduler-v1.json")
+        saved = store.read_json(live)
+        for invalid in ({}, {"active": []}, None):
+            if invalid is None:
+                os.unlink(live)
+            else:
+                store.write_json(live, invalid)
+            self.assertEqual(service.training_sources(), {})
+        store.write_json(live, saved)
+        self.assertEqual(sorted(service.training_sources()), self.preparations[-1])
 
     def test_a_repaired_steering_reply_stages_the_request_and_effective_plan(self):
         service = self.start()
@@ -800,7 +993,7 @@ class TeacherServiceTest(unittest.TestCase):
         self.assertEqual(len(self.checked.signatures), 0)
         # Payment-only block: authenticate the old point, rebuild and recheck at the new point.
         self.checked.height += 1
-        self.until(lambda: service.state["submission"]["phase"] == "signed")
+        self.until(lambda: (service.state["submission"] or {}).get("phase") == "signed")
         self.assertEqual(len(self.checked.builds), 2)
         self.assertEqual(len(self.checked.signatures), 1)
         service = self.start()
@@ -941,7 +1134,7 @@ class TeacherServiceTest(unittest.TestCase):
                                             "block_id": list(bytes.fromhex(point["block_id"]))})
         # A rebuild at a later point keeps O as the origin and the same review.
         self.checked.height += 1
-        self.until(lambda: service.state["submission"]["phase"] == "signed")
+        self.until(lambda: (service.state["submission"] or {}).get("phase") == "signed")
         self.assertFalse(node.same_point(service.state["submission"]["build_point"], point))
         self.assertEqual(len(self.checked.builds), 2)
         self.assertEqual(store.read_json(os.path.join(staged, "review.json")), review)
@@ -1111,6 +1304,36 @@ class TeacherServiceTest(unittest.TestCase):
         self.assertEqual(point, self.checked.head())
         self.assertTrue(node.same_point(binding["binding"]["at"], point))
 
+    def test_teacher_interpreter_missing_tokenizers_waits_before_production(self):
+        with patch.dict("sys.modules", {"tokenizers": None}):
+            service = self.start()
+        with patch.object(service.producer, "tick") as tick:
+            service.step()
+            service.step()
+        tick.assert_not_called()
+        status = store.read_json(os.path.join(self.contributor, "status.json"))
+        self.assertEqual(status["state"], "waiting")
+        self.assertIn("tokenizers", status["paused_reason"])
+        self.assertIn(self_teach.sys.executable, status["paused_reason"])
+        self.assertEqual(service.state["cycle"], 0)
+
+    def test_preparer_diagnostic_reaches_the_waiting_status(self):
+        service = self.start()
+        self.produce(service)
+        producer = service.producer
+        reason = "prepare: tokenizer.json does not match the pinned tokenizer artifact"
+
+        def fail(tool, *args, **kw):
+            if "--add-teacher" in args:
+                return types.SimpleNamespace(returncode=1, stdout=b"", stderr=(reason + "\n").encode())
+            return self.prepare_tool(tool, *args, **kw)
+
+        producer.command = fail
+        producer.run()
+        service.step()
+        status = store.read_json(os.path.join(self.contributor, "status.json"))
+        self.assertEqual((status["state"], status["paused_reason"]), ("waiting", reason))
+
     def test_unavailable_preparer_waits_and_a_stale_catalog_never_survives(self):
         service = self.start()
         producer = service.producer
@@ -1126,6 +1349,42 @@ class TeacherServiceTest(unittest.TestCase):
             producer.checked_catalog(folder)
         self.assertFalse(os.path.exists(os.path.join(folder, "catalog.jsonl")))
         self.assertFalse(self.teacher.calls)
+
+    def test_shutdown_during_distillation_leaves_the_producer_due(self):
+        producer = daemon.Daemon(self.config, clock=self.clock, node=self.checked).producer
+        producer.command = self.prepare_tool
+        started = threading.Event()
+
+        def distilling(*args, **kwargs):
+            started.set()
+            kwargs["sleep"](5)
+            kwargs["ended"].append("the teacher service is stopped")
+
+        with patch.object(distill, "run", side_effect=distilling):
+            producer.tick()
+            try:
+                self.assertTrue(started.wait(5), producer.status())
+            finally:
+                producer.close()
+        self.assertFalse(producer.thread.is_alive())
+        self.assertEqual(producer.status().get("failures", 0), 0)
+        self.assertLessEqual(producer.status().get("next_at", 0), self.now)
+        self.assertIsNone(producer.status().get("reason"))
+
+    def test_control_stop_preserves_the_previous_producer_schedule(self):
+        producer = self.start().producer
+        producer.command = self.prepare_tool
+        prior = {"failures": 0, "next_at": self.now, "completed": 2, "reason": None}
+        store.write_json(producer.status_file, prior)
+
+        def stop(*args, **kwargs):
+            store.write_json(os.path.join(self.contributor, "control.json"), {"run": False})
+            kwargs["ended"].append("the teacher service is stopped")
+
+        with patch.object(distill, "run", side_effect=stop) as run:
+            producer.run()
+            run.assert_called_once()
+        self.assertEqual(producer.status(), prior)
 
     def test_checked_export_preserves_active_documents_and_refuses_a_stale_inventory(self):
         producer = self.start().producer
@@ -1162,14 +1421,219 @@ class TeacherServiceTest(unittest.TestCase):
         self.assertEqual(stamp["review"]["documents"], [DOCUMENT])
         self.assertEqual(stamp["point"]["fork"], 1)
 
-    def test_catalog_stamp_is_retired_at_a_new_point_before_training_dispatch(self):
-        service = self.start()
+    def frozen_service(self):
+        service = daemon.Daemon(self.config, clock=self.clock, node=self.checked)
+        self.addCleanup(service.producer.close)
         self.produce(service)
-        stamp = service.producer.catalog_file
-        self.assertTrue(os.path.isfile(stamp))
+        self.assertIsNotNone(self.frozen, service.producer.status())
+        return service
+
+    def finish_refresh(self, producer):
+        self.assertIsNotNone(producer.refresh_thread)
+        producer.refresh_thread.join(5)
+        self.assertFalse(producer.refresh_thread.is_alive())
+
+    def test_head_change_refreshes_the_frozen_set_while_distillation_continues(self):
+        service = self.frozen_service()
+        producer = service.producer
+        before = store.read_json(producer.catalog_file)
+        started = threading.Event()
+        finish = threading.Event()
+
+        def distilling(*args, **kwargs):
+            started.set()
+            finish.wait(10)
+
+        self.now += self.settings["interval_seconds"]
+        with patch.object(distill, "run", side_effect=distilling), patch.object(producer, "reconsider"):
+            producer.tick()
+            try:
+                self.assertTrue(started.wait(5), producer.status())
+                count = len(self.preparations)
+                self.checked.height += 1
+                self.serve_inventory([ADDITIONAL])
+                with patch.object(service, "advance_training"):
+                    service.step()
+                self.finish_refresh(producer)
+                self.assertTrue(producer.thread.is_alive())
+                self.assertEqual(len(self.preparations), count + 1)
+                after = store.read_json(producer.catalog_file)
+                self.assertEqual(after["point"], self.checked.head())
+                self.assertEqual(after["inventory_sha256"], producer.binding_digest())
+                self.assertNotEqual(after["inventory_sha256"], before["inventory_sha256"])
+                self.assertNotEqual(after["export_sha256"], before["export_sha256"])
+                self.assertEqual(after["review"]["documents"], sorted([DOCUMENT, ADDITIONAL]))
+                self.assertEqual(service.checked_benchmark(service.teacher_approvals()), self.frozen)
+                for _ in range(3):
+                    producer.tick()
+                self.assertEqual(len(self.preparations), count + 1)
+            finally:
+                finish.set()
+                producer.close()
+
+    def test_failed_refresh_leaves_no_stamp_and_retries_only_at_a_different_point(self):
+        service = self.frozen_service()
+        producer = service.producer
+        schedule = producer.status()
+        reason = "prepare: the frozen set overlaps the exam inventory"
+        checks = []
+
+        def refuse(tool, *args, **kwargs):
+            if "--add-teacher" in args:
+                checks.append(self.checked.head())
+                return types.SimpleNamespace(returncode=1, stdout=b"", stderr=reason.encode())
+            return self.prepare_tool(tool, *args, **kwargs)
+
+        producer.command = refuse
         self.checked.height += 1
-        self_teach.Producer.tick(service.producer)
-        self.assertFalse(os.path.exists(stamp))
+        producer.tick()
+        self.finish_refresh(producer)
+        with patch.object(producer, "reconsider"):
+            service.step()
+            service.step()
+        self.finish_refresh(producer)
+        self.assertEqual(checks, [self.checked.head()])
+        self.assertFalse(os.path.lexists(producer.catalog_file))
+        self.assertIsNone(service.state["training"])
+        self.assertEqual(service.paused_reason, reason)
+        self.assertEqual(producer.status()["next_at"], schedule["next_at"])
+        self.assertEqual(producer.status()["failures"], schedule["failures"])
+        self.checked.branch[self.checked.height] = "dd" * 32
+        producer.command = self.prepare_tool
+        producer.tick()
+        self.finish_refresh(producer)
+        self.assertEqual(producer.status(), schedule)
+        producer.benchmark_binding(self.frozen, self.checked.head())
+
+    def test_refresh_does_not_race_a_shard_already_preparing_the_new_head(self):
+        producer = self.frozen_service().producer
+        ready = threading.Event()
+        publish = threading.Event()
+        preparing = threading.Event()
+        release = threading.Event()
+        checks = []
+
+        def distilling(*args, **kwargs):
+            ready.set()
+            publish.wait(5)
+            kwargs["on_shard"]({})
+
+        def pause(tool, *args, **kwargs):
+            if publish.is_set() and "--add-teacher" in args:
+                checks.append(self.checked.head())
+                preparing.set()
+                release.wait(5)
+            return self.prepare_tool(tool, *args, **kwargs)
+
+        producer.command = pause
+        self.now += self.settings["interval_seconds"]
+        with patch.object(distill, "run", side_effect=distilling):
+            producer.tick()
+            try:
+                self.assertTrue(ready.wait(5))
+                self.checked.height += 1
+                publish.set()
+                self.assertTrue(preparing.wait(5))
+                self.assertFalse(os.path.exists(producer.catalog_file))
+                producer.tick()
+                self.finish_refresh(producer)
+                self.assertEqual(checks, [self.checked.head()])
+            finally:
+                publish.set()
+                release.set()
+                producer.thread.join(5)
+        self.assertFalse(producer.running())
+        producer.benchmark_binding(self.frozen, self.checked.head())
+
+    def test_missing_stamp_is_rechecked_between_runs_with_one_time_budget(self):
+        producer = self.frozen_service().producer
+        os.unlink(producer.catalog_file)
+        schedule = producer.status()
+        elapsed = 0
+        timeouts = []
+
+        def run(command, **kwargs):
+            nonlocal elapsed
+            timeouts.append(kwargs["timeout"])
+            elapsed += 10
+            return self.prepare_tool(os.path.basename(command[2]), *command[3:])
+
+        del producer.command
+        producer.runner = run
+        with patch.object(node, "time", types.SimpleNamespace(monotonic=lambda: elapsed)):
+            producer.tick()
+            self.finish_refresh(producer)
+        self.assertEqual(timeouts, [30, self_teach.REFRESH_SECONDS - 10, self_teach.REFRESH_SECONDS - 20])
+        self.assertEqual(producer.status(), schedule)
+        producer.benchmark_binding(self.frozen, self.checked.head())
+
+    def test_expired_refresh_cannot_publish_even_if_preparation_returns_success(self):
+        producer = self.frozen_service().producer
+        self.checked.height += 1
+        elapsed = 0
+
+        def slow(tool, *args, **kwargs):
+            nonlocal elapsed
+            result = self.prepare_tool(tool, *args, **kwargs)
+            if "--add-teacher" in args:
+                elapsed = self_teach.REFRESH_SECONDS + 1
+            return result
+
+        producer.command = slow
+        with patch.object(node, "time", types.SimpleNamespace(monotonic=lambda: elapsed)):
+            producer.tick()
+            self.finish_refresh(producer)
+        self.assertFalse(os.path.lexists(producer.catalog_file))
+        self.assertIn("timed out", producer.status()["reason"])
+
+    def test_refresh_rejects_a_replacement_generation_even_if_the_preparer_names_it(self):
+        producer = self.frozen_service().producer
+        self.checked.height += 1
+
+        def substitute(tool, *args, **kwargs):
+            if "--add-teacher" in args:
+                path = os.path.join(os.path.dirname(self.config["heldout"]), "manifest.json")
+                store.write_json(path, {**store.read_json(path), "generation": "42" * 32})
+                self.frozen = inputs.frozen(self.config, inputs.teacher_approvals(
+                    self.contributor, self.config["teacher_dir"], self.evidence))
+            return self.prepare_tool(tool, *args, **kwargs)
+
+        producer.command = substitute
+        producer.tick()
+        self.finish_refresh(producer)
+        self.assertFalse(os.path.lexists(producer.catalog_file))
+        self.assertIn("frozen teacher set", producer.status()["reason"])
+
+    def test_catalog_stamp_is_retired_at_a_new_point_before_training_dispatch(self):
+        producer = self.frozen_service().producer
+        self.checked.height += 1
+        started = threading.Event()
+        release = threading.Event()
+
+        def paused(tool, *args, **kwargs):
+            if "--add-teacher" in args:
+                started.set()
+                release.wait(5)
+            return self.prepare_tool(tool, *args, **kwargs)
+
+        producer.command = paused
+        producer.tick()
+        try:
+            self.assertTrue(started.wait(5))
+            self.assertFalse(os.path.exists(producer.catalog_file))
+            with self.assertRaisesRegex(node.NodeError, "stale-reference"):
+                producer.benchmark_binding(self.frozen, self.checked.head())
+            first = producer.refresh_thread
+            producer.tick()
+            self.assertIs(producer.refresh_thread, first)
+            self.checked.height += 1
+        finally:
+            release.set()
+            self.finish_refresh(producer)
+        self.assertFalse(os.path.exists(producer.catalog_file))
+        producer.tick()
+        self.finish_refresh(producer)
+        producer.benchmark_binding(self.frozen, self.checked.head())
 
     def test_repeated_service_waits_recover_backlog_during_an_allowance_pause(self):
         service = self.start()
@@ -1211,7 +1675,7 @@ class TeacherServiceTest(unittest.TestCase):
         self.assertEqual(len(self.checked.builds), builds, "the keep backoff is ignored")
         self.now = submission["kept_until"] + 1
         self.checked.never_registers = False
-        self.until(lambda: service.state["submission"]["phase"] == "registered")
+        self.until(lambda: (service.state["submission"] or {}).get("phase") == "registered")
         self.assertGreater(len(self.checked.builds), builds)
         self.assertEqual(len(self.checked.signatures), 2)
         self.assertEqual(service.state["submission"]["payload"], payload)
@@ -1234,7 +1698,7 @@ class TeacherServiceTest(unittest.TestCase):
         self.assertIn("prepare/stale-reference", submission["notices"])
         self.assertEqual(service.history(), [])
         self.assertEqual(self.checked.signatures, [])
-        self.until(lambda: service.state["submission"]["phase"] == "signed")
+        self.until(lambda: (service.state["submission"] or {}).get("phase") == "signed")
         self.assertEqual(len(self.checked.signatures), 1)
 
     def test_a_busy_registration_is_resent_not_dropped(self):
@@ -1349,7 +1813,7 @@ class TeacherServiceTest(unittest.TestCase):
         self.checked.commit = commit
         builds = len(self.checked.builds)
         self.checked.height += 1
-        self.until(lambda: service.state["submission"]["phase"] == "registered")
+        self.until(lambda: (service.state["submission"] or {}).get("phase") == "registered")
         self.assertEqual(sent, [(self.checked.height, self.checked.height)])
         self.assertEqual(len(self.checked.builds), builds + 1)
         self.assertEqual(len(self.checked.signatures), 1)
@@ -1419,7 +1883,7 @@ class TeacherServiceTest(unittest.TestCase):
         self.assertTrue(os.path.exists(os.path.join(submission["dir"], "calls-commit.json")))
         self.checked.status_error = None
         self.now += self.config["poll_seconds"]
-        self.until(lambda: service.state["submission"]["phase"] == "registered")
+        self.until(lambda: (service.state["submission"] or {}).get("phase") == "registered")
         self.assertEqual(len(self.checked.commits), 2)
         self.assertEqual(self.checked.commits[0], self.checked.commits[1])
         self.assertEqual(len(self.checked.signatures), 1)
@@ -1537,13 +2001,12 @@ class TeacherServiceTest(unittest.TestCase):
         service.step()
         service.step()
         self.checked.height += 1
-        for _ in range(6):
-            service.step()
+        self.until(lambda: (service.state["submission"] or {}).get("kept"))
         self.assertEqual(self.checked.sign_calls, 1)
         submission = service.state["submission"]
         self.assertEqual((submission["phase"], submission["kept"]), ("prepare", 1))
         self.now = submission["kept_until"] + 1
-        self.until(lambda: service.state["submission"]["phase"] == "registered")
+        self.until(lambda: (service.state["submission"] or {}).get("phase") == "registered")
         self.assertEqual(self.checked.sign_calls, 2)
 
     def test_a_lost_check_read_keeps_the_attempt(self):
@@ -1567,6 +2030,48 @@ class TeacherServiceTest(unittest.TestCase):
         self.until(lambda: service.state["submission"] is not None)
         self.assertEqual(len(self.checked.builds), builds)
         self.assertEqual(service.state["submission"]["build_job"], job)
+
+    def test_kept_build_reports_the_node_check_and_preserves_the_edit(self):
+        service = self.start()
+        self.produce(service)
+        call = self.checked.call
+        message = "Could not verify the recipe seed against the review."
+
+        def refuse(operation, action, *args, **kwargs):
+            if (operation, action) == ("work", "build"):
+                raise node.NodeError("unverified", message, {"hint": "unrelated"}, operation="work/build")
+            return call(operation, action, *args, **kwargs)
+
+        with patch.object(self.checked, "call", side_effect=refuse):
+            self.until(lambda: (service.state["training"] or {}).get("phase") == "kept")
+        training = service.state["training"]
+        expected = "work/build (unverified) " + message
+        self.assertEqual(self.journal_events(service, "kept")[-1]["reason"], expected)
+        self.assertEqual(training["kept_reason"], expected)
+        self.assertEqual(service.history(), [])
+        self.now = training["kept_until"] + 1
+        self.until(lambda: service.state["submission"] is not None)
+        self.assertEqual(service.state["submission"]["payload"], training["payload"])
+
+    def test_kept_local_check_names_the_operation_and_bounds_the_message(self):
+        service = self.start()
+        self.produce(service)
+        job = self.checked.job
+
+        def failed(ident):
+            status = job(ident)
+            if status["kind"] == "check":
+                return dict(status, state="failed", error="unverified",
+                            message="Bad index\n\0" + "é" * 300, hint="unrelated")
+            return status
+
+        with patch.object(self.checked, "job", side_effect=failed):
+            self.until(lambda: (service.state["training"] or {}).get("phase") == "kept")
+        reason = self.journal_events(service, "kept")[-1]["reason"]
+        self.assertTrue(reason.startswith("work/check-local (unverified) Bad index é"))
+        self.assertTrue(reason.isprintable())
+        self.assertLessEqual(len(reason.encode()), 300)
+        self.assertNotIn("unrelated", reason)
 
     def test_a_typed_size_refusal_of_the_build_keeps_the_result(self):
         service = self.start()
@@ -1618,28 +2123,66 @@ class TeacherServiceTest(unittest.TestCase):
         raw += b"".join(struct.pack("<II", *axis) for axis in axes)
         return base64.urlsafe_b64encode(raw).decode().rstrip("=")
 
-    def test_a_landed_edit_runs_the_head_test_instead_of_ending_reuse(self):
-        for name, regions, reason in (
-                ("disjoint", [self.region(0, (0, 16), (5, 6)), self.region(7, (0, 4))],
-                 "the parent changed; the disjoint edit waits for a fresh comparison on the live parent"),
-                ("overlap", [self.region(1, (0, 1))], "An accepted edit wrote the same rows.")):
-            with self.subTest(name=name):
+    def test_an_overlap_without_consent_waits(self):
+        service = self.start()
+        self.produce(service)
+        self.until(lambda: (service.state["submission"] or {}).get("phase") == "prepare")
+        item = service.state["submission"]
+        self.checked.height += 1
+        self.checked.manifests[self.checked.height] = "0c" * 32
+        self.checked.activity = [(self.checked.height, "66" * 32, [self.region(1, (0, 1))])]
+        service.step()
+        self.assertEqual((item["kept"], item["kept_reason"]), (1, "An accepted edit wrote the same rows."))
+        self.assertEqual(item["head_test"]["overlap"], ["66" * 32])
+        self.assertEqual(self.checked.signatures, [])
+        self.assertEqual(service.history(), [])
+
+    def test_key_appears_after_restart_and_the_kept_edit_files_on_the_live_parent(self):
+        for overlap in (False, True):
+            with self.subTest(overlap=overlap):
                 self.setUp()
+                if overlap:
+                    policy = store.read_json(self.policy)
+                    policy["grants"][0]["rebase"] = True
+                    store.write_json(self.policy, policy)
                 service = self.start()
                 self.produce(service)
-                self.until(lambda: (service.state["submission"] or {}).get("phase") == "prepare")
-                payload = service.state["submission"]["payload"]
-                landing = self.checked.height + 1
-                self.checked.manifests[landing] = "0c" * 32
-                self.checked.activity = [(landing, "66" * 32, regions)]
-                self.checked.height = landing
-                service.step()
-                submission = service.state["submission"]
-                self.assertEqual((submission["kept"], submission["kept_reason"], submission["payload"]),
-                                 (1, reason, payload))
-                self.assertEqual(submission["head_test"]["overlap"], [] if name == "disjoint" else ["66" * 32])
-                self.assertEqual(self.checked.signatures, [])
-                self.assertEqual(service.history(), [])
+                self.checked.sign_error = "human-action-required"
+                self.until(lambda: (service.state["submission"] or {}).get("authority_wait"))
+                service.step()  # A non-signing recovery proves the refusal unsigned.
+                item = service.state["submission"]
+                strict = item["payload"]
+                directory = os.path.join(item["dir"], "export")
+                os.mkdir(directory, 0o700)
+                store.write_atomic(os.path.join(directory, "weights.safetensors"), b"origin")
+                item["export"] = inputs.export_stamp(directory)
+                service.save()
+                self.assertEqual((item["phase"], item["kept"]), ("prepare", 1))
+                self.assertGreater(item["kept_until"], self.now)
+                service = self.start()
+                self.checked.height += 1
+                self.checked.manifests[self.checked.height] = "0c" * 32
+                self.checked.activity = [(self.checked.height, "66" * 32, [self.region(1 if overlap else 7, (0, 1))])]
+                self.checked.sessions.append({"account": "ab" * 32, "key_id": 0})
+                for _ in range(4):
+                    service.step()
+                self.assertEqual((service.status_state, service.paused_reason), ("waiting", daemon.KEY_WAIT))
+                self.assertEqual((self.checked.sign_calls, len(self.checked.builds)), (1, 1))
+                self.checked.sessions.append({"account": ACCOUNT, "key_id": 1})
+                self.checked.rebase = overlap
+                self.until(lambda: (service.state["submission"] or {}).get("phase") == "registered")
+                filed = service.state["submission"]
+                self.assertEqual(filed["cycle"], item["cycle"])
+                self.assertEqual(filed["strict_payload"], strict)
+                self.assertEqual(filed["payload"] != strict, overlap)
+                self.assertEqual(filed["application"]["rebase"], overlap)
+                self.assertEqual(filed["review_digest"], filed["application"]["review"])
+                self.assertEqual(filed["gate_binding"]["point"], self.checked.head())
+                self.assertEqual(len(self.journal_events(service, "attempt")), 1)
+                self.assertEqual(len(self.evaluations), 2)
+                self.assertIn("--application-inspection", self.evaluations[-1][1])
+                self.assertNotIn("--model-dir", self.evaluations[-1][1])
+                self.assertEqual((len(self.checked.signatures), len(self.checked.commits)), (1, 1))
 
     def test_an_incomplete_activity_read_proves_nothing(self):
         service = self.start()
@@ -1666,7 +2209,7 @@ class TeacherServiceTest(unittest.TestCase):
         with open(os.path.join(staged, "review.json"), "rb") as handle:
             original = handle.read()
         self.checked.height += 1
-        self.until(lambda: service.state["submission"]["phase"] == "signed")
+        self.until(lambda: (service.state["submission"] or {}).get("phase") == "signed")
         item = service.state["submission"]
         point = item["application"]["point"]
         self.assertEqual(point["height"], self.checked.height)
@@ -1717,7 +2260,7 @@ class TeacherServiceTest(unittest.TestCase):
         self.produce(service)
         self.until(lambda: service.state["submission"] is not None)
         self.checked.height += 1
-        self.until(lambda: service.state["submission"]["phase"] == "signed")
+        self.until(lambda: (service.state["submission"] or {}).get("phase") == "signed")
         item = service.state["submission"]
         folder = item["application"]["dir"]
         need = sum(os.path.getsize(os.path.join(folder, name)) for name in os.listdir(folder))
@@ -1734,6 +2277,26 @@ class TeacherServiceTest(unittest.TestCase):
         service.start_teacher_build(item, grant)
         self.assertEqual(item["application"]["dir"], folder)
 
+    def test_a_retained_edit_needs_a_completed_live_validation_to_retry_training(self):
+        for code in (2, 4):
+            with self.subTest(code=code):
+                self.setUp()
+                service = self.start()
+                self.produce(service)
+                self.until(lambda: service.state["submission"] is not None)
+                self.checked.height += 1
+                self.until(lambda: (service.state["training"] or {}).get("phase") == "evaluating")
+                item = service.state["training"]
+                service.procs[item["pid"]].code = code
+                service.step()
+                if code == 4:
+                    self.assertEqual(service.history()[-1]["outcome"], "gate-failed")
+                    self.assertEqual(service.state["linked"]["origin_cycle"], item["cycle"])
+                else:
+                    self.assertEqual(item["phase"], "kept")
+                    self.assertFalse(service.state.get("linked"))
+                self.assertEqual(self.checked.signatures, [])
+
     def test_a_failed_live_recheck_queues_one_linked_run_of_the_same_plan(self):
         service = self.start()
         self.produce(service)
@@ -1741,12 +2304,10 @@ class TeacherServiceTest(unittest.TestCase):
         first = service.state["submission"]
         plan = first["plan"]
         # The fresh comparison on the live parent misses the margin.
-        path = os.path.join(first["dir"], "evaluate.out")
-        reply = store.read_json(path)
-        reply["heldout"]["loss_sums"] = [[40000000000, 40000000000]] * 2
-        store.write_json(path, reply)
+        self.weak = True
         self.checked.height += 1
-        self.until(lambda: service.state["submission"] is None)
+        self.until(lambda: len(service.history()) >= 1)
+        self.weak = False
         row = service.history()[-1]
         self.assertEqual((row["outcome"], row["next"]), ("gate-failed", "Retry training once on the current parent."), row["why"])
         self.until(lambda: (service.state["training"] or {}).get("phase") == "training")
@@ -1760,12 +2321,10 @@ class TeacherServiceTest(unittest.TestCase):
         # A further failure of the linked result returns to normal planning.
         self.until(lambda: service.state["submission"] is not None)
         second = service.state["submission"]
-        path = os.path.join(second["dir"], "evaluate.out")
-        reply = store.read_json(path)
-        reply["heldout"]["loss_sums"] = [[40000000000, 40000000000]] * 2
-        store.write_json(path, reply)
+        self.weak = True
         self.checked.height += 1
-        self.until(lambda: service.state["submission"] is None)
+        self.until(lambda: len(service.history()) >= 2)
+        self.weak = False
         self.assertNotIn("linked", service.state)
         self.assertEqual(len(self.journal_events(service, "linked-queued")), 1)
         self.assertEqual(service.history()[-1]["next"], daemon.NEXT_STEPS["gate-failed"])
@@ -1775,12 +2334,10 @@ class TeacherServiceTest(unittest.TestCase):
         self.produce(service)
         self.until(lambda: (service.state["submission"] or {}).get("phase") == "prepare")
         first = service.state["submission"]
-        path = os.path.join(first["dir"], "evaluate.out")
-        reply = store.read_json(path)
-        reply["heldout"]["loss_sums"] = [[40000000000, 40000000000]] * 2
-        store.write_json(path, reply)
+        self.weak = True
         self.checked.height += 1
-        self.until(lambda: service.state["submission"] is None)
+        self.until(lambda: len(service.history()) >= 1)
+        self.weak = False
         self.until(lambda: service.state["submission"] is not None)
         second = service.state["submission"]
         # The unchanged parent reproduces the payload; the review is the linked attempt's own.
@@ -1813,7 +2370,7 @@ class TeacherServiceTest(unittest.TestCase):
         self.assertEqual((submission["phase"], submission["kept"]), ("prepare", 1))
         self.assertEqual((self.checked.signatures, service.history()), ([], []))
         self.now = submission["kept_until"] + 1
-        self.until(lambda: service.state["submission"]["phase"] == "registered")
+        self.until(lambda: (service.state["submission"] or {}).get("phase") == "registered")
         self.assertEqual(len(self.checked.signatures), 1)
 
     def test_failed_or_missing_safety_evidence_never_records_a_gate_pass(self):

@@ -9,6 +9,8 @@ import { fill, h } from '/dom.js';
 import { NACRE, address, amount, baseFee, blocks, count, money, short, until } from '/format.js';
 import { digest, lockHash } from '/hash.js';
 import { ACTIONS, HYBRID, actionTag, base64, decodeAction, encodeAction, pastedKey, proven, sessionKey, unbase64 } from '/nbe.js';
+import { node } from '/state.js';
+import { canSetUp, setUpPayments } from '/training-keys.js';
 import { button, copyBox, dialog, form, id, kv, notice, toast } from '/ui.js';
 
 const DAY = 144n;
@@ -204,7 +206,7 @@ const pair = (cap, left) => ({ cap: BigInt(cap), left: BigInt(left) });
 function status(session) {
   const nacre = session.assets.find(item => item.asset === NACRE);
   return {
-    number: session.key_id, active: session.active, actions: BigInt(session.actions), recipients: session.recipients, lane: session.lane,
+    at: session.at, number: session.key_id, active: session.active, actions: BigInt(session.actions), recipients: session.recipients, lane: session.lane,
     limits: session.assets.map(item => ({ asset: item.asset, limit: BigInt(item.period_limit) })),
     // `queued` also counts payments that wait for a block, whoever sent them.
     nonce: BigInt(session.lanes[session.lane]), queued: BigInt((session.queued_lanes ?? session.lanes)[session.lane]), chainExpiry: BigInt(session.chain_expiry), expiry: smaller(BigInt(session.chain_expiry), BigInt(session.budget_expiry)),
@@ -269,7 +271,14 @@ export function allowance(key, head) {
   return { cap: limit, left: limit > used ? limit - used : 0n };
 }
 
+/** The rights of a training key: lock the pledge, register an improvement and publish it. None of them pays anyone. */
+const TRAINING = (1n << 47n) | (1n << 48n) | (1n << 49n);
+export const trains = key => key.actions !== 0n && (key.actions & ~TRAINING) === 0n;
+
 const can = (key, move) => key.active && ((key.actions >> BigInt(actionTag(move.operation))) & 1n) === 1n && (move.fits?.(key) ?? true);
+
+/** Whether one of these keys can make a kind of payment at all. */
+export const payable = (keys, move) => keys.some(key => can(key, move));
 
 /** The first limit a payment does not fit under, in words. The node checks all of them again. */
 function shortfall(key, fees, leaves) {
@@ -303,16 +312,16 @@ export async function pay({ move, from, network, done, given = {}, facts = [] })
   const { owner, keys, others, spendable } = await sessionKeys(from);
   const usable = keys.filter(key => can(key, move));
   if (!usable.length) {
-    noKey(move, from, keys, others);
+    noKey(move, from, keys, others, () => pay({ move, from, network, done, given, facts }));
     return;
   }
-  const name = key => `Key ${key.number}, ${amount(smaller(key.today.left, key.spend.left))} NACRE left today`;
+  const name = (key, i) => `Key ${i + 1}, ${amount(smaller(key.today.left, key.spend.left))} NACRE left today`;
   const plan = form({
     network,
     fields: [
       ...move.fields.map(field => (field.part ? { part: field.part(() => plan.inputs) } : { ...field, value: given[field.name] ?? field.value, fixed: field.name === 'id' && Boolean(given.id), ...(field.free?.() && { optional: true, hint: field.easy }) })),
       { name: 'memo', label: 'Note', optional: true, hint: 'Everyone can read it. Up to 256 letters.' },
-      usable.length > 1 && { name: 'session', label: 'Spending key', options: usable.map((key, i) => [String(i), name(key)]) },
+      usable.length > 1 && { name: 'session', label: 'Spending key', options: usable.map((key, i) => [String(i), name(key, i)]) },
       { heading: 'Fee', folded: true },
       { name: 'units', label: 'Work limit', kind: 'number', half: true, value: move.units ?? '600000', unit: 'units', hint: 'The most work the network may do for this payment.' },
       { name: 'rate', label: 'Highest price per unit', kind: 'number', half: true, value: String(owner.rate * 2n || 1n), unit: 'units', hint: `Now ${count(owner.rate)}. You pay only the price in the block.` },
@@ -338,29 +347,44 @@ export async function pay({ move, from, network, done, given = {}, facts = [] })
   const box = dialog({ title: move.title, body: plan });
 }
 
-/** What an account says while this page has no key to pay from it. Making one takes the main key, and the page never asks for that (08, 11.7). */
+/** What an account says while this page has no key to pay from it. A person approves one outside of the page, which never asks for the main key (08, 11.7). */
 export const OFF = 'Payments from this page are off';
-export const KEYLESS = 'Paying from here takes a spending key with a daily limit and an end. Only the main key of the account can make one, and this page never holds that key.';
+export const KEYLESS = 'Paying from here takes a spending key with a daily limit and an end. You approve it once with your wallet password, on the computer with your wallet.';
+export const SET_UP = 'Set up payments from this page';
+
+/** The way out of `OFF`, where the wallet of the account is on this computer. */
+export const payDoor = (account, done, small = true) => canSetUp(account) && button(SET_UP, () => setUpPayments({ account, done }), { small, tone: 'go', chain: true });
 
 /** Why this page cannot pay from an account, or null when it can. */
-export function unpayable(keys, others) {
+export function unpayable(all, rest) {
+  // A key that trains is no way to pay.
+  const [keys, others] = [all, rest].map(list => list.filter(key => !trains(key)));
   if (keys.some(key => key.active)) return null;
   if (keys.length) return `The spending key for this page has ended. ${KEYLESS}`;
   return others.length ? `This account has a spending key, but not one for this page. ${KEYLESS}` : KEYLESS;
 }
 
 /** Why no key of the account fits. */
-function noKey(move, from, keys, others) {
+function noKey(move, from, keys, others, again) {
   const off = unpayable(keys, others);
   const [title, text] = off ? [OFF, off] : ['The spending key does not allow this', move.misfit ?? 'A spending key can do only what it was made for.'];
-  dialog({ title: move.title, body: h('div', { class: 'state' }, h('b', null, title, ' ', info(text)), h('p', null, 'You can still receive money and mine.')) });
+  const box = dialog({ title: move.title, body: h('div', { class: 'state' }, h('b', null, title, ' ', info(text)), h('p', null, off ? 'You can still receive money and mine.' : `This page may: ${[...new Set(keys.filter(key => key.active).flatMap(allowed))].join(', ')}.`), off && canSetUp(from) && button(SET_UP, async () => { await setUpPayments({ account: from, done: () => ready(from, again) }); box.close(); }, { small: true, tone: 'go', chain: true })) });
+}
+
+/** Go on with what a person wanted to pay, if the way to it is open by now. */
+async function ready(account, go) {
+  const { keys, others } = await sessionKeys(account);
+  if (!unpayable(keys, others)) await go();
 }
 
 /** Ask which account pays when this page has keys for more than one. */
 export async function fromAccount(title, go) {
   const accounts = await payers();
   if (!accounts.length) {
-    const box = dialog({ title, body: h('div', { class: 'state' }, h('b', null, OFF, ' ', info(KEYLESS)), h('a', { class: 'btn sec small', href: '#/wallet/security', onclick: () => box.close() }, 'See spending keys')) });
+    const own = node.own.has(node.payout) ? node.payout : [...node.own.keys()][0];
+    const box = dialog({ title, body: h('div', { class: 'state' }, h('b', null, OFF, ' ', info(KEYLESS)),
+      own && canSetUp(own) ? button(SET_UP, async () => { await setUpPayments({ done: from => ready(from, () => go(from)) }); box.close(); }, { small: true, tone: 'go', chain: true })
+        : h('a', { class: 'btn sec small', href: '#/wallet/security', onclick: () => box.close() }, 'See spending keys')) });
     return;
   }
   if (accounts.length === 1) {
@@ -399,7 +423,7 @@ async function review({ move, from, network, values, named, key, rate, facts, se
   // A new record on the chain costs a deposit for its size.
   const size = move.stores?.(values) ?? RECORD[operation];
   // The price belongs to the block the payment names. After another block the node refuses it, and the next review asks again.
-  const { at, stored } = size ? await storage(size) : { at: await call('chain/head'), stored: 0n };
+  const { at, stored } = size ? await storage(size) : { at: served('chain/head') ? await call('chain/head') : key.at, stored: 0n };
   // What it can cost now, and at most until it lands.
   const [units, tip] = [BigInt(values.units), values.tip];
   const [fees, most] = [rate, values.rate].map(price => baseFee(price, units) + tip);
@@ -451,7 +475,7 @@ async function review({ move, from, network, values, named, key, rate, facts, se
           now.asset && now.asset !== NACRE && kv('Asset', id(now.asset)),
           (move.terms?.(now) ?? []).map(([label, block]) => kv(label, `Block ${count(block)}`, until(block, at.height))),
           values.memo && kv('Public note', values.memo),
-          kv('Left after this', `${money(key.today.left - fees - leaves)} today`, `${money(key.spend.left - leaves)} and ${count(key.requests.left - 1n)} ${key.requests.left === 2n ? 'payment' : 'payments'} in all`, `What this page may still spend with spending key ${key.number}.`),
+          kv('Left after this', `${money(key.today.left - fees - leaves)} today`, `${money(key.spend.left - leaves)} and ${count(key.requests.left - 1n)} ${key.requests.left === 2n ? 'payment' : 'payments'} in all`, 'What this page may still spend with its key.'),
           !move.note && kv('Can be undone', 'No'),
         ],
         note: move.note,

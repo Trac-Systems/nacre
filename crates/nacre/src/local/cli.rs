@@ -281,6 +281,22 @@ impl<'a> Invocation<'a> {
             Command::Local(entry) if entry.command == "mining key-create" => {
                 create_mining_key(self.data, json)
             }
+            Command::Local(entry)
+                if matches!(
+                    entry.command,
+                    "wallet approve-request" | "wallet join-request"
+                ) =>
+            {
+                super::training_keys::review::run(
+                    self.data,
+                    &Value::Object(self.fields),
+                    entry.command == "wallet join-request",
+                    json,
+                )
+            }
+            Command::Local(entry) if entry.command == "wallet training-access" => {
+                super::grants::access::run(self.data, json)
+            }
             Command::Local(entry) if entry.command == "wallet session-key-new" => {
                 super::session_key::run(self.data, &self.fields, json)
             }
@@ -1494,6 +1510,7 @@ fn training_grant(
     let mut terminal = human_terminal()?;
     let launcher = super::launcher::approved(data)?;
     let root = launcher.root(super::launcher::RootKind::Data)?;
+    super::grants::access::prepare(&launcher, &mut terminal)?;
     with_wallet_archive(&launcher, |node, same_archive| {
         approve_training_grant(node, request, root, &mut terminal, same_archive, json)
     })

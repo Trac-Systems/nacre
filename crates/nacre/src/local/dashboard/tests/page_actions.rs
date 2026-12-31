@@ -418,6 +418,7 @@ async fn stop_and_setup_read_no_chain_state() {
         rig.admission
             .update(|_, node| {
                 let check = Check::<(), Intent> {
+                    browser: true,
                     identity: &identity,
                     operation,
                     action_tag: None,

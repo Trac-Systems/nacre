@@ -197,8 +197,25 @@ pub(super) fn provision(
         wire.commitment_bytes,
         HashContext::Commit,
     )?;
-    let (core, declaration, _) =
+    let (core, declaration, core_bytes) =
         release::decode_registration(&raw, &wire.edit).map_err(reveal_op::code)?;
+    if let Some(expected) =
+        crate::local::training_keys::install::training_id(&node.2, grant.account)?
+    {
+        crate::local::training_keys::install::managed(
+            node,
+            pin,
+            owner,
+            grant.account,
+            expected,
+            false,
+        )?
+        .ok_or(Code::PermissionDenied)?;
+        training::check_tail(&raw[core_bytes.len()..], expected, wire.authority)?;
+        if grant.expiry <= trial.heights.b {
+            return Err(Code::PermissionDenied);
+        }
+    }
     let context = nacre_rules::trials::TrainingContext {
         net: (draw_at.network, draw_at.fork),
         anchor: trial.anchor,
@@ -375,6 +392,7 @@ pub(super) fn provision(
         node,
         pin,
         net,
+        &grant.principal,
         grant.account,
         &[training::OPEN],
         (trial.heights.b, 0),

@@ -38,14 +38,7 @@ pub(super) fn write_seed(sessions: &Root, account: Hash, key_id: u32) -> Result<
     let mut seeds = vec![0; 64];
     getrandom::fill(&mut seeds).map_err(|_| Code::Unavailable)?;
     let seeds = Secret::from_owned(seeds);
-    let (ml_dsa, ed25519) = seeds.expose().split_at(32);
-    let public = HybridSecretKey::from_seeds(
-        ml_dsa.try_into().map_err(|_| Code::Internal)?,
-        ed25519.try_into().map_err(|_| Code::Internal)?,
-    )
-    .and_then(|key| key.public_key())
-    .map_err(|_| Code::Internal)?
-    .to_nbe();
+    let public = public(seeds.expose())?;
     private::publish_new_durable(sessions, &seed_name(account, key_id), seeds.expose()).map_err(
         |error| match error.kind() {
             io::ErrorKind::AlreadyExists => Code::Busy,
@@ -54,6 +47,20 @@ pub(super) fn write_seed(sessions: &Root, account: Hash, key_id: u32) -> Result<
         },
     )?;
     Ok(public)
+}
+
+pub(super) fn public(seeds: &[u8]) -> Result<Vec<u8>, Code> {
+    if seeds.len() != 64 {
+        return Err(Code::Unverified);
+    }
+    let (ml_dsa, ed25519) = seeds.split_at(32);
+    Ok(HybridSecretKey::from_seeds(
+        ml_dsa.try_into().map_err(|_| Code::Internal)?,
+        ed25519.try_into().map_err(|_| Code::Internal)?,
+    )
+    .and_then(|key| key.public_key())
+    .map_err(|_| Code::Internal)?
+    .to_nbe())
 }
 
 pub(super) fn run(
@@ -106,14 +113,16 @@ mod tests {
     fn a_new_session_seed_is_owner_only_matches_its_public_key_and_never_replaced() {
         let tree = crate::local::roots::tests::TestTree::new();
         let data = Root::approve_data(tree.0.to_str().unwrap()).unwrap();
+        let running = crate::local::session::Sessions::open(&data).unwrap();
+        assert!(matches!(
+            running.signer([7; 32], 3),
+            Err(Code::HumanActionRequired)
+        ));
         let sessions = data.create_wallet_sessions().unwrap();
         let account = [7; 32];
         let public = write_seed(&sessions, account, 3).unwrap();
         // The node signs from the same file with the same public key.
-        let signer = crate::local::session::Sessions::open(&data)
-            .unwrap()
-            .signer(account, 3)
-            .unwrap();
+        let signer = running.signer(account, 3).unwrap();
         assert_eq!(signer.public_key().unwrap().to_nbe(), public);
         let seed = private::read(&sessions, &seed_name(account, 3), 64).unwrap();
         assert_eq!(seed.len(), 64);

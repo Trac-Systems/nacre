@@ -1,5 +1,6 @@
 //! Bounded Compact Protocol parsing for the Parquet fields checked before decoding.
 
+use crate::local::Verification as Verify;
 use std::{
     collections::BTreeSet,
     io::{self, Read},
@@ -34,10 +35,10 @@ impl<'a, R: Read> Compact<'a, R> {
         self.remaining = self
             .remaining
             .checked_sub(data.len() as u64)
-            .ok_or(Code::Unverified)?;
+            .ok_or_else(|| Verify::CompactLength.refuse())?;
         self.input.read_exact(data).map_err(|error| {
             if error.kind() == io::ErrorKind::UnexpectedEof {
-                Code::Unverified
+                Verify::CompactRead.refuse()
             } else {
                 io_code(error)
             }
@@ -66,7 +67,7 @@ impl<'a, R: Read> Compact<'a, R> {
                 return Ok(value);
             }
         }
-        Err(Code::Unverified)
+        Err(Verify::CompactVarint.refuse())
     }
 
     fn signed(&mut self) -> Result<i64, Code> {
@@ -80,14 +81,14 @@ impl<'a, R: Read> Compact<'a, R> {
             4 if i16::try_from(value).is_ok() => Ok(value),
             I32 if i32::try_from(value).is_ok() => Ok(value),
             I64 => Ok(value),
-            _ => Err(Code::Unverified),
+            _ => Err(Verify::CompactInt.refuse()),
         }
     }
 
     fn length(&mut self) -> Result<u32, Code> {
         let size = i32::try_from(self.unsigned()?).map_err(|_| Code::TooLarge)? as u32;
         if u64::from(size) > self.remaining {
-            return Err(Code::Unverified);
+            return Err(Verify::CompactSize.refuse());
         }
         Ok(size)
     }
@@ -96,7 +97,7 @@ impl<'a, R: Read> Compact<'a, R> {
         let header = self.byte()?;
         let kind = header & 15;
         if !(TRUE..=13).contains(&kind) {
-            return Err(Code::Unverified);
+            return Err(Verify::CompactItem.refuse());
         }
         let count = if header >> 4 == 15 {
             self.length()?
@@ -104,7 +105,7 @@ impl<'a, R: Read> Compact<'a, R> {
             u32::from(header >> 4)
         };
         if u64::from(count) > self.remaining {
-            return Err(Code::Unverified);
+            return Err(Verify::CompactCount.refuse());
         }
         Ok((kind, count))
     }
@@ -161,7 +162,7 @@ impl<'a, R: Read> Compact<'a, R> {
                 }
                 Pending::Value(STRUCT) => stack.push(Pending::Fields(Fields::default())),
                 Pending::Value(13) => self.discard(16)?,
-                Pending::Value(_) => return Err(Code::Unverified),
+                Pending::Value(_) => return Err(Verify::CompactType.refuse()),
                 Pending::Fields(mut fields) => {
                     if let Some((_, kind)) = fields.next(self)? {
                         stack.push(Pending::Fields(fields));
@@ -175,7 +176,7 @@ impl<'a, R: Read> Compact<'a, R> {
                     });
                     if matches!(kind, TRUE | FALSE) {
                         if !matches!(self.byte()?, TRUE | FALSE) {
-                            return Err(Code::Unverified);
+                            return Err(Verify::CompactBool.refuse());
                         }
                     } else {
                         stack.push(Pending::Value(kind));
@@ -223,16 +224,18 @@ impl Fields {
         }
         let kind = header & 15;
         if !(TRUE..=13).contains(&kind) {
-            return Err(Code::Unverified);
+            return Err(Verify::CompactField.refuse());
         }
         let delta = i16::from(header >> 4);
         let id = if delta == 0 {
-            i16::try_from(input.integer(4)?).map_err(|_| Code::Unverified)?
+            i16::try_from(input.integer(4)?).map_err(|_| Verify::CompactId.refuse())?
         } else {
-            self.previous.checked_add(delta).ok_or(Code::Unverified)?
+            self.previous
+                .checked_add(delta)
+                .ok_or_else(|| Verify::CompactDelta.refuse())?
         };
         let duplicate = match id {
-            ..=0 => return Err(Code::Unverified),
+            ..=0 => return Err(Verify::CompactPositive.refuse()),
             1..=64 => {
                 let bit = 1 << (id - 1);
                 let duplicate = self.low & bit != 0;
@@ -245,7 +248,7 @@ impl Fields {
             }
         };
         if duplicate {
-            return Err(Code::Unverified);
+            return Err(Verify::CompactDuplicate.refuse());
         }
         self.previous = id;
         Ok(Some((id, kind)))
@@ -265,7 +268,7 @@ impl<'a> Wire<'a> {
         resources: &'a Resources,
     ) -> Result<Compact<'a, &'a [u8]>, Code> {
         if self.kind != kind {
-            return Err(Code::Unverified);
+            return Err(Verify::CompactExpected.refuse());
         }
         Ok(Compact::new(self.bytes, self.bytes.len() as u64, resources))
     }
@@ -286,7 +289,7 @@ impl<'a> Wire<'a> {
         let mut input = self.input(LIST, resources)?;
         let (actual, count) = input.list()?;
         if actual != kind {
-            return Err(Code::Unverified);
+            return Err(Verify::CompactExpectedList.refuse());
         }
         Ok((count, input))
     }
@@ -298,7 +301,7 @@ impl<'a> Compact<'a, &'a [u8]> {
         let (value, rest) = self.input.split_at(length);
         self.input = rest;
         self.remaining -= length as u64;
-        std::str::from_utf8(value).map_err(|_| Code::Unverified)
+        std::str::from_utf8(value).map_err(|_| Verify::CompactString.refuse())
     }
 
     pub(super) fn fields<const N: usize>(&mut self) -> Result<[Option<Wire<'a>>; N], Code> {
@@ -319,5 +322,5 @@ impl<'a> Compact<'a, &'a [u8]> {
 }
 
 pub(super) fn required(wire: Option<Wire<'_>>) -> Result<Wire<'_>, Code> {
-    wire.ok_or(Code::Unverified)
+    wire.ok_or_else(|| Verify::CompactRequired.refuse())
 }

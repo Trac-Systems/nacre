@@ -52,14 +52,16 @@ export async function start() {
   return session !== null;
 }
 
-/** Without this read the page finds out what it may do from each refusal. */
-async function learn() {
-  if (!built('wallet/session-status')) return;
+/** Read what this session may do, and whether that changed. Without this read the page finds out from each refusal. */
+export async function learn() {
+  if (!built('wallet/session-status')) return false;
+  const before = JSON.stringify(grant?.operations);
   try {
     ({ grant } = await call('wallet/session-status'));
   } catch {
     grant = null;
   }
+  return JSON.stringify(grant?.operations) !== before;
 }
 
 // The node keeps few connections, so requests wait their turn.

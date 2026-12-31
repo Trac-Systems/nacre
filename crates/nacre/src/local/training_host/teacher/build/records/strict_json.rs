@@ -1,5 +1,6 @@
 //! Strict JSON framing with bounded, individual values and original number spellings.
 
+use crate::local::Verification as Verify;
 use std::{collections::BTreeMap, io::BufRead};
 
 use super::{Code, checked::io_code, verified::Resources};
@@ -35,7 +36,7 @@ impl Arena {
     pub(super) fn string(&self, index: usize) -> Result<&str, Code> {
         match self.get(index) {
             Node::String(text) => Ok(text),
-            _ => Err(Code::Unverified),
+            _ => Err(Verify::JsonStringType.refuse()),
         }
     }
 }
@@ -85,7 +86,7 @@ impl<R: BufRead> Json<R> {
     }
 
     fn take(&mut self) -> Result<u8, Code> {
-        let byte = self.peek()?.ok_or(Code::Unverified)?;
+        let byte = self.peek()?.ok_or_else(|| Verify::JsonEof.refuse())?;
         let offset = self.offset.checked_add(1).ok_or(Code::TooLarge)?;
         if self.end.is_some_and(|end| u128::from(offset) > end) {
             return Err(Code::TooLarge);
@@ -104,7 +105,7 @@ impl<R: BufRead> Json<R> {
 
     pub(super) fn expect(&mut self, expected: u8) -> Result<(), Code> {
         if self.take()? != expected {
-            return Err(Code::Unverified);
+            return Err(Verify::JsonSyntax.refuse());
         }
         Ok(())
     }
@@ -128,7 +129,7 @@ impl<R: BufRead> Json<R> {
             match byte {
                 b'"' => break,
                 b'\\' => raw.push(self.take()?),
-                0..=31 => return Err(Code::Unverified),
+                0..=31 => return Err(Verify::JsonControl.refuse()),
                 _ => {}
             }
         }
@@ -138,7 +139,7 @@ impl<R: BufRead> Json<R> {
                 .and_then(|bytes| bytes.checked_add(128))
                 .ok_or(Code::TooLarge)?,
         )?;
-        serde_json::from_slice(&raw).map_err(|_| Code::Unverified)
+        serde_json::from_slice(&raw).map_err(|_| Verify::JsonString.refuse())
     }
 
     fn hex(&mut self) -> Result<u16, Code> {
@@ -146,7 +147,7 @@ impl<R: BufRead> Json<R> {
         for _ in 0..4 {
             let value = char::from(self.take()?)
                 .to_digit(16)
-                .ok_or(Code::Unverified)?;
+                .ok_or_else(|| Verify::JsonHex.refuse())?;
             unit = (unit << 4) | value as u16;
         }
         Ok(unit)
@@ -164,29 +165,29 @@ impl<R: BufRead> Json<R> {
                             self.expect(b'\\')?;
                             self.expect(b'u')?;
                             if !(0xdc00..=0xdfff).contains(&self.hex()?) {
-                                return Err(Code::Unverified);
+                                return Err(Verify::JsonPair.refuse());
                             }
                         }
-                        0xdc00..=0xdfff => return Err(Code::Unverified),
+                        0xdc00..=0xdfff => return Err(Verify::JsonSurrogate.refuse()),
                         _ => {}
                     },
                     b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' => {}
-                    _ => return Err(Code::Unverified),
+                    _ => return Err(Verify::JsonEscape.refuse()),
                 },
-                0..=31 => return Err(Code::Unverified),
+                0..=31 => return Err(Verify::JsonControl.refuse()),
                 32..=127 => {}
                 _ => {
                     let width = match first {
                         0xc2..=0xdf => 2,
                         0xe0..=0xef => 3,
                         0xf0..=0xf4 => 4,
-                        _ => return Err(Code::Unverified),
+                        _ => return Err(Verify::JsonLeading.refuse()),
                     };
                     let mut raw = [first; 4];
                     for byte in &mut raw[1..width] {
                         *byte = self.take()?;
                     }
-                    std::str::from_utf8(&raw[..width]).map_err(|_| Code::Unverified)?;
+                    std::str::from_utf8(&raw[..width]).map_err(|_| Verify::JsonUtf8.refuse())?;
                 }
             }
         }
@@ -203,7 +204,7 @@ impl<R: BufRead> Json<R> {
 
     fn number_digits(&mut self, raw: &mut Option<Vec<u8>>) -> Result<(), Code> {
         if !self.peek()?.is_some_and(|byte| byte.is_ascii_digit()) {
-            return Err(Code::Unverified);
+            return Err(Verify::JsonDigits.refuse());
         }
         while self.peek()?.is_some_and(|byte| byte.is_ascii_digit()) {
             self.number_byte(raw)?;
@@ -233,7 +234,9 @@ impl<R: BufRead> Json<R> {
             self.number_digits(&mut raw)?;
         }
         Ok(match raw {
-            Some(raw) => Node::Number(String::from_utf8(raw).map_err(|_| Code::Unverified)?),
+            Some(raw) => {
+                Node::Number(String::from_utf8(raw).map_err(|_| Verify::JsonNumber.refuse())?)
+            }
             None => Node::Other,
         })
     }
@@ -249,7 +252,7 @@ impl<R: BufRead> Json<R> {
         if capture {
             self.vec_room(&mut arena.0, 1)?;
         }
-        let node = match self.space()?.ok_or(Code::Unverified)? {
+        let node = match self.space()?.ok_or_else(|| Verify::JsonValue.refuse())? {
             b'{' | b'[' => {
                 let depth = outer_depth
                     .checked_add(stack.len() as u64 + 1)
@@ -289,7 +292,7 @@ impl<R: BufRead> Json<R> {
                     Node::Other
                 }
             }
-            _ => return Err(Code::Unverified),
+            _ => return Err(Verify::JsonStart.refuse()),
         };
         if capture {
             arena.0.push(node);
@@ -334,7 +337,7 @@ impl<R: BufRead> Json<R> {
                     self.expect(b':')?;
                     self.reserve(1024)?;
                     if fields.insert(key, child_slot).is_some() {
-                        return Err(Code::Unverified);
+                        return Err(Verify::JsonKeys.refuse());
                     }
                 }
                 Node::Array(values) if capture => {
@@ -365,7 +368,7 @@ pub(in crate::local) fn validate_unique_json(bytes: &[u8]) -> Result<(), Code> {
     let mut json = Json::new(bytes, u64::MAX, None);
     json.value(0, None, false)?;
     if json.space()?.is_some() {
-        return Err(Code::Unverified);
+        return Err(Verify::JsonEnd.refuse());
     }
     Ok(())
 }

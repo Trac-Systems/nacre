@@ -3,7 +3,8 @@
 //   node tools/dashboard/shots.mjs OUTPUT_DIR [NAME_FILTER]
 //
 // It fails when a page logs an error, scrolls sideways, keeps the ticket in its
-// address, shows a command or explains something in a paragraph.
+// address, shows a command outside of the numbered steps for it, or explains
+// something in a paragraph.
 
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -11,6 +12,7 @@ import { join } from 'node:path';
 import { launch } from './chrome.mjs';
 import { address } from '../../crates/nacre/src/local/dashboard/format.js';
 import { WAITS, fake } from './fake.mjs';
+import { RULES } from './rules.mjs';
 
 const [out, filter = ''] = process.argv.slice(2);
 if (!out) throw new Error('Name an output directory.');
@@ -45,28 +47,6 @@ const SETS = [
   ...Object.keys(WAITS).flatMap(waits => [['', undefined], ['phone-', PHONE]].map(([size, view]) =>
     ({ name: `${size}wait-${waits}-`, node: { waits }, view, screens: some('home', 'mining') }))),
 ];
-
-/**
- * What no screen may show: a command, a file a person would have to edit, a
- * tooltip on a control, or a paragraph that explains. Text in a warning or in
- * an empty state is short, and it is the only text that is a sentence.
- */
-const RULES = `(() => {
-  const found = [];
-  const seen = node => node.getClientRects().length > 0;
-  const text = document.body.innerText;
-  for (const pattern of [/\\bnacre [a-z]+[ -][a-z-]+/, /(^|\\s)--[a-z]/, /\\.nacre\\b/, /\\b[a-z-]+\\.json\\b/, /\\bterminal\\b/i, /\\b(CLI|stdin|grant of)\\b/]) {
-    const at = pattern.exec(text);
-    if (at) found.push('shows "' + text.slice(Math.max(0, at.index - 20), at.index + 50).replace(/\\s+/g, ' ') + '"');
-  }
-  for (const node of document.querySelectorAll('[title]')) found.push('has a tooltip on ' + node.tagName + ' ' + node.textContent.slice(0, 30));
-  for (const node of [...document.querySelectorAll('main p, main small, dialog[open] p, dialog[open] small')].filter(seen)) {
-    const words = node.textContent.trim().split(/\\s+/).length;
-    const most = node.closest('.notice, .state') ? 24 : 12;
-    if (words > most) found.push('explains in ' + words + ' words: ' + node.textContent.slice(0, 70));
-  }
-  return found;
-})()`;
 
 const problems = [];
 const chrome = await launch();

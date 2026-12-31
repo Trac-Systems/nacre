@@ -1114,10 +1114,13 @@ fn replay_domain(
 impl Node {
     /// Register the journal grants each approved policy holds for `net`.
     pub(in crate::local) fn provision_grants(
-        &self,
+        &mut self,
         journal: &mut Journal,
         net: Net,
     ) -> Result<(), Code> {
+        // Local installation failures leave that member disabled. They
+        // must never affect consensus or another member's receipt.
+        let _ = super::training_keys::reconcile(self, journal);
         let head = self.checked_head()?.height;
         self.13.provision_at(journal, net, head)?;
         self.19.provision(journal, net)?;

@@ -204,24 +204,21 @@ human signing and account secrets in the trusted local CLI.
 
 ### Sign on the node
 
-The node itself signs your training filings with one automation key, so
-nothing is signed by hand after this one-time setup:
+Use [Create a session key](manual.md#create-a-session-key) on the training computer.
+The operator runs `nacre wallet training-access` for missing host permissions, opens
+the standalone dashboard and chooses **Train with this machine**. Check the funded
+**Training account**, daily limit and end. The `work_account` diagnostic is a
+**Local job ID — never send money here**. For a separate wallet computer use
+`nacre wallet join-request --id ID`, export the public file and compare the two
+terminal codes before authorizing it. The seed stays on the training computer.
 
-1. Keep the automation key on the node: its 64-byte seed (the 32-byte
-   ML-DSA-65 seed, then the 32-byte Ed25519 seed) in the node's private
-   `sessions` directory as `key-<account>-<key ID>.seed`, readable by the
-   node's account only. It is the same directory the node signs session
-   payments from.
-2. Once, with your main key at the private terminal, grant that key with
-   `nacre wallet session-key-add`. Its AddSessionKey action names the key's
-   public key, the training permissions (`actions` 844424930131968 for bits
-   48 commitment and 49 opening; on the founding network 985162418487296,
-   which adds bit 47 pledge), a NACRE daily limit, an expiry height and a
-   free lane. The dashboard's "Add a session key" form builds that command
-   when you tick "File training edits on its own". The terminal review
-   names this training authority before you sign.
+The person runs `nacre wallet approve-request --id ID` on the wallet computer.
+Wait for the prompt, supply the password and any required recovery passphrase,
+check the grants, pledge risk, fees, deposits and first invalid block and confirm
+the list once. Never enter recovery words. Agents explain and wait. They never run
+human commands, answer prompts, handle secrets or change protected files.
 
-From then on:
+After a checked receipt the node installs the bounded key and local policies.
 
 - `nacre work commit-prepare --payload REF --sign` signs the prepared core
   under `commit-sign` and, on the founding network, the author pledge under
@@ -237,29 +234,25 @@ From then on:
   ask again. The opening is signed once per draw; a draw on another branch
   is signed again.
 
-The node picks the newest session key of the author that holds the needed
-permissions, is current and unexpired, and whose seed it holds. Without one,
-`--sign` and `--commit` refuse with `human-action-required` before anything
-is signed. The node adds no limit of its own: your grant in
-`training/policy.json` and the key's own limits set by you apply. Revoke the
-key at any time with `nacre wallet session-key-revoke` or by changing the
-account rule; the node then refuses to sign, and a revoked or expired key
-also stops any edit it already pledged from landing.
+The node checks the exact service, principal, grant, account, key and checked
+branch before using a managed key. It checks funds, held amounts and the remaining
+allowances through landing. There is no fallback to another signer. Keep the machine
+available for its openings. A stopped service can be resumed separately. Key approval
+does not install software or grant source, provider, payout or model permissions.
 
 ### File unattended on the founding network
 
-Create the key's seed in the node's sessions directory with
-`nacre wallet session-key-new`, then once, with your main key at the
-private terminal, grant it with `nacre wallet session-key-add`. Its AddSessionKey
-action names the key's public key, `actions` 985162418487296 (permission
-bits 47 pledge, 48 commitment and 49 opening), a NACRE daily limit, an
-expiry height and a free lane. The
-terminal review names this training authority before you sign. Each pledge
-locks the full author pledge (0.04 NACRE) from your spendable balance and
-counts against that daily limit together with the registration fee, so
-choose a limit that covers the intended filings over 144 blocks. The
-training grant, key expiry and available funds still apply. A fee waiver
-leaves the pledge due. Genesis supplies no spendable funds.
+The training key has bits 47 for pledges, 48 for commitments and 49 for openings,
+no co-key and no payment permission. Where session pledges are absent it has only
+bits 48 and 49. An approved service can use it without another password. Each
+founding registration locks 0.04 NACRE, including fee-free registrations. That
+pledge and the self-paid fee count once in the last 144 blocks. Refunds do not reset
+the limit. A fault can cost the pledge. Genesis supplies no spendable funds.
+
+Each machine has its own allowance against one balance and shares the author turn.
+Only the original machine can finish its opening. Wait for landing before renewing
+there. A lost machine can be revoked directly from the wallet. Revocation or expiry
+can prevent an edit from landing. Check each outcome after a multi-machine review.
 
 With `--sign` the node signs `commit-sign` and `safety-pledge` over the
 prepared version 8 core with that session key, and with `work reveal
@@ -429,18 +422,15 @@ the duration of the grant. Keep these files private and outside prompts.
    decisions stand. A revision change requires a fresh ID. On startup and
    shard completion the service can recover old pending teacher entries
    only with matching files and verifiable evidence.
-4. In `DATA/training/policy.json` install a dedicated grant for this
-   principal, network, fork and author. Choose distinct work and filing
-   IDs, requests, fees, expiry, `device_millis`, positive `opening_millis`
-   and, if needed, a block period for renewal. Write the default
-   `"teacher_build":["weight-space","gradient"]` explicitly. Omitting
-   it leaves verified builds disabled. Omit `build_payload`. Fund the
-   author and [install a bounded session](#file-unattended-on-the-founding-network)
-   with no co-key and enough time through landing. Review the 0.04 NACRE
-   at risk per registration and any fee. Include explicit standing consent
-   for [ordinary overlap recovery](#the-loop) if enabled. A Replace can
-   overwrite newer values. Only the operator can renew or
-   expand authority. The loop never edits the grant or handles a seed.
+4. Fund the author and [set up the filing key](#sign-on-the-node). The private
+   review shows the service and resource limits. A fresh approval creates the
+   dedicated `training/policy.json` grant and separate `sessions/policy.json`
+   grant on receipt. Check the distinct work and filing budgets, expiry, fees,
+   device time and positive opening reserve. Existing service limits still apply.
+   The new teacher setup uses weight-space and gradient methods. Repair, bounties,
+   safety reports and rebase start disabled. Approve [overlap recovery](#the-loop)
+   separately if needed. A Replace can overwrite newer values. Only the operator
+   can renew or expand authority. The loop never edits grants or handles seeds.
 5. Start from `tools/contributor/loop/daemon.example.json`. Set the
    approved binary, data, work and trainer paths, memory and time limits,
    evaluation reserve and principal. Remove `starter` and any `signer`.
@@ -448,7 +438,7 @@ the duration of the grant. Keep these files private and outside prompts.
 
    ```json
    {"provision":"teacher","methods":["weight-space","gradient"],"search":false,
-    "teacher_dir":"datasets/teacher","train":"datasets/prepared/train",
+    "teacher_dir":"datasets/prepared/shards","train":"datasets/prepared/train",
     "heldout":"datasets/prepared/heldout/heldout.bin",
     "evaluate_seq_len":256,"evaluate_windows":512,
     "self_teach":{"steer":"steer.json","categories":"categories.json",
@@ -464,7 +454,9 @@ the duration of the grant. Keep these files private and outside prompts.
    every interval it recovers finished shards, checks the exam inventory,
    runs a bounded `loop.py distill` pass and prepares approved shards via
    `prepare.py --add-teacher`. No manual fetch, export, shard approval,
-   payload approval or signature is needed for routine work.
+   payload approval or signature is needed for routine work. Stopping the
+   service during a pass leaves the producer schedule unchanged. If work
+   was due, it can resume as soon as the service restarts.
 
 ### Choose the work
 
@@ -714,12 +706,30 @@ next teacher request waits. Each category gives one shard
 license identifier and note, the check and the counts of refused
 answers). The service checks both the prompt batch and answer dependencies
 against the node and registers the completed shard under the source policy.
+The next shard starts a fresh node run at step zero, even when the same
+teacher writes both shards in one pass.
 
-The first teacher-only preparation selects whole records by a stable hash
-of source ID and record name, by default 10 % within a million tokens.
-It excludes catalog matches before the split. It also removes exact,
-normalized and shared 13-token matches to held-out records from training,
-including records seen earlier. The split remains provisional until there
+The loop checks the node before planning, training and building. A run
+can have receipts for every text in a shard while a later request is
+pending or active. The loop skips that shard and can use other finished
+runs with the same frozen benchmark. If none are ready, `paused_reason`
+reports the wait for the teacher run. The loop checks again on each poll.
+If training already finished, it keeps the result across restarts. Once
+the run finishes, the loop rechecks the inputs and current head and
+builds the same edit once without repeating training.
+
+For older shards without a `requests` map the service can use the
+matching entries in the private `attempts` record. It verifies the
+original pins, local node receipts and replayed text. Check the
+`teacher-skipped` entries in `WORK/self-teach.log` for missing or
+unverifiable evidence. Leave the original files and decisions intact.
+
+The first teacher-only preparation fills the held-out set first, in
+source and line order. It takes whole eligible records until there are
+enough targets for the required full windows. All remaining eligible
+text goes to training. Preparation excludes catalog matches before
+the split and removes exact, normalized and shared 13-token matches
+to held-out records from training. The split remains provisional until there
 is usable training data and enough targets. At 256 targets per window
 the default gate needs 391 complete windows, or 100096 distinct targets.
 The service collects more shards as necessary. Watch the target count,
@@ -727,9 +737,24 @@ since the first token of each record supplies context.
 
 Once complete, `heldout/heldout.bin`, its index and `manifest.json`
 identify a frozen teacher generation. Later additions reuse it unchanged
-and undergo the same exclusions. A damaged set stops use. The service
+and undergo the same exclusions. This includes older generations selected
+by fraction. Keep their original split settings. The fraction no longer
+sets aside a share of each new teacher shard. A damaged set stops use. The service
 rechecks pins, approvals, licenses and receipts through filing. A missing
 teacher record never becomes an unassisted input.
+
+After a new block or a same-height replacement, the service checks the
+frozen set against the new head's exam inventory while the teacher keeps
+writing. It also checks for a missing `WORK/teacher-catalog.json` between
+passes. This refresh runs at most once per head and shares a time limit
+of 120 seconds or `caps.seconds`, whichever is shorter. It uses the same
+checks and publication lock as a completed shard.
+
+Planning, training start and filing wait for a current stamp. If the check
+fails, the stamp stays absent. Look for the reason in the waiting status
+or a `teacher-wait` entry in `WORK/self-teach.log`. The next head or a
+regular preparation can check the same frozen set again. Leave the held-out
+files and stamp under service control.
 
 `prepare.py --add-teacher` takes the checked export and
 `--registry DATA/contributor/sources.json`. It checks each eligible shard
@@ -883,17 +908,56 @@ No design guarantees transfer, acceptance or payment.
 
 ### The loop
 
-Run the service on the training machine.
+Run the service on the training machine. The loop starts preparation
+with its own Python interpreter. From the repository root, create the
+environment once at a path the service account can use.
 
-    python3 -I tools/contributor/loop/loop.py daemon --config daemon.json
+    python3.13 -m venv /opt/nacre/venv
+    /opt/nacre/venv/bin/python -m pip install --require-hashes --no-deps -r ci/requirements-ci.txt
+    /opt/nacre/venv/bin/python -I -c 'from tokenizers import Tokenizer'
+
+The locked requirements include `tokenizers` and `blake3`. If this
+environment also runs the [trainer](../tools/contributor/trainer/README.md),
+install its NumPy and PyTorch builds for the machine in it as well.
+Use the absolute interpreter path for the service even if your shell
+already has a virtual environment active.
+
+    /opt/nacre/venv/bin/python -I tools/contributor/loop/loop.py daemon --config daemon.json
+
+For systemd set `@VENV@` to `/opt/nacre/venv` in
+[`nacre-contributor.service`](../tools/contributor/loop/nacre-contributor.service).
+For launchd use absolute paths in the job's argument list, for example
+
+```xml
+<key>ProgramArguments</key>
+<array>
+  <string>/opt/nacre/venv/bin/python</string>
+  <string>-I</string>
+  <string>/opt/nacre/repo/tools/contributor/loop/loop.py</string>
+  <string>daemon</string>
+  <string>--config</string>
+  <string>/opt/nacre/daemon.json</string>
+</array>
+```
+
+If a required import fails, `contributor/status.json` names the missing
+module and the running interpreter. Correct the service command or its
+environment and restart the service. Preparation errors also appear in
+`paused_reason`.
 
 The service reads the checked model and trial schedule. For
-steering, run `python3 -I tools/contributor/loop/loop.py steer --config steer.json`.
+steering, run `/opt/nacre/venv/bin/python -I tools/contributor/loop/loop.py steer --config steer.json`.
 It can request only an allowed plan. Steering off, a timeout or an
 incompatible response leads to a local plan. In teacher mode, generation
 and any accepted steering must fit one exact model identity and the recipe
 limits including 256 ordered request IDs. Otherwise the loop replans
 independently with compatible teacher inputs. It never runs code from replies.
+
+Before a new attempt the loop hashes local prepared streams and indexes
+in chunks, including files over 1 GiB. If a source cannot be pinned,
+the loop records `source-skipped` in the journal and trains on the
+remaining inputs. It waits if none remain. Existing bound inputs,
+reviewed object limits and memory budgets still apply.
 
 The trainer runs `attempt`, then `evaluate`. The node verifies a
 `teacher-v1-<payload>` build against private run evidence and the
@@ -960,8 +1024,23 @@ record alone supplies no evidence of teacher origin.
 ### Reading the results
 
 `contributor/status.json` shows the current state (`training`,
-`evaluating`, `waiting-window`, `submitted`, `paused`, `stopped` or
-`error`), the plan, the local figures and the resources.
+`evaluating`, `waiting`, `waiting-window`, `submitted`, `paused`,
+`stopped` or `error`), the plan, the local figures and the resources.
+For an automatic wait read `paused_reason`. The dashboard shows
+“Waiting”. “Paused” is reserved for an operator pause.
+
+If the node needs an installed training key, the service doubles its
+retry delay up to one hour. When permitted, it polls `wallet/session-status`
+for the training account. A new approval or a newly recorded session
+key can wake it early. If this read is unavailable or the only change
+is local key installation, the next timed retry checks again. The node
+checks installation and permissions at use. After confirming that a
+refused preparation was unsigned, the loop keeps the edit. It rebuilds
+and evaluates the same edit on the current parent under the overlap
+rules above. Only a verified quality failure permits retraining. A failed
+validation on the current parent can trigger one linked retry. An
+incomplete evaluation leaves the edit waiting.
+
 `contributor/history.jsonl` and `nacre work training-history` give the
 outcome, one plain reason in `why`, its next step in `next`, and the filing
 verdict when known. A forfeiture alone leaves the cause unknown. A result

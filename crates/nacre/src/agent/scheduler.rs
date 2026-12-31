@@ -843,18 +843,26 @@ impl State {
         expected: &[Evidence<'_>],
         deadline: std::time::Instant,
     ) -> Result<()> {
-        let Some(Entry::Model(run)) = self.entry(id)? else {
-            return Err(Error::Provenance);
+        use crate::local::Verification as Verify;
+
+        let refused = |check: Verify| {
+            check.refuse();
+            Error::Provenance
         };
-        if run.role != role
-            || run.model != model
-            || run.data != Some(data)
-            || run.pending.is_some()
-            || self.live.active.contains_key(id)
-            || expected.is_empty()
-            || role == Role::Teacher && run.steps > MAX_SHARD_REQUESTS
-        {
-            return Err(Error::Provenance);
+        let Some(Entry::Model(run)) = self.entry(id)? else {
+            return Err(refused(Verify::RunEntry));
+        };
+        if run.role != role || run.model != model || run.data != Some(data) {
+            return Err(refused(Verify::RunIdentity));
+        }
+        if run.pending.is_some() {
+            return Err(refused(Verify::RunPending));
+        }
+        if self.live.active.contains_key(id) {
+            return Err(refused(Verify::RunActive));
+        }
+        if expected.is_empty() || role == Role::Teacher && run.steps > MAX_SHARD_REQUESTS {
+            return Err(refused(Verify::RunCount));
         }
         let mut next = expected.iter().peekable();
         let mut step = 0;
@@ -868,11 +876,11 @@ impl State {
                 }
                 if next.peek().is_some_and(|entry| entry.step == step) {
                     let entry = next.next().ok_or(Error::Provenance)?;
-                    let receipt = receipt.ok_or(Error::Provenance)?;
+                    let receipt = receipt.ok_or_else(|| refused(Verify::ReceiptAbsent))?;
                     if (entry.id, entry.input, Some(entry.output))
                         != (receipt.id.as_str(), receipt.input, receipt.output)
                     {
-                        return Err(Error::Provenance);
+                        return Err(refused(Verify::ReceiptMismatch));
                     }
                 }
                 step += 1;
@@ -880,7 +888,7 @@ impl State {
             },
         )?;
         if next.next().is_some() {
-            return Err(Error::Provenance);
+            return Err(refused(Verify::ReceiptOrdinal));
         }
         Ok(())
     }

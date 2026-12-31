@@ -1045,8 +1045,13 @@ def verified_shard(root, ident, journal):
         model, ids = teacher["model"], teacher["request_ids"]
         license_id = meta["license"]
         kind = meta["generator"]["kind"]
-        refs = meta["requests"]
-        if (meta["source"] != ident or meta["revision"] != revision or not plans.model_id_ok(model)
+        # Some private shards retained the complete attempt journal instead
+        # of its successful subset. An explicit request map always wins,
+        # including a broken one. Verify each pair below before using it.
+        refs = meta.get("requests")
+        if "requests" not in meta:
+            refs = {rid: meta["attempts"][rid] for rid in ids}
+        if (not isinstance(refs, dict) or meta["source"] != ident or meta["revision"] != revision or not plans.model_id_ok(model)
                 or not isinstance(license_id, str) or not LICENSE.fullmatch(license_id)
                 or kind not in ("teacher", "distill") or meta["generator"]["version"] != VERSION
                 or not isinstance(ids, list) or not 1 <= len(ids) <= MAX_REQUESTS
@@ -1102,7 +1107,7 @@ def verified_shard(root, ident, journal):
             return {"entry": entry, "current": still_current, "model": model, "request_ids": ordered,
                     "provenance_sha256": pin,
                     "positions": {rid: (requests[rid][0]["run"], requests[rid][0]["step"]) for rid in ordered},
-                    "provenance": meta, "records": records}
+                    "provenance": meta, "requests": refs, "records": records}
     except (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError):
         return None
     return None
@@ -1131,7 +1136,13 @@ def write_pin(contributor, ident, verified):
     return path
 
 
-def register_shards(out, contributor, journal, names=None, *, insert=True, wait=True):
+def skip_reason(root, ident):
+    if not os.path.isfile(os.path.join(root, ident, "provenance.sha256")):
+        return "Skipped teacher shard %s because its original provenance digest is missing." % ident
+    return "Skipped teacher shard %s because its provenance or local request receipts could not be verified." % ident
+
+
+def register_shards(out, contributor, journal, names=None, *, insert=True, wait=True, log=None):
     if not valid_root(out):
         return {}
     if names is None:
@@ -1150,8 +1161,13 @@ def register_shards(out, contributor, journal, names=None, *, insert=True, wait=
             try:
                 write_pin(contributor, name, verified)
             except (OSError, ValueError):
+                if log:
+                    log("Skipped teacher shard %s because its registration pin could not be verified." % name)
                 continue
             shards[name] = (verified["entry"], verified["current"])
+        elif (log and registry.SOURCE_ID.fullmatch(name) and valid_root(os.path.join(out, name))
+              and os.path.isfile(os.path.join(out, name, "provenance.json"))):
+            log(skip_reason(out, name))
     return registry.register_teacher(contributor, shards, insert=insert, wait=wait) if shards else {}
 
 
@@ -1161,7 +1177,8 @@ def reconsider(out, contributor, log, journal=None, *, wait=True):
 
 def enter_finished(out, contributor, log, journal=None, *, insert=True, wait=True):
     try:
-        changed = register_shards(out, contributor, journal or evidence.Journal(contributor), insert=insert, wait=wait)
+        changed = register_shards(out, contributor, journal or evidence.Journal(contributor),
+                                  insert=insert, wait=wait, log=log)
         approved = [ident for ident, status in changed.items() if status == "approved"]
         if approved:
             log("the source policy approved teacher shard(s): %s" % ", ".join(approved))

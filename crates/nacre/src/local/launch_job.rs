@@ -93,6 +93,7 @@ pub(super) fn observer_exit(error: &Failure) -> u8 {
 
     #[cfg(unix)]
     match error.reason() {
+        Some(RefusalReason::Verification(_)) => OBSERVER_UNVERIFIED,
         Some(RefusalReason::DescriptorShortage) => OBSERVER_SHORT_DESCRIPTORS,
         Some(RefusalReason::StorageShort) => OBSERVER_SHORT_STORAGE,
         Some(RefusalReason::CapacityShort) => OBSERVER_SHORT_CAPACITY,

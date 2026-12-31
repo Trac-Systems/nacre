@@ -196,6 +196,9 @@ class DistillTest(unittest.TestCase):
         self.assertEqual(math_provenance["records"], 2)
         # Every request of a shard ran in one node run, step by step, with the category's settings.
         math_calls = [c for c in teacher.calls if "math" in c["messages"][-1]["content"]]
+        chat_calls = teacher.calls[:-len(math_calls)]
+        self.assertEqual([c["step"] for c in chat_calls], [0, 1, 2])
+        self.assertNotIn(math_calls[0]["run"], {c["run"] for c in chat_calls})
         self.assertEqual(len({c["run"] for c in math_calls}), 1)
         self.assertEqual([c["step"] for c in math_calls], [0, 1, 2, 3])
         self.assertEqual([(c["max_tokens"], c["effort"]) for c in math_calls[:2]], [(1024, None), (2048, "low")])
@@ -662,6 +665,51 @@ class DistillTest(unittest.TestCase):
 
     def entries(self):
         return {e["id"]: e for e in sources.load(self.contributor)}
+
+    def test_older_shard_replays_its_local_attempts_without_rewriting_provenance(self):
+        shard, = self.notes("notes", "Explain what a hash map is.", "A hash map stores values by key.")
+        root, ident = shard["shard"], shard["source"]
+        _, meta = self.shard(shard)
+        refs = meta.pop("requests")
+        meta["attempts"]["unused"] = [None, None]
+        provenance = os.path.join(root, "provenance.json")
+        digest = os.path.join(root, "provenance.sha256")
+        raw = evidence.compact(meta)
+        store.write_atomic(provenance, raw)
+        store.write_atomic(digest, evidence.sha(raw))
+        # An older pending entry has no verified registration pin yet.
+        os.unlink(os.path.join(self.contributor, "teacher-pins", ident + ".json"))
+        store.write_json(sources.policy_path(self.contributor),
+                         {"version": 1, "licenses": ["teacher-output"], "origins": ["teacher"]})
+        changed = distill.enter_finished(self.out, self.contributor, self.logged.append, self.evidence)
+        self.assertEqual(changed, {ident: "approved"})
+        checked = distill.verified_shard(self.out, ident, self.evidence)
+        self.assertEqual(checked["requests"], refs)
+        self.assertEqual(checked["provenance_sha256"], evidence.sha(raw))
+        self.assertEqual(store.read_json(provenance), meta)
+        # A supplied but incomplete map cannot fall back to attempts.
+        broken = evidence.compact(dict(meta, requests={}))
+        store.write_atomic(provenance, broken)
+        store.write_atomic(digest, evidence.sha(broken))
+        self.assertIsNone(distill.verified_shard(self.out, ident, self.evidence))
+
+    def test_older_shard_without_verifiable_receipts_is_skipped_with_a_reason(self):
+        shard, = self.notes("notes", "Explain what a hash map is.", "A hash map stores values by key.")
+        _, meta = self.shard(shard)
+        meta.pop("requests")
+        meta.pop("attempts")
+        raw = evidence.compact(meta)
+        store.write_atomic(os.path.join(shard["shard"], "provenance.json"), raw)
+        store.write_atomic(os.path.join(shard["shard"], "provenance.sha256"), evidence.sha(raw))
+        store.write_json(sources.policy_path(self.contributor),
+                         {"version": 1, "licenses": ["teacher-output"], "origins": ["teacher"]})
+        changed = distill.enter_finished(self.out, self.contributor, self.logged.append, self.evidence)
+        self.assertFalse(changed)
+        self.assertIn("local request receipts could not be verified", self.logged[-1])
+        self.assertEqual(self.entries()[shard["source"]]["status"], "pending")
+        os.unlink(os.path.join(shard["shard"], "provenance.sha256"))
+        distill.enter_finished(self.out, self.contributor, self.logged.append, self.evidence)
+        self.assertIn("original provenance digest is missing", self.logged[-1])
 
     def test_a_teacher_shard_is_approved_by_a_policy_only_with_the_opt_in(self):
         first = self.notes("notes", "Explain what a hash map is.", "A hash map stores values by key.")[0]

@@ -751,8 +751,15 @@ fn the_page_lists_what_this_build_runs() {
     }
 }
 
-/// A person on this page never sees a command or a file to edit. What the page
-/// can do has a control, and what it cannot do is left out.
+/// The commands of `training-keys.js`, as that file writes them.
+const COMMANDS: [&str; 3] = [
+    "approve: id => `nacre wallet approve-request --id ${id}`,",
+    "join: id => `nacre wallet join-request --id ${id}`,",
+    "access: () => 'nacre wallet training-access',",
+];
+
+/// A person on this page sees no other command and no file to edit. What the
+/// page can do has a control, and what it cannot do is left out.
 #[test]
 fn the_page_shows_no_command() {
     let groups: BTreeSet<_> = OPERATIONS
@@ -767,12 +774,19 @@ fn the_page_shows_no_command() {
         .filter(|asset| asset.mime == JS || asset.mime == HTML)
     {
         let text = std::str::from_utf8(asset.body).unwrap();
-        // The one place that names a command recognizes a sentence of the node,
-        // so that the page can say it in other words.
+        // A person approves a key outside of the page with one of these three
+        // fixed commands. Only a checked ID goes into one.
+        let mut fixed = 0;
+        // One more place names a command. It recognizes a sentence of the
+        // node, so that the page can say it in other words.
         for line in text
             .lines()
             .filter(|line| !line.contains("/Stopped before activation"))
         {
+            if asset.path == "/training-keys.js" && COMMANDS.contains(&line.trim()) {
+                fixed += 1;
+                continue;
+            }
             for group in &groups {
                 assert!(
                     !line.contains(&format!("nacre {group} ")),
@@ -791,6 +805,12 @@ fn the_page_shows_no_command() {
                 assert!(!line.contains(file), "{}: {line}", asset.path);
             }
         }
+        let expected = if asset.path == "/training-keys.js" {
+            COMMANDS.len()
+        } else {
+            0
+        };
+        assert_eq!(fixed, expected, "{}", asset.path);
     }
 }
 

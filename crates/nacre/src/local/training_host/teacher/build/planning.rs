@@ -1,5 +1,6 @@
 //! Bind a plan to the completed contributor request and the reviewed bounds.
 
+use crate::local::Verification as Verify;
 use std::{collections::BTreeMap, ops::RangeInclusive};
 
 use serde::Deserialize;
@@ -42,7 +43,7 @@ impl Plan {
                 .zip(&review.sources)
                 .any(|(input, source)| input.source != source.id || input.weight != source.weight)
         {
-            return Err(Code::Unverified);
+            return Err(Verify::PlanInputs.refuse());
         }
         Ok(())
     }
@@ -65,8 +66,12 @@ pub(super) struct Budget {
 
 impl Planning {
     pub(super) fn window(&self) -> Result<RangeInclusive<u64>, Code> {
-        let start = self.request["created"].as_u64().ok_or(Code::Unverified)?;
-        let deadline = self.request["deadline"].as_u64().ok_or(Code::Unverified)?;
+        let start = self.request["created"]
+            .as_u64()
+            .ok_or_else(|| Verify::PlanCreated.refuse())?;
+        let deadline = self.request["deadline"]
+            .as_u64()
+            .ok_or_else(|| Verify::PlanDeadline.refuse())?;
         if start > self.arrived_ms || self.arrived_ms >= deadline {
             return Err(Code::Expired);
         }
@@ -82,12 +87,20 @@ impl Planning {
     ) -> Result<(), Code> {
         let request = &self.request;
         self.check_origin(review)?;
-        let id = request["id"].as_str().ok_or(Code::Unverified)?;
+        let id = request["id"]
+            .as_str()
+            .ok_or_else(|| Verify::PlanId.refuse())?;
         let model_hash = hex(Sha256::digest(model.as_bytes()).into());
         let method = serde_json::to_value(review.method).map_err(|_| Code::Internal)?;
-        let plan = envelope["plan"].as_object().ok_or(Code::Unverified)?;
-        let approved = request["sources"].as_object().ok_or(Code::Unverified)?;
-        let offered = request["regions"].as_array().ok_or(Code::Unverified)?;
+        let plan = envelope["plan"]
+            .as_object()
+            .ok_or_else(|| Verify::PlanObject.refuse())?;
+        let approved = request["sources"]
+            .as_object()
+            .ok_or_else(|| Verify::PlanSources.refuse())?;
+        let offered = request["regions"]
+            .as_array()
+            .ok_or_else(|| Verify::PlanRegions.refuse())?;
         let effective = &self.effective;
         if self.selected != model
             || run.id != format!("steer-{id}-{}", &model_hash[..16])
@@ -140,21 +153,26 @@ impl Planning {
                         || !approved.contains_key(&input.source)
                 })
         {
-            return Err(Code::Unverified);
+            return Err(Verify::PlanBinding.refuse());
         }
-        let first = run.steps.first().ok_or(Code::Unverified)?;
-        let first: Value = super::records::json(first.job)?;
+        let first = run
+            .steps
+            .first()
+            .ok_or_else(|| Verify::FirstStep.refuse())?;
+        let first: Value = super::records::json(first.job, Verify::EvidenceJob)?;
         let messages = first["chat"]["messages"]
             .as_array()
-            .ok_or(Code::Unverified)?;
+            .ok_or_else(|| Verify::PlanMessages.refuse())?;
         let [system, user] = messages.as_slice() else {
-            return Err(Code::Unverified);
+            return Err(Verify::PlanMessageCount.refuse());
         };
-        let prompt = user["content"].as_str().ok_or(Code::Unverified)?;
+        let prompt = user["content"]
+            .as_str()
+            .ok_or_else(|| Verify::PlanPrompt.refuse())?;
         let (_, view) = prompt
             .split_once("\n\nRequest:\n")
-            .ok_or(Code::Unverified)?;
-        let view: Value = super::records::json(view.as_bytes())?;
+            .ok_or_else(|| Verify::PlanDelimiter.refuse())?;
+        let view: Value = super::records::json(view.as_bytes(), Verify::PlanView)?;
         let mut sources = approved.keys().collect::<Vec<_>>();
         sources.sort_unstable();
         let inspection = &request["inspection"];
@@ -210,17 +228,20 @@ impl Planning {
             .iter()
             .any(|field| view[field] != request[field])
         {
-            return Err(Code::Unverified);
+            return Err(Verify::PlanView.refuse());
         }
         self.budget(&envelope["plan"]["budget"])?;
         self.hyper(
             &envelope["plan"]["hyper"],
-            &request["hyper_bounds"][method.as_str().ok_or(Code::Unverified)?],
+            &request["hyper_bounds"][method.as_str().ok_or_else(|| Verify::PlanMethod.refuse())?],
         )
     }
 
     fn check_origin(&self, review: &Review) -> Result<(), Code> {
-        let origin = review.origin.as_ref().ok_or(Code::Unverified)?;
+        let origin = review
+            .origin
+            .as_ref()
+            .ok_or_else(|| Verify::PlanOrigin.refuse())?;
         let source = &self.request["inspection"]["source"];
         let head = &source["head"];
         let number = |value: &Value| value.as_u64().or_else(|| value.as_str()?.parse().ok());
@@ -252,9 +273,11 @@ impl Planning {
                     .any(|key| !matches!(key.as_str(), "seconds" | "steps" | "memory_gb"))
             })
         {
-            return Err(Code::Unverified);
+            return Err(Verify::PlanBudget.refuse());
         }
-        let memory = live["memory_cap_gb"].as_f64().ok_or(Code::Unverified)?;
+        let memory = live["memory_cap_gb"]
+            .as_f64()
+            .ok_or_else(|| Verify::MemoryCap.refuse())?;
         let budget = &self.effective.budget;
         let count = |key: &str, count: u64| {
             let cap = caps[key].as_u64().filter(|cap| *cap > 0);
@@ -276,7 +299,7 @@ impl Planning {
                             || budget.memory_gb <= value)
                 })
         {
-            return Err(Code::Unverified);
+            return Err(Verify::EffectiveBudget.refuse());
         }
         Ok(())
     }
@@ -286,15 +309,22 @@ impl Planning {
         let defaults = defaults(method);
         let mut values = defaults.as_object().ok_or(Code::Internal)?.clone();
         if !chosen.is_null() {
-            values.extend(chosen.as_object().ok_or(Code::Unverified)?.clone());
+            values.extend(
+                chosen
+                    .as_object()
+                    .ok_or_else(|| Verify::HyperObject.refuse())?
+                    .clone(),
+            );
         }
         let mut settings = defaults.as_object().ok_or(Code::Internal)?.clone();
         settings.extend(self.effective.hyper.clone());
         if values.keys().any(|field| !settings.contains_key(field)) {
-            return Err(Code::Unverified);
+            return Err(Verify::HyperKeys.refuse());
         }
         for (field, value) in &settings {
-            let default = values.get(field).ok_or(Code::Unverified)?;
+            let default = values
+                .get(field)
+                .ok_or_else(|| Verify::HyperDefault.refuse())?;
             let shrink = match method {
                 Method::WeightSpace => matches!(field.as_str(), "windows" | "seq_len" | "rank"),
                 Method::Gradient | Method::Grow => field == "batch",
@@ -318,7 +348,7 @@ impl Planning {
                     .get(field)
                     .is_some_and(|bound| !in_bound(bound, value) || !in_bound(bound, default))
             {
-                return Err(Code::Unverified);
+                return Err(Verify::HyperValue.refuse());
             }
         }
         Ok(())

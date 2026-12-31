@@ -1,3 +1,4 @@
+use crate::local::Verification as Verify;
 use nacre_codec::{Encode, Hash, HashContext, h};
 use nacre_ledger::LedgerKey;
 use nacre_order::node::{At, ReadPin};
@@ -142,7 +143,8 @@ pub(in super::super) fn verify(
         .and_then(|bytes| bytes.checked_add(4096))
         .ok_or(Code::LimitExceeded)?;
     let raw = private::read(training, &name, bound).map_err(storage)?;
-    let measured: Measurements = serde_json::from_slice(&raw).map_err(|_| Code::Unverified)?;
+    let measured: Measurements =
+        serde_json::from_slice(&raw).map_err(|_| Verify::MeasurementSchema.refuse())?;
     if measured.version != 1
         || measured.build != scope.job.id
         || Some(measured.review) != scope.teacher_review
@@ -155,7 +157,7 @@ pub(in super::super) fn verify(
         || review.margins.heldout_min_tokens == 0
         || targets < review.margins.heldout_min_tokens
     {
-        return Err(Code::Unverified);
+        return Err(Verify::MeasurementBinding.refuse());
     }
     let (checked, verdict) =
         node.7
@@ -169,10 +171,10 @@ pub(in super::super) fn verify(
             .as_ref()
             .is_some_and(|panel| panel.passes(proxy, min_gain))
         {
-            return Err(Code::Unverified);
+            return Err(Verify::ProxyGain.refuse());
         }
     } else if measured.proxy.is_some() {
-        return Err(Code::Unverified);
+        return Err(Verify::UnexpectedProxy.refuse());
     }
     if terms.repair_only {
         let size = verdict.get("size").ok_or(Code::MissingData)?;
@@ -187,13 +189,17 @@ pub(in super::super) fn verify(
             || child_cells > parent_cells
             || !nonnegative_drop(&measured.loss_sums)
         {
-            return Err(Code::Unverified);
+            return Err(Verify::RepairQuality.refuse());
         }
     } else {
         let parameters = pin.parameters();
         let price = Price {
-            floor: parameters.value(6, "Floor").ok_or(Code::Unverified)?,
-            z_score: parameters.value(6, "ZScore").ok_or(Code::Unverified)?,
+            floor: parameters
+                .value(6, "Floor")
+                .ok_or_else(|| Verify::Floor.refuse())?,
+            z_score: parameters
+                .value(6, "ZScore")
+                .ok_or_else(|| Verify::ZScore.refuse())?,
             credit: checked.credit,
             charge: checked.charge,
             shrinks: checked.shrinks,
@@ -207,7 +213,7 @@ pub(in super::super) fn verify(
         if measured.validation_parent == measured.validation_child
             || !passes(&measured.loss_sums, targets, &margins, &price)
         {
-            return Err(Code::Unverified);
+            return Err(Verify::Quality.refuse());
         }
     }
     Ok(Binding {
@@ -239,12 +245,12 @@ fn wide(value: &Value, field: &str) -> Result<u128, Code> {
         .get(field)
         .and_then(Value::as_str)
         .and_then(|value| value.parse().ok())
-        .ok_or(Code::Unverified)
+        .ok_or_else(|| Verify::VerdictNumber.refuse())
 }
 
 fn check_safety(pin: &ReadPin<'_>, verdict: &Value, objective: Objective) -> Result<(), Code> {
     let ledger = pin.ledger().ledger();
-    let behavior = ledger.behavior().map_err(|_| Code::Unverified)?;
+    let behavior = ledger.behavior().map_err(|_| Verify::Behavior.refuse())?;
     let repair = if let Objective::Repair { open_since } = objective {
         if behavior.open_since != Some(open_since) || ledger.safety_terms().is_none() {
             return Err(Code::StaleReference);
@@ -276,14 +282,17 @@ fn check_safety(pin: &ReadPin<'_>, verdict: &Value, objective: Objective) -> Res
         .config()
         .profile;
     let scorer = nacre_rules::genesis_scorer(profile)
-        .map_err(|_| Code::Unverified)?
+        .map_err(|_| Verify::Scorer.refuse())?
         .hash();
     let tokenizer = nacre_rules::TokenizerBundle::pinned()
-        .map_err(|_| Code::Unverified)?
+        .map_err(|_| Verify::Tokenizer.refuse())?
         .hash();
     let key = LedgerKey::coverage(child, tokenizer, scorer);
     if tests != behavior.count
-        || covered != ledger.covered(&key).map_err(|_| Code::Unverified)?
+        || covered
+            != ledger
+                .covered(&key)
+                .map_err(|_| Verify::Coverage.refuse())?
         || tests
             .checked_sub(covered)
             .is_none_or(|tail| tail > nacre_order::node::coverage::COVERAGE_PAGE)
@@ -292,7 +301,7 @@ fn check_safety(pin: &ReadPin<'_>, verdict: &Value, objective: Objective) -> Res
         || safety.get("guards_pass") != Some(&Value::Bool(true))
         || repair && child == pin.release().point.model
     {
-        return Err(Code::Unverified);
+        return Err(Verify::Safety.refuse());
     }
     Ok(())
 }
@@ -303,11 +312,11 @@ fn check_tag(pin: &ReadPin<'_>, verdict: &Value, id: Hash) -> Result<u64, Code> 
         .ledger()
         .ledger()
         .get(&LedgerKey::Bounty(id))
-        .map_err(|_| Code::Unverified)?
+        .map_err(|_| Verify::Bounty.refuse())?
         .ok_or(Code::StaleReference)?;
     let digest = h(HashContext::StateValue, &leaf.encode_to_vec());
     let nacre_ledger::LedgerLeaf::Bounty(record) = leaf else {
-        return Err(Code::Unverified);
+        return Err(Verify::BountyType.refuse());
     };
     let trial = pin
         .next_registration()
@@ -321,7 +330,7 @@ fn check_tag(pin: &ReadPin<'_>, verdict: &Value, id: Hash) -> Result<u64, Code> 
         .opened
         .height
         .checked_add(history.trial_blocks)
-        .ok_or(Code::Unverified)?;
+        .ok_or_else(|| Verify::BountyHeight.refuse())?;
     if hash(check, "id")? != id
         || hash(check, "record")? != digest
         || decimal_field(check, "landing")? != landing

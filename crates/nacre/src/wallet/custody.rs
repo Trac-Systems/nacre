@@ -449,7 +449,11 @@ pub(crate) fn unlock_indexed<T, Terminal: PrivateTerminal, Clock: Fn() -> Instan
             available,
             terminal,
         )?;
-        wallet.records(Some(&seed), available, &cancelled)?;
+        let checked = wallet.records(Some(&seed), available, &cancelled);
+        if matches!(checked, Err(Error::WrongAccount)) {
+            terminal.warn("Check the recovery passphrase and selected account.")?;
+        }
+        checked?;
         checkpoint(&cancelled)?;
         available.charge(HYBRID_KEY_WORK)?;
         let key = seed.derive_hybrid(index, 0)?;
@@ -471,7 +475,7 @@ fn wallet_seed(
 ) -> Result<RecoverySeed> {
     let cancelled = terminal.cancellation();
     let passphrase = if needs_passphrase {
-        terminal.secret(Prompt::RecoveryPassphrase)?
+        terminal.required_passphrase()?
     } else {
         ""
     };
@@ -528,8 +532,11 @@ fn open_wallet(
     let plaintext = keystore::decrypt_with(text, &ciphertext, |work| {
         checkpoint(&cancelled)?;
         available.charge(keystore_work(work, text.len()))
-    })?;
-    Ok((password, plaintext, ciphertext.len()))
+    });
+    if matches!(plaintext, Err(Error::Authentication)) {
+        terminal.warn("Check your wallet password.")?;
+    }
+    Ok((password, plaintext?, ciphertext.len()))
 }
 
 fn append_default(

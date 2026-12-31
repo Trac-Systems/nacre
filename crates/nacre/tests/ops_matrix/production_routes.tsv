@@ -8,6 +8,7 @@ bounty/open	human-action-required
 bounty/reveal	human-action-required
 bounty/settle	human-action-required
 bounty/show	not-found
+bounty/status	not-found
 bounty/tokenize	ok
 chain/block	ok
 chain/blocks	ok
@@ -25,6 +26,7 @@ compute/benchmark	job
 compute/budget	ok
 compute/scorer-backends	ok
 consent/status	ok
+exam/inventory	ok
 exam/plan	ok
 exam/plan-view	ok
 exam/post-status	not-found
@@ -127,6 +129,10 @@ wallet/tab-close	human-action-required
 wallet/tab-open	human-action-required
 wallet/tab-top-up	human-action-required
 wallet/time-lock	human-action-required
+wallet/training-cancel	not-found
+wallet/training-join	not-found
+wallet/training-machines	not-found
+wallet/training-request	not-found
 wallet/watch-add	ok
 wallet/watch-remove	ok
 work/agent-profiles	ok
@@ -140,6 +146,7 @@ work/check-trial	job:human-action-required
 work/commit	human-action-required
 work/commit-prepare	human-action-required
 work/data-sources	ok
+work/edit-activity	ok
 work/edit-capacity	human-action-required
 work/loss-map	ok
 work/mining-exposure	ok

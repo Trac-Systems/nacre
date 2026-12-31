@@ -261,6 +261,7 @@ impl<'a> Shape<'a> {
                 }
                 match (field.name, operation.name, &mut member.shape) {
                     ("action", _, Self::Wire { tag, .. }) => *tag = operation.tag(),
+                    ("items", "wallet/training-request", Self::Array(_, min, _)) => *min = 1,
                     ("actions", "wallet/actions", Self::Array(_, min, _)) => {
                         *min = ACTION_BATCH_MIN
                     }

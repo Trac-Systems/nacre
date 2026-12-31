@@ -146,9 +146,10 @@ pub(super) fn run(
     json: bool,
     repair: bool,
 ) -> Result<ExitCode, Failure> {
+    let mut terminal = human_terminal()?;
     let launcher = approved(data)?;
     let root = launcher.root(RootKind::Data)?;
-    let subject = Launcher::subject(launcher.config(), Client::Cli)?;
+    let subject = crate::local::grants::access::prepare(&launcher, &mut terminal)?;
     let raw = import(&launcher, input, AuthorityPolicy::default().commit_bytes)?;
     let mut prefix = Reader::new(&raw);
     if u16::decode(&mut prefix).map_err(fees::quote_error)? != SAFETY_TRAINING_VERSION {
@@ -156,7 +157,6 @@ pub(super) fn run(
     }
     prefix.take(40).map_err(fees::quote_error)?;
     let start = u64::decode(&mut prefix).map_err(fees::quote_error)?;
-    let mut terminal = human_terminal()?;
     let id = with_wallet_archive(&launcher, |node, same_archive| {
         if node.conflict().is_some() {
             return Err(Code::Unverified.into());

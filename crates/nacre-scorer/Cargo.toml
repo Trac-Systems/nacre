@@ -7,10 +7,10 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-nacre-codec = { version = "0.0.13", path = "../nacre-codec" }
-nacre-model = { version = "0.0.13", path = "../nacre-model" }
+nacre-codec = { version = "0.0.14", path = "../nacre-codec" }
+nacre-model = { version = "0.0.14", path = "../nacre-model" }
 
-nacre-store = { version = "0.0.13", path = "../nacre-store" }
+nacre-store = { version = "0.0.14", path = "../nacre-store" }
 num-bigint = "0.5.1"
 
 [lints]

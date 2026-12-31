@@ -1,5 +1,6 @@
 """Private request evidence bound to the node's durable public receipts."""
 
+import fcntl
 import hashlib
 import json
 import os
@@ -14,6 +15,8 @@ except ImportError:
 from . import blake3_py
 
 MAX_REQUEST_BYTES = 16 << 20
+RUN_OPEN = "Waiting for a teacher run to finish. A request is pending or active on the node."
+RUN_UNAVAILABLE = "Waiting for the node's teacher run status to be available."
 
 
 def digest(data, context=None):
@@ -130,12 +133,52 @@ class Journal:
             raise ValueError("request evidence differs from the node receipt")
         return job, reply
 
-    def receipts(self, run, role, model):
-        directory = ("agent-ledger-v1", digest(run.encode()))
+    def run_head(self, directory, role, model):
         head = store.decode_json(store.private_read(self.config, (*directory, "head.json"), 8192))["Model"]
         steps = head["steps"]
         if head["role"] != role or head["model"] != model or type(steps) is not int or not 1 <= steps <= 256:
             raise ValueError("node run does not match the request")
+        return head
+
+    def teacher_waits(self, teachers):
+        """Check current eligibility separately from immutable receipt and approval pins.
+
+        A new reservation moves the pending step out of the run head. Read
+        both files under the scheduler's lock, without delaying a service
+        poll for a writer or trying to recover an interrupted node update.
+        """
+        if not teachers:
+            return {}
+        runs = {ident: {run for run, _ in teacher["positions"].values()} for ident, teacher in teachers.items()}
+        directories = {run: ("agent-ledger-v1", digest(run.encode())) for names in runs.values() for run in names}
+        waits = {}
+        try:
+            with store.private_file(self.config, ("agent-scheduler-v1.lock",), 0) as (lock, _):
+                fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                for name in ("agent-scheduler-next-v1.json", "agent-scheduler-staged-v1.json"):
+                    if os.path.lexists(os.path.join(self.config, name)):
+                        return dict.fromkeys(teachers, RUN_UNAVAILABLE)
+                live = store.decode_json(store.private_read(self.config, ("agent-scheduler-v1.json",), 1 << 20))
+                active = live["active"]
+                if not isinstance(active, dict):
+                    raise ValueError("invalid scheduler reservations")
+                for ident, names in runs.items():
+                    try:
+                        for run in names:
+                            head = self.run_head(directories[run], "teacher", teachers[ident]["model"])
+                            if head["pending"] is not None or run in active:
+                                waits[ident] = RUN_OPEN
+                                break
+                    except (OSError, ValueError, KeyError, TypeError):
+                        waits[ident] = RUN_UNAVAILABLE
+        except (OSError, ValueError, KeyError, TypeError):
+            return dict.fromkeys(teachers, RUN_UNAVAILABLE)
+        return waits
+
+    def receipts(self, run, role, model):
+        directory = ("agent-ledger-v1", digest(run.encode()))
+        head = self.run_head(directory, role, model)
+        steps = head["steps"]
         receipts, previous = [], None
         while len(receipts) < steps:
             first = len(receipts)

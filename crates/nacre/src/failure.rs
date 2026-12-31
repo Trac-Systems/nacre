@@ -86,6 +86,7 @@ pub(crate) enum RefusalReason {
     /// The approved build payload's recipe records a model, and work/build
     /// takes only an unassisted script recipe (spec 13 §4).
     AssistedBuildRecipe,
+    Verification(crate::local::Verification),
 }
 
 impl RefusalReason {
@@ -121,11 +122,13 @@ impl RefusalReason {
             Self::ActiveTrialBackend => Code::Unsupported,
             Self::NoTrainingSession => Code::HumanActionRequired,
             Self::DrawProofPending => Code::Busy,
+            Self::Verification(_) => Code::Unverified,
         }
     }
 
     pub(crate) fn text(self) -> (&'static str, &'static str) {
         match self {
+            Self::Verification(check) => check.text(),
             Self::DescriptorShortage => {
                 if cfg!(windows) {
                     (
@@ -204,6 +207,9 @@ impl RefusalReason {
     }
 
     pub(crate) fn from_hint(code: Code, hint: &str) -> Option<Self> {
+        if code == Code::Unverified {
+            return crate::local::Verification::from_hint(hint).map(Self::Verification);
+        }
         Self::ALL
             .into_iter()
             .find(|reason| reason.code() == code && reason.text().1 == hint)
@@ -322,6 +328,13 @@ pub(crate) fn with_request_refusal<T>(dispatch: impl FnOnce() -> T) -> (T, Optio
     REQUEST_REFUSAL.sync_scope(std::cell::Cell::new(None), || {
         (dispatch(), REQUEST_REFUSAL.with(std::cell::Cell::take))
     })
+}
+
+pub(crate) fn verification() -> Option<crate::local::Verification> {
+    match REQUEST_REFUSAL.try_with(std::cell::Cell::get) {
+        Ok(Some(RefusalReason::Verification(check))) => Some(check),
+        _ => None,
+    }
 }
 
 /// Peer construction returns a Code directly from its single credential read.

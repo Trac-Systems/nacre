@@ -345,6 +345,7 @@ fn service_request_binds_a_funded_filing_authority() {
             &node,
             &Check {
                 identity: &identity,
+                browser: false,
                 operation: REQUEST,
                 action_tag: None,
                 training_tag: None,

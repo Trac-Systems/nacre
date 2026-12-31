@@ -156,6 +156,38 @@ class Fixture:
 
 
 class DaemonTest(unittest.TestCase):
+    def test_local_stream_and_index_are_streamed_without_a_reference_cap(self):
+        fixture = Fixture(self)
+        daemon = fixture.start(approve=True)
+        path = os.path.join(fixture.config["train"], "wiki-en")
+        raw = b"\x02\0\0\0" * 300000
+        store.write_atomic(path + ".bin", raw)
+        index = bytes(8) + (len(raw) // 4).to_bytes(8, "little")
+        store.write_atomic(path + ".idx", index)
+        with patch.object(daemons.inputs, "REF_BYTES", 8), patch.object(daemons.inputs, "MAX_INDEX_BYTES", 8):
+            daemon.step()
+        stream = daemon.state["training"]["inputs"]["wiki-en"]
+        self.assertEqual(stream["sha256"], hashlib.sha256(raw).hexdigest())
+        self.assertEqual(stream["index_sha256"], hashlib.sha256(index).hexdigest())
+
+    def test_one_unreadable_index_leaves_the_other_source_in_the_plan(self):
+        fixture = Fixture(self)
+        daemon = fixture.start(approve=True)
+        index = os.path.join(fixture.config["train"], "wiki-en.idx")
+        store.write_atomic(index, b"")
+        daemon.step()
+        training = daemon.state["training"]
+        self.assertEqual(training["phase"], "training")
+        self.assertIn("source-skipped", fixture.journal())
+        self.assertEqual(list(training["inputs"]), ["code-a"])
+        saved = store.read_json(os.path.join(training["dir"], "plan.json"))
+        self.assertEqual(saved, training["plan"])
+        self.assertEqual([row["source"] for row in saved["data"]], ["code-a"])
+        store.write_atomic(os.path.join(fixture.config["train"], "code-a.bin"), b"")
+        with self.assertRaises(daemons.ConfigError):
+            daemon.write_trainer_sources(training)
+        self.assertEqual(saved, training["plan"])
+
     def test_denied_node_operations_are_named_in_one_status_reason(self):
         fixture = Fixture(self)
         daemon = fixture.start(approve=True)
@@ -165,7 +197,7 @@ class DaemonTest(unittest.TestCase):
         self.assertEqual(fixture.status()["paused_reason"],
                          "The training service's node permission is missing: node/sync, work/edit-capacity. "
                          "Add them to this service's grant.")
-        self.assertEqual(fixture.status()["state"], "paused")
+        self.assertEqual(fixture.status()["state"], "waiting")
         self.assertIn("work/edit-capacity", fixture.operations())
         self.assertFalse(os.path.exists(fixture.trainer_file + ".calls"))
 
@@ -194,7 +226,7 @@ class DaemonTest(unittest.TestCase):
         daemon.step()
         self.assertIsNone(daemon.state["training"])
         status = fixture.status()
-        self.assertEqual(status["state"], "paused")
+        self.assertEqual(status["state"], "waiting")
         self.assertIn("approved data source", status["paused_reason"])
         self.assertFalse(os.path.exists(fixture.trainer_file + ".calls"))
 
@@ -533,7 +565,7 @@ class DaemonTest(unittest.TestCase):
             open(busy, "w").close()
             daemon.step()
             self.assertTrue(daemon.state["training"]["paused"])
-            self.assertEqual(fixture.status()["state"], "paused")
+            self.assertEqual(fixture.status()["state"], "waiting")
             sent.assert_called_with(pid, signal.SIGSTOP)
             os.remove(busy)
             daemon.step()
@@ -548,7 +580,7 @@ class DaemonTest(unittest.TestCase):
         daemon = fixture.start(approve=True)
         daemon.step()
         self.assertIsNone(daemon.state["training"])
-        self.assertEqual(fixture.status()["state"], "paused")
+        self.assertEqual(fixture.status()["state"], "waiting")
 
     def test_control_run_false_stops_training(self):
         fixture = Fixture(self, trainer={"attempt_sleep": 60, "evaluate": PASS})
@@ -746,6 +778,49 @@ class DaemonTest(unittest.TestCase):
         for bad in ({"commit": ["s"]}, {"opening": ["s"]}, {"session": {"key_id": 1, "seed": "/k"}}, ["s"]):
             with self.assertRaises(daemons.ConfigError, msg=repr(bad)):
                 daemons.make_config(dict(base, signer=bad))
+
+    def test_missing_key_before_inspection_backs_off_across_heads_and_restart(self):
+        fixture = Fixture(self, signer={})
+        service = fixture.start(approve=True)
+        selector = {"account": "aa" * 32, "key_id": 0}
+        fixture.set_node(fail={"work/edit-capacity": "human-action-required"}, sessions=[selector])
+        service.step()
+        self.assertEqual(fixture.status()["paused_reason"], daemons.KEY_WAIT)
+        fixture.clock.advance(service.config["poll_seconds"])
+        service.step()
+        wait = service.state["capacity_wait"]
+        self.assertEqual(wait["kept_until"] - fixture.clock(), 2 * service.config["poll_seconds"])
+        service = fixture.start()
+        fixture.set_node(height=101)
+        fixture.clock.advance(service.config["poll_seconds"])
+        service.step()
+        self.assertEqual(fixture.operations().count("work/edit-capacity"), 2)
+        self.assertEqual(fixture.history(), [])
+        # The approval was present before the key landed on chain.
+        fixture.set_node(fail={}, session=dict(selector, session_key_next_id=1))
+        service.step()
+        self.assertEqual(fixture.phase(), "training")
+        self.assertNotIn("capacity_wait", service.state)
+        self.assertEqual(service.state["training"]["cycle"], 0)
+
+    def test_missing_node_signer_keeps_the_submission_and_backs_off(self):
+        fixture = Fixture(self, signer={})
+        service = fixture.start(approve=True)
+        fixture.set_node(fail={"work/commit-prepare": "human-action-required"})
+        self.assertTrue(fixture.until(lambda: (service.state["submission"] or {}).get("authority_wait"), advance=1))
+        kept = service.state["submission"]
+        first = kept["kept_until"]
+        self.assertEqual(fixture.status()["state"], "waiting")
+        for _ in range(3):
+            service.step()
+        self.assertEqual(fixture.operations().count("work/commit-prepare"), 1)
+        fixture.clock.advance(first - fixture.clock())
+        self.assertTrue(fixture.until(lambda: kept["kept"] == 2, advance=1))
+        self.assertEqual(kept["kept_until"] - fixture.clock(), 2 * service.config["poll_seconds"])
+        fixture.set_node(fail={})
+        fixture.clock.advance(kept["kept_until"] - fixture.clock())
+        self.assertTrue(fixture.until(lambda: fixture.submission_phase() == "registered", advance=1))
+        self.assertEqual(service.state["submission"]["cycle"], kept["cycle"])
 
     def test_the_node_signs_files_and_opens_without_an_outside_signer(self):
         fixture = Fixture(self, signer={})
@@ -999,7 +1074,7 @@ class DaemonTest(unittest.TestCase):
         self.assertIsNone(daemon.state["training"])
         self.assertEqual(fixture.history()[-1]["outcome"], "refused")
         daemon.step()
-        self.assertEqual(fixture.status()["state"], "paused")
+        self.assertEqual(fixture.status()["state"], "waiting")
 
     def test_a_refused_default_plan_is_recorded_and_the_loop_continues(self):
         fixture = Fixture(self, methods=["gradient"], hyper_bounds={"gradient": {"lr": ["float", 1e-3, 1e-2]}})

@@ -714,3 +714,32 @@ fn approval_approve_keeps_the_console_and_reaches_the_route_by_its_flags() {
         .collect();
     assert!(Invocation::parse(&mixed).is_err());
 }
+
+#[test]
+fn key_setup_is_local_human_only_and_accepts_no_supplied_answers() {
+    for command in ["join-request", "approve-request"] {
+        let argv = ["wallet", command, "--id", HASH].map(OsString::from);
+        let parsed = Invocation::parse(&argv).unwrap();
+        let Command::Local(entry) = parsed.command else {
+            panic!("local entry required");
+        };
+        assert_eq!(entry.command, format!("wallet {command}"));
+        assert_eq!(parsed.fields["id"].as_str(), Some(HASH));
+        for option in [
+            "--yes",
+            "--approve",
+            "--password",
+            "--submit",
+            "--action",
+            "--path",
+        ] {
+            let args = ["wallet", command, "--id", HASH, option, "yes"].map(OsString::from);
+            assert!(Invocation::parse(&args).is_err());
+        }
+    }
+    let args = ["wallet", "training-access"].map(OsString::from);
+    assert!(matches!(
+        Invocation::parse(&args).unwrap().command,
+        Command::Local(_)
+    ));
+}

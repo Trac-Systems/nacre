@@ -289,7 +289,8 @@ pub(in crate::local) fn authorize(
                 if check.operation != build::OPERATION {
                     return Err(Code::PermissionDenied);
                 }
-                return teacher::admit(node, who, net, label, check.input);
+                return teacher::admit(node, who, net, label, check.input)
+                    .map_err(|code| super::teacher::Verification::BuildAdmission.context(code));
             }
             if label != "inert" && check.operation != jobs::START {
                 return Err(Code::PermissionDenied);
@@ -336,7 +337,8 @@ pub(in crate::local) fn meter(
     let grant = node.13.grant(&launch.principal, launch.job.net)?;
     let mut upper = super::Cost::default();
     if teacher::is_teacher(launch.profile) {
-        teacher::preflight(node, launch)?;
+        teacher::preflight(node, launch)
+            .map_err(|code| super::teacher::Verification::BuildPreflight.context(code))?;
         upper.set(
             Resource::DeviceMillis,
             launch.request.limits.elapsed.as_millis(),
@@ -391,7 +393,8 @@ pub(in crate::local) fn execute(call: Start<'_>, operation: &str) -> Result<Valu
         (build::OPERATION, AgentIntent::Start(launch)) => {
             if teacher::is_teacher(launch.profile) {
                 let started = Instant::now();
-                let result = teacher::execute(node, launch, started);
+                let result = teacher::execute(node, launch, started)
+                    .map_err(|code| super::teacher::Verification::BuildImport.context(code));
                 let measured = started.elapsed().as_nanos().div_ceil(1_000_000);
                 let charged = measured.min(launch.request.limits.elapsed.as_millis());
                 node.13.agents.teacher_usage = Some((launch.job.id, charged));

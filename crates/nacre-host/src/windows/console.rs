@@ -42,6 +42,7 @@ pub fn cancellation_requested(cancel: &Cancellation) -> io::Result<bool> {
 /// must have exclusive use of the console input buffer for the session, including
 /// across processes. This type also prevents concurrent readers in this process.
 pub struct PrivateConsole {
+    interaction_mode: Option<u32>,
     input: File,
     output: File,
     skip_lf: bool,
@@ -59,6 +60,7 @@ impl PrivateConsole {
         console_mode(&input)?;
         console_mode(&output)?;
         Ok(Self {
+            interaction_mode: None,
             input,
             output,
             skip_lf: false,
@@ -117,6 +119,34 @@ impl PrivateConsole {
         Ok(())
     }
 
+    /// Keep the private mode between prompts, including archive inspection.
+    pub fn protect_interaction(&mut self) -> io::Result<()> {
+        if self.interaction_mode.is_none() {
+            let mut input = self.begin_input()?;
+            input.console.interaction_mode = Some(input.original_mode);
+            input.restore = false;
+        }
+        Ok(())
+    }
+
+    #[allow(unsafe_code)]
+    pub fn discard_early_input(&mut self) -> io::Result<()> {
+        self.pending_endings = None;
+        self.skip_lf = false;
+        let mut record = InputRecord(INPUT_RECORD::default());
+        let mut pending = 0;
+        // SAFETY: this session owns the input handle and the writable count.
+        check(unsafe { GetNumberOfConsoleInputEvents(self.input.as_raw_handle(), &mut pending) })?;
+        for _ in 0..pending {
+            if let Some((_, _, _, unit)) = record.read_key(self.input.as_handle())?
+                && matches!(unit.0, 3 | 4 | 27)
+            {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+        }
+        Ok(())
+    }
+
     /// Disable echo before prompting. Dropping this guard restores the exact
     /// previous mode. Do not write prompt responses to any stream.
     #[allow(unsafe_code)]
@@ -134,6 +164,19 @@ impl PrivateConsole {
             original_mode,
             restore: true,
         })
+    }
+}
+
+impl Drop for PrivateConsole {
+    #[allow(unsafe_code)]
+    fn drop(&mut self) {
+        if let Some(original) = self.interaction_mode {
+            // SAFETY: the session still owns the handles until drop returns.
+            unsafe {
+                FlushConsoleInputBuffer(self.input.as_raw_handle());
+                SetConsoleMode(self.input.as_raw_handle(), original);
+            }
+        }
     }
 }
 

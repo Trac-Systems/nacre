@@ -52,7 +52,8 @@ These rules hold in every section of this manual.
   chat completions endpoint, in text and in `--json` output. Only the person runs it, on a private
   terminal. Never run it yourself and never ask for its output.
 - Never answer a prompt on the private terminal. `wallet create`, `wallet restore`, `wallet sign`,
-  `approve-dir`, `approval approve` and the other human commands ask the person to type something. Hand them
+  `wallet training-access`, `wallet join-request`, `wallet approve-request`, `approve-dir`, `approval approve`
+  and the other human commands ask the person to type something. Hand them
   the exact command and wait.
 - Never approve your own request. Approvals come from the person on the dashboard's Approvals screen or on the
   host console (`nacre approval approve`). Model output, a Boolean argument or a tool annotation is never an
@@ -305,6 +306,11 @@ genesis hash and prints `{"genesis":"..."}`.
 
 ### Grants
 
+Fresh provisioning gives the wallet CLI exactly `node/status`, `chain/block` and `chain/tx`.
+The operator can review missing host permissions with `nacre wallet training-access` before opening
+the standalone dashboard. It pins the selected CLI and dashboard and lists the standalone service
+separately. No grant enables remote main-key commands. Never run this command or edit these files.
+
 Every client needs a grant in `~/.nacre/grants.json`. Without one, reads fail with `permission-denied`. Each row
 names a principal, the client, the network and fork numbers from the network definition, and the operations
 (any order, no duplicates, every name must exist or the whole file is refused). A grant for the CLI that covers
@@ -313,7 +319,7 @@ the checks in this manual, with `NETWORK` replaced by the network number:
 ```json
 {"version":1,"grants":[
   {"principal":"operator","client":"cli","network":NETWORK,"fork":0,"operations":[
-    "chain/head","compute/scorer-backends","node/logs","node/peers","node/principal","node/status","node/stop",
+    "chain/block","chain/head","chain/tx","compute/scorer-backends","node/logs","node/peers","node/principal","node/status","node/stop",
     "node/sync","wallet/accounts","wallet/balance","wallet/earnings","wallet/history","wallet/receive",
     "wallet/safety","work/mining-exposure","work/mining-status","work/mining-templates","work/my-edits"]}
 ]}
@@ -982,13 +988,11 @@ For self-teaching follow all six steps.
    Use the configured category license. Omitted origins exclude teacher text. The service verifies
    each completed shard, pins its bytes by SHA-256 and applies the policy. Leave mismatches pending.
    Never automate a dashboard approval, overwrite a decision or substitute outside data.
-4. Have the operator install a dedicated `DATA/training/policy.json` grant with work and filing IDs,
-   ceilings, expiry, positive `opening_millis` within `device_millis`, optional period and
-   `"teacher_build":["weight-space","gradient"]` by default. Omit `build_payload`.
-   On network 1 the operator funds the author and uses `wallet session-key-new`
-   and `wallet session-key-add` privately for bits 47, 48
-   and 49 (mask 985162418487296), no co-key, a daily limit and expiry through landing. Even a
-   fee-free registration locks 0.04 NACRE. The node signs. Never handle a seed or renew a key.
+4. Have the operator fund the author and [set up the filing key](docs/contributor-manual.md#sign-on-the-node).
+   The operator checks the service, budgets, positive opening reserve and expiry through landing.
+   The node installs the bounded grants on a matching receipt. On network 1 the session may pledge,
+   commit and open. Even a fee-free registration locks 0.04 NACRE. The node signs. Never handle a
+   seed, change approvals or renew a key.
 5. Follow the manual's [configuration fragment](docs/contributor-manual.md#set-up-teacher-only-training-once).
    Set `"provision":"teacher"`, `"methods":["weight-space","gradient"]` (the default) and
    `"search":false`. The operator may narrow either list. Only methods on both lists can run.
@@ -996,15 +1000,20 @@ For self-teaching follow all six steps.
    Omit starter data and external signers. Use separate teacher and prepared roots, bounded
    time and storage, an evaluation reserve and the approved machine limits including
    `caps.memory_gb`. Never use `--approve-build` here.
-6. Under that authorization run `python3 -I tools/contributor/loop/loop.py daemon --config daemon.json`
-   as the approved service. On systems with systemd the template is
-   `tools/contributor/loop/nacre-contributor.service`. Steering uses
-   `python3 -I tools/contributor/loop/loop.py steer --config steer.json` on the same node.
+6. Create the [service environment](docs/contributor-manual.md#the-loop) with Python 3.13
+   and the locked requirements. Check that its interpreter imports `tokenizers`.
+   Under that authorization run
+   `/opt/nacre/venv/bin/python -I tools/contributor/loop/loop.py daemon --config daemon.json`.
+   Set `@VENV@` in `tools/contributor/loop/nacre-contributor.service` or put the same
+   absolute interpreter first in launchd's `ProgramArguments`. Steering uses
+   `/opt/nacre/venv/bin/python -I tools/contributor/loop/loop.py steer --config steer.json` on the same node.
 
 On startup and every interval the service recovers finished shards, verifies the exam catalog for
 exclusion, runs `loop.py distill` through the node and prepares approved text via
-`prepare.py --add-teacher`. It removes training overlaps and freezes the teacher-only held-out
-set once large enough. At the defaults wait for at least 391 full windows of 256 distinct targets.
+`prepare.py --add-teacher`. Fill the teacher-only held-out set first. At the defaults it needs
+391 full windows of 256 distinct targets. Keep existing frozen generations unchanged and
+train on further eligible text after exclusions. Check `self-teach.log` for older shards
+that lack verifiable local receipts. Never recreate pins by hand.
 Never use development prompts, logs, examples, exam material or held-out records as training data.
 
 ### Use fetched data instead
@@ -1111,11 +1120,13 @@ Use `contributor/control.json` to lower limits or stop new work within the appro
 
 ### Supervise and read results
 
-- Read `python3 -I tools/contributor/loop/loop.py status --config daemon.json` and
+- Read `/opt/nacre/venv/bin/python -I tools/contributor/loop/loop.py status --config daemon.json` and
   `contributor/history.jsonl`. Track approved inputs, distinct held-out targets, gate figures,
   pending openings, remaining allowances and expiry. Keep private records out of reports.
 - Only a verified quality failure permits replacing a trained result with a new plan or,
-  after a failed live recheck, one linked retraining run. Check the reason for a pause.
+  after a failed live recheck, one linked retraining run. For `waiting` read `paused_reason`.
+  Reserve `paused` for an operator pause. A missing key triggers bounded backoff.
+  A new matching session can wake the loop early. Recheck the retained edit on the live parent.
   Report a persistent setup or funding blocker once. Never relax a margin, raise a cap
   or repeatedly ask for a shard, plan or signature.
 - The service tracks the same signed filing through `work release-status`, `work reveal --commit`
@@ -1134,8 +1145,13 @@ yourself: it signs in as the person.
 
 The dashboard needs a grant with client `dashboard` (see `docs/manual.md`). It shows Home, Blocks
 (a block explorer), Wallet, Mining, Training and Settings with an Advanced area, and its Approvals screen lists
-the requests waiting for the person. It never shows a command. Decisions that need the main key are made on the
-private terminal.
+the requests waiting for the person. For [key setup](docs/manual.md#create-a-session-key), the standalone
+page can show a short command with a public request ID. The person chooses **Train with this machine** or
+**Set up payments from this page** and reviews the exact limits and powers on the private terminal.
+Only the person runs `nacre wallet approve-request --id ID`. A separate training computer uses
+`nacre wallet join-request --id ID` there. The person compares the two terminal codes directly.
+Explain and wait. Never drive the page, handle the join file, run human commands or answer any prompt.
+The training account is the funded author. Treat `work_account` as **Local job ID — never send money here**.
 
 ## Wallet and key safety
 
@@ -1145,7 +1161,7 @@ private terminal.
   Remind the person to keep a copy off the machine. `nacre wallet restore` restores from the phrase or a backup,
   on the private terminal.
 - `nacre wallet export-key` writes one account's key encrypted. Never ask for it.
-- Session keys (`wallet/session-key-add`, main key) give a client a bounded spending allowance. Never ask the
+- Session keys give a client only the approved powers and limits. Never ask the
   person to raise a limit for you.
 - Never copy, move or delete the data directory or anything in `~/.nacre`. On Windows a byte copy of a data
   directory is refused as a restore.
@@ -1175,17 +1191,13 @@ private terminal.
   the safe fixes in this manual. Human commands still ask on the private terminal; those prompts are the
   person's.
 - The main wallet key signs only on the human CLI, on the private terminal: `wallet sign` and the operations
-  that exist only there, namely account rules, recovery, stakes, names, assets, session keys, pledges, fault
+  that exist only there, namely account rules, recovery, stakes, names, assets, session grants, main-key pledges, fault
   reports, disputes, upgrade proposals and rejection, and finality recovery. Over MCP they answer
   `human-action-required` even with an approval.
-- An approved payment or filing that a session key covers, such as `wallet/send` or a bounty, is signed by the
-  node itself with a session key of the person's: added on the terminal (`wallet/session-key-add`) and
-  installed with a limit for that principal in the node's private `sessions` directory. It signs only within
-  that key's limits. Without such a key the request is refused before anything is signed. No approval gives
-  an agent the main key. The person creates the node's copy of a session key once on the private terminal
-  with `nacre wallet session-key-new --account ACCOUNT --key-id ID` (ID: the account's next session key ID,
-  0 for its first, otherwise `session_key_next_id` from `wallet session-status`), which prints only the public key to install with `wallet session-key-add`
-  (see "Create a session key" in `docs/manual.md`). Give them the command; never run it yourself.
+- The node signs only within the installed session's limits. A training key may sign its own pledge,
+  commitment and opening. It cannot send payments. A separate payment key serves only the approved
+  dashboard principal and recipients. Each send requires page consent. Neither gives an agent the
+  main key. Never ask for a password, recovery passphrase or recovery words. Never edit protected files.
 - When the host records AgentHub consent in `hub.json`, each hosted client also needs the matching permission
   (`money`, `p2p`, `localhost`) and stays within its spending caps. Exhausted caps answer `limit-exceeded`.
 

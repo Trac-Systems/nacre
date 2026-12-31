@@ -177,6 +177,7 @@ impl LocalPrices {
             node,
             pin,
             net,
+            &grant.principal,
             grant.account,
             permissions,
             (start.b, pledge),

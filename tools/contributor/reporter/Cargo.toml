@@ -17,13 +17,13 @@ path = "src/main.rs"
 
 [dependencies]
 getrandom = "=0.4.4"
-nacre-codec = { version = "0.0.13", path = "../../../crates/nacre-codec" }
-nacre-crypto = { version = "0.0.13", path = "../../../crates/nacre-crypto" }
-nacre-host = { version = "0.0.13", path = "../../../crates/nacre-host" }
-nacre-ledger = { version = "0.0.13", path = "../../../crates/nacre-ledger" }
-nacre-order = { version = "0.0.13", path = "../../../crates/nacre-order" }
-nacre-p2p = { version = "0.0.13", path = "../../../crates/nacre-p2p" }
-nacre-rules = { version = "0.0.13", path = "../../../crates/nacre-rules" }
+nacre-codec = { version = "0.0.14", path = "../../../crates/nacre-codec" }
+nacre-crypto = { version = "0.0.14", path = "../../../crates/nacre-crypto" }
+nacre-host = { version = "0.0.14", path = "../../../crates/nacre-host" }
+nacre-ledger = { version = "0.0.14", path = "../../../crates/nacre-ledger" }
+nacre-order = { version = "0.0.14", path = "../../../crates/nacre-order" }
+nacre-p2p = { version = "0.0.14", path = "../../../crates/nacre-p2p" }
+nacre-rules = { version = "0.0.14", path = "../../../crates/nacre-rules" }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.11.3"
@@ -31,10 +31,10 @@ zeroize = "=1.9.2"
 
 [dev-dependencies]
 # The disposable genesis fixture chain for the scanner and chain-read tests.
-nacre-exam = { version = "0.0.13", path = "../../../crates/nacre-exam", features = ["fixture-replay"] }
-nacre-model = { version = "0.0.13", path = "../../../crates/nacre-model" }
-nacre-order = { version = "0.0.13", path = "../../../crates/nacre-order", features = ["fixture-replay"] }
-nacre-replay = { version = "0.0.13", path = "../../../crates/nacre-replay" }
+nacre-exam = { version = "0.0.14", path = "../../../crates/nacre-exam", features = ["fixture-replay"] }
+nacre-model = { version = "0.0.14", path = "../../../crates/nacre-model" }
+nacre-order = { version = "0.0.14", path = "../../../crates/nacre-order", features = ["fixture-replay"] }
+nacre-replay = { version = "0.0.14", path = "../../../crates/nacre-replay" }
 
 [lints]
 workspace = true

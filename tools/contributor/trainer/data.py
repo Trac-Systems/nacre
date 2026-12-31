@@ -282,8 +282,11 @@ class Sources:
         if not journal.is_dir() or journal.is_symlink():
             raise Refused("retained teacher request evidence is unavailable")
         runs = {}
+        requests = provenance.get("requests", provenance.get("attempts"))
         for request_id in model["request_ids"]:
-            job_pin, reply_pin = provenance["requests"][request_id]
+            if not isinstance(requests, dict) or request_id not in requests:
+                raise Refused("retained teacher request evidence is missing")
+            job_pin, reply_pin = requests[request_id]
             if any(not isinstance(pin, str) or not DIGEST.fullmatch(pin) for pin in (job_pin, reply_pin)):
                 raise Refused("teacher request evidence lacks its pinned digest")
             job, job_raw = read_json(journal / (job_pin + ".job"), self.limits.get("ref_bytes", edit.LIMITS["ref_bytes"]),
@@ -366,7 +369,9 @@ class Sources:
             approval = verify_approval(self.registry, source, entry)
             provenance_raw = self.verify_teacher_files(
                 source, approval, sidecar.get("provenance_sha256"), attested="files" in sidecar)
-        limit = self.limits.get("ref_bytes", edit.LIMITS["ref_bytes"])
+        # Only a staged review references the stream as an object. Local
+        # training inputs still reserve the actual buffers against the budget.
+        limit = self.limits.get("ref_bytes", edit.LIMITS["ref_bytes"]) if teacher or self.fetched else None
         tokens, raw = read_tokens(path, limit, pinned=self.strict, reserve=self.reserve)
         sha = hashlib.sha256(raw).hexdigest()
         if self.strict and sha != entry.get("sha256"):

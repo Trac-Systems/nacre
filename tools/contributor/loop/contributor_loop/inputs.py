@@ -68,14 +68,17 @@ def recipe_input_hash(path, expected=None):
         return result
 
 
-def checked_file(path, limit, *, keep=False, private=True):
-    """Read or hash a single-link artifact with a bounded extent."""
+def checked_file(path, limit=None, *, keep=False, private=True):
+    """Stream a single-link artifact. Only bounded reads may keep the bytes."""
+    if keep and limit is None:
+        raise ValueError("buffered reads require a limit")
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     digest = hashlib.sha256()
     data = bytearray() if keep else None
     with os.fdopen(fd, "rb") as handle:
         info = os.fstat(handle.fileno())
-        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or not 0 < info.st_size <= limit
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size <= 0
+                or (limit is not None and info.st_size > limit)
                 or private and (info.st_uid != os.geteuid() or info.st_mode & 0o077)):
             raise ValueError("unsafe or empty prepared artifact")
         remaining = info.st_size
@@ -130,7 +133,7 @@ def index_offsets(raw, tokens):
     return offsets
 
 
-def teacher_approvals(contributor, root, journal, *, only=None):
+def teacher_approvals(contributor, root, journal, *, only=None, log=None):
     approved = sources.approved(sources.load(contributor))
     policy = sources.load_policy(contributor)
     result = {}
@@ -140,6 +143,8 @@ def teacher_approvals(contributor, root, journal, *, only=None):
         if entry["decided_by"] == "policy" and not sources.policy_matches(policy, entry):
             continue
         checked = distill.verified_shard(root, ident, journal)
+        if not checked and log:
+            log(distill.skip_reason(root, ident))
         if checked and sources.teacher_match(entry, checked["entry"]):
             note = entry.get("provenance_note")
             pinned = isinstance(note, str) and note.startswith("Teacher provenance SHA-256: ")
@@ -265,7 +270,7 @@ def prepared(config, ident, approval, benchmark, *, analytic=False):
             "validation_pairs": validation_pairs, "teacher": {
                 "model": verified["model"], "request_ids": [rid for rid in verified["request_ids"] if rid in retained],
                 "positions": {rid: list(verified["positions"][rid]) for rid in retained},
-                "requests": {rid: verified["provenance"]["requests"][rid] for rid in retained},
+                "requests": {rid: verified["requests"][rid] for rid in retained},
             }}
 
 

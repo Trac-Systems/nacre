@@ -10,6 +10,10 @@ def record_receipt(config, role, job, reply):
     os.makedirs(config, mode=0o700, exist_ok=True)
     os.makedirs(os.path.dirname(directory), mode=0o700, exist_ok=True)
     os.makedirs(directory, mode=0o700, exist_ok=True)
+    live = os.path.join(config, "agent-scheduler-v1.json")
+    if not os.path.exists(live):
+        store.write_atomic(os.path.join(config, "agent-scheduler-v1.lock"), b"")
+        store.write_json(live, {"health": {}, "active": {}, "reconciling_stop": False})
     head_file = os.path.join(directory, "head.json")
     head = (store.read_json(head_file) or {}).get("Model", {})
     step = job["step"]

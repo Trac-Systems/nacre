@@ -49,10 +49,11 @@ pub(in crate::local) fn installed(
     node: &Node,
     pin: &ReadPin<'_>,
     net: Net,
+    principal: &str,
     account: Hash,
     permissions: &[u8],
 ) -> Result<Installed, Code> {
-    installed_through(node, pin, net, account, permissions, (0, 0))
+    installed_through(node, pin, net, principal, account, permissions, (0, 0))
 }
 
 /// Find one installed key that covers the entire filing and its gross debit.
@@ -60,6 +61,7 @@ pub(in crate::local) fn installed_through(
     node: &Node,
     pin: &ReadPin<'_>,
     net: Net,
+    principal: &str,
     account: Hash,
     permissions: &[u8],
     (through, gross): (u64, u128),
@@ -73,7 +75,11 @@ pub(in crate::local) fn installed_through(
         return Err(missing());
     }
     let newest = body.session_key_next_id;
-    for key_id in (newest.saturating_sub(SCAN)..newest).rev() {
+    let selected = crate::local::training_keys::install::training_id(&node.2, account)?;
+    let candidates = selected.map_or(newest.saturating_sub(SCAN)..newest, |id| {
+        id..id.saturating_add(1)
+    });
+    for key_id in candidates.rev() {
         let Some(entry) = ledger
             .session(account, key_id)
             .map_err(|_| Code::Unverified)?
@@ -95,6 +101,39 @@ pub(in crate::local) fn installed_through(
                 < gross
         {
             continue;
+        }
+        if selected.is_none()
+            && crate::local::training_keys::install::is_managed(&node.2, account, key_id)?
+        {
+            continue;
+        }
+        let managed = crate::local::training_keys::install::managed(
+            node, pin, principal, account, key_id, false,
+        )?;
+        if let Some(row) = &managed {
+            if selected != Some(key_id) || row.expiry <= next.max(through) {
+                return Err(Code::PermissionDenied);
+            }
+            let (opening, _) = pin.transaction_opening().map_err(|_| Code::Unverified)?;
+            let current = opening
+                .account(account)
+                .map_err(|_| Code::Unverified)?
+                .ok_or(Code::Unverified)?;
+            if current.auth_epoch != entry.epoch
+                || current.auth.is_none()
+                || opening
+                    .session(account, key_id)
+                    .map_err(|_| Code::Unverified)?
+                    .as_ref()
+                    != Some(&entry)
+            {
+                return Err(Code::PermissionDenied);
+            }
+            if gross > opening.spendable(account).map_err(|_| Code::Unverified)? {
+                return Err(Code::InsufficientFunds);
+            }
+        } else if selected.is_some() {
+            return Err(Code::PermissionDenied);
         }
         let secret = match node.20.signer(account, key_id) {
             Ok(secret) => secret,
@@ -169,6 +208,35 @@ impl Installed {
     }
 }
 
+/// Managed commitments and their pledges must both use the locally
+/// approved key. Consensus proof verification remains the producer's job.
+pub(in crate::local) fn check_tail(
+    tail: &[u8],
+    expected: u32,
+    policy: nacre_ledger::AuthorityPolicy,
+) -> Result<(), Code> {
+    use nacre_codec::{Decode, Reader};
+    let mut reader = Reader::new(tail);
+    let check = |reader: &mut Reader<'_>| {
+        let content = AuthorityContent::read(reader, policy.caps).map_err(|_| Code::Unverified)?;
+        if content.signer != (Signer::Session { key_id: expected }) || content.initial.is_some() {
+            return Err(Code::PermissionDenied);
+        }
+        Ok(())
+    };
+    check(&mut reader)?;
+    if bool::decode(&mut reader).map_err(|_| Code::Unverified)? {
+        return Err(Code::PermissionDenied);
+    }
+    if policy.safety {
+        check(&mut reader)?;
+    }
+    if reader.remaining() != 0 {
+        return Err(Code::Unverified);
+    }
+    Ok(())
+}
+
 /// The permissions a commitment needs: 48, and 47 for its pledge.
 pub(in crate::local) fn commitment_permissions(pledged: bool) -> &'static [u8] {
     if pledged {
@@ -176,4 +244,58 @@ pub(in crate::local) fn commitment_permissions(pledged: bool) -> &'static [u8] {
     } else {
         &[COMMIT]
     }
+}
+
+/// The grant for session signatures is independent of work and filing
+/// accounting. Reserve a commitment once before releasing any signature.
+/// An opening consumes its own request and never charges the pledge again.
+pub(in crate::local) fn charge(
+    node: &Node,
+    pin: &ReadPin<'_>,
+    principal: &str,
+    account: Hash,
+    journal: &mut crate::local::journal::Journal,
+    effect: Hash,
+    cost: Option<(u128, u128)>,
+) -> Result<(), Code> {
+    use crate::local::{
+        journal::{AttemptId, Debit, EffectId, Reservation},
+        training_keys::install,
+        units::BaseAmount,
+    };
+    let Some(id) = install::training_id(&node.2, account)? else {
+        return Ok(());
+    };
+    let row = install::managed(node, pin, principal, account, id, false)?
+        .ok_or(Code::PermissionDenied)?;
+    let limits = row.check(&node.20, id)?;
+    let mut debit = Debit::default();
+    if let Some((fee, pledge)) = cost {
+        let used = journal.usage(limits.grant)?;
+        if limits.caps.requests.saturating_sub(used.requests) < 2 {
+            return Err(Code::LimitExceeded);
+        }
+        debit.fees = BaseAmount::new(fee);
+        debit.spend = BaseAmount::new(pledge);
+    }
+    let attempt = AttemptId(blake3::derive_key("nacre/local/session-filing/v1", &effect));
+    let reservation = Reservation {
+        effect: EffectId(effect),
+        debit,
+    };
+    journal.reserve_checked::<Code>(
+        limits.grant,
+        attempt,
+        reservation,
+        &limits.caps,
+        None,
+        || {
+            if node.0.is_published(pin.snapshot()) {
+                Ok(())
+            } else {
+                Err(Code::StaleReference)
+            }
+        },
+    )?;
+    Ok(())
 }

@@ -155,7 +155,7 @@ Ack = {accepted:B}
 Id = {id:H}
 Job = {job_id:H}
 Progress = {job_id:H,state:Label,done:N,total:N,at:At,result:Ref<Artifact>|null,error:Code|null,
-            operation?:Label|null,check?:CheckTiming}
+            operation?:Label|null,check?:CheckTiming,message?:Text<128>}
 Status = {kind:Label,check:Label,sync:Label,head:At,verified:At,finalized:At,
           checkpoint:Ref<Checkpoint>|null,claimed_work:A,verified_work:A|null,improvements:N,lag:N,
           skipped:[Label,16],pending:Deadline|null,warning:Text,work:WorkStatus,sources:[ArchiveSource,3],
@@ -345,7 +345,10 @@ including retry or restart. Never treat job resumption as a new allowance.
 Persist the manifest operation on each new job and return it in
 Progress.operation. For earlier records report the operation only
 when the record identifies it unambiguously, otherwise null. Keep
-ownership and result lookup scoped to the principal. If verify/dispute
+ownership and result lookup scoped to the principal. For an unverified
+teacher build or local check, name the failed check in the error message.
+For a failed job, return that message in Progress.message when recorded.
+Use fixed text without values from private inputs or files. If verify/dispute
 or chain/relay-dispute fails after preparing objects, including on
 failure to install the Verdict descriptor, transition from Prepared
 to failed with the error, reclaim the prepared objects and free the slot.

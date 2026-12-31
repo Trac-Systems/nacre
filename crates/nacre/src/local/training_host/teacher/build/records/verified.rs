@@ -1,3 +1,4 @@
+use crate::local::Verification as Verify;
 use std::{
     cell::Cell,
     io::{BufRead, BufReader, Read},
@@ -176,7 +177,7 @@ impl FilePin {
             || self.result.page_bytes.is_some() != parquet
             || (self.codec == Codec::None) != (self.result.members == 0)
         {
-            return Err(Code::Unverified);
+            return Err(Verify::FileResult.refuse());
         }
         Ok(())
     }
@@ -192,7 +193,7 @@ struct Documents<F> {
 impl<F: FnMut(u64, &str, &str) -> Result<(), Code>> Documents<F> {
     fn emit(&mut self, position: u64, name: &str, text: &str) -> Result<(), Code> {
         if name.is_empty() || name.contains('\0') {
-            return Err(Code::Unverified);
+            return Err(Verify::DocumentName.refuse());
         }
         if name.len() as u128 + text.len() as u128 > u128::from(self.record_bytes) {
             return Err(Code::TooLarge);
@@ -232,7 +233,11 @@ impl Replay<'_> {
         read: impl FnMut(u64, &str, &str) -> Result<(), Code>,
     ) -> Result<ResultPin, Code> {
         let limits = self.limits;
-        let name = pin.path.rsplit('/').next().ok_or(Code::Unverified)?;
+        let name = pin
+            .path
+            .rsplit('/')
+            .next()
+            .ok_or_else(|| Verify::FetchPath.refuse())?;
         let mut documents = Documents {
             read,
             count: 0,
@@ -269,11 +274,11 @@ impl Replay<'_> {
             Format::MediaWiki => {
                 wiki::read(&mut decoded, limits.depth, &mut documents, self.resources)?;
             }
-            Format::Parquet => return Err(Code::Unverified),
+            Format::Parquet => return Err(Verify::ParquetReader.refuse()),
             Format::Unknown => return Err(Code::Unsupported),
         }
         if !decoded.fill_buf().map_err(io_code)?.is_empty() {
-            return Err(Code::Unverified);
+            return Err(Verify::DecodedEnd.refuse());
         }
         let Decoded {
             members,
@@ -344,7 +349,7 @@ fn text<F: FnMut(u64, &str, &str) -> Result<(), Code>>(
         extend(&mut buffer, next, documents.record_bytes, resources)?;
         decoded.consume(count);
     }
-    let text = std::str::from_utf8(&buffer).map_err(|_| Code::Unverified)?;
+    let text = std::str::from_utf8(&buffer).map_err(|_| Verify::FetchedUtf8.refuse())?;
     if !blank(text) {
         resources.check(text.len() as u128 * 2)?;
         documents.emit(0, name, &normalize_lines(text))?;
@@ -393,7 +398,7 @@ fn lines<F: FnMut(u64, &str, &str) -> Result<(), Code>>(
             let mut parser = Json::new(buffer.as_slice(), depth, Some(resources.clone()));
             let arena = parser.value(0, None, true)?;
             if parser.space()?.is_some() || !matches!(arena.get(0), Node::Object(_)) {
-                return Err(Code::Unverified);
+                return Err(Verify::JsonLine.refuse());
             }
             if format == Format::Trees {
                 tree(&arena, position, documents, resources)?;
@@ -426,7 +431,7 @@ fn array<F: FnMut(u64, &str, &str) -> Result<(), Code>>(
                 let key = parser.string()?;
                 resources.check(1024)?;
                 if !fields.insert(key.clone()) {
-                    return Err(Code::Unverified);
+                    return Err(Verify::JsonKeys.refuse());
                 }
                 parser.space()?;
                 parser.expect(b':')?;
@@ -444,13 +449,13 @@ fn array<F: FnMut(u64, &str, &str) -> Result<(), Code>>(
                 parser.expect(b',')?;
             }
             if !data {
-                return Err(Code::Unverified);
+                return Err(Verify::DataArray.refuse());
             }
         }
-        _ => return Err(Code::Unverified),
+        _ => return Err(Verify::JsonContainer.refuse()),
     }
     if parser.space()?.is_some() {
-        return Err(Code::Unverified);
+        return Err(Verify::JsonEnd.refuse());
     }
     Ok(())
 }
@@ -470,7 +475,7 @@ fn items<F: FnMut(u64, &str, &str) -> Result<(), Code>>(
     loop {
         let arena = parser.value(depth, Some(documents.record_bytes), true)?;
         if !matches!(arena.get(0), Node::Object(_)) {
-            return Err(Code::Unverified);
+            return Err(Verify::JsonItem.refuse());
         }
         flat(&arena, name, position, documents)?;
         position = position.checked_add(1).ok_or(Code::TooLarge)?;
@@ -491,13 +496,13 @@ fn flat<F: FnMut(u64, &str, &str) -> Result<(), Code>>(
         None | Some(Node::Null) => return Ok(()),
         Some(Node::String(text)) if blank(text) => return Ok(()),
         Some(Node::String(text)) => text,
-        _ => return Err(Code::Unverified),
+        _ => return Err(Verify::TextField.refuse()),
     };
     match arena.field(0, "id").map(|index| arena.get(index)) {
         None => documents.emit(position, &format!("{basename}:{position}"), text),
         Some(Node::String(id)) => documents.emit(position, id, text),
         Some(Node::Number(id)) if signed_integer(id) => documents.emit(position, id, text),
-        _ => Err(Code::Unverified),
+        _ => Err(Verify::FlatId.refuse()),
     }
 }
 
@@ -507,7 +512,9 @@ fn tree<F: FnMut(u64, &str, &str) -> Result<(), Code>>(
     documents: &mut Documents<F>,
     resources: &Resources,
 ) -> Result<(), Code> {
-    let prompt = arena.field(0, "prompt").ok_or(Code::Unverified)?;
+    let prompt = arena
+        .field(0, "prompt")
+        .ok_or_else(|| Verify::TreePrompt.refuse())?;
     let mut pending = Vec::new();
     resources.vec_room(&mut pending, 1)?;
     pending.push((prompt, true));
@@ -516,11 +523,15 @@ fn tree<F: FnMut(u64, &str, &str) -> Result<(), Code>>(
     rank(arena, prompt)?;
     while let Some((node, keep)) = pending.pop() {
         resources.check(0)?;
-        let field = |key| arena.field(node, key).ok_or(Code::Unverified);
+        let field = |key| {
+            arena
+                .field(node, key)
+                .ok_or_else(|| Verify::TurnField.refuse())
+        };
         let role = match arena.string(field("role")?)? {
             "prompter" => "User: ",
             "assistant" => "Assistant: ",
-            _ => return Err(Code::Unverified),
+            _ => return Err(Verify::TurnRole.refuse()),
         };
         let turn = arena.string(field("text")?)?;
         if keep {
@@ -540,7 +551,7 @@ fn tree<F: FnMut(u64, &str, &str) -> Result<(), Code>>(
         let children = match arena.field(node, "replies").map(|index| arena.get(index)) {
             None | Some(Node::Null) => continue,
             Some(Node::Array(children)) => children,
-            _ => return Err(Code::Unverified),
+            _ => return Err(Verify::Replies.refuse()),
         };
         let mut best = None;
         for &child in children {
@@ -561,7 +572,13 @@ fn tree<F: FnMut(u64, &str, &str) -> Result<(), Code>>(
     if turns < 2 {
         return Ok(());
     }
-    let fallback = || arena.string(arena.field(prompt, "message_id").ok_or(Code::Unverified)?);
+    let fallback = || {
+        arena.string(
+            arena
+                .field(prompt, "message_id")
+                .ok_or_else(|| Verify::MessageId.refuse())?,
+        )
+    };
     let name = match arena
         .field(0, "message_tree_id")
         .map(|index| arena.get(index))
@@ -569,7 +586,7 @@ fn tree<F: FnMut(u64, &str, &str) -> Result<(), Code>>(
         None | Some(Node::Null) => fallback()?,
         Some(Node::String(id)) if id.is_empty() => fallback()?,
         Some(Node::String(id)) => id,
-        _ => return Err(Code::Unverified),
+        _ => return Err(Verify::MessageTreeId.refuse()),
     };
     documents.emit(position, name, &text)
 }
@@ -580,7 +597,7 @@ fn rank(arena: &Arena, index: usize) -> Result<Option<&str>, Code> {
         Some(Node::Number(rank)) if rank.bytes().all(|byte| byte.is_ascii_digit()) => {
             Ok(Some(rank))
         }
-        _ => Err(Code::Unverified),
+        _ => Err(Verify::ReplyRank.refuse()),
     }
 }
 

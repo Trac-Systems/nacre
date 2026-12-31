@@ -330,6 +330,7 @@ pub(in crate::local) fn run(call: Start<'_>) -> Result<Value, Code> {
                 node,
                 &pin,
                 plan.net,
+                &grant.principal,
                 grant.account,
                 crate::local::session::training::commitment_permissions(pledged),
             )
@@ -497,6 +498,7 @@ pub(in crate::local) fn run(call: Start<'_>) -> Result<Value, Code> {
             node,
             &pin,
             plan.net,
+            &grant.principal,
             grant.account,
             permissions,
             (next.trial.heights.b, gross),
@@ -504,6 +506,51 @@ pub(in crate::local) fn run(call: Start<'_>) -> Result<Value, Code> {
     } else {
         early_signer
     };
+    let managed = crate::local::training_keys::install::training_id(&node.2, grant.account)?;
+    let pledge = if pledged {
+        ledger.safety_terms().ok_or(Code::Unverified)?.author_pledge
+    } else {
+        0
+    };
+    if let Some(id) = managed
+        && let Some(signer) = signer.as_ref()
+    {
+        let through = next.trial.heights.b;
+        if id != signer.key_id() || grant.expiry <= through || opening_millis == 0 {
+            return Err(Code::PermissionDenied);
+        }
+        let (held_fees, held_pledges) =
+            super::enrollment::pending_debits(node, &pin, grant.account, pledge)?;
+        let gross = unsigned
+            .fee
+            .checked_add(pledge)
+            .and_then(|v| v.checked_add(held_fees))
+            .and_then(|v| v.checked_add(held_pledges))
+            .ok_or(Code::LimitExceeded)?;
+        let permissions: &[u8] = if pledged { &[47, 48, 49] } else { &[48, 49] };
+        let checked = crate::local::session::training::installed_through(
+            node,
+            &pin,
+            plan.net,
+            &grant.principal,
+            grant.account,
+            permissions,
+            (through, gross),
+        )?;
+        if checked.key_id() != id {
+            return Err(Code::PermissionDenied);
+        }
+        let (_, remaining) = control.journal.metered()?.remaining(
+            super::GrantId(grant.filing),
+            grant.ceiling(true),
+            at.height,
+        )?;
+        if !filing_capacity(&remaining, unsigned.fee)
+            || remaining.get(super::Resource::DeviceMillis) < u128::from(opening_millis)
+        {
+            return Err(Code::LimitExceeded);
+        }
+    }
     let initial = ledger
         .account(grant.account)
         .map_err(|_| Code::Unverified)?
@@ -627,6 +674,7 @@ pub(in crate::local) fn run(call: Start<'_>) -> Result<Value, Code> {
                         node,
                         &pin,
                         plan.net,
+                        &grant.principal,
                         grant.account,
                         &[crate::local::session::training::OPEN],
                         (next.trial.heights.b, 0),
@@ -683,6 +731,17 @@ pub(in crate::local) fn run(call: Start<'_>) -> Result<Value, Code> {
             private::remove(root, &reserved).map_err(super::storage)?;
             return Err(Code::LimitExceeded);
         }
+    }
+    if signer.is_some() && managed.is_some() {
+        crate::local::session::training::charge(
+            node,
+            &pin,
+            &plan.principal,
+            grant.account,
+            control.journal,
+            prepared,
+            Some((unsigned.fee, pledge)),
+        )?;
     }
     let authority = signer
         .as_ref()

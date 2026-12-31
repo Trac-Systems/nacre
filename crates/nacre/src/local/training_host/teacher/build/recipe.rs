@@ -1,3 +1,4 @@
+use crate::local::Verification as Verify;
 use std::collections::{BTreeMap, HashSet};
 
 use nacre_codec::{Decode, Encode, Hash, Reader, VarU64};
@@ -27,12 +28,16 @@ pub(super) fn verify<'a>(
     let mut seed = blake3::Hasher::new();
     seed.update(b"nacre-contributor-trainer-seed");
     seed.update(&u64::from(review.seed).to_le_bytes());
-    if edit.rebase
-        || !matches!(edit.kind, Kind::Add | Kind::Refine)
-        || recipe.seed != *seed.finalize().as_bytes()
-        || !(1..=256).contains(&requests.len())
-        || !recipe.probes.is_empty()
-        || recipe.data.len() != review.sources.len()
+    if edit.rebase || !matches!(edit.kind, Kind::Add | Kind::Refine) {
+        return Err(Verify::RecipeInputs.refuse());
+    }
+    if recipe.seed != *seed.finalize().as_bytes() {
+        return Err(Verify::RecipeSeed.refuse());
+    }
+    if !(1..=256).contains(&requests.len()) || !recipe.probes.is_empty() {
+        return Err(Verify::RecipeRequests.refuse());
+    }
+    if recipe.data.len() != review.sources.len()
         || recipe
             .data
             .iter()
@@ -43,7 +48,7 @@ pub(super) fn verify<'a>(
                     || data.locator.is_some()
             })
     {
-        return Err(Code::Unverified);
+        return Err(Verify::RecipeData.refuse());
     }
     if let Some(planning) = &review.planning {
         check_regions(checked, planning)?;
@@ -56,7 +61,7 @@ pub(super) fn verify<'a>(
     ) {
         (Method::WeightSpace, "trainer/weight-space/v1", "none") => {
             if review.fit.is_some() || review.requested_plan.is_some() {
-                return Err(Code::Unverified);
+                return Err(Verify::WeightFit.refuse());
             }
             weight_space(
                 &review.sources,
@@ -76,14 +81,14 @@ pub(super) fn verify<'a>(
 }
 
 fn field<T: Decode>(reader: &mut Reader<'_>) -> Result<T, Code> {
-    T::decode(reader).map_err(|_| Code::Unverified)
+    T::decode(reader).map_err(|_| Verify::SettingsField.refuse())
 }
 
 fn count(reader: &mut Reader<'_>, max: usize) -> Result<usize, Code> {
     let VarU64(len) = field(reader)?;
-    let len = usize::try_from(len).map_err(|_| Code::Unverified)?;
+    let len = usize::try_from(len).map_err(|_| Verify::SettingsCountWidth.refuse())?;
     if !(1..=max).contains(&len) {
-        return Err(Code::Unverified);
+        return Err(Verify::SettingsCount.refuse());
     }
     Ok(len)
 }
@@ -113,7 +118,7 @@ fn weight_space(
         || !(1..=8).contains(&rank)
         || !(0.0..=1000.0).contains(&ridge)
     {
-        return Err(Code::Unverified);
+        return Err(Verify::WeightHeader.refuse());
     }
     let scales = count(&mut reader, 32)?;
     let mut distinct = std::collections::BTreeSet::new();
@@ -121,14 +126,16 @@ fn weight_space(
     for _ in 0..scales {
         let bits = field(&mut reader)?;
         if !(0.000001..=100.0).contains(&f64::from_bits(bits)) || !distinct.insert(bits) {
-            return Err(Code::Unverified);
+            return Err(Verify::Scale.refuse());
         }
         values.push(f64::from_bits(bits));
     }
     if let Some(plan) = effective {
         let defaults = defaults(Method::WeightSpace);
         let setting = |name| plan.hyper.get(name).unwrap_or(&defaults[name]);
-        let configured = setting("scales").as_array().ok_or(Code::Unverified)?;
+        let configured = setting("scales")
+            .as_array()
+            .ok_or_else(|| Verify::PlanScales.refuse())?;
         if setting("seq_len").as_u64() != Some(u64::from(length))
             || setting("windows").as_u64() != Some(u64::from(windows))
             || setting("validation_windows").as_u64() != Some(u64::from(validation_windows))
@@ -143,11 +150,11 @@ fn weight_space(
                 .all(|(expected, actual)| expected.as_f64() == Some(actual))
             || (scales as u64) > plan.budget.steps
         {
-            return Err(Code::Unverified);
+            return Err(Verify::WeightPlan.refuse());
         }
     }
     if field::<u32>(&mut reader)? as usize >= scales {
-        return Err(Code::Unverified);
+        return Err(Verify::ChosenScale.refuse());
     }
     let length = count(&mut reader, rank as usize)?;
     let columns = (0..length)
@@ -157,17 +164,17 @@ fn weight_space(
         || columns[length - 1] as usize >= manifest.config().h
         || count(&mut reader, 16)? != sources.len()
     {
-        return Err(Code::Unverified);
+        return Err(Verify::Columns.refuse());
     }
     for source in sources {
         if field::<u64>(&mut reader)? != source.weight.to_bits()
             || field::<Hash>(&mut reader)? != source.index_sha256
         {
-            return Err(Code::Unverified);
+            return Err(Verify::SourceIndex.refuse());
         }
     }
     if reader.remaining() != 0 {
-        return Err(Code::Unverified);
+        return Err(Verify::SettingsEnd.refuse());
     }
 
     let vocabulary = Span {
@@ -180,10 +187,10 @@ fn weight_space(
             hi: columns[length - 1] + 1,
         };
         if span.hi - span.lo != length as u32 || span.lo / 64 != (span.hi - 1) / 64 {
-            return Err(Code::Unverified);
+            return Err(Verify::ColumnSpan.refuse());
         }
         let [embedding, gain, head] = operations else {
-            return Err(Code::Unverified);
+            return Err(Verify::BootstrapWrites.refuse());
         };
         replace(
             manifest,
@@ -195,7 +202,7 @@ fn weight_space(
         replace(manifest, head, "lm_head.weight", &[vocabulary, span])?;
     } else {
         if operations.len() != length {
-            return Err(Code::Unverified);
+            return Err(Verify::HeadWrites.refuse());
         }
         for (&column, op) in columns.iter().zip(operations) {
             let span = Span {
@@ -210,11 +217,13 @@ fn weight_space(
 
 fn replace(manifest: &Manifest, op: &Op, name: &str, axes: &[Span]) -> Result<(), Code> {
     let Op::Replace { dst, .. } = op else {
-        return Err(Code::Unverified);
+        return Err(Verify::Replacement.refuse());
     };
-    let binding = dst.resolve(manifest).map_err(|_| Code::Unverified)?;
+    let binding = dst
+        .resolve(manifest)
+        .map_err(|_| Verify::ReplacementBinding.refuse())?;
     if binding.slot.is_some() || binding.name != name || binding.axes != axes {
-        return Err(Code::Unverified);
+        return Err(Verify::ReplacementAxes.refuse());
     }
     Ok(())
 }
@@ -252,8 +261,8 @@ fn gradient(
     checked: &CheckedDeclaration,
     live_rank: u128,
 ) -> Result<(), Code> {
-    let plan: Settings =
-        serde_json::from_slice(&edit.recipe.settings).map_err(|_| Code::Unverified)?;
+    let plan: Settings = serde_json::from_slice(&edit.recipe.settings)
+        .map_err(|_| Verify::GradientSchema.refuse())?;
     if plan.data.len() != review.sources.len()
         || plan
             .data
@@ -265,7 +274,7 @@ fn gradient(
         || plan.budget.steps == 0
         || !(plan.budget.seconds > 0.0 && plan.budget.memory_gb > 0.0)
     {
-        return Err(Code::Unverified);
+        return Err(Verify::GradientInputs.refuse());
     }
     let grow = review.method == Method::Grow;
     let mut rank = 8;
@@ -297,7 +306,7 @@ fn gradient(
             _ => false,
         };
         if !allowed {
-            return Err(Code::Unverified);
+            return Err(Verify::GradientHyper.refuse());
         }
     }
     let low_rank = plan.hyper.get("export").and_then(serde_json::Value::as_str) == Some("low_rank");
@@ -322,7 +331,7 @@ fn gradient(
             {
                 factors.insert(dst);
             }
-            _ => return Err(Code::Unverified),
+            _ => return Err(Verify::GradientWrite.refuse()),
         }
         writes += 1;
     }
@@ -333,7 +342,7 @@ fn gradient(
                 .get("structure")
                 .is_some_and(|declared| matches_plan_structure(declared, &changes)))
     {
-        return Err(Code::Unverified);
+        return Err(Verify::GrowthPlan.refuse());
     }
 
     // The declaration resolves the destinations against the post-structure
@@ -376,10 +385,10 @@ fn check_fit(
         .fit
         .as_ref()
         .zip(settings.fit.as_ref())
-        .ok_or(Code::Unverified)?;
+        .ok_or_else(|| Verify::FitData.refuse())?;
     let requested = match (requested, &review.requested_plan) {
         (Some(requested), None) | (None, Some(requested)) => requested,
-        _ => return Err(Code::Unverified),
+        _ => return Err(Verify::FitPlan.refuse()),
     };
     requested.check_review(review)?;
     if reviewed.version != 1
@@ -394,7 +403,7 @@ fn check_fit(
         || settings.budget.memory_gb != requested.budget.memory_gb
         || !same_training_hyper(&settings.hyper, &requested.hyper)
     {
-        return Err(Code::Unverified);
+        return Err(Verify::FitSettings.refuse());
     }
     let export = if factors { "low_rank" } else { "replace" };
     let requested_rank = requested
@@ -402,7 +411,7 @@ fn check_fit(
         .get("rank")
         .map_or(Some(8), Value::as_u64)
         .filter(|rank| (1..=64).contains(rank))
-        .ok_or(Code::Unverified)?;
+        .ok_or_else(|| Verify::FitRank.refuse())?;
     let rank = settings.hyper.get("rank").and_then(Value::as_u64);
     if settings.hyper.get("export").and_then(Value::as_str) != Some(export)
         || factors
@@ -410,12 +419,12 @@ fn check_fit(
                 .is_none_or(|rank| !rank_ceiling(u128::from(requested_rank).min(live_rank), rank))
         || !factors && rank.is_some_and(|rank| rank != requested_rank)
     {
-        return Err(Code::Unverified);
+        return Err(Verify::FitExport.refuse());
     }
     if selected.selection != selection_digest(operations)?
         || reviewed.retained != retained_rows(manifest, checked)?
     {
-        return Err(Code::Unverified);
+        return Err(Verify::FitSelection.refuse());
     }
     Ok(())
 }
@@ -466,17 +475,20 @@ fn selection_digest(operations: &[Op]) -> Result<String, Code> {
             {
                 (1, dst, *rank)
             }
-            _ => return Err(Code::Unverified),
+            _ => return Err(Verify::FactorSize.refuse()),
         };
         digest.update([tag]);
-        digest.update(dst.encode().map_err(|_| Code::Unverified)?);
+        digest.update(
+            dst.encode()
+                .map_err(|_| Verify::DestinationEncoding.refuse())?,
+        );
         digest.update(rank.to_le_bytes());
     }
     Ok(hex(digest.finalize().into()))
 }
 
 fn shorter_factors(dst: &Region, left: u128, right: u128) -> Result<bool, Code> {
-    let cells = dst.cells().map_err(|_| Code::Unverified)?;
+    let cells = dst.cells().map_err(|_| Verify::DestinationCells.refuse())?;
     if left == 0 || right == 0 || cells == 0 {
         return Ok(false);
     }
@@ -489,7 +501,10 @@ fn retained_rows(manifest: &Manifest, checked: &CheckedDeclaration) -> Result<u6
     let mut bootstrap = [0u64; 3];
     for access in checked.accesses() {
         let binding = &access.binding;
-        let first = binding.axes.first().ok_or(Code::Unverified)?;
+        let first = binding
+            .axes
+            .first()
+            .ok_or_else(|| Verify::RowAxis.refuse())?;
         let count = u64::from(first.hi - first.lo);
         rows = rows.checked_add(count).ok_or(Code::LimitExceeded)?;
         let index = match binding.name.as_str() {
@@ -505,17 +520,18 @@ fn retained_rows(manifest: &Manifest, checked: &CheckedDeclaration) -> Result<u6
             let cells = tensor
                 .geometry()
                 .chunk_elements(index)
-                .map_err(|_| Code::Unverified)?;
-            if *digest != nacre_store::zero_hash(cells).map_err(|_| Code::Unverified)? {
+                .map_err(|_| Verify::ChunkSize.refuse())?;
+            if *digest != nacre_store::zero_hash(cells).map_err(|_| Verify::ZeroChunk.refuse())? {
                 return Ok(rows);
             }
         }
     }
     if bootstrap.contains(&0) {
-        return Err(Code::Unverified);
+        return Err(Verify::BootstrapCoverage.refuse());
     }
     // Final gains and one row from each vocabulary path are mandatory.
-    rows.checked_sub(bootstrap[1] + 2).ok_or(Code::Unverified)
+    rows.checked_sub(bootstrap[1] + 2)
+        .ok_or_else(|| Verify::BootstrapCount.refuse())
 }
 
 pub(super) fn check_regions(

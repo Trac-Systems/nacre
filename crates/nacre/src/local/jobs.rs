@@ -358,6 +358,8 @@ struct Record {
     teacher_review: Option<Hash>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     teacher_check: Option<TeacherCheck>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    verification: Option<super::Verification>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     follows_branch: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -456,6 +458,11 @@ impl Record {
             || self.at.network != self.head.network
             || Net::new(self.head.network, self.head.fork).is_err()
             || self.at.height == self.head.height && self.at != self.head
+            || self.verification.is_some()
+                && !matches!(
+                    self.state,
+                    State::FailedWithCode(StoredCode(Code::Unverified))
+                )
             || self.verified_build && self.imported.is_none()
             || self.teacher_review.is_some()
                 && (self.hosted
@@ -1154,6 +1161,7 @@ impl Jobs {
             verified_build: false,
             teacher_review: check_build.map(|build| build.review),
             teacher_check: None,
+            verification: None,
             follows_branch,
             chat: false,
             check_has_tips: state.scheduled_check()
@@ -1423,6 +1431,10 @@ impl Jobs {
     }
 
     fn transition_unprepared(&mut self, principal: &str, id: Hash, state: State) -> Result<()> {
+        let verification = match state {
+            State::FailedWithCode(StoredCode(Code::Unverified)) => crate::failure::verification(),
+            _ => None,
+        };
         let principal = principal_key(principal);
         self.with_writable_index(principal, |jobs, measured, remaining| {
             let entry = jobs.entry((principal, id))?;
@@ -1442,6 +1454,7 @@ impl Jobs {
             }
             let job = Record {
                 state,
+                verification,
                 ..entry.record
             };
             jobs.save(principal, job, state.active(), measured, remaining)
@@ -2587,7 +2600,7 @@ impl Jobs {
             State::FailedWithCode(error) => ("failed", Some(error.0)),
             State::Cancelled(_) => ("cancelled", Some(Code::Cancelled)),
         };
-        Ok(progress_value(
+        let mut progress = progress_value(
             (job.id, job.operation()),
             pin.at(),
             state,
@@ -2595,7 +2608,13 @@ impl Jobs {
             job.total,
             result,
             error,
-        ))
+        );
+        if let (Some(Code::Unverified), Some(check), Value::Object(fields)) =
+            (error, job.verification, &mut progress)
+        {
+            fields.insert("message".into(), Value::String(check.text().0.into()));
+        }
+        Ok(progress)
     }
 
     /// Run under the admission lock with the daemon's current auth and branch.

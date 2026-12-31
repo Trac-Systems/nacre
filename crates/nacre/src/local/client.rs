@@ -910,6 +910,11 @@ pub(super) fn human_status(data: &Value) -> io::Result<String> {
 
 fn render_field(output: &mut String, label: Option<&str>, value: &Value) -> io::Result<()> {
     if let Some(label) = label {
+        let label = match label {
+            "work_account" => "Local job ID — never send money here",
+            "training_account" => "Training account",
+            other => other,
+        };
         write!(output, "{label}: ").expect("write to string");
     }
     let mut bytes = Vec::new();

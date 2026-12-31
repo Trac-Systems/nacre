@@ -162,7 +162,7 @@ SCHEMAS = MappingProxyType({
     "Job": '{job_id:H}',
     "Progress": (
         '{job_id:H,state:Label,done:N,total:N,at:At,result:Ref<Artifact>|null,error:Code|null,operation?:Label|null,'
-        'check?:CheckTiming}'
+        'check?:CheckTiming,message?:Text<128>}'
     ),
     # A check-trial job's release deadline and scoring rate.
     "CheckTiming": (

@@ -51,7 +51,7 @@ def supervise_daemon(loop, once):
         loop.step()
         producer = loop.producer
         try:
-            while not stopping and (loop.running_child() or (producer and producer.thread and producer.thread.is_alive())):
+            while not stopping and (loop.running_child() or (producer and producer.running())):
                 time.sleep(loop.config["poll_seconds"])
                 loop.step()
         finally:

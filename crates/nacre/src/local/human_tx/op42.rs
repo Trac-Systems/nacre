@@ -17,8 +17,7 @@ use crate::{
         codec::Value,
         daemon::startup_failure,
         fees,
-        grants::Client,
-        launcher::{Launcher, RootKind, approved},
+        launcher::{RootKind, approved},
         manifest::schema::Code,
         spend::check_human_budget,
     },
@@ -82,7 +81,7 @@ pub(in crate::local) fn run(
     };
     let launcher = approved(data)?;
     let root = launcher.root(RootKind::Data)?;
-    let subject = Launcher::subject(launcher.config(), Client::Cli)?;
+    let subject = crate::local::grants::access::prepare(&launcher, &mut terminal)?;
     let id = with_wallet_archive(&launcher, |node, same_archive| {
         if node.conflict().is_some() {
             return Err(Code::Unverified.into());

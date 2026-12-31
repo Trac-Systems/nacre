@@ -221,7 +221,7 @@ fn teacher_evidence_reopens_separate_runs_without_relabeling_steps() {
     .unwrap();
     let scheduler = Scheduler(&config);
     let origin = evidence_domain(&data).unwrap();
-    let reply = |request| {
+    let reply = |request: &str| {
         json!({
             "id": request, "model": MODEL_A, "choices": [{
                 "index":0, "message":{"content":"fixture evidence"}, "finish_reason":"stop",
@@ -229,8 +229,10 @@ fn teacher_evidence_reopens_separate_runs_without_relabeling_steps() {
         })
         .to_string()
     };
-    let record = |run, request| {
-        let job_bytes = serde_json::to_vec(&job_json(run, MODEL_A, "batch", false)).unwrap();
+    let record = |run, step: usize, request: &str| {
+        let mut raw = job_json(run, MODEL_A, "batch", false);
+        raw["step"] = json!(step);
+        let job_bytes = serde_json::to_vec(&raw).unwrap();
         let job: Job = decode(&job_bytes).unwrap();
         let payload = client::payload(&job).unwrap();
         let binding = request_binding(&job, &payload);
@@ -290,18 +292,28 @@ fn teacher_evidence_reopens_separate_runs_without_relabeling_steps() {
         );
         job_bytes
     };
-    let a = record("run-a", "response-a");
-    let b = record("run-b", "response-b");
+    // Two retained answers share the first prompt. The other ten completed
+    // requests have receipts but are not part of this review.
+    let requests: Vec<_> = (0..13).map(|step| format!("response-a-{step}")).collect();
+    let jobs: Vec<_> = requests
+        .iter()
+        .enumerate()
+        .map(|(step, id)| record("run-a", step, id))
+        .collect();
+    let b = record("run-b", 0, "response-b");
     let mut runs = [
         EvidenceRun {
             id: "run-a",
             role: EvidenceRole::Teacher,
-            steps: vec![EvidenceStep {
-                ordinal: 0,
-                request: "response-a",
-                job: &a,
-                reply: "fixture evidence",
-            }],
+            steps: [0, 3, 5]
+                .into_iter()
+                .map(|ordinal| EvidenceStep {
+                    ordinal,
+                    request: &requests[ordinal],
+                    job: &jobs[ordinal],
+                    reply: "fixture evidence",
+                })
+                .collect(),
         },
         EvidenceRun {
             id: "run-b",
@@ -316,15 +328,71 @@ fn teacher_evidence_reopens_separate_runs_without_relabeling_steps() {
     ];
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     assert!(verify_build_evidence(&config, &data, MODEL_A, &runs, None, deadline).is_ok());
-    assert!(verify_build_evidence(&config, &other, MODEL_A, &runs, None, deadline).is_err());
+    use crate::{
+        failure::{RefusalReason, with_request_refusal},
+        local::Verification,
+    };
+    let verify = |data: &Root, runs: &[EvidenceRun<'_>]| {
+        with_request_refusal(|| verify_build_evidence(&config, data, MODEL_A, runs, None, deadline))
+    };
+    assert_eq!(
+        verify(&other, &runs).1,
+        Some(RefusalReason::Verification(Verification::RunIdentity))
+    );
     runs[1].role = EvidenceRole::Contributor;
     assert!(verify_build_evidence(&config, &data, MODEL_A, &runs, None, deadline).is_err());
     runs[1].role = EvidenceRole::Teacher;
     runs[1].steps[0].reply = "altered fixture evidence";
-    assert!(verify_build_evidence(&config, &data, MODEL_A, &runs, None, deadline).is_err());
+    assert_eq!(
+        verify(&data, &runs).1,
+        Some(RefusalReason::Verification(Verification::ReceiptMismatch))
+    );
     runs[1].steps[0].reply = "fixture evidence";
     runs[1].steps[0].ordinal = 1;
     assert!(verify_build_evidence(&config, &data, MODEL_A, &runs, None, deadline).is_err());
+    runs[1].steps[0].ordinal = 0;
+
+    // A review can cite earlier completed steps of a partial shard. A
+    // later unfinished request still prevents verification of that run.
+    let mut next = job("run-a", MODEL_A, "batch", false);
+    next.step = jobs.len();
+    let payload = client::payload(&next).unwrap();
+    let holder = scheduler.hold().unwrap();
+    let key = scheduler
+        .update(|state| {
+            state.reserve_held(
+                &next,
+                Role::Teacher,
+                models.model(MODEL_A).unwrap(),
+                seconds(SystemTime::now())?,
+                (request_binding(&next, &payload), Some(origin)),
+                &holder,
+            )
+        })
+        .unwrap();
+    assert_eq!(
+        verify(&data, &runs).1,
+        Some(RefusalReason::Verification(Verification::RunActive))
+    );
+    scheduler
+        .settle(|state| {
+            state.finish(
+                &next,
+                &key,
+                Outcome::Unfinished,
+                SystemTime::now(),
+                0,
+                client::input_digest(&payload),
+            )
+        })
+        .unwrap();
+    assert_eq!(
+        verify(&data, &runs),
+        (
+            Err(crate::local::manifest::schema::Code::Unverified),
+            Some(RefusalReason::Verification(Verification::RunPending)),
+        )
+    );
 }
 
 pub(super) fn put(data: &Root, name: &str, content: &[u8]) {

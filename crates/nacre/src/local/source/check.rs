@@ -1,5 +1,6 @@
 //! Private preflight of a reviewed edit against a checked training anchor.
 
+use crate::local::Verification as Verify;
 use nacre_codec::{HashContext, h};
 use nacre_edit::{
     AdmissionLocks, CheckedDeclaration, Declaration, EditPayload, Limits, Prefix, TrialContext,
@@ -239,7 +240,7 @@ impl Terms {
             parameters
                 .value(6, name)
                 .and_then(|value| u64::try_from(value).ok())
-                .ok_or(Code::Unverified)
+                .ok_or_else(|| Verify::TrialParameter.refuse())
         };
         let end = |name| {
             start
@@ -266,7 +267,9 @@ impl Terms {
             selector: edit_selector(parameters, formats),
             frozen: training.edit,
             unit: pin.unit_edit_limits(),
-            commit_unit: parameters.value(6, "CommitBytes").ok_or(Code::Unverified)?,
+            commit_unit: parameters
+                .value(6, "CommitBytes")
+                .ok_or_else(|| Verify::CommitBytes.refuse())?,
             capacity: CapacityParameters::from_table(parameters),
             forward: pin.forward_terms(),
         })
@@ -462,7 +465,7 @@ impl Check {
         if u64::try_from(raw.len()).ok() != Some(bytes)
             || h(HashContext::EditPayload, &raw) != self.reference.id()
         {
-            return Err(Code::Unverified);
+            return Err(Verify::CheckPayload.refuse());
         }
         Ok(raw)
     }
@@ -539,7 +542,7 @@ impl Check {
             if *parent.release() != landing.parent
                 || parent.manifest().model_hash() != landing.parent.point.model
             {
-                return Err(Code::Unverified);
+                return Err(Verify::LandingParent.refuse());
             }
             let touches = |interval: &[(u64, Arc<[RegionBinding]>)]| {
                 interval.iter().try_fold(0_u128, |count, (_, entries)| {
@@ -714,7 +717,8 @@ impl<P: Panel> LiveCheck<P> {
                         .panel
                         .bounty(parent.manifest(), child.manifest(), workspace)
                         .map_err(|error| allowance.scoring_refusal(occupied, error))?;
-                    let parameter = |value: Option<u128>| value.ok_or(Code::Unverified);
+                    let parameter =
+                        |value: Option<u128>| value.ok_or_else(|| Verify::ScoreParameter.refuse());
                     Ok(EditEvidence {
                         safety,
                         bounty,
@@ -1703,7 +1707,7 @@ impl PublishedVerdict {
         if hash.finalize() != self.reference.id()
             || result.get("at") != Some(&branch::at_value(pin.at()))
         {
-            return Err(Code::Unverified);
+            return Err(Verify::VerdictBinding.refuse());
         }
         Ok(result)
     }

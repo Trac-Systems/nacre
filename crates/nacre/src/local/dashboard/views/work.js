@@ -66,7 +66,7 @@ export async function train(scope) {
     return [
       scope.panel({
         title: 'Your improvements', wide: true,
-        render: () => empty('Nothing here for this account', 'Start training, or choose the account you train with.', h('div', { class: 'row' }, h('a', { class: 'btn sec small', href: '#/training' }, 'Open training'),
+        render: () => empty('Nothing here for this account', 'Choose the account you train with.', h('div', { class: 'row' }, h('a', { class: 'btn sec small', href: '#/training' }, 'Open training'),
           button('Choose another account', () => { node.setPayout(null); dispatchEvent(new HashChangeEvent('hashchange')); }, { small: true, tone: 'ghost' }))),
       }),
       agentPanel(scope), builds(scope), maps(scope, 'Errors by area', 'work/loss-map'), maps(scope, 'Behavior checks', 'work/behavior-map'),
@@ -81,7 +81,7 @@ export async function train(scope) {
       render: () => paged({
         scope, operation: 'work/my-edits', input: { account: owner }, head: ['Improvement', 'State', 'Block', 'Entry fee', ''],
         row: entry => [id(entry.id, 'Improvement ID'), pill(...(ATTEMPT[entry.kind] ?? [words(entry.kind), 'off'])), count(entry.at.height), coin(entry.amount), button('Details', () => showEdit(entry.id), { small: true, tone: 'ghost' })],
-        none: empty('Nothing yet', 'Start training to make one.'),
+        none: empty('Nothing yet', 'What this computer sends in shows up here.'),
       }),
     }) : served('work/my-edits') ? scope.panel({ title: 'Your improvements', render: () => choosePayout({ hint: 'The account you train with.', yes: 'Show' }) }) : null,
     owner && outcomes(scope, owner),

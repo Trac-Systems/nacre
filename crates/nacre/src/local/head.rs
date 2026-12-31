@@ -198,6 +198,7 @@ fn read_source(check: &Check<'_, (), Intent>, node: &Node) -> Result<Select, Cod
         | super::contributor::HISTORY
         | "work/training-reports"
         | super::contributor::SOURCES
+        | super::training_keys::MACHINES
         | "wallet/accounts"
         | "wallet/receive" => Select::Head,
         "exam/post-status"
@@ -257,7 +258,11 @@ fn suspended_while_stopped(operation: &str) -> bool {
     }
     if matches!(
         operation,
-        filing::REVIEW | "wallet/recovery" | "wallet/session-keys" | super::session::STATUS
+        super::training_keys::MACHINES
+            | filing::REVIEW
+            | "wallet/recovery"
+            | "wallet/session-keys"
+            | super::session::STATUS
     ) {
         return true;
     }
@@ -437,6 +442,9 @@ impl Policy for Node {
     fn read(&self, check: &Check<'_, (), Intent>) -> Result<Intent, Code> {
         if super::auth::approvals::is_route(check.operation) {
             return Ok(Intent::Approval);
+        }
+        if check.operation == super::training_keys::MACHINES {
+            super::page_actions::check_reader(check)?;
         }
         if check.operation == super::page_actions::MINING_SETUP {
             super::page_actions::check_reader(check)?;
@@ -628,7 +636,8 @@ impl Policy for Node {
             }
             "work/commit" => enrollment::authorize_commit(self, check),
             "work/reveal" => enrollment::authorize_reveal(self, check),
-            _ => checks::authorize(self, check),
+            _ => checks::authorize(self, check)
+                .map_err(|code| super::Verification::CheckAdmission.context(code)),
         }
     }
 
@@ -1049,6 +1058,7 @@ mod tests {
                         .unwrap();
                     let check = Check {
                         identity: &identity,
+                        browser: false,
                         operation: "work/edit-activity",
                         action_tag: None,
                         training_tag: None,
@@ -1090,6 +1100,7 @@ mod tests {
                     .unwrap();
                 let check = Check {
                     identity: &identity,
+                    browser: false,
                     operation: "work/commit-prepare",
                     action_tag: None,
                     training_tag: None,

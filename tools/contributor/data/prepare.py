@@ -469,6 +469,12 @@ def exists(path):
     return os.path.lexists(path)
 
 
+def drop_empty_heldout(held_dir):
+    """An empty held-out folder holds no frozen generation; a setup step may have made it."""
+    if exists(held_dir) and not any(checked_directory(held_dir).iterdir()):
+        held_dir.rmdir()
+
+
 class PublishLock:
     """One writer for benchmark selection, verification and shard publication."""
 
@@ -675,7 +681,7 @@ def trainable(records):
 
 
 def build_heldout(sources, encode, catalog, fraction, limit, read_records=source_records, *,
-                  freeze_all=False, catalog_exclusions=None):
+                  freeze_all=False, catalog_exclusions=None, minimum=None):
     held = Heldout()
     pins, dropped = {}, []
     for source in sources:
@@ -687,7 +693,9 @@ def build_heldout(sources, encode, catalog, fraction, limit, read_records=source
             if reason:
                 dropped.append({"source": source.name, "line": record.line, "reason": reason})
                 continue
-            if not selected(source.name, record, fraction):
+            if minimum is not None and held.targets >= minimum:
+                continue
+            if minimum is None and not selected(source.name, record, fraction):
                 continue
             if len(record.tokens) < SHINGLE:
                 reason = "selected record has fewer than 13 tokens"
@@ -864,6 +872,8 @@ def load_heldout(directory, encode, catalog, load_source, split, length, windows
             raise ValueError("the held-out set lacks an intact teacher generation")
         if read_json(path, private=True) != manifest:
             raise ValueError("the held-out manifest changed while it was checked")
+        if manifest.get("selection", "fraction") not in ("minimum-first", "fraction"):
+            raise ValueError("unknown teacher held-out selection")
         if manifest.get("split") != split:
             raise ValueError("held-out split settings differ from the frozen generation")
         if manifest.get("tokenizer") != TOKENIZER_ID or not is_hash(manifest.get("catalog")):
@@ -887,7 +897,7 @@ def load_heldout(directory, encode, catalog, load_source, split, length, windows
         raise ValueError("held-out counts do not match the binary and index")
 
     held = Heldout()
-    fraction = Decimal(split["fraction"]) if strict else None
+    fraction = Decimal(split["fraction"]) if strict and manifest.get("selection") != "minimum-first" else None
     last_name, source_records_by_line = None, {}
     seen = set()
     seen_sources = set()
@@ -911,7 +921,8 @@ def load_heldout(directory, encode, catalog, load_source, split, length, windows
                 seen_sources.add(name)
             match = source_records_by_line.get(line)
             if (match is None or (match.name, match.key, match.tokens) != (item["doc"], key, tokens)
-                    or item.get("named") is not match.named or not selected(name, match, fraction)):
+                    or item.get("named") is not match.named
+                    or (fraction is not None and not selected(name, match, fraction))):
                 raise ValueError(f"frozen held-out source {name} does not match its approved record")
             seen.add((name, line))
             if key in held.keys or token_bytes(tokens) in held.sequences:
@@ -945,9 +956,9 @@ class CatalogConflict(ValueError):
     """A previously prepared training record now intersects the active exam."""
 
 
-def verify_training(prefix, source, encode, catalog, held, generation, fraction):
+def verify_training(prefix, source, encode, catalog, held, generation, strict):
     path = Path(str(prefix) + ".json")
-    sidecar = read_json(path, private=fraction is not None)
+    sidecar = read_json(path, private=strict)
     if (not isinstance(sidecar, dict) or sidecar.get("kind") != "teacher"
             or type(sidecar.get("version")) is not int or sidecar["version"] != 1):
         raise ValueError(f"invalid prepared teacher sidecar for {source.name}")
@@ -958,13 +969,13 @@ def verify_training(prefix, source, encode, catalog, held, generation, fraction)
                 or sidecar.get("source") != source.name or sidecar.get("heldout_generation") != generation
                 or sidecar.get("tokenizer") != TOKENIZER_ID or not is_hash(sidecar.get("catalog"))):
             raise ValueError(f"prepared teacher shard {source.name} has a different binding")
-    elif fraction is not None:
+    elif strict:
         raise ValueError(f"prepared teacher shard {source.name} has no verified file pins")
 
     docs = load_indexed(prefix, checked=pinned, expected=sidecar.get("files"))
     if not docs or sidecar.get("documents") != len(docs) or sidecar.get("tokens") != sum(map(len, docs)):
         raise ValueError(f"prepared teacher shard {source.name} has inconsistent counts")
-    kept = eligible_training(source, encode, None, held, fraction, training_counts(), source_records)
+    kept = eligible_training(source, encode, None, held, None, training_counts(), source_records)
     dependencies = []
     conflict = False
     if pinned:
@@ -1095,6 +1106,7 @@ def prepare_teacher(teacher, encode, catalog, out, registry, only, split, fracti
     held_stage = out / ".heldout.stage"
     if exists(held_stage):
         clear_stage(held_stage, HELDOUT_STAGE_FILES)
+    drop_empty_heldout(held_dir)
     frozen = exists(held_dir)
     if frozen:
         held, generation, pins = load_heldout(
@@ -1118,7 +1130,7 @@ def prepare_teacher(teacher, encode, catalog, out, registry, only, split, fracti
             continue
         try:
             verify_training(train / name, load_source(name, require_attestation=strict), encode, catalog, held,
-                            generation, fraction if strict else None)
+                            generation, strict)
         except CatalogConflict as error:
             quarantine_training(out, train, name)
             report["rejected"].append({"source": name, "reason": str(error)})
@@ -1136,7 +1148,7 @@ def prepare_teacher(teacher, encode, catalog, out, registry, only, split, fracti
                 except ValueError as error:
                     report["rejected"].append({"source": name, "reason": str(error)})
 
-        held, pins, dropped = build_heldout(eligible(), encode, catalog, fraction, split["tokens"])
+        held, pins, dropped = build_heldout(eligible(), encode, catalog, fraction, split["tokens"], minimum=required)
         evaluated = min(windows, held.targets // length) * length
         report["provisional"] = {"tokens": held.tokens, "targets": held.targets, "evaluated": evaluated,
                                  "required": required, "token_cap": split["tokens"]}
@@ -1154,13 +1166,14 @@ def prepare_teacher(teacher, encode, catalog, out, registry, only, split, fracti
         except ValueError as error:
             report["rejected"].append({"source": name, "reason": str(error)})
             continue
-        records, counts = train_records(source, encode, catalog, held, fraction if strict else None)
+        records, counts = train_records(source, encode, catalog, held, None)
         if not records or (strict and not trainable(records)):
             report["rejected"].append({"source": name, "reason": "no usable training records"})
             continue
         if not frozen:
             recheck({name: source.pin}, verify_files=(name,))
-            generation = freeze(out, held, pins, dropped, catalog, split, recheck)["generation"]
+            generation = freeze(out, held, pins, dropped, catalog, split, recheck,
+                                extra={"selection": "minimum-first"})["generation"]
             frozen = True
             del report["provisional"]
             report["heldout_generation"] = generation
@@ -1407,6 +1420,7 @@ def prepare_verified_fetched(fetched, encode, catalog, out, registry_path, fract
             rejected.append({"source": name, "reason": str(error)})
 
     manifest = None
+    drop_empty_heldout(held_dir)
     if exists(held_dir):
         held, manifest = load_fetched_heldout(checked_directory(held_dir), catalog, load_source, encode,
                                             split, length, windows, required)

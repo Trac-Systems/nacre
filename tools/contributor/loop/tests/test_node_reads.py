@@ -4,6 +4,7 @@ import base64
 import json
 import types
 import unittest
+from unittest.mock import patch
 
 from contributor_loop import node
 
@@ -34,6 +35,24 @@ class NodeReadsTest(unittest.TestCase):
     def client(self, pages):
         runner = Pages(pages)
         return node.Node("nacre", "/data", runner=runner), runner
+
+    def test_command_budget_limits_all_pages_and_restores_the_default_after_timeout(self):
+        timeouts = []
+        elapsed = 0
+
+        def run(command, **kwargs):
+            nonlocal elapsed
+            timeouts.append(kwargs["timeout"])
+            elapsed += 4
+            page = {"items": [], "next_cursor": str(elapsed)}
+            return types.SimpleNamespace(stdout=json.dumps({"ok": True, "data": page}).encode(), returncode=0)
+
+        client = node.Node("nacre", "/data", timeout=10, runner=run)
+        with patch.object(node, "time", types.SimpleNamespace(monotonic=lambda: elapsed)):
+            with self.assertRaisesRegex(node.NodeError, "timeout"), node.command_budget(7):
+                client.trials()
+            client.head()
+        self.assertEqual(timeouts, [7, 3, 10])
 
     def test_results_use_the_commit_option_and_follow_every_page(self):
         client, runner = self.client({None: {"items": [metric("public.gain")], "next_cursor": "p2"},

@@ -119,7 +119,7 @@ class Reader:
         return tag, None
 
 
-def payload_accesses(raw):
+def payload_accesses(raw, *, ordinary_only=False):
     """(rebase flag, regions, structural) of a v2 EditPayload.
 
     Each region is (ordinal, slot, axes) as encoded; Copy contributes its
@@ -132,8 +132,13 @@ def payload_accesses(raw):
     r.u8()
     rebase = r.option()
     regions, structural = [], False
-    for _ in range(r.count()):
+    count = r.count()
+    if ordinary_only and (not count or rebase):
+        raise ValueError("the original ordinary edit must be nonempty and strict")
+    for _ in range(count):
         tag, region = r.operation()
+        if ordinary_only and tag not in (0, 1):
+            raise ValueError("only Replace and LowRankAdd can be rebased")
         if tag in (0, 1) or (tag == 3 and region is not None):
             regions.append(region)
         elif tag == 2:

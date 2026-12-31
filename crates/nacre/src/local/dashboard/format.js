@@ -103,6 +103,16 @@ export function compact(value) {
 export const clock = ms => new Date(Number(ms)).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 export const date = ms => new Date(Number(ms)).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
 
+/** A day as a date field writes it, in the time zone of this computer, and the last second of such a day. */
+export const dayOf = ms => {
+  const day = new Date(Number(ms));
+  return [String(day.getFullYear()).padStart(4, '0'), day.getMonth() + 1, day.getDate()].map(part => String(part).padStart(2, '0')).join('-');
+};
+export function endOfDay(text) {
+  const [, year, month, day] = /^(\d{4})-(\d\d)-(\d\d)$/.exec(text) ?? [];
+  return year ? BigInt(new Date(Number(year), Number(month) - 1, Number(day) + 1).getTime() - 1000) : null;
+}
+
 /** How long ago, in the largest unit that fits. */
 export function ago(ms) {
   const seconds = Math.max(0, Math.floor((Date.now() - Number(ms)) / 1000));

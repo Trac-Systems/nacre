@@ -64,6 +64,7 @@ const ASSETS: &[Asset] = assets![
     "/service.js" JS => "service.js",
     "/state.js" JS => "state.js",
     "/theme.js" JS => "theme.js",
+    "/training-keys.js" JS => "training-keys.js",
     "/training.js" JS => "training.js",
     "/tx.js" JS => "tx.js",
     "/ui.js" JS => "ui.js",

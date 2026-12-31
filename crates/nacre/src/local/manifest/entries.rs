@@ -193,6 +193,27 @@ pub(in crate::local) const LOCAL_ENTRIES: &[LocalEntry] = &[
         "bounded human CLI signing context",
     ),
     LocalEntry::new(
+        "wallet training-access",
+        Some(Role::H),
+        &[],
+        "Ack",
+        "human CLI, private host review",
+    ),
+    LocalEntry::new(
+        "wallet approve-request",
+        Some(Role::H),
+        fields!(id: "H"),
+        "Ack",
+        "human CLI, private terminal",
+    ),
+    LocalEntry::new(
+        "wallet join-request",
+        Some(Role::H),
+        fields!(id: "H"),
+        "Ack",
+        "human CLI, private terminal",
+    ),
+    LocalEntry::new(
         "wallet session-key-new",
         Some(Role::H),
         fields!(account: "H", key_id: "U"),

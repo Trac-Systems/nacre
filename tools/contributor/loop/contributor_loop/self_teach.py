@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+from contextlib import nullcontext
 from fractions import Fraction
 from functools import cache
 from pathlib import Path
@@ -18,6 +19,7 @@ from pathlib import Path
 from . import catalog as exam, chat, distill, evidence, inputs, node, sources, steer, store
 
 DATA_TOOLS = Path(__file__).resolve().parents[2] / "data"
+REFRESH_SECONDS = 120
 SETTINGS = {"steer", "categories", "tokenizer", "interval_seconds", "heldout_fraction", "heldout_tokens"}
 STEERING_FIELDS = {"state", "contributor", "exchange", "transport", "max_tokens", "poll_seconds", "nacre", "data",
                    "timeout_seconds", "remote_contributor", "remote_outbox", "remote_inbox", "instructions",
@@ -92,6 +94,45 @@ class Wait(RuntimeError):
     """The service is waiting for a checked local dependency or operator setting."""
 
 
+def dependency_reason():
+    # The preparer runs under the service interpreter, even with a separate trainer.
+    try:
+        from tokenizers import Tokenizer
+    except ImportError as error:
+        return "Python %s cannot import %s for teacher preparation. Restart with the training environment." % (
+            sys.executable, error.name or "tokenizers")
+    return None
+
+
+def preparation_error(result, fallback):
+    # Only the preparer's own bounded diagnostic belongs in public status.
+    lines = (getattr(result, "stderr", None) or b"").decode(errors="replace").splitlines()
+    for line in reversed(lines):
+        if line.startswith(("prepare: ", "ModuleNotFoundError: ", "ImportError: ")):
+            message = " ".join(line.split())
+            if not re.search(r"(?i)authorization|bearer |api[_-]?key|password|secret|://", message):
+                return Wait(message[:300])
+    return Wait(fallback)
+
+
+def preparation_failure(error, *, refresh=False):
+    if isinstance(error, (Wait, distill.Ended, distill.ConfigError, sources.SourceError)):
+        return str(error), None
+    if isinstance(error, node.NodeError):
+        if error.code == "permission-denied" and (reason := node.permission_reason((error.operation,))):
+            return reason, error.operation
+        code = error.code
+    else:
+        code = type(error).__name__
+    if refresh:
+        if code in ("timeout", "TimeoutExpired"):
+            return "the frozen teacher benchmark check timed out", None
+        if code in ("stale-reference", "wrong-branch", "stale-cursor"):
+            return "the checked point changed during the teacher benchmark check", None
+        return "the frozen teacher set could not be verified against the current exam inventory", None
+    return "teacher preparation dependency failed (%s)" % code, None
+
+
 class Producer:
     def __init__(self, config, contributor, node, clock, stopped, runner=subprocess.run):
         self.config = config
@@ -106,12 +147,32 @@ class Producer:
         self.request_journal = evidence.Journal(contributor, config["env"], config["data"])
         self.catalog_file = os.path.join(config["work"], "teacher-catalog.json")
         self.catalog_lock = threading.Lock()
+        self.lock_file = os.path.join(contributor, "teacher.lock")
+        # Serialize the inventory and export as well as the preparer's own
+        # publication lock. Polling only needs the short stamp lock.
+        self.publish_lock = threading.Lock()
+        self.distilling = False
+        self.refresh_thread = None
+        self.last_refresh = None
+        self.refresh_error = None
+        self.polled_point = None
         self.thread = None
         self.recheck = None
         self.finished = threading.Event()
+        self.steering_stop = None
+        self.shard_warnings = set()
+
+    def report_shard(self, reason):
+        if reason.startswith("Skipped teacher shard ") and reason not in self.shard_warnings:
+            self.shard_warnings.add(reason)
+            self.log.write("teacher-skipped", reason=reason)
 
     def status(self):
-        return store.read_json(self.status_file, {}) or {}
+        status = store.read_json(self.status_file, {}) or {}
+        error = self.refresh_error
+        if error:
+            status.update(reason=error[0], permission=error[1])
+        return status
 
     def reconsider(self):
         if self.recheck is not None and self.recheck.is_alive():
@@ -119,7 +180,7 @@ class Producer:
 
         def recover():
             try:
-                distill.enter_finished(self.config["teacher_dir"], self.contributor, lambda _: None,
+                distill.enter_finished(self.config["teacher_dir"], self.contributor, self.report_shard,
                                        self.request_journal, wait=False)
             except (OSError, ValueError):
                 return
@@ -127,57 +188,114 @@ class Producer:
         self.recheck = threading.Thread(target=recover, name="teacher-source-recovery", daemon=True)
         self.recheck.start()
 
-    def tick(self, recover_only=False):
-        self.invalidate_catalog(recover_only)
+    def tick(self, recover_only=False, *, point=None):
+        if point is None and not recover_only:
+            try:
+                point = self.node.head()
+            except node.NodeError:
+                recover_only = True
+        self.polled_point = None if recover_only else point
+        current = self.invalidate_catalog(self.polled_point)
         if recover_only:
             self.reconsider()
             return
-        if self.thread is not None and self.thread.is_alive():
+        if self.stop_requested() or (self.refresh_thread is not None and self.refresh_thread.is_alive()):
             return
-        if self.clock() < self.status().get("next_at", 0):
+        if ((self.thread is None or not self.thread.is_alive())
+                and self.clock() >= self.status().get("next_at", 0)):
+            self.thread = threading.Thread(target=self.run, name="teacher-producer", daemon=True)
+            self.thread.start()
             return
-        self.thread = threading.Thread(target=self.run, name="teacher-producer", daemon=True)
-        self.thread.start()
+        if (not current and os.path.lexists(self.config["heldout"])
+                and not node.same_point(point, self.last_refresh)):
+            self.refresh_thread = threading.Thread(target=self.refresh_benchmark, args=(point,),
+                                                   name="teacher-benchmark", daemon=True)
+            self.refresh_thread.start()
 
     def clear_catalog(self):
         with self.catalog_lock:
             Path(self.catalog_file).unlink(missing_ok=True)
 
-    def invalidate_catalog(self, unavailable):
-        if not os.path.lexists(self.catalog_file):
-            return
+    def read_stamp(self):
+        raw = store.private_read(self.config["work"], ("teacher-catalog.json",), inputs.REF_BYTES)
+        stamp = store.decode_json(raw)
+        if not isinstance(stamp, dict):
+            raise ValueError("invalid teacher catalog stamp")
+        return stamp
+
+    def invalidate_catalog(self, point):
         with self.catalog_lock:
+            if not os.path.lexists(self.catalog_file):
+                return False
             try:
-                stamp = store.read_json(self.catalog_file, {}) or {}
-                raw = store.private_read(self.contributor, ("exam-catalog.json",), inputs.REF_BYTES)
-                if (not unavailable and isinstance(stamp, dict) and inputs.hash_ok(stamp.get("export_sha256"))
-                        and stamp.get("inventory_sha256") == evidence.sha(raw)
-                        and node.same_point(stamp.get("point"), self.node.head())):
-                    return
-            except (OSError, ValueError, TypeError, KeyError, node.NodeError):
+                stamp = self.read_stamp()
+                if (node.same_point(stamp.get("point"), point)
+                        and inputs.hash_ok(stamp.get("export_sha256"))
+                        and stamp.get("inventory_sha256") == self.binding_digest()):
+                    return True
+            except (OSError, ValueError, TypeError, KeyError):
                 pass
             Path(self.catalog_file).unlink(missing_ok=True)
+            return False
+
+    def refresh_benchmark(self, point):
+        """Check a frozen set without issuing teacher requests or moving the production timer."""
+        if not self.publish_lock.acquire(blocking=False):
+            return
+        try:
+            # During distillation the producer already owns the durable lock.
+            with nullcontext(True) if self.distilling else store.service_lock(self.lock_file) as held:
+                if (not held or self.stop_requested() or not node.same_point(self.polled_point, point)
+                        or self.invalidate_catalog(point)):
+                    return
+                self.last_refresh = point
+                self.refresh_error = None
+                with node.command_budget(min(REFRESH_SECONDS, self.config["caps"]["seconds"])), \
+                        tempfile.TemporaryDirectory(prefix="teacher-refresh-", dir=self.config["work"]) as stage:
+                    options = self.prepare_options()
+                    catalog, at, digest, inventory = self.checked_catalog(stage, expected=point)
+                    self.prepare(catalog, options, {"point": at, "export_sha256": digest, "inventory": inventory},
+                                 refresh=True)
+                    if not os.path.lexists(self.catalog_file):
+                        raise Wait("the frozen teacher set needs its approved sources to check the exam inventory")
+        except (Wait, OSError, ValueError, KeyError, IndexError, TypeError, node.NodeError,
+                subprocess.TimeoutExpired) as error:
+            self.clear_catalog()
+            if not self.stop_requested():
+                self.refresh_error = preparation_failure(error, refresh=True)
+                self.log.write("teacher-wait", reason=self.refresh_error[0])
+        finally:
+            self.publish_lock.release()
+
+    def running(self):
+        return any(thread is not None and thread.is_alive() for thread in (self.thread, self.refresh_thread))
 
     def close(self):
         self.finished.set()
         if self.thread is not None:
             self.thread.join()
+        if self.refresh_thread is not None:
+            self.refresh_thread.join()
+
+    def stop_requested(self):
+        return (self.finished.is_set() or self.stopped()
+                or os.path.lexists(os.path.join(self.config["teacher_dir"], "STOP"))
+                or (self.steering_stop is not None and os.path.lexists(self.steering_stop)))
 
     def run(self):
         reason, completed, permission = None, 0, None
         try:
-            with store.service_lock(os.path.join(self.contributor, "teacher.lock")) as held:
+            with store.service_lock(self.lock_file) as held:
                 if not held:
                     return
                 completed = self.produce()
-        except (Wait, distill.Ended, distill.ConfigError, sources.SourceError) as error:
-            reason = str(error)
-        except node.NodeError as error:
-            if error.code == "permission-denied" and node.permission_reason((error.operation,)):
-                permission = error.operation
-            reason = node.permission_reason((permission,)) or "teacher preparation dependency failed (%s)" % error.code
-        except (OSError, ValueError, TypeError, KeyError, subprocess.TimeoutExpired) as error:
-            reason = "teacher preparation dependency failed (%s)" % type(error).__name__
+        except (Wait, distill.Ended, node.NodeError, OSError, ValueError, TypeError,
+                KeyError, IndexError, subprocess.TimeoutExpired) as error:
+            reason, permission = preparation_failure(error)
+        # A cancelled pass leaves the previous schedule intact, so an already
+        # due producer can resume immediately on restart.
+        if self.stop_requested():
+            return
         prior = self.status()
         failures = min(prior.get("failures", 0) + 1, 16) if reason else 0
         interval = self.settings["interval_seconds"]
@@ -265,7 +383,7 @@ class Producer:
             env = dict(env or os.environ, NACRE_EXAM_INVENTORY_NODE=self.config["nacre"])
         return self.runner(command, capture_output=True, stdin=subprocess.DEVNULL,
                            env=env, umask=0o077,
-                           timeout=timeout or self.config["caps"]["seconds"])
+                           timeout=min(timeout or self.config["caps"]["seconds"], node.command_time_left()))
 
     def binding_digest(self):
         """SHA-256 of the private checked catalog binding as it is now."""
@@ -275,7 +393,7 @@ class Producer:
         if not node.same_point(point, self.node.head()):
             raise node.NodeError("stale-reference", "the checked point changed during exam inventory verification")
 
-    def checked_catalog(self, directory):
+    def checked_catalog(self, directory, *, expected=None):
         catalog = os.path.join(directory, "catalog.jsonl")
         exporter = catalog_exporter()
         if os.path.lexists(catalog):
@@ -283,6 +401,8 @@ class Producer:
 
         def read():
             before = self.node.head()
+            if expected is not None and not node.same_point(before, expected):
+                raise Wait("the checked point changed before the teacher benchmark check")
             height = str(node.number(before["height"]))
             at = dict(before, height=height)
             page = self.node.call("work", "edit-activity", "--source", "head", "--after", height, "--limit", 1)
@@ -368,7 +488,7 @@ class Producer:
 
     def benchmark_binding(self, frozen, point):
         try:
-            stamp = json.loads(store.private_read(self.config["work"], ("teacher-catalog.json",), inputs.REF_BYTES))
+            stamp = self.read_stamp()
             if (stamp.get("generation") != frozen["generation"] or stamp.get("sha256") != frozen["catalog"]
                     or not inputs.hash_ok(stamp.get("export_sha256")) or not node.same_point(stamp.get("point"), point)
                     or stamp.get("inventory_sha256") != self.binding_digest()):
@@ -381,7 +501,7 @@ class Producer:
         reply = self.command("prepare.py", "--help", timeout=30)
         flags = ("--registry", "--evaluate-seq-len", "--evaluate-windows", "--heldout-min-tokens")
         if reply.returncode or any(flag.encode() not in reply.stdout for flag in flags):
-            raise Wait("the installed preparer does not support verified teacher preparation")
+            raise preparation_error(reply, "the installed preparer does not support verified teacher preparation")
         margin = self.config["margin"]
         return ["--registry", sources.path(self.contributor),
                 "--evaluate-seq-len", str(self.config["evaluate_seq_len"]),
@@ -390,12 +510,15 @@ class Producer:
                 "--heldout-fraction", self.settings["heldout_fraction"],
                 "--heldout-tokens", str(self.settings["heldout_tokens"])]
 
-    def prepare(self, catalog, options, binding):
+    def prepare(self, catalog, options, binding, *, refresh=False):
+        if self.stop_requested():
+            return 0
         approvals = inputs.teacher_approvals(self.contributor, self.config["teacher_dir"], self.request_journal)
-        if not approvals or self.finished.is_set() or self.stopped():
+        if not approvals or self.stop_requested():
             if not approvals:
                 self.clear_catalog()
             return 0
+        original = inputs.frozen(self.config, approvals) if refresh else None
         self.check_binding(binding)
         result = self.command("prepare.py", "--add-teacher", self.config["teacher_dir"],
                               "--tokenizer", self.settings["tokenizer"], "--catalog", catalog,
@@ -403,15 +526,15 @@ class Producer:
         try:
             report = json.loads(result.stdout)
         except (ValueError, TypeError):
-            raise Wait("teacher preparation did not return a checked result") from None
+            raise preparation_error(result, "teacher preparation did not return a checked result") from None
         if (not isinstance(report, dict) or result.returncode or report.get("fatal")
                 or report.get("catalog") != binding["export_sha256"]):
-            raise Wait("teacher preparation refused the current generation")
+            raise preparation_error(result, "teacher preparation refused the current generation")
         self.check_binding(binding)
         if os.path.lexists(self.config["heldout"]):
             current = inputs.teacher_approvals(self.contributor, self.config["teacher_dir"], self.request_journal)
             frozen = inputs.frozen(self.config, current)
-            if (report.get("heldout_generation") != frozen["generation"]
+            if ((refresh and frozen != original) or report.get("heldout_generation") != frozen["generation"]
                     or not node.same_point(binding["point"], self.node.head())
                     or self.binding_digest() != self.catalog_binding):
                 raise Wait("the frozen teacher set has not been checked against the current catalog")
@@ -419,51 +542,67 @@ class Producer:
             # The stamp keeps the catalog the held-out set was frozen with; the
             # current export only rechecks that original generation.
             with self.catalog_lock:
+                if self.stop_requested():
+                    return 0
+                if refresh:
+                    node.command_time_left()
+                    if not node.same_point(binding["point"], self.polled_point):
+                        raise Wait("the checked point changed during the teacher benchmark check")
                 store.write_json(self.catalog_file, {**binding, "sha256": frozen["catalog"],
                                                      "inventory_sha256": self.catalog_binding,
                                                      "generation": frozen["generation"], "review": self.review_catalog})
+                self.refresh_error = None
         return len(report.get("added") or {})
 
     def produce(self):
         root = self.config["teacher_dir"]
-        self.invalidate_catalog(False)
+        try:
+            self.invalidate_catalog(self.node.head())
+        except node.NodeError:
+            self.clear_catalog()
+            raise
         os.makedirs(self.settings["output"], mode=0o700, exist_ok=True)
         if not distill.valid_root(self.settings["output"]):
             raise Wait("teacher provisioning requires a private output root")
         os.makedirs(root, mode=0o700, exist_ok=True)
-        distill.enter_finished(root, self.contributor, lambda _: None, self.request_journal)
-        if self.finished.is_set() or self.stopped():
+        distill.enter_finished(root, self.contributor, self.report_shard, self.request_journal)
+        if self.stop_requested():
             return 0
         options = self.prepare_options()
         with tempfile.TemporaryDirectory(prefix="teacher-catalog-", dir=self.config["work"]) as stage:
-            try:
-                catalog, point, digest, inventory = self.checked_catalog(stage)
-            except (Wait, OSError, ValueError, KeyError, TypeError, node.NodeError, subprocess.TimeoutExpired):
-                self.clear_catalog()
-                raise
+            export = None
 
             def refresh():
-                nonlocal catalog, point, digest, inventory
+                nonlocal export
+                head = self.node.head()
                 try:
-                    same = (node.same_point(self.node.head(), point)
-                            and self.binding_digest() == self.catalog_binding)
-                except (OSError, ValueError, node.NodeError):
-                    same = False
-                if not same:
-                    self.clear_catalog()
-                    catalog, point, digest, inventory = self.checked_catalog(stage)
+                    if (export and node.same_point(head, export[1])
+                            and self.binding_digest() == self.catalog_binding):
+                        # A refresh has its own staging directory. Its inventory
+                        # files may have replaced those of this cached export.
+                        self.check_binding({"point": head, "inventory": export[3]})
+                        return export
+                except (OSError, ValueError):
+                    pass
+                self.invalidate_catalog(head)
+                export = None
+                export = self.checked_catalog(stage)
+                return export
 
             def prepare_checked():
-                try:
-                    refresh()
-                    return self.prepare(catalog, options, {"point": point, "export_sha256": digest,
-                                                          "inventory": inventory})
-                except (Wait, OSError, ValueError, KeyError, TypeError, node.NodeError, subprocess.TimeoutExpired):
-                    self.clear_catalog()
-                    raise
+                with self.publish_lock:
+                    try:
+                        catalog, point, digest, inventory = refresh()
+                        return self.prepare(catalog, options, {"point": point, "export_sha256": digest,
+                                                              "inventory": inventory})
+                    except (Wait, OSError, ValueError, KeyError, IndexError, TypeError, node.NodeError,
+                            subprocess.TimeoutExpired):
+                        self.clear_catalog()
+                        raise
 
             count = prepare_checked()
             steer_settings = self.steering_config()
+            self.steering_stop = os.path.join(steer_settings["state"], "STOP")
             categories = distill.load_categories(self.settings["categories"])
             categories["yield_to"] = self.config["steer"]["outbox"]
             if shutil.disk_usage(self.settings["output"]).free <= 2 * chat.MAX_REPLY_BYTES + distill.MAX_SHARD_BYTES:
@@ -482,18 +621,32 @@ class Producer:
             ended = []
             preparation_wait = None
 
+            def before_shard():
+                with self.publish_lock:
+                    refresh()
+
             def published(_):
                 nonlocal count, preparation_wait
+                if self.stop_requested():
+                    return
                 try:
                     count += prepare_checked()
                     preparation_wait = None
                 except (Wait, ValueError, node.NodeError) as error:
                     preparation_wait = type(error).__name__
 
-            distill.run(client, self.contributor, categories, root,
-                        until=self.clock() + self.config["caps"]["seconds"], clock=self.clock,
-                        log=lambda _: None, ended=ended, on_shard=published, before_shard=refresh,
-                        sleep=self.finished.wait)
+            with self.publish_lock:
+                self.distilling = True
+            try:
+                distill.run(client, self.contributor, categories, root,
+                            until=self.clock() + self.config["caps"]["seconds"], clock=self.clock,
+                            log=lambda _: None, ended=ended, on_shard=published, before_shard=before_shard,
+                            sleep=self.finished.wait)
+            finally:
+                with self.publish_lock:
+                    self.distilling = False
+            if self.stop_requested():
+                return count
             if preparation_wait or not count:
                 count += prepare_checked()
             if ended and not count:

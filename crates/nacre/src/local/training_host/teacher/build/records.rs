@@ -1,3 +1,4 @@
+use crate::local::Verification as Verify;
 use std::collections::{BTreeMap, BTreeSet};
 
 use nacre_codec::{Decode, Hash, HashContext, h};
@@ -109,7 +110,7 @@ pub(in super::super) struct Heldout {
 impl Heldout {
     pub(in super::super) fn windows(&self) -> Result<u64, Code> {
         if !(2..=2048).contains(&self.length) || !(1..=100000).contains(&self.windows) {
-            return Err(Code::Unverified);
+            return Err(Verify::HeldoutWindows.refuse());
         }
         let windows = u64::from(self.windows).min(self.targets / u64::from(self.length));
         if windows == 0 {
@@ -124,12 +125,12 @@ impl Heldout {
         inventory: &mut Inventory<'_>,
         excluded: &mut Exclusion,
         tokenizer: &Tokenizer,
-    ) -> Result<&[u8], Code> {
-        let split = self.split.as_ref().ok_or(Code::Unverified)?;
-        let fraction = split.fraction()?;
+    ) -> Result<(), Code> {
+        let split = self.split.as_ref().ok_or_else(|| Verify::Split.refuse())?;
+        split.fraction()?;
         let (tokens, offsets) = self.data(review, inventory)?;
         if split.max_records.is_some() || tokens.len() as u64 / 4 > split.tokens {
-            return Err(Code::Unverified);
+            return Err(Verify::HeldoutCap.refuse());
         }
         let mut texts = BTreeSet::new();
         let mut sequences = BTreeSet::new();
@@ -138,7 +139,7 @@ impl Heldout {
             live(inventory.deadline)?;
             let record = &tokens[pair[0]..pair[1]];
             if record.len() < 13 * 4 || !valid_ids(record) {
-                return Err(Code::Unverified);
+                return Err(Verify::HeldoutIds.refuse());
             }
             let ids = record
                 .as_chunks::<4>()
@@ -154,14 +155,14 @@ impl Heldout {
                 || !texts.insert(text)
                 || !sequences.insert(*blake3::hash(record).as_bytes())
             {
-                return Err(Code::Unverified);
+                return Err(Verify::HeldoutOverlap.refuse());
             }
             records.push((record, text));
         }
         for (record, text) in records {
             excluded.include(record, Some(text));
         }
-        Ok(fraction)
+        Ok(())
     }
 
     fn check_header(&self, review: &Review) -> Result<(), Code> {
@@ -187,14 +188,17 @@ impl Heldout {
         let offsets = offsets(&inventory.read(Kind::Index, self.index)?, tokens.len())?;
         let expected = tokens.len() as u64 / 4 - (offsets.len() as u64 - 1);
         if self.targets != expected {
-            return Err(Code::Unverified);
+            return Err(Verify::TargetCount.refuse());
         }
         Ok((tokens, offsets))
     }
 }
 
 pub(super) fn heldout(review: &Review, inventory: &mut Inventory<'_>) -> Result<Heldout, Code> {
-    let heldout: Heldout = json(&inventory.read(Kind::Heldout, review.heldout)?)?;
+    let heldout: Heldout = json(
+        &inventory.read(Kind::Heldout, review.heldout)?,
+        Verify::HeldoutSchema,
+    )?;
     heldout.data(review, inventory)?;
     Ok(heldout)
 }
@@ -214,7 +218,8 @@ pub(super) fn check_sources(
                 fetched::check_sources(directory, entries, review, inventory)
             }
         }
-    })?;
+    })
+    .map_err(|code| Verify::SourceRegistry.context(code))?;
     for manifest in &fetched {
         manifest.verify_files(inventory)?;
     }
@@ -237,6 +242,7 @@ pub(super) fn reapprove(
             }
         }
     })
+    .map_err(|code| Verify::SourceRegistry.context(code))
 }
 
 pub(super) fn verify(
@@ -247,8 +253,14 @@ pub(super) fn verify(
     model: &str,
     runs: &[EvidenceRun<'_>],
 ) -> Result<(), Code> {
-    let catalog: Catalog = json(&inventory.read(Kind::Catalog, review.catalog)?)?;
-    let heldout: Heldout = json(&inventory.read(Kind::Heldout, review.heldout)?)?;
+    let catalog: Catalog = json(
+        &inventory.read(Kind::Catalog, review.catalog)?,
+        Verify::CatalogSchema,
+    )?;
+    let heldout: Heldout = json(
+        &inventory.read(Kind::Heldout, review.heldout)?,
+        Verify::HeldoutSchema,
+    )?;
     let tokenizer = node.15.engine().tokenizer;
     if tokenizer.id() != review.tokenizer {
         return Err(Code::StaleReference);
@@ -257,54 +269,60 @@ pub(super) fn verify(
     catalog.check(node, pin, inventory, &mut excluded, &tokenizer)?;
     if review.provision == Provision::Fetched {
         let [run] = runs else {
-            return Err(Code::Unverified);
+            return Err(Verify::ContributorRun.refuse());
         };
-        let envelope = review.steering.as_ref().ok_or(Code::Unverified)?;
+        let envelope = review
+            .steering
+            .as_ref()
+            .ok_or_else(|| Verify::SteeringEnvelope.refuse())?;
         steering(review, model, envelope, run)?;
         return fetched::reproduce(review, &heldout, inventory, &excluded, |text| {
             node.15.encode_text(text)
         });
     }
-    let fraction = heldout.check(review, inventory, &mut excluded, &tokenizer)?;
+    heldout.check(review, inventory, &mut excluded, &tokenizer)?;
     let mut dependencies = BTreeMap::new();
     let mut teacher_runs = 0;
     for (index, run) in runs.iter().enumerate() {
         if run.role == EvidenceRole::Teacher {
             if index != teacher_runs {
-                return Err(Code::Unverified);
+                return Err(Verify::TeacherOrder.refuse());
             }
             teacher_runs += 1;
             for step in &run.steps {
                 if dependencies.insert(step.request, (index, step)).is_some() {
-                    return Err(Code::Unverified);
+                    return Err(Verify::UniqueRequest.refuse());
                 }
             }
         }
     }
     if teacher_runs == 0 {
-        return Err(Code::Unverified);
+        return Err(Verify::TeacherRun.refuse());
     }
     match (review.steering.as_ref(), &runs[teacher_runs..]) {
         (None, []) if review.planning.is_none() => {}
         (Some(envelope), [run]) => steering(review, model, envelope, run)?,
-        _ => return Err(Code::Unverified),
+        _ => return Err(Verify::SteeringRun.refuse()),
     }
     let mut used = BTreeSet::new();
     let mut answered = BTreeSet::new();
     let mut order = Vec::new();
     for source in &review.sources {
         let raw = inventory.read(Kind::Jsonl, source.jsonl)?;
-        let provenance: Value = json(&inventory.read(Kind::Provenance, source.provenance)?)?;
+        let provenance: Value = json(
+            &inventory.read(Kind::Provenance, source.provenance)?,
+            Verify::ProvenanceSchema,
+        )?;
         if raw.len() as u64 != source.source_bytes
             || hex(Sha256::digest(&raw).into()) != source.revision
             || raw.len() > (8 << 20)
         {
-            return Err(Code::Unverified);
+            return Err(Verify::JsonlDigest.refuse());
         }
         let records = std::str::from_utf8(&raw)
-            .map_err(|_| Code::Unverified)?
+            .map_err(|_| Verify::JsonlUtf8.refuse())?
             .lines()
-            .map(|line| json(line.as_bytes()))
+            .map(|line| json(line.as_bytes(), Verify::RecordSchema))
             .collect::<Result<Vec<Record>, _>>()?;
         verify_provenance(source, model, &records, &provenance)?;
         let tokens = inventory.read(Kind::Tokens, source.content)?;
@@ -314,64 +332,67 @@ pub(super) fn verify(
             || source.index_sha256 != <[u8; 32]>::from(Sha256::digest(&index))
             || source.retained.len() + 1 != offsets.len()
         {
-            return Err(Code::Unverified);
+            return Err(Verify::TokenIndex.refuse());
         }
-        check_teacher_retained(source, &records, fraction)?;
+        // Teacher training excludes the actual frozen records above.
+        // The fraction only describes the selection of older generations.
+        check_teacher_retained(source, records.len())?;
         for (&line, pair) in source.retained.iter().zip(offsets.windows(2)) {
             live(inventory.deadline)?;
-            let row = records.get(line).ok_or(Code::Unverified)?;
+            let row = records
+                .get(line)
+                .ok_or_else(|| Verify::RetainedRow.refuse())?;
             let mut steps = Vec::new();
             for id in &row.request_ids {
-                let &(run, step) = dependencies.get(id.as_str()).ok_or(Code::Unverified)?;
+                let &(run, step) = dependencies
+                    .get(id.as_str())
+                    .ok_or_else(|| Verify::RecordRequest.refuse())?;
                 if !order.contains(&run) {
                     order.push(run);
                 }
                 used.insert(step.request);
                 steps.push((run, step));
             }
-            if !answered.insert(steps.last().ok_or(Code::Unverified)?.1.request) {
-                return Err(Code::Unverified);
+            if !answered.insert(
+                steps
+                    .last()
+                    .ok_or_else(|| Verify::AnswerRequest.refuse())?
+                    .1
+                    .request,
+            ) {
+                return Err(Verify::UniqueAnswer.refuse());
             }
             reproduce(source, row, &steps)?;
             let record = &tokens[pair[0]..pair[1]];
-            if excluded.collides(record, nacre_codec::contributor_text::key(&row.text))
-                || !node
-                    .15
-                    .encode_text(&row.text)?
-                    .into_iter()
-                    .flat_map(u32::to_le_bytes)
-                    .eq(record.iter().copied())
+            if excluded.collides(record, nacre_codec::contributor_text::key(&row.text)) {
+                return Err(Verify::RecordOverlap.refuse());
+            }
+            if !node
+                .15
+                .encode_text(&row.text)
+                .map_err(|code| Verify::RecordTokens.context(code))?
+                .into_iter()
+                .flat_map(u32::to_le_bytes)
+                .eq(record.iter().copied())
             {
-                return Err(Code::Unverified);
+                return Err(Verify::RecordTokens.refuse());
             }
         }
     }
-    if used.len() != dependencies.len() || !order.into_iter().eq(0..teacher_runs) {
-        return Err(Code::Unverified);
+    if used.len() != dependencies.len() {
+        return Err(Verify::RunCoverage.refuse());
+    }
+    if !order.into_iter().eq(0..teacher_runs) {
+        return Err(Verify::RunOrder.refuse());
     }
     Ok(())
 }
 
-fn check_teacher_retained(
-    source: &Source,
-    records: &[Record],
-    fraction: &[u8],
-) -> Result<(), Code> {
-    if source
-        .retained
-        .last()
-        .is_some_and(|&line| line >= records.len())
+fn check_teacher_retained(source: &Source, records: usize) -> Result<(), Code> {
+    if source.retained.last().is_some_and(|&line| line >= records)
         || !source.retained.windows(2).all(|pair| pair[0] < pair[1])
     {
-        return Err(Code::Unverified);
-    }
-    for (line, record) in records.iter().enumerate() {
-        let name = record.name(line);
-        if fetched::selected(fraction, &source.id, &name)
-            && source.retained.binary_search(&line).is_ok()
-        {
-            return Err(Code::Unverified);
-        }
+        return Err(Verify::RetainedOrder.refuse());
     }
     Ok(())
 }
@@ -394,9 +415,9 @@ fn verify_provenance(
     let [teacher] = provenance["teacher"]
         .as_array()
         .map(Vec::as_slice)
-        .ok_or(Code::Unverified)?
+        .ok_or_else(|| Verify::ProvenanceTeachers.refuse())?
     else {
-        return Err(Code::Unverified);
+        return Err(Verify::TeacherCount.refuse());
     };
     if teacher["model"] != model
         || provenance["records"] != records.len()
@@ -405,7 +426,7 @@ fn verify_provenance(
             .get("license")
             .is_some_and(|license| license != &source.license)
     {
-        return Err(Code::Unverified);
+        return Err(Verify::ProvenanceHeader.refuse());
     }
     let mut seen = BTreeSet::new();
     let mut ids = Vec::new();
@@ -417,7 +438,7 @@ fn verify_provenance(
             || record.name.as_ref().is_some_and(|name| name.contains('\0'))
             || !names.insert(record.name(index))
         {
-            return Err(Code::Unverified);
+            return Err(Verify::RecordFields.refuse());
         }
         for id in &record.request_ids {
             if seen.insert(id) {
@@ -425,14 +446,16 @@ fn verify_provenance(
             }
         }
     }
-    let observed = teacher["request_ids"].as_array().ok_or(Code::Unverified)?;
+    let observed = teacher["request_ids"]
+        .as_array()
+        .ok_or_else(|| Verify::ProvenanceRequests.refuse())?;
     if observed.len() > 250
         || !observed
             .iter()
             .map(Value::as_str)
             .eq(ids.iter().map(|id| Some(id.as_str())))
     {
-        return Err(Code::Unverified);
+        return Err(Verify::ProvenanceOrder.refuse());
     }
     if let Some(transform) = &source.transform
         && (provenance["category"] != transform.category
@@ -440,7 +463,7 @@ fn verify_provenance(
             || provenance["generator"]["kind"] != "distill"
             || provenance["generator"]["version"] != 1)
     {
-        return Err(Code::Unverified);
+        return Err(Verify::Transform.refuse());
     }
     Ok(())
 }
@@ -457,38 +480,45 @@ fn reproduce(
                 || row.answer.is_some()
                 || row.text != step.reply
             {
-                return Err(Code::Unverified);
+                return Err(Verify::DirectReply.refuse());
             }
         }
         (Some(transform), [(a, batch), (b, answer)])
             if a == b && batch.ordinal < answer.ordinal =>
         {
-            let prompt = row.prompt.as_deref().ok_or(Code::Unverified)?;
+            let prompt = row
+                .prompt
+                .as_deref()
+                .ok_or_else(|| Verify::Prompt.refuse())?;
             if row.category.as_deref() != Some(&transform.category)
                 || !(8..=4000).contains(&prompt.chars().count())
                 || row.text.chars().count() > transform.max_record_chars
             {
-                return Err(Code::Unverified);
+                return Err(Verify::PromptBounds.refuse());
             }
             if !batch_contains(batch.reply, prompt, row.answer.as_deref())? {
-                return Err(Code::Unverified);
+                return Err(Verify::BatchItem.refuse());
             }
-            let job: Value = json(batch.job)?;
-            let messages = job["chat"]["messages"].as_array().ok_or(Code::Unverified)?;
+            let job: Value = json(batch.job, Verify::EvidenceJob)?;
+            let messages = job["chat"]["messages"]
+                .as_array()
+                .ok_or_else(|| Verify::BatchMessages.refuse())?;
             let user = verify_messages(messages, &transform.prompts.system)?;
             if !transform
                 .topics
                 .iter()
                 .any(|topic| matches_prompt_template(&transform.prompts.user, user, topic))
             {
-                return Err(Code::Unverified);
+                return Err(Verify::BatchTemplate.refuse());
             }
-            let job: Value = json(answer.job)?;
-            let messages = job["chat"]["messages"].as_array().ok_or(Code::Unverified)?;
+            let job: Value = json(answer.job, Verify::EvidenceJob)?;
+            let messages = job["chat"]["messages"]
+                .as_array()
+                .ok_or_else(|| Verify::AnswerMessages.refuse())?;
             if verify_messages(messages, &transform.answer.system)?
                 != transform.answer.user.replace("{prompt}", prompt)
             {
-                return Err(Code::Unverified);
+                return Err(Verify::AnswerTemplate.refuse());
             }
             let text = answer.reply.trim();
             let derived = match transform.check {
@@ -505,25 +535,27 @@ fn reproduce(
                 {
                     format!("Problem: {prompt}\n\nSolution:\n{text}")
                 }
-                _ => return Err(Code::Unverified),
+                _ => return Err(Verify::AnswerCheck.refuse()),
             };
             if derived != row.text {
-                return Err(Code::Unverified);
+                return Err(Verify::DerivedText.refuse());
             }
         }
-        _ => return Err(Code::Unverified),
+        _ => return Err(Verify::StepOrder.refuse()),
     }
     Ok(())
 }
 
 fn verify_messages<'a>(messages: &'a [Value], system: &str) -> Result<&'a str, Code> {
     let [first, second] = messages else {
-        return Err(Code::Unverified);
+        return Err(Verify::MessagePair.refuse());
     };
     if first["role"] != "system" || first["content"] != system || second["role"] != "user" {
-        return Err(Code::Unverified);
+        return Err(Verify::MessageRoles.refuse());
     }
-    second["content"].as_str().ok_or(Code::Unverified)
+    second["content"]
+        .as_str()
+        .ok_or_else(|| Verify::UserText.refuse())
 }
 
 fn matches_prompt_template(template: &str, actual: &str, topic: &str) -> bool {
@@ -542,7 +574,7 @@ fn matches_prompt_template(template: &str, actual: &str, topic: &str) -> bool {
 }
 
 fn batch_contains(reply: &str, prompt: &str, expected: Option<&str>) -> Result<bool, Code> {
-    let items = list::<&RawValue>(reply).ok_or(Code::Unverified)?;
+    let items = list::<&RawValue>(reply).ok_or_else(|| Verify::BatchList.refuse())?;
     Ok(items.iter().any(|value| {
         let Ok(item) = serde_json::from_str::<PromptItem<'_>>(value.get()) else {
             return false;
@@ -581,9 +613,9 @@ fn list<'a, T: Deserialize<'a>>(input: &'a str) -> Option<Vec<T>> {
 }
 
 fn conversation(prompt: &str, reply: &str) -> Result<String, Code> {
-    let turns = list::<Value>(reply).ok_or(Code::Unverified)?;
+    let turns = list::<Value>(reply).ok_or_else(|| Verify::ConversationList.refuse())?;
     if !matches!(turns.len(), 1 | 3 | 5 | 7 | 9) {
-        return Err(Code::Unverified);
+        return Err(Verify::TurnCount.refuse());
     }
     let mut out = format!("User: {prompt}");
     let key = nacre_codec::contributor_text::key;
@@ -597,13 +629,13 @@ fn conversation(prompt: &str, reply: &str) -> Result<String, Code> {
         let text = turn["content"]
             .as_str()
             .map(str::trim)
-            .ok_or(Code::Unverified)?;
+            .ok_or_else(|| Verify::TurnText.refuse())?;
         if turn.as_object().is_none_or(|fields| fields.len() != 2)
             || turn["role"] != role
             || text.is_empty()
             || !seen.insert(key(text))
         {
-            return Err(Code::Unverified);
+            return Err(Verify::Turn.refuse());
         }
         out.push_str(&format!("\n\n{label}: {text}"));
     }
@@ -617,9 +649,12 @@ fn steering(
     run: &EvidenceRun<'_>,
 ) -> Result<(), Code> {
     if run.role != EvidenceRole::Contributor {
-        return Err(Code::Unverified);
+        return Err(Verify::SteeringRole.refuse());
     }
-    let last = run.steps.last().ok_or(Code::Unverified)?;
+    let last = run
+        .steps
+        .last()
+        .ok_or_else(|| Verify::SteeringStep.refuse())?;
     let method = match review.method {
         Method::WeightSpace => "weight-space",
         Method::Gradient => "gradient",
@@ -635,12 +670,14 @@ fn steering(
                 .next()?
                 .ok()
         })
-        .ok_or(Code::Unverified)?;
-    let plan = envelope["plan"].as_object().ok_or(Code::Unverified)?;
+        .ok_or_else(|| Verify::SteeringReply.refuse())?;
+    let plan = envelope["plan"]
+        .as_object()
+        .ok_or_else(|| Verify::PlanObject.refuse())?;
     let sources = plan
         .get("data")
         .and_then(Value::as_array)
-        .ok_or(Code::Unverified)?;
+        .ok_or_else(|| Verify::SteeringData.refuse())?;
     if observed != *envelope
         || !envelope["search"].is_null()
         || !(envelope["propose"].is_null()
@@ -671,36 +708,36 @@ fn steering(
             .enumerate()
             .all(|(ordinal, step)| step.ordinal == ordinal)
     {
-        return Err(Code::Unverified);
+        return Err(Verify::SteeringPlan.refuse());
     }
     for pair in run.steps.windows(2) {
-        let previous: Value = json(pair[0].job)?;
-        let next: Value = json(pair[1].job)?;
+        let previous: Value = json(pair[0].job, Verify::EvidenceJob)?;
+        let next: Value = json(pair[1].job, Verify::EvidenceJob)?;
         let prior: String = pair[0].reply.chars().take(8000).collect();
         let messages = next["chat"]["messages"]
             .as_array()
-            .ok_or(Code::Unverified)?;
+            .ok_or_else(|| Verify::NextMessages.refuse())?;
         let previous = previous["chat"]["messages"]
             .as_array()
-            .ok_or(Code::Unverified)?;
+            .ok_or_else(|| Verify::PriorMessages.refuse())?;
         if messages.len() != 4
             || messages.get(..2) != previous.get(..2)
             || messages[2]["role"] != "assistant"
             || next["chat"]["messages"][2]["content"] != prior
             || messages[3]["role"] != "user"
         {
-            return Err(Code::Unverified);
+            return Err(Verify::SteeringHistory.refuse());
         }
     }
     review
         .planning
         .as_ref()
-        .ok_or(Code::Unverified)?
+        .ok_or_else(|| Verify::Planning.refuse())?
         .verify(review, model, envelope, run)
 }
 
-pub(super) fn json<T: serde::de::DeserializeOwned>(raw: &[u8]) -> Result<T, Code> {
-    serde_json::from_slice(raw).map_err(|_| Code::Unverified)
+pub(super) fn json<T: serde::de::DeserializeOwned>(raw: &[u8], check: Verify) -> Result<T, Code> {
+    serde_json::from_slice(raw).map_err(|_| check.refuse())
 }
 
 fn valid_ids(tokens: &[u8]) -> bool {
@@ -716,7 +753,7 @@ fn offsets(index: &[u8], bytes: usize) -> Result<Vec<usize>, Code> {
             usize::try_from(u64::from_le_bytes(*raw))
                 .ok()
                 .and_then(|offset| offset.checked_mul(4))
-                .ok_or(Code::Unverified)
+                .ok_or_else(|| Verify::OffsetRange.refuse())
         })
         .collect::<Result<Vec<_>, _>>()?;
     if !tail.is_empty()
@@ -725,7 +762,7 @@ fn offsets(index: &[u8], bytes: usize) -> Result<Vec<usize>, Code> {
         || offsets.last() != Some(&bytes)
         || !offsets.windows(2).all(|pair| pair[0] < pair[1])
     {
-        return Err(Code::Unverified);
+        return Err(Verify::Offsets.refuse());
     }
     Ok(offsets)
 }
@@ -805,7 +842,7 @@ impl Catalog {
                     .contributor_document(id, max as usize)
                     .map_err(|error| match error {
                         nacre_order::node::Failure::StagingCapacity(_) => Code::LimitExceeded,
-                        _ => super::read_code(&error),
+                        _ => Verify::CatalogRead.context(super::read_code(&error)),
                     })?;
             inventory.remaining.set(
                 inventory
@@ -815,15 +852,16 @@ impl Catalog {
                     .ok_or(Code::LimitExceeded)?,
             );
             if h(HashContext::ExamDocument, &raw) != id {
-                return Err(Code::Unverified);
+                return Err(Verify::DocumentDigest.refuse());
             }
-            let document =
-                nacre_exam::Document::decode_exact(&raw).map_err(|_| Code::Unverified)?;
+            let document = nacre_exam::Document::decode_exact(&raw)
+                .map_err(|_| Verify::DocumentEncoding.refuse())?;
             include_document(excluded, &document, tokenizer, inventory.remaining_memory())?;
         }
         for item in pin.contributor_opening_documents() {
             live(inventory.deadline)?;
-            let (id, _, document) = item.map_err(|error| super::read_code(&error))?;
+            let (id, _, document) =
+                item.map_err(|error| Verify::OpeningRead.context(super::read_code(&error)))?;
             if ids.insert(id) {
                 excluded
                     .names
@@ -832,7 +870,7 @@ impl Catalog {
             }
         }
         if ids.is_empty() || !ids.into_iter().eq(self.documents.iter().copied()) {
-            return Err(Code::Unverified);
+            return Err(Verify::CatalogEntries.refuse());
         }
         Ok(())
     }
@@ -863,7 +901,7 @@ fn decode_code(error: nacre_text::Error) -> Code {
     match error {
         nacre_text::Error::Invalid("decoded span byte budget")
         | nacre_text::Error::Allocation(_) => Code::LimitExceeded,
-        _ => Code::Unverified,
+        _ => Verify::DecodeTokens.refuse(),
     }
 }
 
@@ -948,26 +986,13 @@ mod tests {
     }
 
     #[test]
-    fn generated_training_excludes_selected_records_even_when_they_do_not_fit() {
-        let mut records = (0..6)
-            .map(|line| {
-                serde_json::from_value(json!({"text":format!("record {line}"),
-                "model":"fixture","request_ids":[format!("request-{line}")]}))
-                .unwrap()
-            })
-            .collect::<Vec<Record>>();
-        let mut source: Source = serde_json::from_value(source("shard-1", &[0])).unwrap();
-        let split: fetched::Split =
-            serde_json::from_value(json!({"fraction":"0.1","tokens":13})).unwrap();
-        let fraction = split.fraction().unwrap();
-        assert_eq!(check_teacher_retained(&source, &records, fraction), Ok(()));
+    fn teacher_training_accepts_later_lines_regardless_of_the_legacy_fraction() {
+        let mut source: Source = serde_json::from_value(source("shard-1", &[0, 5])).unwrap();
+        assert!(fetched::selected(b"1", &source.id, "data.jsonl:5"));
+        assert_eq!(check_teacher_retained(&source, 6), Ok(()));
+        assert_eq!(check_teacher_retained(&source, 5), Err(Code::Unverified));
         source.retained.push(5);
-        assert_eq!(
-            check_teacher_retained(&source, &records, fraction),
-            Err(Code::Unverified)
-        );
-        records[5].name = Some("intro".into());
-        assert_eq!(check_teacher_retained(&source, &records, fraction), Ok(()));
+        assert_eq!(check_teacher_retained(&source, 6), Err(Code::Unverified));
     }
 
     #[test]

@@ -235,7 +235,7 @@ pub(in crate::local) fn run(
     let mut terminal = human_terminal()?;
     let launcher = approved(data)?;
     let root = launcher.root(RootKind::Data)?;
-    let subject = Launcher::subject(launcher.config(), Client::Cli)?;
+    let subject = crate::local::grants::access::prepare(&launcher, &mut terminal)?;
     let id = with_wallet_archive(&launcher, |node, same_archive| {
         let pin = node.read(Select::Head).map_err(startup_failure)?;
         if pin.at() != submission.at {

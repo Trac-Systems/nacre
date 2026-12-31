@@ -316,7 +316,7 @@ impl Launcher {
             Failure::StatusRead {
                 code: Code::PermissionDenied,
                 message: "The dashboard is not approved for this node.",
-                hint: "Add one grant for client dashboard to grants.json in the Nacre config directory. With several, choose one in dashboard.json. The manual has an example.".into(),
+                hint: "Run nacre wallet training-access in a private terminal and reopen the dashboard. With several grants in grants.json, select the dashboard subject in dashboard.json.".into(),
             }
         };
         // A ticket request during a network switch shows its message.

@@ -20,6 +20,7 @@ use super::{
     schema::{self, Shape},
 };
 
+pub(super) mod access;
 mod memory;
 #[cfg(all(test, unix))]
 mod tests;
@@ -465,6 +466,7 @@ pub(crate) struct Issued {
 }
 
 pub(super) struct Grant {
+    pub(super) draft_lease: Option<std::fs::File>,
     pub(super) checked:
         HashMap<&'static str, (Option<nacre_codec::Hash>, super::diagnostic::Checked)>,
     pub subject: Subject,
@@ -535,6 +537,7 @@ impl Grants {
         self.by_id.insert(
             id.clone(),
             Grant {
+                draft_lease: None,
                 checked: HashMap::new(),
                 subject,
                 scope,
@@ -631,6 +634,7 @@ impl Grants {
             return Err(Code::Internal);
         };
         slot.insert(Grant {
+            draft_lease: None,
             checked: HashMap::new(),
             subject,
             scope,

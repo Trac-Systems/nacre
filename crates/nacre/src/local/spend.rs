@@ -98,6 +98,31 @@ pub(crate) struct RequestedBudget {
 }
 
 impl RequestedBudget {
+    pub(super) fn direct(
+        account: Hash,
+        valid_until: u64,
+        quote: &nacre_ledger::TransactionQuote,
+    ) -> Result<Self, Code> {
+        if quote.payer != account || quote.tip != 0 {
+            return Err(Code::PermissionDenied);
+        }
+        Ok(Self {
+            account,
+            key_id: 0,
+            expiry: BudgetExpiry(WorkHeight::new(
+                valid_until.checked_add(1).ok_or(Code::LimitExceeded)?,
+            )),
+            requests: 1,
+            fee_cap: BaseAmount::new(quote.reserve),
+            spend_cap: BaseAmount::new(
+                quote
+                    .deposits
+                    .checked_add(quote.burn)
+                    .ok_or(Code::LimitExceeded)?,
+            ),
+        })
+    }
+
     pub(super) fn from_input(input: &Value) -> Result<Option<Self>, Code> {
         let budget = input.get("budget").or_else(|| {
             input
@@ -212,16 +237,30 @@ pub(super) fn check_human_spend(
     spend: u128,
 ) -> Result<(), Code> {
     let budget = RequestedBudget::from_input(input)?.ok_or(Code::InvalidArgument)?;
-    if budget.account != account || budget.key_id != 0 {
-        return Err(Code::PermissionDenied);
+    budget.check_direct(account, height, reserve, spend)
+}
+
+impl RequestedBudget {
+    pub(super) fn check_direct(
+        &self,
+        account: Hash,
+        height: u64,
+        reserve: u128,
+        spend: u128,
+    ) -> Result<(), Code> {
+        let budget = self;
+        if budget.account != account || budget.key_id != 0 {
+            return Err(Code::PermissionDenied);
+        }
+        if !budget.expiry.permits(WorkHeight::new(height)) {
+            return Err(Code::Expired);
+        }
+        if budget.requests == 0 || reserve > budget.fee_cap.get() || spend > budget.spend_cap.get()
+        {
+            return Err(Code::LimitExceeded);
+        }
+        Ok(())
     }
-    if !budget.expiry.permits(WorkHeight::new(height)) {
-        return Err(Code::Expired);
-    }
-    if budget.requests == 0 || reserve > budget.fee_cap.get() || spend > budget.spend_cap.get() {
-        return Err(Code::LimitExceeded);
-    }
-    Ok(())
 }
 
 /// Check the total fee and principal authorized by a paired terminal filing.

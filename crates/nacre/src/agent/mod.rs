@@ -755,7 +755,10 @@ pub(in crate::local) fn verify_build_evidence(
 ) -> std::result::Result<(), super::manifest::schema::Code> {
     use super::manifest::schema::Code;
 
-    let verify = || -> Result<()> {
+    use crate::local::Verification as Verify;
+
+    let mut check = Verify::EvidenceFixture;
+    let mut verify = || -> Result<()> {
         let models = Models::read(config)
             .map_err(|_| Error::Policy)?
             .ok_or(Error::Policy)?;
@@ -764,9 +767,11 @@ pub(in crate::local) fn verify_build_evidence(
         let fixtures = fixture_tree(data, Some(&mut fixture_ids))?;
         let mut jobs = BTreeSet::new();
         let mut requests = BTreeSet::new();
+        check = Verify::EvidenceArchive;
         Scheduler(config).update(|state| {
             same_list(config, &models)?;
             for run in runs {
+                check = Verify::JobBinding;
                 if !identifier(run.id) || !jobs.insert(run.id) {
                     return Err(Error::Provenance);
                 }
@@ -805,11 +810,14 @@ pub(in crate::local) fn verify_build_evidence(
                         })
                     })
                     .collect::<Result<Vec<_>>>()?;
+                check = Verify::EvidenceArchive;
                 state.verify_evidence(run.id, role, model, domain, &checked, deadline)?;
                 if role == Role::Contributor {
+                    check = Verify::PlanningRun;
                     state.check_build_run(run.id, checked.len(), planning_window.as_ref())?;
                 }
             }
+            check = Verify::EvidenceFixture;
             if fixture_tree(data, None)? != fixtures {
                 return Err(Error::Provenance);
             }
@@ -819,7 +827,8 @@ pub(in crate::local) fn verify_build_evidence(
     verify().map_err(|error| match error {
         Error::Capacity => Code::LimitExceeded,
         Error::Policy => Code::PermissionDenied,
-        _ => Code::Unverified,
+        Error::Contamination => Verify::FixtureOverlap.refuse(),
+        _ => check.context(Code::Unverified),
     })
 }
 

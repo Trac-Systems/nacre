@@ -196,6 +196,79 @@ impl SignedTx<'_> {
 }
 
 impl UnsignedTx<'_> {
+    /// Size a local single-session change before fixing the fee reserve.
+    /// The work bound counts the maximum proof and actual changed leaves.
+    /// No state from this estimate is installed or used for validation.
+    pub fn session_change_units(
+        &self,
+        opening: &Ledger,
+        height: u64,
+        rate: u128,
+        policy: AuthorityPolicy,
+    ) -> Result<u64, Error> {
+        let action = self.session_change()?;
+        let policy = policy
+            .at_base_rate(rate)
+            .map_err(|_| Error::InvalidValue("deposit rate"))?;
+        let mut scratch = opening.clone();
+        let party = &self.sender().participant;
+        let (proof, _) = participant(&mut scratch, party, &Signer::Master, policy)?;
+        let keys = authority_keys(&scratch, party.account, action)?;
+        let before = scratch.clone();
+        apply_action(
+            &mut scratch,
+            action,
+            party.account,
+            &Signer::Master,
+            height,
+            policy,
+        )?;
+        let signed_len = 2 + self.core.len() + proof + 1;
+        Ok(2000 + 16 * signed_len as u64 + writes(&before, &scratch, &keys, false)?)
+    }
+
+    fn session_change(&self) -> Result<&AuthorityAction, Error> {
+        if self.sponsor().is_some()
+            || self.sender().signer != Signer::Master
+            || self.tip() != 0
+            || !matches!(self.tags(), [3 | 4])
+        {
+            return Err(Error::InvalidValue("expected a direct session change"));
+        }
+        self.authority_action()
+            .ok_or(Error::InvalidValue("missing session change"))
+    }
+
+    /// The private review copy after a successful, fully reserved change.
+    /// This deliberately has no connection to a settlement journal.
+    pub fn preview_session_change(
+        &self,
+        opening: &Ledger,
+        net: Net,
+        height: u64,
+        rate: u128,
+        policy: AuthorityPolicy,
+    ) -> Result<(TransactionQuote, Ledger), Error> {
+        let action = self.session_change()?;
+        let quote = self.quote(opening, net, height, rate, policy)?;
+        let policy = policy
+            .at_base_rate(rate)
+            .map_err(|_| Error::InvalidValue("deposit rate"))?;
+        let mut scratch = opening.clone();
+        let party = &self.sender().participant;
+        participant(&mut scratch, party, &Signer::Master, policy)?;
+        scratch.debit(party.account, quote.reserve)?;
+        apply_action(
+            &mut scratch,
+            action,
+            party.account,
+            &Signer::Master,
+            height,
+            policy,
+        )?;
+        Ok((quote, scratch))
+    }
+
     pub fn quote(
         &self,
         opening: &Ledger,

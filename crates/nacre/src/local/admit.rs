@@ -150,6 +150,7 @@ pub(crate) enum SessionMode {
 }
 
 pub(crate) struct Check<'a, H, I> {
+    pub browser: bool,
     pub identity: &'a Identity<'a, H>,
     pub operation: &'static str,
     pub action_tag: Option<u8>,
@@ -167,6 +168,7 @@ impl<'a, H, I> Check<'a, H, I> {
     pub(crate) fn with_pin<J>(&self, pinned: Option<&'a J>) -> Check<'a, H, J> {
         Check {
             identity: self.identity,
+            browser: self.browser,
             operation: self.operation,
             action_tag: self.action_tag,
             training_tag: self.training_tag,
@@ -1220,6 +1222,7 @@ impl<P: Policy> Admission<P> {
         }
         let check = Check {
             identity: &request.identity,
+            browser: request.browser,
             operation: row.name,
             action_tag: row.tag(),
             training_tag: row.training_tag(),
@@ -1267,7 +1270,9 @@ impl<P: Policy> Admission<P> {
         }
         // Decisions on waiting reviews belong to the person at the node's own
         // dashboard. No bearer, MCP, job or hosted caller reaches them.
-        if approvals::is_route(row.name) && (!request.browser || hosting == Hosting::Hosted) {
+        if (approvals::is_route(row.name) || super::training_keys::is_route(row.name))
+            && (!request.browser || hosting == Hosting::Hosted)
+        {
             return Err(Code::PermissionDenied);
         }
         // MCP and hosted requests need a fresh one-use decision, except the
@@ -1591,6 +1596,16 @@ impl<P: Policy> EffectPermit<'_, P> {
             reservation: charge.reservation.clone(),
             caps: charge.caps.clone(),
         })
+    }
+
+    pub(super) fn draft_session(&self) -> Result<super::training_keys::Browser> {
+        let Identity::Scoped { handle, .. } = &self.request.identity else {
+            return Err(Code::PermissionDenied);
+        };
+        if !self.request.browser || self.hosting == Hosting::Hosted {
+            return Err(Code::PermissionDenied);
+        }
+        self.admission.lock()?.auth.draft_session(handle)
     }
 
     pub(super) fn grant_status(&self) -> Result<Value> {

@@ -1,5 +1,7 @@
 # systemd unit template for the contributor loop on the training machine.
-# Replace @USER@, @PYTHON@, @LOOP@ (this directory), @CONFIG@, @DATA@ (the
+# Set @VENV@ to the absolute training environment directory created in
+# docs/contributor-manual.md. Teacher preparation uses this same Python.
+# Replace @USER@, @LOOP@ (this directory), @CONFIG@, @DATA@ (the
 # node data root), @WORK@, @OUTPUT@ (the private teacher output root),
 # and @EXPORT@ (the approved export root). Set @STOP_TIMEOUT@ to allow an
 # in-flight request or preparation to finish. Choose the caps
@@ -17,7 +19,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 User=@USER@
-ExecStart=@PYTHON@ -I @LOOP@/loop.py daemon --config @CONFIG@
+ExecStart=@VENV@/bin/python -I @LOOP@/loop.py daemon --config @CONFIG@
 Restart=always
 RestartSec=30
 KillMode=mixed

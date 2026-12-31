@@ -3,7 +3,7 @@
 import { ApiError, built, call, read, served } from '/api.js';
 import { coin, info } from '/charts.js';
 import { h, fill, icon } from '/dom.js';
-import { address, count, digits, parseAccount, parseAmount, parseName, short, until, words } from '/format.js';
+import { address, count, digits, endOfDay, parseAccount, parseAmount, parseName, short, until, words } from '/format.js';
 
 // ---- small parts
 
@@ -122,6 +122,7 @@ const WRITING = ['The list is being written right now.', 'Try again in a moment.
 const SHARED = ['The node did not take this.', 'This page may not change it.'];
 const ENDED_ASK = ['This request is over.', 'It ran out, changed or was taken back.'];
 const UNLISTED = { 'permission-denied': ['This page may not read this account.', ''] };
+const NOKEY = ['The key of this computer is not made yet.', 'Run the command first.'];
 const CLOSED = ['Paid answers are not open yet.', 'Nothing was started or sent.'];
 const AGREED = ['This price or account is not agreed for this node.', ''];
 const OVER = ['The approval for serving has ended.', ''];
@@ -193,6 +194,14 @@ const REFUSED = {
     expired: ['The time for the secret is over.', 'The money can only go back now.'], 'invalid-argument': ['The secret does not open this lock.', 'Check it and try again.'],
   },
   'wallet/refund': { ...SETTLED, busy: ['It is too early to refund this lock.', ''], 'invalid-argument': ['This lock cannot be refunded.', ''] },
+  'wallet/training-machines': { unverified: ['The node is still catching up.', 'Try again once it is in sync.'] },
+  'wallet/training-request': {
+    'stale-reference': ['A new block arrived.', 'Choose Prepare for review again.'], 'not-found': ['There is no such account or key any more.', 'A new account needs some money first.'], busy: ['This was added already, or another request is under way.', 'Look at the list of keys first.'],
+    'insufficient-funds': ['This account has not enough money for it.', 'Add money or lower the daily limit.'], 'limit-exceeded': ['Too many keys or requests at once.', 'Cancel a request or remove a key that has ended.'],
+    'invalid-argument': ['The node did not take this.', 'Check the limit, the end and the files.'], expired: ['The end is too early, or a join file is too old.', 'Choose a later end or save the file again.'],
+  },
+  'wallet/training-join': { 'not-found': NOKEY, busy: NOKEY, unavailable: NOKEY, 'human-action-required': NOKEY, expired: ['This request has run out.', 'Prepare a new one.'] },
+  'wallet/training-cancel': { 'not-found': ENDED_ASK, 'stale-reference': ENDED_ASK, busy: ['It is approved already.', 'Revoke the key instead.'] },
   'wallet/swap-plan': { expired: ['Your refund block is too close.', 'Choose one at least two blocks ahead.'] },
   'work/training-control': { 'permission-denied': SHARED },
   'work/source-add': { 'invalid-argument': ['The node did not take this source.', 'Check the link and the version.'], busy: WRITING, 'stale-reference': ['The list changed just now.', 'Review it again.'], 'limit-exceeded': ['The list is full.', ''], 'permission-denied': SHARED },
@@ -447,7 +456,8 @@ let serial = 0;
  * the inputs and returns this field's label, or nothing to leave it out. A
  * field with only a `heading` starts a group, and a `folded` one stays shut. A
  * `part` is any element that belongs between two fields. A `fixed` field shows
- * a value that cannot be changed. A `raw` field keeps spaces at its ends. A
+ * a value that cannot be changed. A `date` is the end of that day here, with
+ * `min` as the first one to choose. A `raw` field keeps spaces at its ends. A
  * `hint` is behind the icon next to the label.
  */
 export function form({ fields, submit, yes, network, tone = 'go', extra, chain }) {
@@ -467,6 +477,7 @@ export function form({ fields, submit, yes, network, tone = 'go', extra, chain }
           ? h('textarea', { ...shared, rows: 3, placeholder: field.example }, field.value)
           : field.kind === 'file' ? h('input', { ...shared, type: 'file' })
             : field.kind === 'time' ? h('input', { ...shared, type: 'datetime-local' })
+              : field.kind === 'date' ? h('input', { ...shared, type: 'date', value: field.value, min: field.min })
             : h('input', { ...shared, type: 'text', inputmode: ['amount', 'number'].includes(field.kind) ? 'decimal' : undefined, placeholder: field.example, value: field.value ?? '', readonly: field.fixed });
     inputs[field.name] = input;
     const text = h('label', { for: key }, field.label);
@@ -541,6 +552,7 @@ const WRONG = {
   account: 'this is not a valid address for this network.',
   payee: 'use an address of this network or a registered name.',
   hash: 'use a 64 character ID.',
+  date: 'choose a day.',
 };
 
 function parse({ kind }, text, network) {
@@ -549,6 +561,7 @@ function parse({ kind }, text, network) {
   if (kind === 'account') return parseAccount(text, network);
   if (kind === 'payee') return parseAccount(text, network) ?? parseName(text, network);
   if (kind === 'time') return Number.isNaN(Date.parse(text)) ? null : BigInt(Math.floor(Date.parse(text) / 1000));
+  if (kind === 'date') return endOfDay(text);
   if (kind === 'hash') return /^[0-9a-f]{64}$/.test(text) ? text : null;
   return text;
 }

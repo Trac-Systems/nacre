@@ -83,8 +83,9 @@ def read_json(path, default=None):
         return default
 
 
-def private_read(root, parts, limit):
-    """Read an owner-only file beneath a private root, without following links."""
+@contextmanager
+def private_file(root, parts, limit):
+    """Open an owner-only file beneath a private root, without following links."""
     directories = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     directory = os.open(root, directories)
     try:
@@ -102,12 +103,17 @@ def private_read(root, parts, limit):
             if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
                     or info.st_nlink != 1 or info.st_mode & 0o077 or info.st_size > limit):
                 raise PermissionError("private regular file required")
-            data = handle.read(limit + 1)
-            if len(data) != info.st_size:
-                raise ValueError("private file changed during read")
-            return data
+            yield handle, info.st_size
     finally:
         os.close(directory)
+
+
+def private_read(root, parts, limit):
+    with private_file(root, parts, limit) as (handle, size):
+        data = handle.read(limit + 1)
+        if len(data) != size:
+            raise ValueError("private file changed during read")
+        return data
 
 
 @contextmanager

@@ -110,6 +110,10 @@ pub(in crate::local) const OPERATIONS: &[Operation] = &[
     // A fresh fixed tab key. The node keeps the secret half.
     op!(L "serve/tab-key-create" [] => Immediate("TabKey"); requires_owner = true),
     op!(R "serve/tab-keys" [] => Page("TabKey"); requires_owner = true),
+    op!(R "wallet/training-machines" [account: "H", limit: ("U"), cursor: ("Text")] => Immediate("TrainingMachines"); requires_owner = true),
+    op!(L "wallet/training-request" [at: "At", account: "H", items: "[TrainingKeyItem,16]"] => Immediate("TrainingRequest"); requires_owner = true),
+    op!(L "wallet/training-join" [id: "H"] => Immediate("TrainingJoin"); requires_owner = true),
+    op!(L "wallet/training-cancel" [id: "H"] => Immediate("Ack"); requires_owner = true),
     op!(R "wallet/accounts" [] => Page("Account"); requires_owner = true),
     op!(L "wallet/watch-add" [account: "H", label: "Label"] => Immediate("Account"); requires_owner = true),
     op!(L "wallet/watch-remove" [account: "H"] => Immediate("Ack"); requires_owner = true),

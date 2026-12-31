@@ -868,13 +868,12 @@ class PrepareTest(unittest.TestCase):
         # A second run keeps the shard it made and adds nothing else.
         again = self.add_teacher(teacher, encode, [self.catalog([])], out, only=["teacher-notes-1"])
         self.assertEqual((again["added"], again["kept"]), ({}, ["teacher-notes-1"]))
-        # Without a held-out set, and no record chosen for one, nothing is prepared.
+        # The teacher minimum is independent of the legacy fraction.
         empty = os.path.join(self.root, "empty")
         report = self.add_teacher(teacher, encode, [self.catalog([])], empty, fraction=1e-12,
                                   existing_fetched=False)
-        self.assertEqual(report["provisional"]["targets"], 0)
-        self.assertFalse(os.path.exists(os.path.join(empty, "heldout")))
-        self.assertEqual(os.listdir(os.path.join(empty, "train")), [])
+        self.assertGreaterEqual(report["heldout"]["targets"], 12)
+        self.assertIn("teacher-notes-1", report["added"])
 
     def teacher_texts(self, tag, count):
         return ["Teacher answer %s%d: %s" % (tag, i, " ".join("%s%d_%d" % (tag, i, j) for j in range(20)))
@@ -884,22 +883,20 @@ class PrepareTest(unittest.TestCase):
         teacher = os.path.join(self.root, "teacher")
         out = Path(self.root) / "self-taught"
         exam = "An exam question about " + " ".join("e%d" % j for j in range(30))
-        chosen = [i for i in range(40) if prepare.split_value("teacher-a", "data.jsonl:%d" % i) < 0.1]
-        self.assertEqual(chosen, [2, 5, 23, 32, 34, 38])
         texts_a = self.teacher_texts("a", 40)
         texts_a[2] = exam
         texts_b = self.teacher_texts("b", 20)
-        texts_b[3] = texts_a[5].upper()
+        texts_b[3] = texts_a[0].upper()
         self.teacher_shard(teacher, "teacher-a", texts_a)
         self.teacher_shard(teacher, "teacher-b", texts_b)
         catalog = [self.catalog([{"id": "x", "text": exam}])]
         report = self.add_teacher(teacher, encode, catalog, out, existing_fetched=False)
-        held = [5, 23, 32, 34, 38]
+        held = [0]
         self.assertEqual(report["rejected"], [])
-        self.assertEqual(report["heldout"]["documents"], 5)
-        self.assertEqual(report["heldout"]["targets"], 5 * 22)
+        self.assertEqual(report["heldout"]["documents"], 1)
+        self.assertEqual(report["heldout"]["targets"], 22)
         self.assertEqual(report["added"], {
-            "teacher-a": {"documents": 34, "tokens": 34 * 23, "removed_near_heldout": 0, "removed_exam": 1},
+            "teacher-a": {"documents": 38, "tokens": 38 * 23, "removed_near_heldout": 1, "removed_exam": 1},
             "teacher-b": {"documents": 19, "tokens": 19 * 23, "removed_near_heldout": 1, "removed_exam": 0}})
         manifest = json.loads((out / "heldout" / "manifest.json").read_bytes())
         self.assertEqual(manifest["origin"], "teacher")
@@ -907,13 +904,13 @@ class PrepareTest(unittest.TestCase):
         self.assertEqual(manifest["exclusions"], [{"source": "teacher-a", "line": 2, "reason": "identity: same text"}])
         self.assertEqual(list(prepare.read_shard(out / "heldout" / "heldout")), [encode(texts_a[i]) for i in held])
         self.assertEqual(list(prepare.read_shard(out / "train" / "teacher-a")),
-                         [encode(t) for i, t in enumerate(texts_a) if i not in chosen])
+                         [encode(t) for i, t in enumerate(texts_a) if i not in (0, 2)])
         self.assertEqual(list(prepare.read_shard(out / "train" / "teacher-b")),
                          [encode(t) for i, t in enumerate(texts_b) if i != 3])
 
         benchmark = {path.name: path.read_bytes() for path in (out / "heldout").iterdir()}
         texts_c = self.teacher_texts("c", 10)
-        texts_c[0] = texts_a[23]
+        texts_c[0] = texts_a[0]
         self.teacher_shard(teacher, "teacher-c", texts_c)
         with self.assertRaisesRegex(ValueError, "split settings differ"):
             self.add_teacher(teacher, encode, catalog, out, fraction=0.5, existing_fetched=False)
@@ -921,20 +918,32 @@ class PrepareTest(unittest.TestCase):
         self.assertNotIn("heldout", again)
         self.assertEqual(again["kept"], ["teacher-a", "teacher-b"])
         self.assertEqual(again["added"]["teacher-c"]["removed_near_heldout"], 1)
+        self.assertEqual(again["added"]["teacher-c"]["documents"], 9)
         self.assertEqual({path.name: path.read_bytes() for path in (out / "heldout").iterdir()}, benchmark)
+
+    def test_an_empty_heldout_folder_is_not_a_frozen_set(self):
+        teacher = os.path.join(self.root, "teacher")
+        out = Path(self.root) / "self-taught"
+        self.teacher_shard(teacher, "teacher-a", self.teacher_texts("a", 40))
+        self.teacher_shard(teacher, "teacher-b", self.teacher_texts("b", 20))
+        (out / "heldout").mkdir(mode=0o700, parents=True)
+        report = self.add_teacher(teacher, encode, [self.catalog([])], out, existing_fetched=False)
+        self.assertEqual(report["rejected"], [])
+        self.assertEqual(sorted(report["added"]), ["teacher-a", "teacher-b"])
+        self.assertTrue((out / "heldout" / "manifest.json").is_file())
 
     def test_the_bootstrap_heldout_cap_counts_after_the_catalog_check(self):
         teacher = os.path.join(self.root, "teacher")
         out = Path(self.root) / "capped"
         exam = "An exam question about " + " ".join("e%d" % j for j in range(30))
         texts = self.teacher_texts("a", 40)
-        texts[2] = exam
+        texts[0] = exam
         self.teacher_shard(teacher, "teacher-a", texts)
         report = self.add_teacher(teacher, encode, [self.catalog([{"id": "x", "text": exam}])], out,
                                   heldout_tokens=23, existing_fetched=False)
         self.assertEqual(report["heldout"]["documents"], 1)
-        self.assertEqual(list(prepare.read_shard(out / "heldout" / "heldout")), [encode(texts[5])])
-        self.assertEqual(report["added"]["teacher-a"]["documents"], 34)
+        self.assertEqual(list(prepare.read_shard(out / "heldout" / "heldout")), [encode(texts[1])])
+        self.assertEqual(report["added"]["teacher-a"]["documents"], 38)
         self.assertEqual(report["added"]["teacher-a"]["removed_exam"], 1)
 
     def named_text(self, source, tag, text, held=True, request="r0"):
@@ -959,6 +968,30 @@ class PrepareTest(unittest.TestCase):
         self.assertFalse(prepare.selected("shard-1", second, prepare.split_fraction(f"0.{exact:064d}")))
         self.assertTrue(prepare.selected("shard-1", second, prepare.split_fraction(f"0.{exact + 1:064d}")))
 
+    def test_fraction_selected_generation_is_reused_and_later_text_is_training(self):
+        teacher, out = Path(self.root) / "teacher", Path(self.root) / "prepared"
+        catalog = [self.catalog([])]
+        self.teacher_shard(teacher, "shard", [], records=[
+            self.named_text("shard", "held", " ".join(f"h{i}" for i in range(13))),
+            self.named_text("shard", "train", "separate eligible words for training data", held=False, request="r1"),
+        ])
+        freeze = prepare.freeze
+
+        def legacy_freeze(*args, **kwargs):
+            kwargs.pop("extra")
+            return freeze(*args, **kwargs)
+
+        with patch.object(prepare, "freeze", legacy_freeze):
+            self.add_teacher(teacher, encode, catalog, out, existing_fetched=False)
+        frozen = {p.name: p.read_bytes() for p in (out / "heldout").iterdir()}
+        self.teacher_shard(teacher, "later", [], records=[
+            self.named_text("later", "would-have-been-held", " ".join(f"t{i}" for i in range(24))),
+        ])
+        report = self.add_teacher(teacher, encode, catalog, out, existing_fetched=False)
+        self.assertEqual(report["kept"], ["shard"])
+        self.assertEqual(report["added"]["later"]["documents"], 1)
+        self.assertEqual(frozen, {p.name: p.read_bytes() for p in (out / "heldout").iterdir()})
+
     def test_two_provisional_batches_and_exact_default_freeze(self):
         teacher = Path(self.root) / "teacher"
         out = Path(self.root) / "accumulated"
@@ -970,7 +1003,7 @@ class PrepareTest(unittest.TestCase):
 
         for i, size in enumerate((30001, 30001, 40097)):
             source = "shard-%d" % i
-            records = [self.named_text(source, "held", f"{i * 40000}:{size}"),
+            records = [self.named_text(source, "held", f"{i * 40000}:{size}", held=False),
                        self.named_text(source, "train", f"{130000 + i * 10}:10", held=False, request="r1")]
             self.teacher_shard(teacher, source, [], records=records)
             report = self.add_teacher(teacher, encoder, catalog, out, existing_fetched=False,
@@ -1068,8 +1101,12 @@ class PrepareTest(unittest.TestCase):
         def encoder(text):
             return encode(text if text != token_copy else held_text)
 
-        report = self.add_teacher(teacher, encoder, [self.catalog([])], out, existing_fetched=False)
-        for source in ("a-earlier", "z-later"):
+        # Freeze first, then add a source earlier in the sort order.
+        report = self.add_teacher(teacher, encoder, [self.catalog([])], out, existing_fetched=False,
+                                  only=["m-middle", "z-later"])
+        earlier = self.add_teacher(teacher, encoder, [self.catalog([])], out, existing_fetched=False,
+                                   only=["a-earlier"])
+        for source, report in (("z-later", report), ("a-earlier", earlier)):
             self.assertEqual(report["added"][source]["removed_near_heldout"], 3)
             self.assertEqual(list(prepare.read_shard(out / "train" / source)), [encode(fresh)])
 

@@ -7,6 +7,18 @@ const HANDLE: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 const LOGS: &str = r#"{ "ok": true, "data": {"items":[{"time_ms":"1","level":"info","text":"line\n\u001b[31m\u009b\u202e"}], "next_cursor":null} }"#;
 const BUSY: &str = r#"{ "ok": false, "error": {"code":"busy","message":"private-marker\u001b[31m","hint":"private-hint","deadline":null} }"#;
 
+#[test]
+fn job_budget_and_training_author_have_distinct_diagnostic_labels() {
+    let value = crate::local::daemon::object([
+        ("work_account", Value::String("11".repeat(32))),
+        ("training_account", Value::String("22".repeat(32))),
+    ]);
+    let output = human_result(&value).unwrap();
+    assert!(output.contains("Local job ID — never send money here"));
+    assert!(output.contains("Training account"));
+    assert!(!output.contains("work_account"));
+}
+
 #[tokio::test]
 async fn failed_send_is_daemon_unavailable() {
     let (stream, peer) = UnixStream::pair().unwrap();

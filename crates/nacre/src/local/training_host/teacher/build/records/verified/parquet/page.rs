@@ -1,3 +1,4 @@
+use crate::local::Verification as Verify;
 use std::{
     borrow::Cow,
     io::{Read, Seek, SeekFrom},
@@ -61,11 +62,11 @@ struct Header {
 }
 
 fn number(fields: &[Option<i32>], index: usize) -> Result<i32, Code> {
-    fields[index].ok_or(Code::Unverified)
+    fields[index].ok_or_else(|| Verify::PageNumber.refuse())
 }
 
 fn count(value: i32) -> Result<u32, Code> {
-    u32::try_from(value).map_err(|_| Code::Unverified)
+    u32::try_from(value).map_err(|_| Verify::PageCount.refuse())
 }
 
 fn payload(input: &mut Compact<'_, impl Read>, id: i16) -> Result<Payload, Code> {
@@ -75,11 +76,13 @@ fn payload(input: &mut Compact<'_, impl Read>, id: i16) -> Result<Payload, Code>
     while let Some((field, kind)) = fields.next(input)? {
         match (id, field, kind) {
             (8, 7, TRUE | FALSE) => compressed = kind == TRUE,
-            (8, 7, _) => return Err(Code::Unverified),
+            (8, 7, _) => return Err(Verify::PageCompression.refuse()),
             (5, 1..=4, I32) | (7, 1..=2, I32) | (8, 1..=6, I32) => {
                 integers[field as usize - 1] = Some(input.integer(I32)? as i32);
             }
-            (5, 1..=4, _) | (7, 1..=2, _) | (8, 1..=6, _) => return Err(Code::Unverified),
+            (5, 1..=4, _) | (7, 1..=2, _) | (8, 1..=6, _) => {
+                return Err(Verify::PageFields.refuse());
+            }
             _ => input.skip(kind)?,
         }
     }
@@ -108,7 +111,7 @@ fn payload(input: &mut Compact<'_, impl Read>, id: i16) -> Result<Payload, Code>
             let nulls = count(get(1)?)?;
             let rows = count(get(2)?)?;
             if rows != values || nulls > rows || get(5)? != 0 {
-                return Err(Code::Unverified);
+                return Err(Verify::PageCounts.refuse());
             }
             Ok(Payload::Data {
                 rows,
@@ -137,23 +140,23 @@ fn header(
         match (id, kind) {
             (1..=4, I32) => integers[id as usize - 1] = Some(input.integer(I32)? as i32),
             (5..=8, STRUCT) if decoded.is_none() => decoded = Some((id, payload(&mut input, id)?)),
-            (1..=8, _) => return Err(Code::Unverified),
+            (1..=8, _) => return Err(Verify::PageHeader.refuse()),
             _ => input.skip(kind)?,
         }
     }
-    let (id, payload) = decoded.ok_or(Code::Unverified)?;
+    let (id, payload) = decoded.ok_or_else(|| Verify::PagePayload.refuse())?;
     match number(&integers, 0)? {
         0 if id == 5 => {}
         1 if id == 6 => {}
         2 if id == 7 => {}
         3 if id == 8 => {}
-        0..=3 => return Err(Code::Unverified),
+        0..=3 => return Err(Verify::PageType.refuse()),
         _ => return Err(Code::Unsupported),
     }
     let expanded = count(number(&integers, 1)?)? as usize;
     let stored = count(number(&integers, 2)?)? as usize;
     if stored as u64 > input.remaining {
-        return Err(Code::Unverified);
+        return Err(Verify::PageStored.refuse());
     }
     Ok((
         Header {
@@ -201,8 +204,8 @@ fn snappy_page<B: From<Vec<u8>> + ChunkReader + 'static>(
         .map_err(|_| Code::Unavailable)?;
     pages
         .get_next_page()
-        .map_err(|_| Code::Unverified)?
-        .ok_or(Code::Unverified)
+        .map_err(|_| Verify::SnappyDecode.refuse())?
+        .ok_or_else(|| Verify::SnappyPage.refuse())
 }
 
 fn expand_snappy(raw: &[u8], expanded: usize) -> Result<Option<Page>, Code> {
@@ -217,7 +220,7 @@ fn expand_snappy(raw: &[u8], expanded: usize) -> Result<Option<Page>, Code> {
         {
             Ok(None)
         } else {
-            Err(Code::Unverified)
+            Err(Verify::SnappyEmpty.refuse())
         };
     }
     // The crate exposes Snappy through its page reader. Supply the checked
@@ -236,7 +239,7 @@ fn expand_snappy(raw: &[u8], expanded: usize) -> Result<Option<Page>, Code> {
     wire.extend_from_slice(raw);
     let page = snappy_page(wire, Page::buffer)?;
     if page.buffer().len() != expanded {
-        return Err(Code::Unverified);
+        return Err(Verify::SnappySize.refuse());
     }
     Ok(Some(page))
 }
@@ -262,7 +265,7 @@ fn body(
         || levels > header.expanded
         || !compressed && header.stored != header.expanded
     {
-        return Err(Code::Unverified);
+        return Err(Verify::PageSize.refuse());
     }
     budget.ratio(header.stored as u64, header.expanded as u64)?;
     budget.charge(header.expanded as u64)?;
@@ -277,7 +280,7 @@ fn body(
             crc.update(block);
         }
         if crc.sum() != expected {
-            return Err(Code::Unverified);
+            return Err(Verify::PageCrc.refuse());
         }
     }
     if compressed {
@@ -322,7 +325,9 @@ enum Run {
 
 fn take<'a>(data: &'a [u8], cursor: &mut usize, bytes: usize) -> Result<&'a [u8], Code> {
     let end = cursor.checked_add(bytes).ok_or(Code::TooLarge)?;
-    let part = data.get(*cursor..end).ok_or(Code::Unverified)?;
+    let part = data
+        .get(*cursor..end)
+        .ok_or_else(|| Verify::PageSlice.refuse())?;
     *cursor = end;
     Ok(part)
 }
@@ -339,13 +344,13 @@ fn varint(data: &[u8], cursor: &mut usize) -> Result<u32, Code> {
             return Ok(value);
         }
     }
-    Err(Code::Unverified)
+    Err(Verify::PageVarint.refuse())
 }
 
 impl Hybrid {
     fn new(width: u8) -> Result<Self, Code> {
         if width > 32 {
-            return Err(Code::Unverified);
+            return Err(Verify::BitWidth.refuse());
         }
         Ok(Self {
             width,
@@ -358,7 +363,7 @@ impl Hybrid {
             let header = varint(data, &mut self.cursor)?;
             let units = header >> 1;
             if units == 0 {
-                return Err(Code::Unverified);
+                return Err(Verify::RunLength.refuse());
             }
             self.run = if header & 1 == 0 {
                 let mut wire = [0; 4];
@@ -366,7 +371,7 @@ impl Hybrid {
                 wire[..width_bytes].copy_from_slice(take(data, &mut self.cursor, width_bytes)?);
                 let value = u32::from_le_bytes(wire);
                 if u64::from(value) >= 1u64 << self.width {
-                    return Err(Code::Unverified);
+                    return Err(Verify::RunValue.refuse());
                 }
                 Run::Repeated {
                     value,
@@ -427,7 +432,7 @@ impl Hybrid {
                     }
             )
         {
-            return Err(Code::Unverified);
+            return Err(Verify::RunEnd.refuse());
         }
         Ok(())
     }
@@ -459,7 +464,9 @@ fn value_range(
 
 fn value(kind: IdType, data: &[u8], limit: u64) -> Result<Cow<'_, str>, Code> {
     let output = match kind {
-        IdType::String => Cow::Borrowed(std::str::from_utf8(data).map_err(|_| Code::Unverified)?),
+        IdType::String => {
+            Cow::Borrowed(std::str::from_utf8(data).map_err(|_| Verify::PageUtf8.refuse())?)
+        }
         IdType::Int32 => {
             Cow::Owned(i32::from_le_bytes(data.try_into().expect("four bytes")).to_string())
         }
@@ -489,7 +496,7 @@ impl Dictionary {
     ) -> Result<Self, Code> {
         let minimum = if kind == IdType::Int64 { 8 } else { 4 };
         if u64::from(count) * minimum > raw.len() as u64 {
-            return Err(Code::Unverified);
+            return Err(Verify::DictionarySize.refuse());
         }
         let mut values = Vec::new();
         resources.vec_room(&mut values, count as usize)?;
@@ -501,7 +508,7 @@ impl Dictionary {
             values.push(range);
         }
         if cursor != raw.len() {
-            return Err(Code::Unverified);
+            return Err(Verify::DictionaryEnd.refuse());
         }
         Ok(Self { raw, values })
     }
@@ -533,7 +540,9 @@ impl DataPage {
                 if definitions != RLE {
                     return Err(Code::Unsupported);
                 }
-                let length = raw.get(..4).ok_or(Code::Unverified)?;
+                let length = raw
+                    .get(..4)
+                    .ok_or_else(|| Verify::DefinitionSize.refuse())?;
                 let length = u32::from_le_bytes(length.try_into().expect("four bytes"));
                 let end = (length as usize).checked_add(4).ok_or(Code::TooLarge)?;
                 (Some(4..end), end, None)
@@ -547,7 +556,7 @@ impl DataPage {
                 levels: 0,
                 ..
             } => (None, 0, Some(0)),
-            Version::Two { .. } => return Err(Code::Unverified),
+            Version::Two { .. } => return Err(Verify::RequiredLevels.refuse()),
         };
         let index = match encoding {
             PLAIN => None,
@@ -560,11 +569,11 @@ impl DataPage {
                 };
                 Some(Hybrid::new(width)?)
             }
-            PLAIN_DICTIONARY | RLE_DICTIONARY => return Err(Code::Unverified),
+            PLAIN_DICTIONARY | RLE_DICTIONARY => return Err(Verify::DictionaryEncoding.refuse()),
             _ => return Err(Code::Unsupported),
         };
         if offset > raw.len() {
-            return Err(Code::Unverified);
+            return Err(Verify::LevelOffset.refuse());
         }
         Ok(Self {
             raw,
@@ -581,7 +590,7 @@ impl DataPage {
 
     fn finish(&self) -> Result<(), Code> {
         if self.expected_nulls.is_some_and(|nulls| nulls != self.nulls) {
-            return Err(Code::Unverified);
+            return Err(Verify::NullCount.refuse());
         }
         if let Some(range) = &self.level_range {
             self.level.finish(range.len())?;
@@ -590,7 +599,7 @@ impl DataPage {
         match &self.index {
             Some(index) => index.finish(bytes),
             None if self.cursor == bytes => Ok(()),
-            None => Err(Code::Unverified),
+            None => Err(Verify::ValueEnd.refuse()),
         }
     }
 
@@ -610,8 +619,11 @@ impl DataPage {
         let raw = &self.raw[self.offset..];
         if let Some(index) = &mut self.index {
             let index = index.next(raw)? as usize;
-            let dict = dictionary.ok_or(Code::Unverified)?;
-            let range = dict.values.get(index).ok_or(Code::Unverified)?;
+            let dict = dictionary.ok_or_else(|| Verify::Dictionary.refuse())?;
+            let range = dict
+                .values
+                .get(index)
+                .ok_or_else(|| Verify::DictionaryIndex.refuse())?;
             // Dictionary borrows are retained by the column between pages.
             return value(kind, &dict.raw[range.clone()], limit).map(Some);
         }
@@ -663,7 +675,7 @@ impl Column {
                     || self.saw_index != self.chunk.index.is_some()
                     || !self.saw_data && !self.chunk.range.is_empty()
                 {
-                    return Err(Code::Unverified);
+                    return Err(Verify::ChunkEnd.refuse());
                 }
                 return Ok(false);
             }
@@ -676,20 +688,20 @@ impl Column {
                         || self.dictionary.is_some()
                         || self.chunk.dictionary != Some(start)
                     {
-                        return Err(Code::Unverified);
+                        return Err(Verify::DictionaryPosition.refuse());
                     }
                     false
                 }
                 Payload::Data { rows, .. } => {
                     if u64::from(*rows) > self.left || !self.saw_data && self.chunk.data != start {
-                        return Err(Code::Unverified);
+                        return Err(Verify::DataPosition.refuse());
                     }
                     self.saw_data = true;
                     true
                 }
                 Payload::Index => {
                     if self.saw_index || self.chunk.index != Some(start) {
-                        return Err(Code::Unverified);
+                        return Err(Verify::IndexPosition.refuse());
                     }
                     self.saw_index = true;
                     false

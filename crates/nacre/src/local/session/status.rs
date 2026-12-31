@@ -23,6 +23,10 @@ pub(in crate::local) fn start(call: Start<'_>) -> Result<Value, Code> {
     let requested = input.get("session").map(selector).transpose()?;
     let mut approved = Vec::new();
     let mut budget = None;
+    let pin = node
+        .0
+        .read_on(read.branch, Select::At(read.at))
+        .map_err(|error| read.execution_error(&error))?;
     for row in node
         .20
         .policy()?
@@ -33,6 +37,23 @@ pub(in crate::local) fn start(call: Start<'_>) -> Result<Value, Code> {
             account: row.account,
             key_id: row.key_id,
         };
+        if crate::local::training_keys::install::is_managed(
+            &node.2,
+            session.account,
+            session.key_id,
+        )? && !matches!(
+            crate::local::training_keys::install::managed(
+                node,
+                &pin,
+                &read.principal,
+                session.account,
+                session.key_id,
+                true
+            ),
+            Ok(Some(_))
+        ) {
+            continue;
+        }
         approved.push((session.account, session.key_id));
         if requested == Some(session) {
             budget = Some(row.limits()?);

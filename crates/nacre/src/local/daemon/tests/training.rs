@@ -689,7 +689,9 @@ async fn exchange(
         .await
         .unwrap();
     task.await.unwrap();
-    serde_json::from_slice(&reply.body).unwrap()
+    let codec = OperationCodec::new(operation).unwrap();
+    let response = Response::decode(reply, |raw| codec.decode_response(raw)).unwrap();
+    serde_json::from_slice(&response.into_safe_bytes().unwrap()).unwrap()
 }
 
 const PREPARE_SCOPE: [&str; 6] = [
@@ -704,25 +706,25 @@ const PREPARE_SCOPE: [&str; 6] = [
 #[cfg(unix)]
 #[tokio::test]
 async fn teacher_profile_builds_once_from_checked_scheduler_and_prepared_data() {
-    teacher_profile_build(None);
+    teacher_profile_build(None).await;
 }
 
 #[cfg(unix)]
 #[tokio::test]
 async fn teacher_build_checks_both_sides_of_the_previous_input_limit() {
     for bytes in [16 << 20, (16 << 20) + 1] {
-        teacher_profile_build(Some(bytes));
+        teacher_profile_build(Some(bytes)).await;
     }
 }
 
 #[cfg(unix)]
 #[tokio::test]
 async fn teacher_build_checks_a_100_145_791_byte_edit() {
-    teacher_profile_build(Some(super::founding_session::LARGE_EDIT_BYTES));
+    teacher_profile_build(Some(super::founding_session::LARGE_EDIT_BYTES)).await;
 }
 
 #[cfg(unix)]
-fn teacher_profile_build(bytes: Option<u64>) {
+async fn teacher_profile_build(bytes: Option<u64>) {
     use nacre_codec::{Encode, Hash, HashContext, VarU64, h};
     use nacre_edit::{DataRef, EditPayload, Kind, Op, Origin, Recipe, Region, Span};
     use sha2::{Digest, Sha256};
@@ -983,8 +985,15 @@ fn teacher_profile_build(bytes: Option<u64>) {
                 &serde_json::to_vec(&changed).unwrap(),
             )
             .unwrap();
-            let refused = dispatch(&admission, &bearer, "work/build", json!({"agent":request}));
+            let refused =
+                exchange(&admission, &bearer, "work/build", &json!({"agent":request})).await;
             assert_eq!(refused["error"]["code"], code, "{refused}");
+            if field == "fit" {
+                assert_eq!(
+                    refused["error"]["message"],
+                    "Could not verify the fitted settings against the requested plan."
+                );
+            }
         }
         let payload = private::read(&staged, "edit-payload.nbe", 1 << 20).unwrap();
         let size = admission
@@ -1227,8 +1236,21 @@ async fn teacher_check_uses_only_the_review_bound_to_its_build() {
     let file = training_input::hex(fixture.content);
     let prepared = private::read(&fixture.stage, &file, 8).unwrap();
     private::replace(&fixture.stage, &file, &[0; 8]).unwrap();
-    assert_eq!(check()["ok"], true);
+    let invalid = check();
+    assert_eq!(invalid["ok"], true);
     assert_eq!(Checks::run_next(&admission).unwrap(), Err(Code::Unverified));
+    let status = exchange(
+        &admission,
+        &bearer,
+        "jobs/status",
+        &json!({"job_id": invalid["data"]["job_id"]}),
+    )
+    .await;
+    assert_eq!(status["data"]["error"], "unverified", "{status}");
+    assert_eq!(
+        status["data"]["message"],
+        "Could not verify the evidence object digest."
+    );
     private::replace(&fixture.stage, &file, &prepared).unwrap();
     private::replace(
         &fixture.contributor,

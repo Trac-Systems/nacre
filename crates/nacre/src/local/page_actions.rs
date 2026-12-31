@@ -46,15 +46,17 @@ pub(in crate::local) const MINING_STOP: &str = "work/mining-stop";
 
 /// The routes only the dashboard's own browser session reaches.
 pub(in crate::local) fn is_route(operation: &str) -> bool {
-    matches!(
-        operation,
-        NEW_ACCOUNT | MINING_SETUP | MINING_START | MINING_STOP
-    )
+    super::training_keys::is_route(operation)
+        || matches!(
+            operation,
+            NEW_ACCOUNT | MINING_SETUP | MINING_START | MINING_STOP
+        )
 }
 
 /// The changes that need the page's explicit confirmation.
 pub(in crate::local) fn confirms(operation: &str) -> bool {
-    matches!(operation, NEW_ACCOUNT | MINING_START | MINING_STOP)
+    super::training_keys::confirms(operation)
+        || matches!(operation, NEW_ACCOUNT | MINING_START | MINING_STOP)
 }
 
 /// The page's own session only. Stopping the miner removes activity, so it
@@ -84,6 +86,9 @@ pub(super) fn admit(node: &Node, check: &Check<'_, (), Intent>) -> Result<Option
     };
     // Refuse before the page asks for a confirmation.
     match check.operation {
+        super::training_keys::REQUEST => {
+            super::training_keys::validate(node, &pin, &local, check.input)?
+        }
         NEW_ACCOUNT => {
             new_wallet_password(&node.2, password(check.input)?)?;
             label(check.input)?;

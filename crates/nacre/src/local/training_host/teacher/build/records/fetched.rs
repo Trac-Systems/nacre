@@ -1,5 +1,6 @@
 //! Reproduce indexed input streams from locally pinned fetch objects.
 
+use crate::local::Verification as Verify;
 use crate::local::roots::Root;
 
 use super::super::super::{Source, check_source_policy_for_size, source_entry, valid_source_id};
@@ -30,7 +31,7 @@ impl Split {
         let digits = self
             .fraction
             .strip_prefix("0.")
-            .ok_or(Code::Unverified)?
+            .ok_or_else(|| Verify::SplitPrefix.refuse())?
             .as_bytes();
         if digits.iter().all(u8::is_ascii_digit)
             && digits.iter().any(|digit| *digit != b'0')
@@ -39,7 +40,7 @@ impl Split {
         {
             Ok(digits)
         } else {
-            Err(Code::Unverified)
+            Err(Verify::SplitBounds.refuse())
         }
     }
 }
@@ -158,7 +159,7 @@ pub(super) fn check_generation(directory: &Root, review: &Review) -> Result<(), 
 
     let raw = super::super::private::read(directory, "fetched-generation.json", 4096)
         .map_err(super::super::storage)?;
-    let generation: Generation = json(&raw)?;
+    let generation: Generation = json(&raw, Verify::EvidenceJson)?;
     if generation.version != 1
         || (generation.network, generation.fork) != (review.network, review.fork)
         || generation.heldout != review.heldout
@@ -176,16 +177,16 @@ impl Manifest {
         }
 
         let raw = inventory.read(Kind::Fetched, digest)?;
-        let manifest = match json::<Version>(&raw)?.version {
+        let manifest = match json::<Version>(&raw, Verify::EvidenceJson)?.version {
             1 => {
                 let Legacy {
                     version: 1,
                     approval,
                     files,
                     git,
-                } = json(&raw)?
+                } = json(&raw, Verify::EvidenceJson)?
                 else {
-                    return Err(Code::Unverified);
+                    return Err(Verify::LegacyVersion.refuse());
                 };
                 Self {
                     approval,
@@ -199,14 +200,15 @@ impl Manifest {
                     approval,
                     fetched_sha256,
                     files,
-                } = json(&raw)?
+                } = json(&raw, Verify::EvidenceJson)?
                 else {
-                    return Err(Code::Unverified);
+                    return Err(Verify::VerifiedVersion.refuse());
                 };
                 if approval.get("size_bytes").is_none() {
-                    return Err(Code::Unverified);
+                    return Err(Verify::SizeField.refuse());
                 }
-                let approval = Approval::deserialize(approval).map_err(|_| Code::Unverified)?;
+                let approval =
+                    Approval::deserialize(approval).map_err(|_| Verify::ApprovalSchema.refuse())?;
                 files.iter().try_for_each(FilePin::check)?;
                 Self {
                     approval,
@@ -231,7 +233,7 @@ impl Manifest {
             || approval.license.trim().is_empty()
             || approval.license_evidence_url.trim().is_empty()
         {
-            return Err(Code::Unverified);
+            return Err(Verify::Approval.refuse());
         }
         let mut paths = BTreeSet::new();
         for (path, digest, bytes, _) in manifest.files() {
@@ -242,11 +244,11 @@ impl Manifest {
                     .get(&digest)
                     .is_none_or(|object| object.kind != Kind::FetchedFile || object.bytes != bytes)
             {
-                return Err(Code::Unverified);
+                return Err(Verify::ManifestFile.refuse());
             }
         }
         if paths.is_empty() {
-            return Err(Code::Unverified);
+            return Err(Verify::ManifestFiles.refuse());
         }
         Ok(manifest)
     }
@@ -346,7 +348,7 @@ impl Manifest {
             fetched_sha256,
         } = &self.input
         else {
-            return Err(Code::Unverified);
+            return Err(Verify::VerifiedInput.refuse());
         };
         let expected = Pin::deserialize(&entry["fetch_pin"]).map_err(|_| Code::PermissionDenied)?;
         let total = expected.check(self.approval.size_bytes)?;
@@ -360,7 +362,7 @@ impl Manifest {
                     && expected.column == staged.column
             })
         {
-            return Err(Code::Unverified);
+            return Err(Verify::FilePins.refuse());
         }
         check_source_policy_for_size(directory, entry, Some(total))?;
         let markers = directory
@@ -371,13 +373,13 @@ impl Manifest {
             super::super::private::read(&markers, &format!("{}.json", self.approval.id), 2 << 20)
                 .map_err(super::super::storage)?;
         if <Hash>::from(Sha256::digest(&raw)) != *fetched_sha256 {
-            return Err(Code::Unverified);
+            return Err(Verify::MarkerDigest.refuse());
         }
         validate_unique_json(&raw)?;
-        let marker: Marker = json(&raw)?;
+        let marker: Marker = json(&raw, Verify::EvidenceJson)?;
         let approval = serde_json::to_value(&self.approval).map_err(|_| Code::Internal)?;
         if marker.version != 2 || marker.approval != approval || marker.files != expected.files {
-            return Err(Code::Unverified);
+            return Err(Verify::Marker.refuse());
         }
         Ok(())
     }
@@ -388,7 +390,7 @@ impl Manifest {
             || source.license != self.approval.license
             || source.source_bytes != bytes
         {
-            return Err(Code::Unverified);
+            return Err(Verify::SourceApproval.refuse());
         }
         Ok(())
     }
@@ -406,7 +408,7 @@ impl Manifest {
             let mut reader = inventory.reader(Kind::FetchedFile, digest)?;
             while reader.read(&mut buffer).map_err(io_code)? != 0 {}
             if reader.finish()? != sha256 {
-                return Err(Code::Unverified);
+                return Err(Verify::FileDigest.refuse());
             }
         }
         Ok(())
@@ -424,10 +426,10 @@ impl GitProof {
         let oid_len = match revision.len() {
             40 => 20,
             64 => 32,
-            _ => return Err(Code::Unverified),
+            _ => return Err(Verify::RevisionWidth.refuse()),
         };
         if git_id("commit", &commit, oid_len) != revision {
-            return Err(Code::Unverified);
+            return Err(Verify::CommitId.refuse());
         }
         let top = std::str::from_utf8(
             commit
@@ -435,26 +437,28 @@ impl GitProof {
                 .next()
                 .unwrap_or_default(),
         )
-        .map_err(|_| Code::Unverified)?
+        .map_err(|_| Verify::CommitEncoding.refuse())?
         .strip_prefix("tree ")
-        .ok_or(Code::Unverified)?;
+        .ok_or_else(|| Verify::TreeHeader.refuse())?;
         let trees = self
             .trees
             .iter()
             .map(|tree| (tree.id.as_str(), tree.digest))
             .collect::<BTreeMap<_, _>>();
         if trees.len() != self.trees.len() {
-            return Err(Code::Unverified);
+            return Err(Verify::UniqueTree.refuse());
         }
         let mut used = BTreeSet::new();
         let mut pending = vec![(String::new(), top.to_owned())];
         let mut files = files.iter();
         while let Some((parent, id)) = pending.pop() {
             live(inventory.deadline)?;
-            let digest = *trees.get(id.as_str()).ok_or(Code::Unverified)?;
+            let digest = *trees
+                .get(id.as_str())
+                .ok_or_else(|| Verify::TreeEntry.refuse())?;
             let tree = inventory.read(Kind::GitObject, digest)?;
             if git_id("tree", &tree, oid_len) != id {
-                return Err(Code::Unverified);
+                return Err(Verify::TreeId.refuse());
             }
             used.insert(digest);
             let entries = tree_entries(&tree, oid_len)?;
@@ -462,15 +466,15 @@ impl GitProof {
                 if matches!(entry.mode, b"100644" | b"100755")
                     && self.extensions.iter().any(|suffix| name.ends_with(suffix))
                 {
-                    let file = files.next().ok_or(Code::Unverified)?;
+                    let file = files.next().ok_or_else(|| Verify::TreeFile.refuse())?;
                     if file.path != format!("{parent}{name}") {
-                        return Err(Code::Unverified);
+                        return Err(Verify::TreePath.refuse());
                     }
                     let bytes = inventory.read(Kind::FetchedFile, file.digest)?;
                     if git_id("blob", &bytes, oid_len) != hex_id(entry.id)
                         || <[u8; 32]>::from(Sha256::digest(&bytes)) != file.sha256
                     {
-                        return Err(Code::Unverified);
+                        return Err(Verify::Blob.refuse());
                     }
                 }
             }
@@ -481,7 +485,7 @@ impl GitProof {
             }
         }
         if files.next().is_some() || used.len() != trees.len() {
-            return Err(Code::Unverified);
+            return Err(Verify::TreeCoverage.refuse());
         }
         Ok(())
     }
@@ -498,18 +502,18 @@ fn tree_entries(mut bytes: &[u8], oid_len: usize) -> Result<BTreeMap<&str, TreeE
         let separator = bytes
             .iter()
             .position(|byte| *byte == b' ')
-            .ok_or(Code::Unverified)?;
+            .ok_or_else(|| Verify::TreeMode.refuse())?;
         let (mode, rest) = bytes.split_at(separator);
         let rest = &rest[1..];
         let end = rest
             .iter()
             .position(|byte| *byte == 0)
-            .ok_or(Code::Unverified)?;
+            .ok_or_else(|| Verify::TreeTerminator.refuse())?;
         let (name, rest) = rest.split_at(end);
-        let name = std::str::from_utf8(name).map_err(|_| Code::Unverified)?;
+        let name = std::str::from_utf8(name).map_err(|_| Verify::TreeUtf8.refuse())?;
         let (id, rest) = rest[1..]
             .split_at_checked(oid_len)
-            .ok_or(Code::Unverified)?;
+            .ok_or_else(|| Verify::TreeIdLength.refuse())?;
         if !matches!(
             mode,
             b"40000" | b"100644" | b"100755" | b"120000" | b"160000"
@@ -517,7 +521,7 @@ fn tree_entries(mut bytes: &[u8], oid_len: usize) -> Result<BTreeMap<&str, TreeE
             || matches!(name, "" | "." | ".." | ".git")
             || entries.insert(name, TreeEntry { mode, id }).is_some()
         {
-            return Err(Code::Unverified);
+            return Err(Verify::TreeName.refuse());
         }
         bytes = rest;
     }
@@ -554,9 +558,12 @@ pub(super) fn check_sources(
     review: &Review,
     inventory: &mut Inventory<'_>,
 ) -> Result<Vec<Manifest>, Code> {
-    let heldout: Heldout = json(&inventory.read(Kind::Heldout, review.heldout)?)?;
+    let heldout: Heldout = json(
+        &inventory.read(Kind::Heldout, review.heldout)?,
+        Verify::HeldoutSchema,
+    )?;
     if heldout.origin != review.provision || heldout.sources.is_empty() {
-        return Err(Code::Unverified);
+        return Err(Verify::FetchedHeldout.refuse());
     }
     let mut manifests = BTreeMap::new();
     for held in &heldout.sources {
@@ -564,14 +571,14 @@ pub(super) fn check_sources(
             .insert(held.id.as_str(), (held.fetched, None))
             .is_some()
         {
-            return Err(Code::Unverified);
+            return Err(Verify::UniqueHeldSource.refuse());
         }
     }
     for source in &review.sources {
-        let digest = source.fetched.ok_or(Code::Unverified)?;
+        let digest = source.fetched.ok_or_else(|| Verify::FetchDigest.refuse())?;
         let slot = manifests.entry(&source.id).or_insert((digest, None));
         if slot.0 != digest {
-            return Err(Code::Unverified);
+            return Err(Verify::SharedManifest.refuse());
         }
         slot.1 = Some(source);
     }
@@ -607,7 +614,7 @@ pub(super) fn check_sources(
         reviewed.push(manifest);
     }
     if newest != review.transform_version {
-        return Err(Code::Unverified);
+        return Err(Verify::TransformVersion.refuse());
     }
     if newest == 2 {
         check_inventory(&heldout, &reviewed, review, inventory)?;
@@ -629,31 +636,38 @@ fn check_inventory(
     inventory: &Inventory<'_>,
 ) -> Result<(), Code> {
     heldout.check_header(review)?;
-    heldout.split.as_ref().ok_or(Code::Unverified)?.fraction()?;
+    heldout
+        .split
+        .as_ref()
+        .ok_or_else(|| Verify::Split.refuse())?
+        .fraction()?;
     if !heldout
         .sources
         .windows(2)
         .all(|pair| pair[0].id < pair[1].id)
     {
-        return Err(Code::Unverified);
+        return Err(Verify::HeldSourceOrder.refuse());
     }
     let ordinals = |items: &[usize]| items.windows(2).all(|pair| pair[0] < pair[1]);
     let count = heldout.sources.iter().try_fold(0u64, |total, source| {
         if !ordinals(&source.retained) {
-            return Err(Code::Unverified);
+            return Err(Verify::HeldRecordOrder.refuse());
         }
         total
             .checked_add(source.retained.len() as u64)
             .ok_or(Code::TooLarge)
     })?;
     if count == 0 {
-        return Err(Code::Unverified);
+        return Err(Verify::HeldRecords.refuse());
     }
     let mut expected = BTreeSet::new();
     let mut require = |kind, digest, bytes: Option<u128>| {
-        let object = inventory.listed.get(&digest).ok_or(Code::Unverified)?;
+        let object = inventory
+            .listed
+            .get(&digest)
+            .ok_or_else(|| Verify::ObjectEntry.refuse())?;
         if object.kind != kind || bytes.is_some_and(|bytes| bytes != u128::from(object.bytes)) {
-            return Err(Code::Unverified);
+            return Err(Verify::ExpectedObject.refuse());
         }
         expected.insert(digest);
         Ok(())
@@ -675,9 +689,13 @@ fn check_inventory(
     }
     for source in &review.sources {
         if !ordinals(&source.retained) || source.retained.is_empty() || source.bytes % 4 != 0 {
-            return Err(Code::Unverified);
+            return Err(Verify::FetchedRows.refuse());
         }
-        require(Kind::Fetched, source.fetched.ok_or(Code::Unverified)?, None)?;
+        require(
+            Kind::Fetched,
+            source.fetched.ok_or_else(|| Verify::FetchDigest.refuse())?,
+            None,
+        )?;
         require(Kind::Tokens, source.content, Some(u128::from(source.bytes)))?;
         require(
             Kind::Index,
@@ -703,7 +721,7 @@ fn check_inventory(
         }
     }
     if expected.len() != inventory.listed.len() {
-        return Err(Code::Unverified);
+        return Err(Verify::InventoryCoverage.refuse());
     }
     Ok(())
 }
@@ -716,7 +734,10 @@ fn documents(
     mut read: impl FnMut(&str, &str) -> Result<(), Code>,
 ) -> Result<(), Code> {
     let path = file.path.as_str();
-    let name = path.rsplit('/').next().ok_or(Code::Unverified)?;
+    let name = path
+        .rsplit('/')
+        .next()
+        .ok_or_else(|| Verify::FetchPath.refuse())?;
     if git {
         if raw.len() <= 1 << 20
             && let Ok(text) = std::str::from_utf8(raw)
@@ -736,23 +757,27 @@ fn documents(
                 Value::String(id) => id.clone(),
                 Value::Number(number) => number.to_string(),
                 Value::Null if value.get("id").is_none() => fallback(),
-                _ => return Err(Code::Unverified),
+                _ => return Err(Verify::DocumentId.refuse()),
             };
             read(&id, text)?;
         }
         Ok(())
     };
     if path.ends_with(".jsonl") {
-        let text = std::str::from_utf8(raw).map_err(|_| Code::Unverified)?;
+        let text = std::str::from_utf8(raw).map_err(|_| Verify::FetchedUtf8.refuse())?;
         for (number, line) in text.lines().enumerate() {
             if let Ok(value) = serde_json::from_str(line) {
                 row(number, &value)?;
             }
         }
     } else if path.ends_with(".json") {
-        let value: Value = json(raw)?;
+        let value: Value = json(raw, Verify::EvidenceJson)?;
         let values = value.as_array().or_else(|| value["data"].as_array());
-        for (number, value) in values.ok_or(Code::Unverified)?.iter().enumerate() {
+        for (number, value) in values
+            .ok_or_else(|| Verify::DocumentList.refuse())?
+            .iter()
+            .enumerate()
+        {
             row(number, value)?;
         }
     } else if path.ends_with(".txt") || path.ends_with(".md") {
@@ -784,7 +809,7 @@ fn visit(
             replay.resources.check(name.len() as u128 + 1024)?;
         }
         if name.contains('\0') || !names.insert(name.to_owned()) {
-            return Err(Code::Unverified);
+            return Err(Verify::UniqueDocument.refuse());
         }
         if split.max_records.is_none_or(|max| (number as u64) < max) {
             record(number, name, text)?;
@@ -797,7 +822,7 @@ fn visit(
             for file in files {
                 let raw = inventory.read(Kind::FetchedFile, file.digest)?;
                 if <Hash>::from(Sha256::digest(&raw)) != file.sha256 {
-                    return Err(Code::Unverified);
+                    return Err(Verify::FileDigest.refuse());
                 }
                 documents(file, &raw, git.is_some(), &mut accept)?;
             }
@@ -819,12 +844,12 @@ fn visit(
                             accept(name, text)
                         })?;
                     if reader.finish()? != file.sha256 {
-                        return Err(Code::Unverified);
+                        return Err(Verify::FileDigest.refuse());
                     }
                     result
                 };
                 if result != file.result {
-                    return Err(Code::Unverified);
+                    return Err(Verify::ReplayResult.refuse());
                 }
             }
         }
@@ -852,12 +877,15 @@ impl<'a> Prepared<'a> {
         let bytes = inventory
             .listed
             .get(&token_hash)
-            .ok_or(Code::Unverified)?
+            .ok_or_else(|| Verify::TokenObject.refuse())?
             .bytes;
-        let index = inventory.listed.get(&index_hash).ok_or(Code::Unverified)?;
+        let index = inventory
+            .listed
+            .get(&index_hash)
+            .ok_or_else(|| Verify::IndexObject.refuse())?;
         let index_bytes = (records as u128 + 1) * 8;
         if bytes % 4 != 0 || u128::from(index.bytes) != index_bytes {
-            return Err(Code::Unverified);
+            return Err(Verify::PreparedSizes.refuse());
         }
         resources.check((2 * BLOCK) as u128 + 256)?;
         let tokens = BufReader::with_capacity(BLOCK, inventory.reader(token_kind, token_hash)?);
@@ -869,7 +897,7 @@ impl<'a> Prepared<'a> {
             consumed: 0,
         };
         if streams.offset()? != 0 {
-            return Err(Code::Unverified);
+            return Err(Verify::FirstOffset.refuse());
         }
         Ok(streams)
     }
@@ -886,14 +914,14 @@ impl<'a> Prepared<'a> {
             .checked_add(wire.len() as u64 / 4)
             .ok_or(Code::TooLarge)?;
         if end > self.words || self.offset()? != end {
-            return Err(Code::Unverified);
+            return Err(Verify::RecordEnd.refuse());
         }
         let mut buffer = [0; BLOCK];
         for chunk in wire.chunks(BLOCK) {
             let buffer = &mut buffer[..chunk.len()];
             self.tokens.read_exact(buffer).map_err(io_code)?;
             if buffer != chunk {
-                return Err(Code::Unverified);
+                return Err(Verify::PreparedTokens.refuse());
             }
         }
         self.consumed = end;
@@ -906,7 +934,7 @@ impl<'a> Prepared<'a> {
             || !self.tokens.fill_buf().map_err(io_code)?.is_empty()
             || !self.index.fill_buf().map_err(io_code)?.is_empty()
         {
-            return Err(Code::Unverified);
+            return Err(Verify::StreamEnd.refuse());
         }
         self.tokens.into_inner().finish()?;
         self.index.into_inner().finish()
@@ -937,12 +965,15 @@ pub(super) fn reproduce(
             .map_err(|_| Code::LimitExceeded)?;
         wire.extend(ids.into_iter().flat_map(u32::to_le_bytes));
         if !valid_ids(&wire) {
-            return Err(Code::Unverified);
+            return Err(Verify::TokenIds.refuse());
         }
         Ok(wire)
     };
     heldout.check_header(review)?;
-    let split = heldout.split.as_ref().ok_or(Code::Unverified)?;
+    let split = heldout
+        .split
+        .as_ref()
+        .ok_or_else(|| Verify::Split.refuse())?;
     let fraction = split.fraction()?;
     let output = std::cell::Cell::new(
         review
@@ -969,14 +1000,14 @@ pub(super) fn reproduce(
         &resources,
     )?;
     if prepared.words.checked_sub(count as u64) != Some(heldout.targets) {
-        return Err(Code::Unverified);
+        return Err(Verify::TargetCount.refuse());
     }
     let mut previous = None;
     let mut frozen = Exclusion::default();
     let mut remaining = split.tokens;
     for held in &heldout.sources {
         if previous.is_some_and(|previous: &str| previous >= held.id.as_str()) {
-            return Err(Code::Unverified);
+            return Err(Verify::HeldSourceOrder.refuse());
         }
         previous = Some(&held.id);
         let manifest = Manifest::read(inventory, held.fetched, &held.id)?;
@@ -1003,7 +1034,7 @@ pub(super) fn reproduce(
                     return Ok(());
                 }
                 if retained.next() != Some(number) {
-                    return Err(Code::Unverified);
+                    return Err(Verify::SelectedHeldout.refuse());
                 }
                 prepared.compare(&wire)?;
                 remaining -= count;
@@ -1016,7 +1047,7 @@ pub(super) fn reproduce(
             },
         )?;
         if retained.next().is_some() {
-            return Err(Code::Unverified);
+            return Err(Verify::HeldoutCoverage.refuse());
         }
     }
     prepared.finish()?;
@@ -1024,7 +1055,7 @@ pub(super) fn reproduce(
     for source in &review.sources {
         let manifest = Manifest::read(
             inventory,
-            source.fetched.ok_or(Code::Unverified)?,
+            source.fetched.ok_or_else(|| Verify::FetchDigest.refuse())?,
             &source.id,
         )?;
         let mut prepared = Prepared::open(
@@ -1036,7 +1067,7 @@ pub(super) fn reproduce(
             &resources,
         )?;
         if source.bytes != prepared.words * 4 {
-            return Err(Code::Unverified);
+            return Err(Verify::PreparedLength.refuse());
         }
         let mut expected = source.retained.iter().copied();
         visit(
@@ -1057,13 +1088,13 @@ pub(super) fn reproduce(
                     return Ok(());
                 }
                 if expected.next() != Some(number) {
-                    return Err(Code::Unverified);
+                    return Err(Verify::SelectedTraining.refuse());
                 }
                 prepared.compare(&wire)
             },
         )?;
         if expected.next().is_some() || prepared.finish()? != source.index_sha256 {
-            return Err(Code::Unverified);
+            return Err(Verify::TrainingCoverage.refuse());
         }
     }
     Ok(())

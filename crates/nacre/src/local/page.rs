@@ -303,7 +303,9 @@ impl Pager {
     }
 
     fn request(&self, principal: &str, codec: &OperationCodec, input: &Value) -> Result<Request> {
-        if !matches!(codec.operation().output, Output::Page(_)) {
+        if !matches!(codec.operation().output, Output::Page(_))
+            && codec.operation().name != super::training_keys::MACHINES
+        {
             return Err(Code::InvalidArgument);
         }
         let limit = input

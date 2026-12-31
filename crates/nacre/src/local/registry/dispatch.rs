@@ -138,6 +138,9 @@ where
     if let Some(hook) = BETWEEN.with(|slot| slot.borrow_mut().take()) {
         hook();
     }
+    let browser = crate::local::training_keys::confirms(operation)
+        .then(|| permit.draft_session())
+        .transpose()?;
     let grant_status = match operation {
         crate::local::session::STATUS => Some(permit.grant_status()?),
         "consent/status" => Some(permit.consent_status()?),
@@ -151,6 +154,7 @@ where
                 input,
                 control: Control {
                     grant_status,
+                    browser,
                     journal,
                     deadline: &mut deadline,
                     local_job,

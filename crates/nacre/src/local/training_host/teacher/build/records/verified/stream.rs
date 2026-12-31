@@ -1,3 +1,4 @@
+use crate::local::Verification as Verify;
 use std::io::{self, BufRead, Read};
 
 use flate2::{Crc, Decompress, FlushDecompress, Status};
@@ -63,7 +64,7 @@ impl<'a, R: BufRead> Stream<'a, R> {
             self.resources.check(0)?;
             let raw = self.input.fill_buf().map_err(io_code)?;
             if raw.is_empty() {
-                return Err(Code::Unverified);
+                return Err(Verify::CompressedEnd.refuse());
             }
             let n = raw.len().min(bytes.len());
             bytes[..n].copy_from_slice(&raw[..n]);
@@ -100,12 +101,12 @@ impl<'a, R: BufRead> Stream<'a, R> {
             match std::str::from_utf8(&self.utf8_tail[..self.tail_len]) {
                 Ok(_) => self.tail_len = 0,
                 Err(error) if error.error_len().is_none() => {}
-                Err(_) => return Err(Code::Unverified),
+                Err(_) => return Err(Verify::Utf8Tail.refuse()),
             }
         }
         if let Err(error) = std::str::from_utf8(bytes) {
             if error.error_len().is_some() {
-                return Err(Code::Unverified);
+                return Err(Verify::DecodedUtf8.refuse());
             }
             let tail = &bytes[error.valid_up_to()..];
             self.utf8_tail[..tail.len()].copy_from_slice(tail);
@@ -119,7 +120,7 @@ impl<'a, R: BufRead> Stream<'a, R> {
         self.exact(&mut header)?;
         let flags = header[3];
         if header[..3] != [0x1f, 0x8b, 8] || flags & 0xe0 != 0 {
-            return Err(Code::Unverified);
+            return Err(Verify::GzipHeader.refuse());
         }
         let mut crc = Crc::new();
         crc.update(&header);
@@ -144,7 +145,7 @@ impl<'a, R: BufRead> Stream<'a, R> {
                 self.resources.check(0)?;
                 let raw = self.input.fill_buf().map_err(io_code)?;
                 if raw.is_empty() {
-                    return Err(Code::Unverified);
+                    return Err(Verify::GzipTerminator.refuse());
                 }
                 let end = raw.iter().position(|byte| *byte == 0);
                 let bytes = end.map_or(raw.len(), |index| index + 1);
@@ -159,7 +160,7 @@ impl<'a, R: BufRead> Stream<'a, R> {
             let mut expected = [0; 2];
             self.exact(&mut expected)?;
             if crc.sum() as u16 != u16::from_le_bytes(expected) {
-                return Err(Code::Unverified);
+                return Err(Verify::GzipCrc.refuse());
             }
         }
         Ok(())
@@ -174,7 +175,7 @@ impl<'a, R: BufRead> Stream<'a, R> {
         if u32::from_le_bytes(*checksum) != crc.sum()
             || u32::from_le_bytes(*size) != self.member_output as u32
         {
-            return Err(Code::Unverified);
+            return Err(Verify::GzipTrailer.refuse());
         }
         Ok(())
     }
@@ -182,7 +183,7 @@ impl<'a, R: BufRead> Stream<'a, R> {
     fn start_member(&mut self) -> Result<bool, Code> {
         if self.input.fill_buf().map_err(io_code)?.is_empty() {
             if self.members == 0 {
-                return Err(Code::Unverified);
+                return Err(Verify::Member.refuse());
             }
             return Ok(false);
         }
@@ -202,7 +203,7 @@ impl<'a, R: BufRead> Stream<'a, R> {
                 let mut header = [0; 4];
                 self.exact(&mut header)?;
                 let [b'B', b'Z', b'h', digit @ b'1'..=b'9'] = header else {
-                    return Err(Code::Unverified);
+                    return Err(Verify::BzipHeader.refuse());
                 };
                 // Small mode uses a 16-bit and a packed 4-bit array per block.
                 self.resources
@@ -210,7 +211,7 @@ impl<'a, R: BufRead> Stream<'a, R> {
                 let mut decoder = bzip2::Decompress::new(true);
                 let status = decoder.decompress(&header, &mut [0]).map_err(bzip_error)?;
                 if status != bzip2::Status::Ok || decoder.total_in() != 4 {
-                    return Err(Code::Unverified);
+                    return Err(Verify::BzipInit.refuse());
                 }
                 self.member = Some(Member::Bzip2(decoder));
             }
@@ -243,7 +244,7 @@ impl<'a, R: BufRead> Stream<'a, R> {
                     let before_out = decoder.total_out();
                     let result = decoder
                         .decompress(raw, bytes, FlushDecompress::None)
-                        .map_err(|_| Code::Unverified)?;
+                        .map_err(|_| Verify::Deflate.refuse())?;
                     let used = usize::try_from(decoder.total_in() - before_in)
                         .map_err(|_| Code::TooLarge)?;
                     let made = usize::try_from(decoder.total_out() - before_out)
@@ -282,7 +283,7 @@ impl<'a, R: BufRead> Stream<'a, R> {
                     .ratio(self.consumed - self.start, self.member_output)?;
                 self.members = self.members.checked_add(1).ok_or(Code::TooLarge)?;
             } else if used == 0 && made == 0 {
-                return Err(Code::Unverified);
+                return Err(Verify::DecodeProgress.refuse());
             }
             if made != 0 {
                 return Ok(made);
@@ -293,7 +294,7 @@ impl<'a, R: BufRead> Stream<'a, R> {
 
 fn bzip_error(error: bzip2::Error) -> Code {
     match error {
-        bzip2::Error::Data | bzip2::Error::DataMagic => Code::Unverified,
+        bzip2::Error::Data | bzip2::Error::DataMagic => Verify::BzipData.refuse(),
         bzip2::Error::Sequence | bzip2::Error::Param => Code::Unavailable,
     }
 }
@@ -305,7 +306,7 @@ impl<R: BufRead> Read for Stream<'_, R> {
         }
         let n = self.decode(bytes).map_err(as_io)?;
         if n == 0 && self.tail_len != 0 {
-            return Err(as_io(Code::Unverified));
+            return Err(as_io(Verify::Utf8End.refuse()));
         }
         Ok(n)
     }

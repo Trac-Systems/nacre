@@ -1,3 +1,4 @@
+use crate::local::Verification as Verify;
 use std::{
     cell::Cell,
     fs::File,
@@ -153,7 +154,7 @@ impl<'a> Checked<'a> {
         if self.consumed != self.bytes
             || read_retry(&mut self.file, &mut [0]).map_err(io_code)? != 0
         {
-            return Err(Code::Unverified);
+            return Err(Verify::ObjectLength.refuse());
         }
         self.unchanged()?;
         let actual = self
@@ -161,7 +162,7 @@ impl<'a> Checked<'a> {
             .as_ref()
             .map_or_else(|| *self.blake.finalize().as_bytes(), Hasher::finalize);
         if actual != self.digest {
-            return Err(Code::Unverified);
+            return Err(Verify::ObjectDigest.refuse());
         }
         Ok(())
     }
@@ -176,7 +177,7 @@ impl<'a> Checked<'a> {
         while self.read(&mut block).map_err(io_code)? != 0 {}
         self.verify()?;
         if <Hash>::from(self.sha256.finalize_reset()) != sha256 {
-            return Err(Code::Unverified);
+            return Err(Verify::SeekDigest.refuse());
         }
         let position = self.bytes;
         Ok(SeekChecked {
@@ -259,7 +260,7 @@ impl Seek for SeekChecked<'_> {
         let target = u64::try_from(target)
             .ok()
             .filter(|&offset| offset <= self.checked.bytes)
-            .ok_or_else(|| as_io(Code::Unverified))?;
+            .ok_or_else(|| as_io(Verify::SeekRange.refuse()))?;
         if target != self.position {
             self.checked.file.seek(SeekFrom::Start(target))?;
             self.position = target;

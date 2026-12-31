@@ -1,3 +1,4 @@
+use crate::local::Verification as Verify;
 use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
@@ -48,14 +49,14 @@ pub(super) fn path_name(path: &str) -> Option<&str> {
 
 impl Format {
     pub(super) fn check(self, path: &str, codec: Codec, column: Option<&str>) -> Result<(), Code> {
-        let basename = path_name(path).ok_or(Code::Unverified)?;
+        let basename = path_name(path).ok_or_else(|| Verify::FetchPath.refuse())?;
         let name = match codec {
             Codec::None => Some(basename),
             Codec::Gzip => basename.strip_suffix(".gz"),
             Codec::Bzip2 => basename.strip_suffix(".bz2"),
             Codec::Unknown => return Err(Code::Unsupported),
         }
-        .ok_or(Code::Unverified)?;
+        .ok_or_else(|| Verify::CompressionSuffix.refuse())?;
         let tree = name == "trees.jsonl" || name.ends_with(".trees.jsonl");
         let matches = match self {
             Self::Text => name.ends_with(".txt") || name.ends_with(".md"),
@@ -80,7 +81,7 @@ impl Format {
             }
         };
         if !matches || self != Self::Parquet && column.is_some() {
-            return Err(Code::Unverified);
+            return Err(Verify::Format.refuse());
         }
         Ok(())
     }
@@ -129,20 +130,20 @@ pub(super) struct Pin {
 impl Pin {
     pub(super) fn check(&self, size: Option<u64>) -> Result<u64, Code> {
         if self.version != 2 || self.files.is_empty() {
-            return Err(Code::Unverified);
+            return Err(Verify::PinVersion.refuse());
         }
         let mut paths = BTreeSet::new();
         let mut total = 0u64;
         for row in &self.files {
             if row.bytes == 0 || !paths.insert(&row.path) {
-                return Err(Code::Unverified);
+                return Err(Verify::PinFiles.refuse());
             }
             row.format
                 .check(&row.path, row.codec, row.column.as_deref())?;
             total = total.checked_add(row.bytes).ok_or(Code::TooLarge)?;
         }
         if size.is_some_and(|size| size != total) {
-            return Err(Code::Unverified);
+            return Err(Verify::PinSize.refuse());
         }
         Ok(total)
     }
@@ -158,9 +159,13 @@ pub(in crate::local) fn validate_fetch_pin(entry: &Value) -> Result<(), Code> {
     }
     let size = match &entry["size_bytes"] {
         Value::Null => None,
-        value => Some(value.as_u64().ok_or(Code::Unverified)?),
+        value => Some(
+            value
+                .as_u64()
+                .ok_or_else(|| Verify::ApprovalSize.refuse())?,
+        ),
     };
-    let pin = Pin::deserialize(candidate).map_err(|_| Code::Unverified)?;
+    let pin = Pin::deserialize(candidate).map_err(|_| Verify::PinSchema.refuse())?;
     pin.check(size).map(|_| ())
 }
 

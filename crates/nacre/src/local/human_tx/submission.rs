@@ -38,6 +38,11 @@ pub(in crate::local) struct Submission {
 }
 
 impl Submission {
+    pub(in crate::local) fn with_memo(mut self, digest: Option<Hash>) -> Self {
+        self.memo = digest.map_or_else(Vec::new, |hash| hash.to_vec());
+        self
+    }
+
     pub fn valid_until(&self) -> u64 {
         self.valid_until
     }

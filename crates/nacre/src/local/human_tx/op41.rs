@@ -69,6 +69,23 @@ pub(in crate::local) fn authorize_submit(
         return Err(Code::PermissionDenied);
     }
     let limits = node.20.limits(principal, check.net, session)?;
+    let managed = crate::local::training_keys::install::managed(
+        node,
+        &pin,
+        principal,
+        session.account,
+        session.key_id,
+        true,
+    )?
+    .is_some();
+    if managed {
+        let dashboard = matches!(check.identity,
+            crate::local::admit::Identity::Scoped { invoking, .. }
+                if invoking.client == crate::local::grants::Client::Dashboard);
+        if !check.browser || check.operation != "wallet/send" || !dashboard {
+            return Err(Code::PermissionDenied);
+        }
+    }
     let core = submission.core_with_actions(
         check.net,
         Signer::Session {
@@ -94,6 +111,10 @@ pub(in crate::local) fn authorize_submit(
             limits,
             debit,
         });
+    }
+    if managed {
+        // Recheck the account, ring, amount and recipients at the signing point.
+        unsigned_debit(&pin, &tx, session)?;
     }
     let bytes = match check.pinned {
         // A live recheck keeps the admitted signature over the same core.

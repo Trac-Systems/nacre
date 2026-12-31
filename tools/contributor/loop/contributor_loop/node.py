@@ -14,6 +14,9 @@ import re
 import shutil
 import subprocess
 import struct
+import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 
 from . import evidence, store
 
@@ -24,6 +27,7 @@ MAX_PAGES = 64
 # A typed error code (spec 13 Code): lowercase words joined by hyphens.
 CODE = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*")
 HASH = re.compile(r"[0-9a-f]{64}")
+_deadline = ContextVar("command_deadline", default=None)
 
 
 class NodeError(RuntimeError):
@@ -32,6 +36,26 @@ class NodeError(RuntimeError):
         self.code = code
         self.reply = reply
         self.operation = operation
+
+
+@contextmanager
+def command_budget(seconds):
+    """Share one deadline across a sequence of CLI calls in the calling thread."""
+    token = _deadline.set(time.monotonic() + seconds)
+    try:
+        yield
+    finally:
+        _deadline.reset(token)
+
+
+def command_time_left():
+    deadline = _deadline.get()
+    if deadline is None:
+        return math.inf
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise NodeError("timeout", "the command deadline expired")
+    return remaining
 
 
 STANDING_OPERATIONS = frozenset({
@@ -61,7 +85,7 @@ class Node:
         command = [self.binary, "--json", "--data", self.data, *[str(a) for a in args]]
         try:
             done = self.runner(command, capture_output=True, env=self.env,
-                               timeout=timeout or self.timeout, stdin=subprocess.DEVNULL)
+                               timeout=min(timeout or self.timeout, command_time_left()), stdin=subprocess.DEVNULL)
         except subprocess.TimeoutExpired:
             raise NodeError("timeout", "nacre %s did not answer in time" % " ".join(map(str, args[:2])))
         except OSError as error:

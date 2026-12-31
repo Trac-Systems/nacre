@@ -584,6 +584,10 @@ fn mining() -> Value {
     json!({"waits":waits,"works":works})
 }
 
+fn join_file() -> Vec<u8> {
+    (0..2_300u32).map(|at| (at % 251) as u8).collect()
+}
+
 #[test]
 fn the_page_and_the_node_agree_on_bytes() {
     let actions = actions();
@@ -640,6 +644,12 @@ fn the_page_and_the_node_agree_on_bytes() {
         },
         // The same bytes with a first scored place that the network refuses.
         "early":text(&early()),
+        // The code of a computer that joins, from the bytes of its file. Any
+        // bytes will do, and these fill more than one chunk of the hash.
+        "join":{
+            "file":text(&join_file()),
+            "code":hex(blake3::derive_key("nacre/local/training-join/v1", &join_file())),
+        },
         "warnings":warnings(),
         "mining":mining(),
     });

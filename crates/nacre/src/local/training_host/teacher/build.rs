@@ -1,3 +1,4 @@
+use crate::local::Verification as Verify;
 use std::{
     cell::Cell,
     collections::{BTreeMap, BTreeSet},
@@ -137,7 +138,7 @@ pub(in super::super) fn admit(
     let pin = node
         .0
         .read(Select::Head)
-        .map_err(|error| read_code(&error))?;
+        .map_err(|error| Verify::BranchRead.context(read_code(&error)))?;
     let staged = Staged::read(node, who.principal, &grant, &pin, payload)?;
     recheck(node, &pin, &staged, None)?;
     let digest = staged.digest;
@@ -216,7 +217,7 @@ fn check_roles(node: &Node, review: &Review, model: &str) -> Result<(), Code> {
                 }
         }
     } {
-        return Err(Code::Unverified);
+        return Err(Verify::RunRoles.refuse());
     }
     let config = node
         .13
@@ -287,9 +288,14 @@ pub(in super::super) fn execute(
     if let Some((dir, _)) = &current.application {
         verify_payload_id(dir, reference, limits.payload_bytes, deadline)?;
     }
-    let payload = VerifiedPayload::teacher(scope, &raw)?;
-    if payload.edit_payload()? != reference {
-        return Err(Code::Unverified);
+    let payload =
+        VerifiedPayload::teacher(scope, &raw).map_err(|code| Verify::BuildReceipt.context(code))?;
+    if payload
+        .edit_payload()
+        .map_err(|code| Verify::BuildReceipt.context(code))?
+        != reference
+    {
+        return Err(Verify::BuiltReference.refuse());
     }
     current.pin_legacy_origin(training, grant.work, pin.at())?;
     if let Some(declaration) = declaration {
@@ -318,6 +324,7 @@ pub(in super::super) fn execute(
     ) {
         Ok(_) => Ok(()),
         Err(code) => {
+            let code = Verify::BuildImport.context(code);
             node.7.fail(&launch.principal, launch.job.id, code)?;
             Err(code)
         }
@@ -402,7 +409,7 @@ fn read_payload(
         .map_err(|_| Code::LimitExceeded)?;
     read_exact_chunks(file, bytes, deadline, |chunk| raw.extend_from_slice(chunk))?;
     if h(HashContext::EditPayload, &raw) != review.payload {
-        return Err(Code::Unverified);
+        return Err(Verify::PayloadDigest.refuse());
     }
     Ok(raw)
 }
@@ -417,7 +424,7 @@ fn verify_payload_id(
     let mut hash = nacre_codec::Hasher::new(HashContext::EditPayload);
     read_exact_chunks(file, bytes, deadline, |chunk| hash.update(chunk))?;
     if hash.finalize() != reference.id() {
-        return Err(Code::Unverified);
+        return Err(Verify::ReopenedDigest.refuse());
     }
     Ok(())
 }
@@ -458,7 +465,7 @@ pub(super) fn recheck<D>(
                     .declaration
                     .declaration()
                     .id(&limits)
-                    .map_err(edit_code)?;
+                    .map_err(|error| Verify::DeclarationEncoding.context(edit_code(error)))?;
                 let (saved, bytes) = saved_declaration(
                     node.13.root()?,
                     scope,
@@ -617,12 +624,11 @@ impl<'a> Inventory<'a> {
             .ok_or(Code::LimitExceeded)?;
         let mut total = 0u64;
         for object in &review.objects {
-            if object.bytes == 0
-                || u128::from(object.bytes) > cap
-                || !files.insert(hex(object.digest))
-                || listed.insert(object.digest, object).is_some()
-            {
-                return Err(Code::Unverified);
+            if object.bytes == 0 || u128::from(object.bytes) > cap {
+                return Err(Verify::ObjectSize.refuse());
+            }
+            if !files.insert(hex(object.digest)) || listed.insert(object.digest, object).is_some() {
+                return Err(Verify::ObjectList.refuse());
             }
             total = total.checked_add(object.bytes).ok_or(Code::LimitExceeded)?;
         }
@@ -652,7 +658,11 @@ impl<'a> Inventory<'a> {
     }
 
     fn read(&mut self, kind: Kind, digest: Hash) -> Result<Vec<u8>, Code> {
-        let bytes = self.listed.get(&digest).ok_or(Code::Unverified)?.bytes;
+        let bytes = self
+            .listed
+            .get(&digest)
+            .ok_or_else(|| Verify::ObjectEntry.refuse())?
+            .bytes;
         let bytes = usize::try_from(bytes).map_err(|_| Code::LimitExceeded)?;
         if bytes > self.remaining_memory() {
             return Err(Code::LimitExceeded);
@@ -691,7 +701,7 @@ impl<'a> Inventory<'a> {
             .listed
             .get(&digest)
             .filter(|object| object.kind == kind)
-            .ok_or(Code::Unverified)?;
+            .ok_or_else(|| Verify::ObjectKind.refuse())?;
         let reader = records::checked::Checked::open(
             self.root,
             kind,
@@ -724,7 +734,7 @@ fn checked_payload<D>(
     let application = node
         .0
         .read_on(pin.snapshot(), Select::At(pin.at()))
-        .map_err(|error| read_code(&error))?;
+        .map_err(|error| Verify::BranchRead.context(read_code(&error)))?;
     let origin = review.origin(node, &application)?;
     let origin_limits = prospective_edit_limits(&origin)?;
     let mut raw = read_payload(
@@ -733,12 +743,13 @@ fn checked_payload<D>(
         origin_limits.payload_bytes.min(limits.payload_bytes),
         deadline,
     )?;
-    let mut edit = EditPayload::decode(&raw, &origin_limits).map_err(edit_code)?;
+    let mut edit = EditPayload::decode(&raw, &origin_limits)
+        .map_err(|error| Verify::PayloadEncoding.context(edit_code(error)))?;
     let original = declaration(&node.0, &origin, &edit)?;
     let version = node
         .0
         .model_at(&origin)
-        .map_err(|error| read_code(&error))?;
+        .map_err(|error| Verify::OriginModel.context(read_code(&error)))?;
     let (model, requests) = recipe::verify(
         review,
         &edit,
@@ -753,7 +764,7 @@ fn checked_payload<D>(
         set_application_flag(&mut raw, &mut edit, later.rebase)?;
         let reference = staged.reference()?;
         if h(HashContext::EditPayload, &raw) != reference.id() {
-            return Err(Code::Unverified);
+            return Err(Verify::ApplicationDigest.refuse());
         }
         verify_payload_id(dir, reference, limits.payload_bytes, deadline)?;
     }
@@ -768,7 +779,7 @@ fn checked_payload<D>(
 
 fn set_application_flag(raw: &mut [u8], edit: &mut EditPayload, rebase: bool) -> Result<(), Code> {
     if edit.rebase || raw.get(..2) != Some(&2u16.to_le_bytes()) || raw.get(3) != Some(&0) {
-        return Err(Code::Unverified);
+        return Err(Verify::RebaseHeader.refuse());
     }
     if rebase {
         if edit.operations.is_empty()
@@ -777,7 +788,7 @@ fn set_application_flag(raw: &mut [u8], edit: &mut EditPayload, rebase: bool) ->
                 .iter()
                 .all(|op| matches!(op, Op::Replace { .. } | Op::LowRankAdd { .. }))
         {
-            return Err(Code::Unverified);
+            return Err(Verify::RebaseOperations.refuse());
         }
         raw[3] = 1;
         edit.rebase = true;
@@ -812,7 +823,12 @@ fn verify(
     let declaration = staged
         .application
         .as_ref()
-        .map(|_| declaration.declaration().encode(limits).map_err(edit_code))
+        .map(|_| {
+            declaration
+                .declaration()
+                .encode(limits)
+                .map_err(|error| Verify::DeclarationEncoding.context(edit_code(error)))
+        })
         .transpose()?;
     let mut backing = Vec::new();
     let mut count = 0usize;
@@ -821,7 +837,7 @@ fn verify(
             .checked_add(run.steps.len())
             .ok_or(Code::LimitExceeded)?;
         if count > 256 || run.steps.is_empty() {
-            return Err(Code::Unverified);
+            return Err(Verify::StepCount.refuse());
         }
         let steps = run
             .steps
@@ -829,7 +845,7 @@ fn verify(
             .map(|step| {
                 let job = inventory.read(Kind::Job, step.job)?;
                 let reply = String::from_utf8(inventory.read(Kind::Reply, step.reply)?)
-                    .map_err(|_| Code::Unverified)?;
+                    .map_err(|_| Verify::ReplyUtf8.refuse())?;
                 Ok((job, reply))
             })
             .collect::<Result<Vec<_>, Code>>()?;
@@ -860,7 +876,7 @@ fn verify(
         .flat_map(|run| run.steps.iter().map(|step| step.request))
         .eq(requests.iter().map(String::as_str))
     {
-        return Err(Code::Unverified);
+        return Err(Verify::RequestOrder.refuse());
     }
     let config = node
         .13
@@ -878,7 +894,7 @@ fn verify(
     )?;
     records::verify(node, pin, review, &mut inventory, &model, &runs)?;
     if inventory.used.len() != inventory.listed.len() {
-        return Err(Code::Unverified);
+        return Err(Verify::UnusedEvidence.refuse());
     }
     records::reapprove(&node.2, review, &approvals)?;
     live(deadline)?;
@@ -893,10 +909,10 @@ fn declaration<S: CatalogSource, D: Clone>(
     let start = pin.at().height.checked_add(1).ok_or(Code::LimitExceeded)?;
     let wire = pin
         .training_wire(start)
-        .map_err(|error| read_code(&error))?;
+        .map_err(|error| Verify::TrialWire.context(read_code(&error)))?;
     let trial = pin
         .training_trial(start)
-        .map_err(|error| read_code(&error))?;
+        .map_err(|error| Verify::TrialSchedule.context(read_code(&error)))?;
     let context = TrialContext {
         anchor: pin.release(),
         rules: rules_at(pin),
@@ -905,11 +921,13 @@ fn declaration<S: CatalogSource, D: Clone>(
         first_inclusion: trial.heights.b,
         last_inclusion: trial.heights.b,
     };
-    let version = node.model_at(pin).map_err(|error| read_code(&error))?;
+    let version = node
+        .model_at(pin)
+        .map_err(|error| Verify::OriginModel.context(read_code(&error)))?;
     payload
         .declaration(pin.at().height, &wire.edit)
         .and_then(|declaration| declaration.check(&version, context, &wire.edit))
-        .map_err(|_| Code::Unverified)
+        .map_err(|_| Verify::Declaration.refuse())
 }
 
 fn verify_path<S: CatalogSource, D: Clone>(
@@ -923,7 +941,7 @@ fn verify_path<S: CatalogSource, D: Clone>(
     if origin.at().height > application.at().height
         || application
             .ancestor(origin.at().height)
-            .map_err(|error| read_code(&error))?
+            .map_err(|error| Verify::BranchRead.context(read_code(&error)))?
             != origin.at()
         || rules_at(origin) != rules_at(application)
     {
@@ -932,11 +950,11 @@ fn verify_path<S: CatalogSource, D: Clone>(
     if origin.at() != application.at()
         && origin
             .manifest()
-            .map_err(|error| read_code(&error))?
+            .map_err(|error| Verify::BranchRead.context(read_code(&error)))?
             .config()
             != application
                 .manifest()
-                .map_err(|error| read_code(&error))?
+                .map_err(|error| Verify::BranchRead.context(read_code(&error)))?
                 .config()
     {
         return Err(Code::StaleReference);
@@ -957,7 +975,7 @@ fn verify_path<S: CatalogSource, D: Clone>(
         live(deadline)?;
         let block = application
             .activity_block(height, &mut remaining)
-            .map_err(|error| read_code(&error))?;
+            .map_err(|error| Verify::BranchRead.context(read_code(&error)))?;
         if block.scheduled_transition || block.rules != rules_at(origin) {
             return Err(Code::StaleReference);
         }
@@ -965,13 +983,13 @@ fn verify_path<S: CatalogSource, D: Clone>(
             live(deadline)?;
             let landed = application
                 .activity_terms(target.commit, Some(&target), &mut remaining)
-                .map_err(|error| read_code(&error))?;
+                .map_err(|error| Verify::BranchRead.context(read_code(&error)))?;
             if !landed.changes.is_empty() {
                 return Err(Code::StaleReference);
             }
             let accesses = application
                 .activity_accesses(&landed, 0..landed.access_count(), &mut remaining)
-                .map_err(|error| read_code(&error))?;
+                .map_err(|error| Verify::BranchRead.context(read_code(&error)))?;
             for (mode, _, binding) in &accesses {
                 let binding = std::slice::from_ref(binding);
                 let result = match mode {

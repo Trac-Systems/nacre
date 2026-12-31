@@ -23,7 +23,10 @@ is the node, the wallet, the command line, an MCP server for agents, a local das
 
 - **Training.** Added capacity must pay for itself in measured improvement. An edit can also earn credit for
   shrinking the model below its previous smallest size while preserving quality. Authors receive their shares
-  in installments, the first after a review period.
+  in installments, the first after a review period. For [first-time training](docs/contributor-manual.md#the-loop),
+  run the service with its virtual environment's Python. Teacher preparation fills the held-out minimum
+  first and reuses an existing frozen set. Check `paused_reason` in `contributor/status.json` when the
+  dashboard shows “Waiting”.
 - **Open record.** Every accepted edit and the verified score change it earned are stored in the chain, so anyone can
   rebuild the model at any height and study how and why it changed.
 - **Checking.** Every node rescores what it needs with the same integer arithmetic, so no node has to trust another.
@@ -85,7 +88,7 @@ The project publishes the network definition here. Join only the network named i
 - **Genesis hash:** `74b06e8b0cf168058703709ca3b620ec76dc64d9ca5f3da4515aae0fb2de1ab2`
 - **Network:** 1, fork 0, profile `nacre`, founded 2026-12-30 at 09:22 UTC (time 1798622520000 ms), with the starting
   work measured for 1,600 hashes per second; from the first block on, work follows the hash power all miners bring
-- **Bundle:** the release asset `nacre-network-bundle` of [v0.0.13](https://github.com/Trac-Systems/nacre/releases/tag/v0.0.13),
+- **Bundle:** the release asset `nacre-network-bundle` of [v0.0.14](https://github.com/Trac-Systems/nacre/releases/tag/v0.0.14),
   a tar archive with SHA-256 `20a169e9b6ccc7636ef38a208f2ac58d24e4884d519d2103989f12e1922f9cea`. Its inventory is the
   asset `nacre-network-bundle.inventory.json`, SHA-256 `ad69adc8daeb584f216e8f120df2051786d94bc4d3e7b64057f0df9879d51ab0`.
 - **Source revision:** `8ce3c794a6dbd46ae5e560234075ce4a481b0a391a46f04b16d87c1b961b165f`
@@ -168,9 +171,9 @@ nacre node provision --data "$HOME/.nacre/data" --bundle BUNDLE --genesis GENESI
 nacre --data "$HOME/.nacre/data" wallet create
 ```
 
-`wallet create` shows your recovery phrase once: write it down and keep it offline. Then list which operations
-each client may use in `~/.nacre/grants.json`. [Grants](SKILL.md#grants) in `SKILL.md` has a ready grant for
-the command line. Start the node. It holds its terminal:
+`wallet create` shows your recovery phrase once: write it down and keep it offline. Fresh setup grants the CLI
+`node/status`, `chain/block` and `chain/tx` for wallet inspection. [Grants](SKILL.md#grants) covers additional
+operations for each client. Start the node. It holds its terminal:
 
 ```sh
 nacre node start --data "$HOME/.nacre/data"
@@ -248,6 +251,16 @@ link it prints. The link works once, for 2 minutes, and a session lasts up to 8 
 page there. The dashboard has a block explorer, your wallet, mining, training and settings, and it lists the
 requests waiting for your approval.
 
+For [key setup](docs/manual.md#create-a-session-key) use the standalone dashboard. Run
+`nacre wallet training-access` yourself in a private terminal for missing permissions, then reopen the page.
+Choose **Train with this machine** or **Set up payments from this page**. Check the funded address, daily
+limit, end and, for payments, recipients. Prepare the request and run `nacre wallet approve-request --id ID`
+on the wallet computer. Wait for the password prompt. Check the terms before typing `yes`. For another
+training computer use `nacre wallet join-request --id ID` there and compare the terminal codes when importing
+the public file. Keys activate independently after checked receipts. A payment needs its own confirmation.
+
+The [Training keys specification](spec/training-keys.md) describes the local approval and installation checks.
+
 ## Safety
 
 - Nacre runs no tool call by itself. Over MCP and AgentHub, only an allowlist of checked public reads runs
@@ -257,9 +270,10 @@ requests waiting for your approval.
   host console. An approval is good for one request within two minutes, and an agent never approves its own
   request.
 - Your main wallet key signs only on the command line on a private terminal. Account rules, recovery, stakes,
-  names, session keys, pledges, fault reports and finality decisions stay there. A payment or filing you approve
-  from the dashboard or an agent is signed by the node with a session key you added for that client, and only
-  within that key's limits.
+  names, session grants, main-key pledges, fault reports and finality decisions stay there. A training session
+  may pledge, register and open edits within its own limits. It cannot pay. A founding registration puts
+  0.04 NACRE at risk even when the fee is zero. Dashboard payments use a separate limited key. Agents explain
+  and wait. They never run human commands, answer prompts, handle secrets or edit protected files.
 - Your recovery phrase, passwords and keys stay on your computer. No command prints a wallet signing key, and no
   agent needs one. `nacre chat key` prints the key of the local chat endpoint: run it yourself on a private
   terminal and never give its output to an agent.

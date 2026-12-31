@@ -1,3 +1,4 @@
+use crate::local::Verification as Verify;
 use std::{collections::BTreeSet, ops::Range};
 
 use super::{
@@ -63,22 +64,24 @@ fn uint(wire: Option<Wire<'_>>, kind: u8, resources: &Resources) -> Result<u64, 
 }
 
 fn nonnegative(number: i64) -> Result<u64, Code> {
-    u64::try_from(number).map_err(|_| Code::Unverified)
+    u64::try_from(number).map_err(|_| Verify::FooterInteger.refuse())
 }
 
 fn logical_type(wire: Wire<'_>, resources: &Resources) -> Result<IdType, Code> {
     let mut input = wire.input(STRUCT, resources)?;
     let mut fields = super::compact::Fields::default();
-    let (id, kind) = fields.next(&mut input)?.ok_or(Code::Unverified)?;
+    let (id, kind) = fields
+        .next(&mut input)?
+        .ok_or_else(|| Verify::LogicalField.refuse())?;
     if kind != STRUCT {
-        return Err(Code::Unverified);
+        return Err(Verify::LogicalStruct.refuse());
     }
     let kind = match id {
         1 => {
             if fields_empty(&mut input)? {
                 IdType::String
             } else {
-                return Err(Code::Unverified);
+                return Err(Verify::LogicalString.refuse());
             }
         }
         10 => {
@@ -89,20 +92,20 @@ fn logical_type(wire: Wire<'_>, resources: &Resources) -> Result<IdType, Code> {
                 match (id, kind) {
                     (1, 3) => width = Some(input.i8()?),
                     (2, TRUE | super::compact::FALSE) => signed = Some(kind == TRUE),
-                    (1 | 2, _) => return Err(Code::Unverified),
+                    (1 | 2, _) => return Err(Verify::LogicalInteger.refuse()),
                     _ => input.skip(kind)?,
                 }
             }
             match (width, signed) {
                 (Some(32), Some(true)) => IdType::Int32,
                 (Some(64), Some(true)) => IdType::Int64,
-                _ => return Err(Code::Unverified),
+                _ => return Err(Verify::LogicalWidth.refuse()),
             }
         }
-        _ => return Err(Code::Unverified),
+        _ => return Err(Verify::LogicalType.refuse()),
     };
     if fields.next(&mut input)?.is_some() || input.remaining != 0 {
-        return Err(Code::Unverified);
+        return Err(Verify::LogicalEnd.refuse());
     }
     Ok(kind)
 }
@@ -125,12 +128,12 @@ fn projection(
         Some(6) => (IdType::String, 0),
         Some(1) if allow_int => (IdType::Int32, 17),
         Some(2) if allow_int => (IdType::Int64, 18),
-        _ => return Err(Code::Unverified),
+        _ => return Err(Verify::PhysicalType.refuse()),
     };
     let optional = match repetition {
         Some(0) => false,
         Some(1) => true,
-        _ => return Err(Code::Unverified),
+        _ => return Err(Verify::Repetition.refuse()),
     };
     let converted = int(fields[5], I32, resources)?;
     let logical = fields[9]
@@ -142,7 +145,7 @@ fn projection(
         || fields[6].is_some()
         || fields[7].is_some()
     {
-        return Err(Code::Unverified);
+        return Err(Verify::Annotation.refuse());
     }
     Ok(Projection {
         leaf,
@@ -164,12 +167,12 @@ fn schema<'a>(wire: Wire<'a>, text: &str, resources: &'a Resources) -> Result<Sc
         let repetition = int(fields[2], I32, resources)?;
         let name = required(fields[3])?.text(resources)?;
         let children = u32::try_from(int(fields[4], I32, resources)?.unwrap_or(0))
-            .map_err(|_| Code::Unverified)?;
+            .map_err(|_| Verify::SchemaChildren.refuse())?;
         let parent = match branches.last_mut() {
             Some(branch) if branch.left != 0 => {
                 resources.check(512)?;
                 if !branch.names.insert(name) || !matches!(repetition, Some(0..=2)) {
-                    return Err(Code::Unverified);
+                    return Err(Verify::SchemaName.refuse());
                 }
                 branch.left -= 1;
                 Some(branch.index)
@@ -177,13 +180,13 @@ fn schema<'a>(wire: Wire<'a>, text: &str, resources: &'a Resources) -> Result<Sc
             None if index == 0 && physical.is_none() && matches!(repetition, None | Some(0)) => {
                 None
             }
-            _ => return Err(Code::Unverified),
+            _ => return Err(Verify::SchemaRoot.refuse()),
         };
         let repeated = repetition == Some(2) || parent.is_some_and(|parent| nodes[parent].repeated);
         if matches!(physical, Some(7))
             && int(fields[1], I32, resources)?.is_none_or(|size| size <= 0)
         {
-            return Err(Code::Unverified);
+            return Err(Verify::FixedWidth.refuse());
         }
         if parent == Some(0) && matches!(name, "id") {
             id = Some(projection(
@@ -226,19 +229,19 @@ fn schema<'a>(wire: Wire<'a>, text: &str, resources: &'a Resources) -> Result<Sc
                 });
             }
             None if index == 0 && count == 1 => {}
-            _ => return Err(Code::Unverified),
+            _ => return Err(Verify::SchemaNode.refuse()),
         }
         while branches.last().is_some_and(|branch| branch.left == 0) {
             branches.pop();
         }
     }
     if !branches.is_empty() || input.remaining != 0 {
-        return Err(Code::Unverified);
+        return Err(Verify::SchemaEnd.refuse());
     }
     Ok(Schema {
         nodes,
         leaves,
-        text: text_projection.ok_or(Code::Unverified)?,
+        text: text_projection.ok_or_else(|| Verify::TextProjection.refuse())?,
         id,
     })
 }
@@ -258,15 +261,15 @@ impl Schema<'_> {
             leaf = parent;
         }
         if reverse.len() != size as usize {
-            return Err(Code::Unverified);
+            return Err(Verify::ColumnDepth.refuse());
         }
         for name in reverse.into_iter().rev() {
             if path.text()? != name {
-                return Err(Code::Unverified);
+                return Err(Verify::ColumnName.refuse());
             }
         }
         if path.remaining != 0 {
-            return Err(Code::Unverified);
+            return Err(Verify::ColumnPathEnd.refuse());
         }
         Ok(())
     }
@@ -275,7 +278,7 @@ impl Schema<'_> {
 fn extent(start: u64, length: u64, end: u64) -> Result<Range<u64>, Code> {
     let stop = start.checked_add(length).ok_or(Code::TooLarge)?;
     if start < 4 || stop > end {
-        return Err(Code::Unverified);
+        return Err(Verify::ColumnExtent.refuse());
     }
     Ok(start..stop)
 }
@@ -295,7 +298,7 @@ fn index_extent(
                 end,
             )?;
         }
-        _ => return Err(Code::Unverified),
+        _ => return Err(Verify::IndexExtent.refuse()),
     }
     Ok(())
 }
@@ -338,11 +341,11 @@ fn column(
     resources: &Resources,
 ) -> Result<ColumnMeta, Code> {
     if fields[0].is_some() || fields[7].is_some() || fields[8].is_some() {
-        return Err(Code::Unverified);
+        return Err(Verify::ColumnFields.refuse());
     }
     let chunk_offset = uint(fields[1], I64, resources)?;
     if chunk_offset != 0 && !(4..end).contains(&chunk_offset) {
-        return Err(Code::Unverified);
+        return Err(Verify::ColumnOffset.refuse());
     }
     index_extent(fields[3], fields[4], end, resources)?;
     index_extent(fields[5], fields[6], end, resources)?;
@@ -350,7 +353,7 @@ fn column(
     let meta = input.fields::<15>()?;
     let node = &schema.nodes[leaf];
     if Some(required(meta[0])?.int(I32, resources)?) != node.physical {
-        return Err(Code::Unverified);
+        return Err(Verify::ColumnType.refuse());
     }
     if let Some(path) = meta[2] {
         schema.check_path(leaf, path, resources)?;
@@ -362,7 +365,7 @@ fn column(
     let codec = uint(meta[3], I32, resources)?;
     let values = uint(meta[4], I64, resources)?;
     if values < group_rows || !node.repeated && values != group_rows {
-        return Err(Code::Unverified);
+        return Err(Verify::ColumnValues.refuse());
     }
     let unpacked = uint(meta[5], I64, resources)?;
     let stored = uint(meta[6], I64, resources)?;
@@ -376,10 +379,10 @@ fn column(
         if let Some(length) = meta[14] {
             extent(start, uint(Some(length), I32, resources)?, end)?;
         } else if !(4..end).contains(&start) {
-            return Err(Code::Unverified);
+            return Err(Verify::BloomOffset.refuse());
         }
     } else if meta[14].is_some() {
-        return Err(Code::Unverified);
+        return Err(Verify::BloomLength.refuse());
     }
     let range =
         if stored == 0 && values == 0 && data == 0 && dictionary.is_none() && index.is_none() {
@@ -390,7 +393,7 @@ fn column(
                 .chain(index)
                 .chain([data])
                 .min()
-                .ok_or(Code::Unverified)?;
+                .ok_or_else(|| Verify::ChunkStart.refuse())?;
             let range = extent(start, stored, end)?;
             if dictionary.is_some_and(|offset| offset >= data || !range.contains(&offset))
                 || index.is_some_and(|offset| {
@@ -398,7 +401,7 @@ fn column(
                 })
                 || !range.contains(&data) && !(stored == 0 && values == 0)
             {
-                return Err(Code::Unverified);
+                return Err(Verify::PageRanges.refuse());
             }
             range
         };
@@ -421,7 +424,7 @@ pub(super) fn read(
     let mut input = Compact::new(raw, raw.len() as u64, resources);
     let meta = input.fields::<9>()?;
     if input.remaining != 0 || meta[7].is_some() || meta[8].is_some() {
-        return Err(Code::Unverified);
+        return Err(Verify::FooterFields.refuse());
     }
     if !matches!(uint(meta[0], I32, resources)?, 1 | 2) {
         return Err(Code::Unsupported);
@@ -439,7 +442,7 @@ pub(super) fn read(
         total_rows = total_rows.checked_add(group_rows).ok_or(Code::TooLarge)?;
         let (cols, mut columns) = required(group[0])?.list(STRUCT, resources)?;
         if cols as usize != schema.leaves.len() {
-            return Err(Code::Unverified);
+            return Err(Verify::ColumnCount.refuse());
         }
         let mut stored = 0u64;
         let mut unpacked = 0u64;
@@ -479,18 +482,18 @@ pub(super) fn read(
                 .transpose()?
                 .is_some_and(|offset| offset != 0 && !(4..end).contains(&offset))
         {
-            return Err(Code::Unverified);
+            return Err(Verify::GroupSize.refuse());
         }
         resources.vec_room(&mut groups, 1)?;
         groups.push(Group {
             rows: group_rows,
-            text: text.ok_or(Code::Unverified)?,
+            text: text.ok_or_else(|| Verify::GroupText.refuse())?,
             id,
         });
     }
     ranges.sort_unstable_by_key(|range| range.start);
     if total_rows != rows || ranges.windows(2).any(|pair| pair[0].end > pair[1].start) {
-        return Err(Code::Unverified);
+        return Err(Verify::GroupRanges.refuse());
     }
     Ok(Footer {
         groups,
