@@ -229,7 +229,7 @@ def cmd_attempt(args):
         base_tensors, config = model.tensors, model.config
         trained, run = methods.gradient_train(model, selection, mixture, hyper, budget, device, log=log)
         ops = methods.export_ops(base_tensors, trained, config, hyper.get("export", "replace"),
-                                 int(hyper.get("rank", 8)))
+                                 int(hyper.get("rank", 8)), selection=selection)
         optimizer = "adamw"
     elif method == "grow":
         structure = methods.plan_structure(model, hyper.get("structure"))
@@ -246,7 +246,7 @@ def cmd_attempt(args):
                                               extra_trainable=new_capacity, log=log)
         config = grown.config
         ops = structure + methods.export_ops(neutral.tensors, trained, config, hyper.get("export", "replace"),
-                                             int(hyper.get("rank", 8)))
+                                             int(hyper.get("rank", 8)), selection=selection)
         optimizer = "adamw"
     else:
         selection = methods.select(model, plan.get("regions", []))

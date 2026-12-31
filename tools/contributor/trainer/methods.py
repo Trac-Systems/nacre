@@ -148,6 +148,8 @@ def select(model, regions):
                 if not 0 <= lo < hi <= model.tensors[name].shape[0]:
                     raise Refused(f"rows {rows} outside {name}")
                 rows = (int(lo), int(hi))
+            if name in chosen and chosen[name] != rows:
+                raise Refused(f"conflicting row selections for {name}: select one row span per tensor")
             chosen[name] = rows
     return chosen
 
@@ -208,7 +210,11 @@ def gradient_train(model, selection, mixture, hyper, budget, device, extra_train
     decay = float(hyper.get("weight_decay", 0.0))
     warmup = int(hyper.get("warmup", 20))
     init_std = float(hyper.get("init_std", 0.02))
-    names = sorted(set(selection) | set(extra_trainable))
+    extra_trainable = set(extra_trainable)
+    names = sorted(set(selection) | extra_trainable)
+    spans = {n: rows for n, rows in selection.items() if rows is not None}
+    if spans.keys() & extra_trainable:
+        raise Refused("a row span cannot restrict a tensor trained as new capacity")
     cells = sum(model.tensors[n].numel() for n in names)
     budget.require(memory_estimate(model.config, cells, batch, mixture.length), "training")
     generator = torch.Generator().manual_seed(int(hyper.get("_seed", 0)))
@@ -216,8 +222,16 @@ def gradient_train(model, selection, mixture, hyper, budget, device, extra_train
     params = dict(base)
     for n in names:
         params[n] = base[n].clone()
+
+    def restore_unselected_rows():
+        # Initialization and AdamW decay can change rows even when their gradients are masked.
+        for n, (lo, hi) in spans.items():
+            params[n][:lo].copy_(base[n][:lo])
+            params[n][hi:].copy_(base[n][hi:])
+
     vocab_rows = hyper.get("vocab_rows", "seen")
     initialize_zero(params, names, init_std, generator, mixture.seen if vocab_rows == "seen" else None)
+    restore_unselected_rows()
     params = {k: v.to(device) for k, v in params.items()}
     trainable = [params[n].requires_grad_(True) for n in names]
     masks = {}
@@ -253,6 +267,8 @@ def gradient_train(model, selection, mixture, hyper, budget, device, extra_train
         with torch.no_grad():
             for t in trainable:
                 t.clamp_(-16.0, 16.0)
+            if decay:
+                restore_unselected_rows()
         if step == 0:
             budget.check_measured()
         history.append(float(loss.detach()))
@@ -289,7 +305,7 @@ def _is_router(name):
     return name.endswith(".mlp.gate.weight") or name.endswith(".mlp.gate.e_score_correction_bias")
 
 
-def export_ops(base, child_tensors, config, mode="replace", rank=8):
+def export_ops(base, child_tensors, config, mode="replace", rank=8, selection=None):
     """Ordinary operations turning `base` tensors (post-structure) into `child_tensors`.
 
     Router rows are written per slot. LowRankAdd applies to 2D non-router tensors;
@@ -314,12 +330,13 @@ def export_ops(base, child_tensors, config, mode="replace", rank=8):
                             "values": new[row:row + 1].numpy()})
             continue
         if mode == "low_rank" and len(shape) == 2:
-            delta = (new.double() - old.double())
+            lo, hi = (selection or {}).get(name) or (0, shape[0])
+            delta = new[lo:hi].double() - old[lo:hi].double()
             U, S, Vh = torch.linalg.svd(delta, full_matrices=False)
             r = int(min(rank, S.numel(), 64))
             left = (U[:, :r] * S[:r]).float()
             right = Vh[:r].float()
-            ops.append({"op": "low_rank_add", "region": edit.Region(ordinal, [(0, shape[0]), (0, shape[1])], slot),
+            ops.append({"op": "low_rank_add", "region": edit.Region(ordinal, [(lo, hi), (0, shape[1])], slot),
                         "rank": r, "left": left.numpy(), "right": right.numpy(), "scale": 1.0})
             continue
         changed = (bits_old != bits_new).reshape(shape[0], -1).any(1).numpy()
@@ -552,7 +569,9 @@ def weight_space(model, selection, mixture, hyper, budget, device, log=None):
         if not grads[n]:
             continue
         X = torch.cat(captured[n]).cpu().double()
-        G = torch.cat(grads[n]).cpu().double()
+        # Each output coordinate corresponds to a row of this projection.
+        lo, hi = selection[n] or (0, model.tensors[n].shape[0])
+        G = torch.cat(grads[n])[:, lo:hi].cpu().double()
         if float(X.abs().max()) == 0:
             continue
         # min ||X D^T + G||^2 + ridge ||D||^2  ->  D^T = -(X^T X + ridge I)^-1 X^T G
@@ -561,7 +580,7 @@ def weight_space(model, selection, mixture, hyper, budget, device, log=None):
         D = Dt.t()
         U, S, Vh = torch.linalg.svd(D, full_matrices=False)
         r = int(min(rank, S.numel(), 64))
-        updates[n] = ((U[:, :r] * S[:r]).float().cpu(), Vh[:r].float().cpu())
+        updates[n] = ((lo, hi), (U[:, :r] * S[:r]).float().cpu(), Vh[:r].float().cpu())
         if log:
             log(f"least squares {n}: rank {r}, top singular value {float(S[0]):.3e}")
     if not updates:
@@ -572,9 +591,8 @@ def weight_space(model, selection, mixture, hyper, budget, device, log=None):
 def scaled_ops(model, updates, scale):
     table = {n: i for i, (n, _) in enumerate(layout.tensor_table(model.config))}
     ops = []
-    for name, (left, right) in updates.items():
-        shape = model.tensors[name].shape
-        ops.append({"op": "low_rank_add", "region": edit.Region(table[name], [(0, shape[0]), (0, shape[1])],
-                                                                _slot_of(name)),
+    for name, (rows, left, right) in updates.items():
+        axes = [rows, (0, model.tensors[name].shape[1])]
+        ops.append({"op": "low_rank_add", "region": edit.Region(table[name], axes, _slot_of(name)),
                     "rank": left.shape[1], "left": left.numpy(), "right": right.numpy(), "scale": float(scale)})
     return ops

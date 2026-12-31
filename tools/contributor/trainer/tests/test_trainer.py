@@ -17,6 +17,7 @@ import edit
 import forward
 import layout
 import methods
+from data import Mixture
 
 
 class GradientCheck(unittest.TestCase):
@@ -52,6 +53,57 @@ class GradientCheck(unittest.TestCase):
             numeric = (up - down) / (2 * eps)
             analytic = float(t.grad[index])
             self.assertAlmostEqual(analytic, numeric, delta=1e-6 + 1e-4 * abs(numeric), msg=name)
+
+
+class RowSelection(unittest.TestCase):
+    def test_conflicting_matches_are_refused_in_either_order(self):
+        model = layout.Model.zero(layout.Config("tiny"))
+        first = {"tensor": "lm_head.weight", "rows": [2, 5]}
+        second = {"tensor": "lm_head.weight", "rows": [8, 11]}
+        for regions in ([first, second], [second, first], [first, "lm_head.*"], ["lm_head.*", first]):
+            with self.assertRaises(methods.Refused):
+                methods.select(model, regions)
+        selected = methods.select(model, [first])
+        self.assertEqual(selected, {"lm_head.weight": (2, 5)})
+        with self.assertRaisesRegex(methods.Refused, "new capacity"):
+            methods.gradient_train(model, selected, None, {}, None, None, extra_trainable=["lm_head.weight"])
+
+    def test_gradient_preserves_rows_through_initialization_decay_and_export(self):
+        model = random_tiny(2)
+        name = "lm_head.weight"
+        selected = methods.select(model, [{"tensor": name, "rows": [2, 5]}])
+        mixture = Mixture([np.arange(256) % 8], [1], length=4, seed=7)
+        device = torch.device("cpu")
+        hyper = {"batch": 1, "weight_decay": 0.1, "warmup": 1}
+        for zero in (False, True):
+            before = model.tensors[name]
+            if zero:
+                before.zero_()
+            trained, _ = methods.gradient_train(model, selected, mixture, hyper,
+                                                methods.Budget({"steps": 1}, device), device)
+            self.assertTrue(torch.equal(before[:2], trained[name][:2]))
+            self.assertTrue(torch.equal(before[5:], trained[name][5:]))
+            ops = methods.export_ops(model.tensors, trained, model.config, "low_rank", selection=selected)
+            self.assertEqual(len(ops), 1)
+            self.assertEqual(ops[0]["region"].axes[0], (2, 5))
+
+    def test_weight_space_fits_and_exports_only_the_selected_rows(self):
+        model = random_tiny(2)
+        name = "lm_head.weight"
+        selected = methods.select(model, [{"tensor": name, "rows": [2, 5]}])
+        mixture = Mixture([np.full(256, 3, dtype=np.int64)], [1], length=4, seed=7)
+        device = torch.device("cpu")
+        updates = methods.weight_space(model, selected, mixture, {"rank": 2, "windows": 2},
+                                       methods.Budget({}, device), device)
+        ops = methods.scaled_ops(model, updates, 1.0)
+        self.assertEqual(len(ops), 1)
+        self.assertEqual(ops[0]["region"].axes, [(2, 5), (0, model.config.H)])
+        self.assertEqual(ops[0]["left"].shape, (3, 2))
+        before = model.tensors[name]
+        after = applying.apply(model, ops).tensors[name]
+        self.assertTrue(torch.equal(before[:2], after[:2]))
+        self.assertTrue(torch.equal(before[5:], after[5:]))
+        self.assertFalse(torch.equal(before[2:5], after[2:5]))
 
 
 class Preservation(unittest.TestCase):
