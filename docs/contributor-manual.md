@@ -389,7 +389,9 @@ loop's systemd unit (`tools/contributor/loop/nacre-contributor.service`)
 caps the whole group with `MemoryMax=<about half your RAM>` and
 `CPUQuota=<cores x 100%>`, numbers the person picks for the machine, and
 runs it at `Nice=19` with idle I/O. The daemon config's `caps.memory_gb`
-caps the trainer and has no default. If the machine also serves other
+caps the trainer in decimal GB (1,000,000,000 bytes) and has no default.
+The daemon compares the process group's combined resident memory with the
+cap before rounding for display. If the machine also serves other
 work, such as an inference service, `pause_when` names a command that
 exits 0 while that work is busy (1 when it is free). The loop then stops
 the trainer (SIGSTOP) and resumes it afterwards (`pause_mode` `end` ends
