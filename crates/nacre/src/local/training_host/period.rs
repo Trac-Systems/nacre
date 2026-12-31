@@ -10,7 +10,8 @@
 //! The record lives in `training/periods.json` so a restart inside a period
 //! keeps its start. It holds one entry per periodic grant ID the policy
 //! names and drops the others when it is written, so it never outgrows the
-//! policy file.
+//! policy file. A dedicated grant keeps its own period start alongside
+//! its durable grant pin, including during withdrawal or a head rollback.
 
 use std::{collections::BTreeMap, sync::Mutex};
 
@@ -31,6 +32,7 @@ const MAX_BYTES: u64 = 256 * 1024;
 
 /// One grant's usage when its current period began.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct Start {
     pub(super) window: u64,
     pub(super) requests: u32,
@@ -102,11 +104,8 @@ impl Periods {
         head: u64,
         periodic: &[(Hash, u64)],
     ) -> Result<(), Code> {
-        let mut starts = self.0.lock().map_err(|_| Code::Unavailable)?;
-        let mut changed = starts.len() != periodic.len()
-            || starts
-                .keys()
-                .any(|id| !periodic.iter().any(|(listed, _)| listed == id));
+        let mut saved = self.0.lock().map_err(|_| Code::Unavailable)?;
+        let mut starts = saved.clone();
         starts.retain(|id, _| periodic.iter().any(|(listed, _)| listed == id));
         let store = journal.metered().map_err(super::journal_error)?;
         for &(id, period) in periodic {
@@ -125,9 +124,10 @@ impl Periods {
                     device_millis: u64::try_from(get(Resource::DeviceMillis)).unwrap_or(u64::MAX),
                 },
             );
-            changed = true;
         }
-        if changed && let Some(root) = root {
+        if starts != *saved
+            && let Some(root) = root
+        {
             let file = File {
                 version: 1,
                 starts: starts.iter().map(|(id, start)| (*id, *start)).collect(),
@@ -135,8 +135,37 @@ impl Periods {
             let bytes = serde_json::to_vec(&file).map_err(|_| Code::Internal)?;
             private::replace_durable(root, FILE, &bytes).map_err(storage)?;
         }
+        *saved = starts;
         Ok(())
     }
+}
+
+pub(super) fn dedicated_start(root: &Root, id: Hash) -> Result<Option<Start>, Code> {
+    super::optional_json(root, &super::name("teacher-period", id, "json"), 1024)
+}
+
+pub(super) fn advance_dedicated(
+    root: &Root,
+    journal: &Journal,
+    id: Hash,
+    target: u64,
+) -> Result<(), Code> {
+    if dedicated_start(root, id)?.is_some_and(|start| start.window >= target) {
+        return Ok(());
+    }
+    let usage = journal.metered().map_err(super::journal_error)?;
+    let used = usage.resources(GrantId(id)).map_err(super::journal_error)?;
+    let start = Start {
+        window: target,
+        requests: u32::try_from(used.get(Resource::Requests)).map_err(|_| Code::LimitExceeded)?,
+        fees: used.get(Resource::Fees),
+        device_millis: u64::try_from(used.get(Resource::DeviceMillis))
+            .map_err(|_| Code::LimitExceeded)?,
+    };
+    let raw = serde_json::to_vec(&start).map_err(|_| Code::Internal)?;
+    private::replace_durable(root, &super::name("teacher-period", id, "json"), &raw)
+        .map_err(storage)?;
+    Ok(())
 }
 
 /// The lifetime ceiling a periodic grant is provisioned with. The person's
@@ -206,6 +235,276 @@ mod tests {
         assert_eq!(original.cost.get(Resource::Fees), u128::MAX);
         assert_eq!(periodic.original(false).cost.get(Resource::Fees), 0);
         assert_eq!(original.expiry, 1000);
+    }
+
+    #[test]
+    fn dedicated_methods_and_periods_are_durable_for_both_grants() {
+        let tree = crate::local::roots::tests::TestTree::new();
+        let root = Root::approve_data(tree.0.to_str().unwrap()).unwrap();
+        let training = root.create_dir("training").unwrap();
+        let mut grant = grant(Some(10));
+        grant.teacher_build = Some(vec![
+            super::super::teacher::Method::WeightSpace,
+            super::super::teacher::Method::Gradient,
+        ]);
+        assert!(!grant.valid_teacher());
+        grant.opening_millis = Some(250);
+        assert!(grant.valid_teacher());
+        let policy = |grant: &super::super::Grant| {
+            serde_json::to_vec(&serde_json::json!({"version":1,"grants":[grant]})).unwrap()
+        };
+        private::replace(&training, "policy.json", &policy(&grant)).unwrap();
+        let net = nacre_crypto::Net::new(1, 0).unwrap();
+        let mut journal = Journal::open(&root).unwrap();
+        let host = super::super::TrainingHost::open(&root).unwrap();
+        host.provision_at(&mut journal, net, 12).unwrap();
+        let reopened = super::super::TrainingHost::open(&root).unwrap();
+        let grants = reopened.grant(&grant.principal, net).unwrap();
+        assert!(grants.allows_teacher(super::super::teacher::Method::Gradient));
+        assert!(grants.allows_teacher(super::super::teacher::Method::WeightSpace));
+        assert!(!grants.allows_teacher(super::super::teacher::Method::Grow));
+        assert_eq!(grants.starts.map(|start| start.window), [1, 1]);
+        reopened.provision_at(&mut journal, net, 6).unwrap();
+        assert_eq!(
+            dedicated_start(&training, grant.work)
+                .unwrap()
+                .unwrap()
+                .window,
+            1
+        );
+        reopened.provision_at(&mut journal, net, 24).unwrap();
+        assert_eq!(
+            dedicated_start(&training, grant.filing)
+                .unwrap()
+                .unwrap()
+                .window,
+            2
+        );
+        let mut changed = grant.clone();
+        changed.teacher_build.as_mut().unwrap().pop();
+        let unaffected = super::super::Grant {
+            principal: "another-operator".into(),
+            account: [21; 32],
+            work: [22; 32],
+            filing: [23; 32],
+            ..grant.clone()
+        };
+        let revised = serde_json::to_vec(
+            &serde_json::json!({"version":1,"grants":[changed.clone(),unaffected]}),
+        )
+        .unwrap();
+        private::replace(&training, "policy.json", &revised).unwrap();
+        assert!(matches!(
+            reopened.grant(&grant.principal, net),
+            Err(Code::PermissionDenied)
+        ));
+        reopened.provision_at(&mut journal, net, 34).unwrap();
+        let unaffected = reopened.grant("another-operator", net).unwrap();
+        assert_eq!(unaffected.starts.map(|start| start.window), [3, 3]);
+        changed
+            .teacher_build
+            .as_mut()
+            .unwrap()
+            .push(super::super::teacher::Method::WeightSpace);
+        assert!(!changed.valid_teacher());
+        changed.teacher_build = grant.teacher_build;
+        changed.build_payload = Some([5; 32]);
+        assert!(!changed.valid_teacher());
+
+        let pin = super::super::name("teacher-grant", grant.work, "pin");
+        private::replace(&training, &pin, &[0; 31]).unwrap();
+        assert_eq!(
+            reopened.provision_at(&mut journal, net, 35),
+            Err(Code::Unverified)
+        );
+    }
+
+    #[test]
+    fn fetched_provision_is_explicit_and_pinned_to_both_ids() {
+        use super::super::teacher::{Method, Provision};
+
+        let tree = crate::local::roots::tests::TestTree::new();
+        let root = Root::approve_data(tree.0.to_str().unwrap()).unwrap();
+        let training = root.create_dir("training").unwrap();
+        let mut grant = grant(Some(10));
+        grant.provision = Some(Provision::Fetched);
+        assert!(!grant.valid_teacher());
+        grant.teacher_build = Some(vec![Method::Gradient, Method::WeightSpace]);
+        grant.opening_millis = Some(250);
+        assert!(grant.valid_teacher());
+        let mut raw = serde_json::to_value(&grant).unwrap();
+        for invalid in [serde_json::Value::Null, "inert".into(), "unknown".into()] {
+            raw["provision"] = invalid;
+            assert!(serde_json::from_value::<super::super::Grant>(raw.clone()).is_err());
+        }
+        let write = |grant: &super::super::Grant| {
+            let raw =
+                serde_json::to_vec(&serde_json::json!({"version":1,"grants":[grant]})).unwrap();
+            private::replace(&training, "policy.json", &raw).unwrap();
+        };
+        write(&grant);
+        let net = nacre_crypto::Net::new(1, 0).unwrap();
+        let mut journal = Journal::open(&root).unwrap();
+        super::super::TrainingHost::open(&root)
+            .unwrap()
+            .provision_at(&mut journal, net, 5)
+            .unwrap();
+        let host = super::super::TrainingHost::open(&root).unwrap();
+        assert_eq!(
+            host.grant(&grant.principal, net).unwrap().provision_mode(),
+            Provision::Fetched
+        );
+        for changed in [None, Some(Provision::Teacher)] {
+            grant.provision = changed;
+            write(&grant);
+            assert!(matches!(
+                host.grant(&grant.principal, net),
+                Err(Code::PermissionDenied)
+            ));
+        }
+    }
+
+    #[test]
+    fn fetched_limits_are_closed_and_bind_both_grants_across_reopen() {
+        use super::super::{
+            Grant, TrainingHost,
+            teacher::{Method, Provision},
+        };
+
+        let tree = crate::local::roots::tests::TestTree::new();
+        let root = Root::approve_data(tree.0.to_str().unwrap()).unwrap();
+        let training = root.create_dir("training").unwrap();
+        let mut grant = grant(Some(10));
+        grant.provision = Some(Provision::Fetched);
+        grant.teacher_build = Some(vec![Method::Gradient]);
+        grant.opening_millis = Some(250);
+        let mut raw = serde_json::to_value(grant).unwrap();
+        assert!(raw.get("fetch_limits").is_none());
+        let approved =
+            serde_json::json!({"output_bytes":12,"ratio":5,"record_bytes":200,"depth":8});
+        for invalid in [
+            serde_json::Value::Null,
+            serde_json::json!({"output_bytes":12,"ratio":0,"record_bytes":200,"depth":8}),
+            serde_json::json!({"output_bytes":12,"ratio":5,"record_bytes":200,"depth":8,"extra":1}),
+        ] {
+            raw["fetch_limits"] = invalid;
+            assert!(serde_json::from_value::<Grant>(raw.clone()).is_err());
+        }
+        raw["fetch_limits"] = approved;
+        let mut grant: Grant = serde_json::from_value(raw).unwrap();
+        grant.provision = Some(Provision::Teacher);
+        assert!(!grant.valid_teacher());
+        grant.provision = Some(Provision::Fetched);
+        let write = |grant: &Grant| {
+            let raw =
+                serde_json::to_vec(&serde_json::json!({"version":1,"grants":[grant]})).unwrap();
+            private::replace(&training, "policy.json", &raw).unwrap();
+        };
+        write(&grant);
+        let net = nacre_crypto::Net::new(1, 0).unwrap();
+        let mut journal = Journal::open(&root).unwrap();
+        TrainingHost::open(&root)
+            .unwrap()
+            .provision_at(&mut journal, net, 5)
+            .unwrap();
+        let host = TrainingHost::open(&root).unwrap();
+        assert_eq!(
+            host.grant(&grant.principal, net)
+                .unwrap()
+                .fetch_limits
+                .unwrap()
+                .output_bytes,
+            12
+        );
+        let mut changed = grant.clone();
+        changed.fetch_limits.as_mut().unwrap().output_bytes = 11;
+        for (work, filing) in [
+            (grant.work, [4; 32]),
+            ([5; 32], grant.filing),
+            (grant.work, grant.filing),
+        ] {
+            changed.work = work;
+            changed.filing = filing;
+            write(&changed);
+            assert!(matches!(
+                host.grant(&grant.principal, net),
+                Err(Code::PermissionDenied | Code::HumanActionRequired)
+            ));
+            TrainingHost::open(&root)
+                .unwrap()
+                .provision_at(&mut journal, net, 6)
+                .unwrap();
+        }
+        grant.fetch_limits = None;
+        write(&grant);
+        assert!(matches!(
+            host.grant(&grant.principal, net),
+            Err(Code::PermissionDenied)
+        ));
+    }
+
+    #[test]
+    fn dedicated_consent_objectives_and_reporter_are_pinned_to_both_ids() {
+        use super::super::{Grant, teacher::Method};
+
+        let tree = crate::local::roots::tests::TestTree::new();
+        let root = Root::approve_data(tree.0.to_str().unwrap()).unwrap();
+        let training = root.create_dir("training").unwrap();
+        let mut grant = grant(None);
+        grant.teacher_build = Some(vec![Method::Gradient]);
+        grant.opening_millis = Some(250);
+        let mut policy = serde_json::to_value(&grant).unwrap();
+        assert!(policy.get("rebase").is_none());
+        assert!(policy.get("objectives").is_none());
+        let net = nacre_crypto::Net::new(1, 0).unwrap();
+        let mut journal = Journal::open(&root).unwrap();
+        assert!(grant.bind_teacher(&training, Some(&journal)).unwrap());
+        policy["objectives"] = serde_json::json!({"repair":true});
+        let same: Grant = serde_json::from_value(policy.clone()).unwrap();
+        assert!(same.bind_teacher(&training, None).unwrap());
+        assert!(!same.rebase);
+        assert!(same.objectives.bounties);
+        assert!(same.objectives.safety_reports);
+        let (id, account, executable) = ([9u8; 32], [8u8; 32], [7u8; 32]);
+        for (field, value) in [
+            ("rebase", serde_json::json!(true)),
+            ("objectives", serde_json::json!({"bounties":false})),
+            (
+                "reporter",
+                serde_json::json!({
+                    "id":id, "account":account, "executable":executable, "lane":1, "expiry":25,
+                    "requests":2, "fees":5, "principal_limit":100,
+                }),
+            ),
+        ] {
+            let mut changed = policy.clone();
+            changed[field] = value;
+            let changed: Grant = serde_json::from_value(changed).unwrap();
+            assert_eq!(changed.bind_teacher(&training, None), Ok(false));
+        }
+        for value in [
+            serde_json::Value::Null,
+            serde_json::json!({"repair":0}),
+            serde_json::json!({"unexpected":true}),
+        ] {
+            let mut invalid = policy.clone();
+            invalid["objectives"] = value;
+            assert!(serde_json::from_value::<Grant>(invalid).is_err());
+        }
+        let raw = serde_json::to_vec(&serde_json::json!({"version":1,"grants":[same]})).unwrap();
+        private::replace(&training, "policy.json", &raw).unwrap();
+        let host = super::super::TrainingHost::open(&root).unwrap();
+        host.provision_at(&mut journal, net, 5).unwrap();
+        for id in [grant.work, grant.filing] {
+            assert!(
+                super::super::read_grant_pin(
+                    &training,
+                    &super::super::name("teacher-grant", id, "pin")
+                )
+                .unwrap()
+                .is_some()
+            );
+        }
     }
 
     #[test]

@@ -81,16 +81,250 @@ pub(super) fn reserve(
     state.reserve(task, role, &models.models()[0], now, payload)
 }
 
-/// A holder lock kept for the rest of the test, as a `nacre agent` process
-/// keeps its own while its request is in flight.
-pub(super) fn held(config: &Root) -> &'static scheduler::Holder {
-    Box::leak(Box::new(Scheduler(config).hold().unwrap()))
+/// Holder locks kept as `nacre agent` processes keep their own while their
+/// requests are in flight. Declared after the fixture tree, the collection
+/// drops before it, so no lease outlives the test and Windows can remove the
+/// tree.
+#[derive(Default)]
+pub(super) struct Holders(std::cell::RefCell<Vec<scheduler::Holder>>);
+
+impl Holders {
+    /// `admit` under a new holder lock, kept until the collection drops.
+    pub(super) fn keep<T>(&self, config: &Root, admit: impl FnOnce(&scheduler::Holder) -> T) -> T {
+        let holder = Scheduler(config).hold().unwrap();
+        let result = admit(&holder);
+        self.0.borrow_mut().push(holder);
+        result
+    }
 }
 
 pub(super) fn fixtures(root: &Root) {
     for role in [Role::Contributor, Role::Teacher] {
         root.create_dir(role.fixtures()).unwrap();
     }
+}
+
+#[test]
+fn build_evidence_requires_the_whole_contributor_batch_within_its_window() {
+    let tree = TestTree::new();
+    let root = tree.root();
+    let config = root.create_dir("config").unwrap();
+    let data = root.create_dir("data").unwrap();
+    let models = every_role(&[(MODEL_A, 2)]);
+    private::replace(
+        &config,
+        "models.json",
+        &serde_json::to_vec(&json!({
+            "version":1,"endpoint":ENDPOINT,
+            "models":[{"id":MODEL_A,"roles":["contributor","interactive"]}]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let scheduler = Scheduler(&config);
+    let holder = scheduler.hold().unwrap();
+    let origin = evidence_domain(&data).unwrap();
+    let finish = |value: &Value, request: &str| {
+        let job: Job = serde_json::from_value(value.clone()).unwrap();
+        let key = scheduler
+            .update(|state| {
+                state.reserve_held(
+                    &job,
+                    Role::Contributor,
+                    models.model(MODEL_A).unwrap(),
+                    10,
+                    ([4; 32], Some(origin)),
+                    &holder,
+                )
+            })
+            .unwrap();
+        scheduler
+            .settle(|state| {
+                state.finish(
+                    &job,
+                    &key,
+                    Outcome::Completed {
+                        id: request.into(),
+                        output: Some(blob_id(b"test reply")),
+                    },
+                    at(12),
+                    0,
+                    client::input_digest(&client::payload(&job)?),
+                )
+            })
+            .unwrap();
+        serde_json::to_vec(value).unwrap()
+    };
+    let mut batch = job_json("batch-run", MODEL_A, "batch", false);
+    let jobs = [finish(&batch, "first"), {
+        batch["step"] = 1.into();
+        finish(&batch, "second")
+    }];
+    let expected = ["first", "second"];
+    let build_run = |ordinals: &[usize]| EvidenceRun {
+        id: "batch-run",
+        role: EvidenceRole::Contributor,
+        steps: ordinals
+            .iter()
+            .map(|&ordinal| EvidenceStep {
+                ordinal,
+                request: expected[ordinal],
+                job: &jobs[ordinal],
+                reply: "test reply",
+            })
+            .collect(),
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let verify = |run, window| {
+        verify_build_evidence(&config, &data, MODEL_A, &[run], Some(window), deadline)
+    };
+    assert!(verify(build_run(&[0, 1]), 10_000..=12_000).is_ok());
+    assert!(verify(build_run(&[0, 1]), 10_000..=11_999).is_err());
+    assert!(verify(build_run(&[1, 0]), 10_000..=12_000).is_err());
+    assert!(verify(build_run(&[0]), 10_000..=12_000).is_err());
+
+    let mut interactive = job_json("interactive-run", MODEL_A, "interactive", false);
+    finish(&interactive, "interactive");
+    interactive["mode"] = "batch".into();
+    let saved = serde_json::to_vec(&interactive).unwrap();
+    assert!(
+        verify(
+            EvidenceRun {
+                id: "interactive-run",
+                role: EvidenceRole::Contributor,
+                steps: vec![EvidenceStep {
+                    ordinal: 0,
+                    request: "interactive",
+                    job: &saved,
+                    reply: "test reply"
+                }],
+            },
+            10_000..=12_000
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn teacher_evidence_reopens_separate_runs_without_relabeling_steps() {
+    let tree = TestTree::new();
+    let root = tree.root();
+    let config = root.create_dir("config").unwrap();
+    let data = root.create_dir("data").unwrap();
+    let other = root.create_dir("other").unwrap();
+    let models = configured();
+    private::replace(
+        &config,
+        "models.json",
+        &serde_json::to_vec(&list()).unwrap(),
+    )
+    .unwrap();
+    let scheduler = Scheduler(&config);
+    let origin = evidence_domain(&data).unwrap();
+    let reply = |request| {
+        json!({
+            "id": request, "model": MODEL_A, "choices": [{
+                "index":0, "message":{"content":"fixture evidence"}, "finish_reason":"stop",
+            }],
+        })
+        .to_string()
+    };
+    let record = |run, request| {
+        let job_bytes = serde_json::to_vec(&job_json(run, MODEL_A, "batch", false)).unwrap();
+        let job: Job = decode(&job_bytes).unwrap();
+        let payload = client::payload(&job).unwrap();
+        let binding = request_binding(&job, &payload);
+        let input = client::input_digest(&payload);
+        let mut capture = evidence::Capture::open(&scheduler, &job, origin, binding).unwrap();
+        let holder = scheduler.hold().unwrap();
+        let admit = || {
+            scheduler
+                .update(|state| {
+                    state.reserve_held(
+                        &job,
+                        Role::Teacher,
+                        models.model(MODEL_A).unwrap(),
+                        10,
+                        (binding, Some(origin)),
+                        &holder,
+                    )
+                })
+                .unwrap()
+        };
+        let key = admit();
+        capture.publish_request(&job, &job_bytes).unwrap();
+        let raw_reply = reply(request);
+        let delivered = client::checked_saved_reply(&job, &raw_reply).unwrap();
+        capture.retain(&key, &delivered).unwrap();
+        assert_eq!(capture.completed(&job, Role::Teacher, input).unwrap(), None);
+        let recovered = capture.pending(&job, &key).unwrap().unwrap();
+        let (reader, writer) = io::pipe().unwrap();
+        drop(reader);
+        assert!(matches!(
+            deliver(
+                &data,
+                &scheduler,
+                &job,
+                &key,
+                input,
+                recovered,
+                false,
+                &mut Reply::new(BufWriter::new(writer), false),
+            ),
+            Err(Failure::OutputUnavailable)
+        ));
+        assert_eq!(capture.completed(&job, Role::Teacher, input).unwrap(), None);
+        assert_eq!(admit(), key);
+        let recovered = capture.pending(&job, &key).unwrap().unwrap();
+        let mut reply = Reply::new(Vec::new(), false);
+        deliver(
+            &data, &scheduler, &job, &key, input, recovered, false, &mut reply,
+        )
+        .unwrap();
+        assert_eq!(reply.out, raw_reply.as_bytes());
+        drop(capture);
+        let reopened = evidence::Capture::open(&scheduler, &job, origin, binding).unwrap();
+        assert_eq!(
+            reopened.completed(&job, Role::Teacher, input).unwrap(),
+            Some(raw_reply)
+        );
+        job_bytes
+    };
+    let a = record("run-a", "response-a");
+    let b = record("run-b", "response-b");
+    let mut runs = [
+        EvidenceRun {
+            id: "run-a",
+            role: EvidenceRole::Teacher,
+            steps: vec![EvidenceStep {
+                ordinal: 0,
+                request: "response-a",
+                job: &a,
+                reply: "fixture evidence",
+            }],
+        },
+        EvidenceRun {
+            id: "run-b",
+            role: EvidenceRole::Teacher,
+            steps: vec![EvidenceStep {
+                ordinal: 0,
+                request: "response-b",
+                job: &b,
+                reply: "fixture evidence",
+            }],
+        },
+    ];
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    assert!(verify_build_evidence(&config, &data, MODEL_A, &runs, None, deadline).is_ok());
+    assert!(verify_build_evidence(&config, &other, MODEL_A, &runs, None, deadline).is_err());
+    runs[1].role = EvidenceRole::Contributor;
+    assert!(verify_build_evidence(&config, &data, MODEL_A, &runs, None, deadline).is_err());
+    runs[1].role = EvidenceRole::Teacher;
+    runs[1].steps[0].reply = "altered fixture evidence";
+    assert!(verify_build_evidence(&config, &data, MODEL_A, &runs, None, deadline).is_err());
+    runs[1].steps[0].reply = "fixture evidence";
+    runs[1].steps[0].ordinal = 1;
+    assert!(verify_build_evidence(&config, &data, MODEL_A, &runs, None, deadline).is_err());
 }
 
 pub(super) fn put(data: &Root, name: &str, content: &[u8]) {
@@ -269,23 +503,26 @@ fn a_list_wide_limit_counts_requests_across_every_model() {
     let tree = TestTree::new();
     let data = tree.root();
     let config = data.create_dir("config").unwrap();
+    let holders = Holders::default();
     let mut value = list();
     value["max_in_flight"] = json!(1);
     let models = models::tests::models(&value);
     let teacher = job("teacher", MODEL_A, "batch", false);
     let contributor = job("contributor", MODEL_B, "batch", false);
     let admit = |task: &Job, role: Role, total: Option<usize>| {
-        reserve_dispatch(
-            &data,
-            &Scheduler(&config),
-            task,
-            role,
-            models.model(&task.chat.model).unwrap(),
-            total,
-            [6; 32],
-            held(&config),
-            || Ok(100),
-        )
+        holders.keep(&config, |holder| {
+            reserve_dispatch(
+                &data,
+                &Scheduler(&config),
+                task,
+                role,
+                models.model(&task.chat.model).unwrap(),
+                total,
+                [6; 32],
+                holder,
+                || Ok(100),
+            )
+        })
     };
     let key = admit(&teacher, Role::Teacher, models.max_in_flight()).unwrap();
     // The other model has a free place of its own, but the list is full.
@@ -657,21 +894,24 @@ fn a_stop_refuses_dispatch_and_an_interrupted_request_replays_only_with_its_key(
     let tree = TestTree::new();
     let data = tree.root();
     let config = data.create_dir("config").unwrap();
+    let holders = Holders::default();
     let models = configured();
     let interrupted = job("interrupted", MODEL_A, "interactive", true);
     let after_stop = job("other-model", MODEL_B, "batch", false);
     let admit = |task: &Job| {
-        reserve_dispatch(
-            &data,
-            &Scheduler(&config),
-            task,
-            Role::Contributor,
-            models.model(&task.chat.model).unwrap(),
-            models.max_in_flight(),
-            [2; 32],
-            held(&config),
-            || Ok(100),
-        )
+        holders.keep(&config, |holder| {
+            reserve_dispatch(
+                &data,
+                &Scheduler(&config),
+                task,
+                Role::Contributor,
+                models.model(&task.chat.model).unwrap(),
+                models.max_in_flight(),
+                [2; 32],
+                holder,
+                || Ok(100),
+            )
+        })
     };
     let key = admit(&interrupted).unwrap();
     put(&data, STOP, b"");
@@ -690,6 +930,75 @@ fn a_stop_refuses_dispatch_and_an_interrupted_request_replays_only_with_its_key(
         .settle(|state| state.finish(&after_stop, &other, Outcome::Unsent, at(100), 0, [0; 32]))
         .unwrap();
     assert_eq!(admit(&interrupted).unwrap(), key);
+}
+
+#[test]
+fn pausing_training_while_at_capacity_refuses_batch_planning() {
+    let node = Unfinished::new();
+    let control = node.data.create_dir("contributor").unwrap();
+    let busy = job("busy", MODEL_A, "batch", false);
+    let planning = job("planning", MODEL_A, "batch", false);
+    let key = node.admit(&busy, 1, 100).unwrap();
+    assert_eq!(node.admit(&planning, 2, 100), Err(Error::Capacity));
+    private::replace(&control, "control.json", br#"{"run":false}"#).unwrap();
+    node.settle(&busy, &key, Outcome::Unsent, 100).unwrap();
+    assert_eq!(node.admit(&planning, 2, 100), Err(Error::Capacity));
+    private::replace(&control, "control.json", br#"{"run":true}"#).unwrap();
+    assert!(node.admit(&planning, 2, 100).is_ok());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_capacity_refusal_leaves_no_evidence_and_equivalent_jobs_retry() {
+    let node = Unfinished::new();
+    let mut list = list();
+    list["endpoint"] = "http://127.0.0.1:1/v1/chat/completions".into();
+    let models = models::tests::models(&list);
+    private::replace(
+        &node.config,
+        "models.json",
+        &serde_json::to_vec(&list).unwrap(),
+    )
+    .unwrap();
+    let busy = job("busy", MODEL_A, "batch", false);
+    let key = node.admit(&busy, 1, 100).unwrap();
+    let dispatch_job = |input| {
+        dispatch(
+            &node.data,
+            Scheduler(&node.config),
+            &[&node.data, &node.config],
+            &models,
+            Role::Contributor,
+            input,
+            &mut Reply::new(io::sink(), false),
+        )
+        .unwrap_err()
+    };
+    let input = job_json("evidence", MODEL_A, "batch", false).to_string();
+    assert_eq!(
+        dispatch_job(input.as_bytes()).details(),
+        Failure::from(Error::Capacity).details()
+    );
+    let absent = matches!(
+        node.config.open_dir("agent-evidence-v1"),
+        Err(error) if error.kind() == io::ErrorKind::NotFound
+    );
+    node.settle(&busy, &key, Outcome::Unsent, 100).unwrap();
+    let retry = format!("{input}\n");
+    // The local port refuses the connection after the request is admitted.
+    for equivalent in [&retry, &input] {
+        assert_eq!(
+            dispatch_job(equivalent.as_bytes()).details(),
+            Failure::from(Error::Transport).details()
+        );
+    }
+    assert!(absent);
+    let mut changed = job_json("evidence", MODEL_A, "batch", false);
+    changed["timeout_seconds"] = 60.into();
+    assert_eq!(
+        dispatch_job(changed.to_string().as_bytes()).details(),
+        Failure::from(Error::Provenance).details()
+    );
 }
 
 #[test]
@@ -1069,23 +1378,26 @@ fn a_changed_list_refuses_the_reservation_of_a_job_checked_against_the_old_one()
     let tree = TestTree::new();
     let data = tree.root();
     let config = data.create_dir("config").unwrap();
+    let holders = Holders::default();
     let models = configured();
     let task = job("changed-list", MODEL_B, "batch", false);
     let admit = || {
-        reserve_dispatch(
-            &data,
-            &Scheduler(&config),
-            &task,
-            Role::Contributor,
-            models.model(MODEL_B).unwrap(),
-            models.max_in_flight(),
-            [3; 32],
-            held(&config),
-            || {
-                same_list(&config, &models)?;
-                Ok(100)
-            },
-        )
+        holders.keep(&config, |holder| {
+            reserve_dispatch(
+                &data,
+                &Scheduler(&config),
+                &task,
+                Role::Contributor,
+                models.model(MODEL_B).unwrap(),
+                models.max_in_flight(),
+                [3; 32],
+                holder,
+                || {
+                    same_list(&config, &models)?;
+                    Ok(100)
+                },
+            )
+        })
     };
     let mut lower = list();
     lower["models"][1]["max_in_flight"] = json!(1);
@@ -1118,21 +1430,24 @@ fn an_unknown_outcome_frees_its_place_and_replays_only_with_its_key() {
     let tree = TestTree::new();
     let data = tree.root();
     let config = data.create_dir("config").unwrap();
+    let holders = Holders::default();
     let models = one_at_a_time();
     let task = job("timed-out", MODEL_A, "batch", false);
     let other = job("other", MODEL_B, "batch", false);
     let admit = |task: &Job, payload: u8| {
-        reserve_dispatch(
-            &data,
-            &Scheduler(&config),
-            task,
-            Role::Contributor,
-            models.model(&task.chat.model).unwrap(),
-            models.max_in_flight(),
-            [payload; 32],
-            held(&config),
-            || Ok(100),
-        )
+        holders.keep(&config, |holder| {
+            reserve_dispatch(
+                &data,
+                &Scheduler(&config),
+                task,
+                Role::Contributor,
+                models.model(&task.chat.model).unwrap(),
+                models.max_in_flight(),
+                [payload; 32],
+                holder,
+                || Ok(100),
+            )
+        })
     };
     let settle = |task: &Job, key: &str, outcome| {
         Scheduler(&config).settle(|state| state.finish(task, key, outcome, at(100), 0, [0; 32]))
@@ -1158,6 +1473,167 @@ fn an_unknown_outcome_frees_its_place_and_replays_only_with_its_key() {
     assert!(admit(&job("third", MODEL_B, "batch", false), 2).is_ok());
 }
 
+/// One model at a time on a fresh scheduler: admit a request of `task`
+/// with this payload at `now`, and record its outcome at `now`.
+struct Unfinished {
+    holders: Holders,
+    data: Root,
+    config: Root,
+    models: Models,
+    _tree: TestTree,
+}
+
+impl Unfinished {
+    fn new() -> Self {
+        let tree = TestTree::new();
+        let data = tree.root();
+        let config = data.create_dir("config").unwrap();
+        Self {
+            holders: Holders::default(),
+            data,
+            config,
+            models: one_at_a_time(),
+            _tree: tree,
+        }
+    }
+
+    fn admit(&self, task: &Job, payload: u8, now: u64) -> Result<String> {
+        self.holders.keep(&self.config, |holder| {
+            reserve_dispatch(
+                &self.data,
+                &Scheduler(&self.config),
+                task,
+                Role::Contributor,
+                self.models.model(&task.chat.model).unwrap(),
+                self.models.max_in_flight(),
+                [payload; 32],
+                holder,
+                || Ok(now),
+            )
+        })
+    }
+
+    fn settle(&self, task: &Job, key: &str, outcome: Outcome, now: u64) -> Result<()> {
+        Scheduler(&self.config)
+            .settle(|state| state.finish(task, key, outcome, at(now), 0, [0; 32]))
+    }
+}
+
+/// A complete reply without a finished answer, such as one cut at
+/// max_tokens, records nothing at its step. The identical request is asked
+/// again there under a new idempotency key, and its finished reply
+/// completes the step.
+#[test]
+fn an_unfinished_reply_lets_the_identical_request_finish_under_a_new_key() {
+    let node = Unfinished::new();
+    let task = job("unfinished", MODEL_A, "batch", false);
+    let first = node.admit(&task, 1, 100).unwrap();
+    node.settle(&task, &first, Outcome::Unfinished, 100)
+        .unwrap();
+    assert_eq!(refusal(&Outcome::Unfinished, None), Error::Unfinished);
+    let second = node.admit(&task, 1, 100).unwrap();
+    assert_ne!(second, first);
+    node.settle(&task, &second, completed("fixture-receipt"), 100)
+        .unwrap();
+    // The step is complete: the run continues at its next step only.
+    assert_eq!(node.admit(&task, 1, 100), Err(Error::Policy));
+    let next = Job {
+        step: 1,
+        ..job("unfinished", MODEL_A, "batch", false)
+    };
+    assert!(node.admit(&next, 2, 100).is_ok());
+}
+
+#[test]
+fn a_teacher_shard_counts_fresh_keys_and_recovers_the_last_key_at_capacity() {
+    let node = Unfinished::new();
+    let mut task = job("shard", MODEL_A, "batch", false);
+    let admit = |task: &Job| {
+        let scheduler = Scheduler(&node.config);
+        scheduler.update(|state| reserve(state, task, Role::Teacher, 100, [1; 32]))
+    };
+    let unfinished = admit(&task).unwrap();
+    node.settle(&task, &unfinished, Outcome::Unfinished, 100)
+        .unwrap();
+    for step in 0..249 {
+        task.step = step;
+        let key = admit(&task).unwrap();
+        assert_ne!(key, unfinished);
+        if step == 248 {
+            node.settle(&task, &key, Outcome::Unknown, 100).unwrap();
+            assert_eq!(admit(&task).unwrap(), key);
+        }
+        node.settle(&task, &key, completed("fixture-receipt"), 100)
+            .unwrap();
+    }
+    task.step = 249;
+    assert_eq!(admit(&task), Err(Error::Policy));
+}
+
+/// The identical request may be asked again at most three times. After a
+/// fourth reply without a finished answer, its run cannot continue at that
+/// step. Each attempt comes after the 600 s park of a third failure.
+#[test]
+fn a_fourth_unfinished_reply_is_refused_another_attempt() {
+    let node = Unfinished::new();
+    let task = job("unfinished", MODEL_A, "batch", false);
+    let mut keys = std::collections::BTreeSet::new();
+    for attempt in 0..4 {
+        let now = 100 + 1_000 * attempt;
+        let key = node.admit(&task, 1, now).unwrap();
+        assert!(keys.insert(key.clone()), "a reused idempotency key");
+        node.settle(&task, &key, Outcome::Unfinished, now).unwrap();
+    }
+    assert_eq!(node.admit(&task, 1, 10_000), Err(Error::Policy));
+}
+
+/// Only the identical request follows a reply without a finished answer.
+/// Another request at that step is refused as before, and the refusal
+/// leaves the identical request its new attempt.
+#[test]
+fn a_changed_request_after_an_unfinished_reply_is_refused() {
+    let node = Unfinished::new();
+    let task = job("unfinished", MODEL_A, "batch", false);
+    let key = node.admit(&task, 1, 100).unwrap();
+    node.settle(&task, &key, Outcome::Unfinished, 100).unwrap();
+    assert_eq!(node.admit(&task, 2, 100), Err(Error::Policy));
+    let again = node.admit(&task, 1, 100).unwrap();
+    assert_ne!(again, key);
+}
+
+/// A client error status or a reply that is no chat completion of the
+/// requested model is rejected: final, the identical request is refused at
+/// that step. Each class names itself in its message.
+#[test]
+fn a_rejected_reply_is_final() {
+    let node = Unfinished::new();
+    let task = job("rejected", MODEL_A, "batch", false);
+    let key = node.admit(&task, 1, 100).unwrap();
+    node.settle(&task, &key, Outcome::Failed, 100).unwrap();
+    assert_eq!(node.admit(&task, 1, 100), Err(Error::Policy));
+    assert_eq!(refusal(&Outcome::Failed, None), Error::Rejected);
+    assert_eq!(
+        refusal(&Outcome::Conflict { completed: true }, None),
+        Error::Rejected
+    );
+    // An incomplete reply of another model has no verified outcome.
+    assert_eq!(
+        refusal(&Outcome::Conflict { completed: false }, None),
+        Error::Transport
+    );
+    #[cfg(unix)]
+    for (error, phrase) in [
+        (Error::Transport, "has no verified outcome"),
+        (Error::Unfinished, "ended without a finished answer"),
+        (Error::Rejected, "the run cannot continue"),
+    ] {
+        let Failure::Agent(message) = Failure::from(error) else {
+            panic!("an agent refusal");
+        };
+        assert!(message.contains(phrase), "{message}");
+    }
+}
+
 /// A reply that arrives while another caller holds the scheduler lock for
 /// longer than an admission waits is still settled, so the completed
 /// request never stays in flight.
@@ -1166,21 +1642,24 @@ fn settling_waits_for_the_lock_longer_than_an_admission() {
     let tree = TestTree::new();
     let data = tree.root();
     let config = data.create_dir("config").unwrap();
+    let holders = Holders::default();
     let models = one_at_a_time();
     let task = job("held", MODEL_A, "batch", false);
     let other = job("other", MODEL_B, "batch", false);
     let admit = |task: &Job| {
-        reserve_dispatch(
-            &data,
-            &Scheduler(&config),
-            task,
-            Role::Contributor,
-            models.model(&task.chat.model).unwrap(),
-            models.max_in_flight(),
-            [4; 32],
-            held(&config),
-            || Ok(100),
-        )
+        holders.keep(&config, |holder| {
+            reserve_dispatch(
+                &data,
+                &Scheduler(&config),
+                task,
+                Role::Contributor,
+                models.model(&task.chat.model).unwrap(),
+                models.max_in_flight(),
+                [4; 32],
+                holder,
+                || Ok(100),
+            )
+        })
     };
     let key = admit(&task).unwrap();
     let held = Barrier::new(2);
@@ -1213,9 +1692,7 @@ fn settling_waits_for_the_lock_longer_than_an_admission() {
 /// example when a signal stops it mid-request, gives its place back: the
 /// next admission finds its holder lock free and takes the request as one
 /// whose outcome is unknown. Its run continues only with the same request
-/// under the same key. A place whose process is still running stays held,
-/// and so does none of an earlier version's reservations, which name no
-/// holder.
+/// under the same key. A place whose process is still running stays held.
 #[test]
 fn a_place_whose_process_ended_unrecorded_is_freed() {
     let tree = TestTree::new();
@@ -1276,64 +1753,474 @@ fn a_place_whose_process_ended_unrecorded_is_freed() {
             )
         })
         .unwrap();
-    // A reservation that names no holder, as an earlier version wrote it, is
-    // freed the same way.
-    let legacy = job("legacy", MODEL_A, "batch", false);
-    Scheduler(&config)
-        .update(|state| {
-            state.reserve(
-                &legacy,
-                Role::Teacher,
-                models.model(MODEL_A).unwrap(),
-                100,
-                [5; 32],
-            )
-        })
-        .unwrap();
-    let after = job("after-legacy", MODEL_A, "batch", false);
-    let after_key = admit(&after, 6, &holder).unwrap();
-    Scheduler(&config)
-        .settle(|state| {
-            state.finish(
-                &after,
-                &after_key,
-                completed("fixture-receipt-3"),
-                at(100),
-                0,
-                [0; 32],
-            )
-        })
-        .unwrap();
 }
 
-/// A completed reply too large for the command's result envelope is never
-/// recorded as a completed step: the request is refused as too large. A
-/// reply that fits is delivered as it is. A request the endpoint refused as
-/// busy before processing it is refused for capacity.
+/// A reservation that names no holder, as an earlier version writes it, may
+/// still have that version's `nacre agent` waiting on the endpoint: it stays
+/// counted, also across refused admissions, and that process settles it as
+/// usual. One whose process ended is freed once it is older than
+/// `LEGACY_REQUEST_SECONDS`, counted from when this version first found it,
+/// and its run continues only with the same request under the same key.
+#[test]
+fn an_earlier_versions_place_stays_until_older_than_any_request() {
+    use scheduler::LEGACY_REQUEST_SECONDS;
+
+    let tree = TestTree::new();
+    let data = tree.root();
+    let config = data.create_dir("config").unwrap();
+    let holder = Scheduler(&config).hold().unwrap();
+    let models = one_at_a_time();
+    let admit = |task: &Job, payload: u8, now: u64| {
+        reserve_dispatch(
+            &data,
+            &Scheduler(&config),
+            task,
+            Role::Teacher,
+            models.model(&task.chat.model).unwrap(),
+            models.max_in_flight(),
+            [payload; 32],
+            &holder,
+            || Ok(now),
+        )
+    };
+    // An earlier version records the origin of a public batch run, as this
+    // one does, but no holder.
+    let origin = evidence_domain(&data).unwrap();
+    let earlier = |task: &Job, payload: u8| {
+        Scheduler(&config)
+            .update(|state| {
+                state.reserve_from(
+                    task,
+                    Role::Teacher,
+                    models.model(MODEL_A).unwrap(),
+                    100,
+                    ([payload; 32], Some(origin)),
+                )
+            })
+            .unwrap()
+    };
+    let settle = |task: &Job, key: &str, receipt: &str| {
+        Scheduler(&config)
+            .settle(|state| state.finish(task, key, completed(receipt), at(100), 0, [0; 32]))
+            .unwrap()
+    };
+
+    // The earlier version's process is still waiting on its request.
+    let waiting = job("earlier-waiting", MODEL_A, "batch", false);
+    let waiting_key = earlier(&waiting, 5);
+    let next = job("next", MODEL_A, "batch", false);
+    for now in [100, 100 + LEGACY_REQUEST_SECONDS] {
+        assert_eq!(admit(&next, 6, now), Err(Error::Capacity), "{now}");
+    }
+    settle(&waiting, &waiting_key, "earlier-receipt");
+    let next_key = admit(&next, 6, 200).unwrap();
+    settle(&next, &next_key, "next-receipt");
+
+    // The earlier version's process ended without settling.
+    let ended = job("earlier-ended", MODEL_A, "batch", false);
+    let ended_key = earlier(&ended, 7);
+    let other = job("other", MODEL_A, "batch", false);
+    let control = data.create_dir("contributor").unwrap();
+    put(&control, "control.json", br#"{"run":false}"#);
+    let in_flight = || {
+        Scheduler(&config)
+            .settle(|state| Ok(state.in_flight()))
+            .unwrap()
+    };
+    assert_eq!(admit(&other, 8, 1_000), Err(Error::Capacity));
+    assert_eq!(
+        admit(&other, 8, 1_000 + LEGACY_REQUEST_SECONDS),
+        Err(Error::Capacity)
+    );
+    assert_eq!(in_flight(), 1);
+    assert_eq!(
+        admit(&other, 8, 1_001 + LEGACY_REQUEST_SECONDS),
+        Err(Error::Capacity)
+    );
+    assert_eq!(in_flight(), 0);
+    private::replace(&control, "control.json", br#"{"run":true}"#).unwrap();
+    let other_key = admit(&other, 8, 1_001 + LEGACY_REQUEST_SECONDS).unwrap();
+    settle(&other, &other_key, "other-receipt");
+    // Its request may have reached the model.
+    assert_eq!(admit(&ended, 9, 9_000), Err(Error::Policy));
+    assert_eq!(admit(&ended, 7, 9_000).unwrap(), ended_key);
+}
+
+/// A reply that the caller does not receive, because it closed the pipe
+/// before the reply was written, completes no step: its place is free, and
+/// only the same request, under the same key, fetches the reply again. A
+/// reply written and flushed completes its step, as raw text or in the
+/// `--json` envelope.
+#[test]
+fn a_reply_the_caller_does_not_receive_completes_no_step() {
+    let tree = TestTree::new();
+    let data = tree.root();
+    let config = data.create_dir("config").unwrap();
+    let holders = Holders::default();
+    let models = one_at_a_time();
+    let admit = |task: &Job, payload: u8| {
+        holders.keep(&config, |holder| {
+            reserve_dispatch(
+                &data,
+                &Scheduler(&config),
+                task,
+                Role::Teacher,
+                models.model(MODEL_A).unwrap(),
+                models.max_in_flight(),
+                [payload; 32],
+                holder,
+                || Ok(100),
+            )
+        })
+    };
+    let text = "A reply from the model.";
+    let deliver_to = |task: &Job, key: &str, out: &mut Reply<&mut dyn Write>| {
+        deliver(
+            &data,
+            &Scheduler(&config),
+            task,
+            key,
+            [0; 32],
+            client::Delivery {
+                outcome: completed("fixture-receipt"),
+                response: Some(text.into()),
+                refusal: None,
+            },
+            false,
+            out,
+        )
+    };
+    let mut task = job("unread", MODEL_A, "batch", false);
+    let key = admit(&task, 1).unwrap();
+    for json in [false, true] {
+        let (reader, mut writer) = io::pipe().unwrap();
+        drop(reader);
+        let mut closed = Reply::new(&mut writer as &mut dyn Write, json);
+        assert!(matches!(
+            deliver_to(&task, &key, &mut closed),
+            Err(Failure::OutputUnavailable)
+        ));
+        assert_eq!(closed.json_failure(), json);
+        // Another request at that step is refused; the same one keeps its key.
+        assert_eq!(admit(&task, 2), Err(Error::Policy));
+        assert_eq!(admit(&task, 1).unwrap(), key);
+    }
+    let mut written = Vec::new();
+    let mut plain = Reply::new(&mut written as &mut dyn Write, false);
+    deliver_to(&task, &key, &mut plain).unwrap();
+    assert_eq!(written, text.as_bytes());
+    assert_eq!(admit(&task, 1), Err(Error::Policy));
+    task.step = 1;
+    let key = admit(&task, 3).unwrap();
+    let mut written = Vec::new();
+    let mut json = Reply::new(&mut written as &mut dyn Write, true);
+    deliver_to(&task, &key, &mut json).unwrap();
+    let envelope: Value = serde_json::from_slice(&written).unwrap();
+    assert_eq!(envelope["data"]["text"], text);
+    assert_eq!(admit(&task, 3), Err(Error::Policy));
+}
+
+#[test]
+fn a_flushed_json_reply_keeps_settlement_errors_off_stdout_and_can_recover() {
+    struct BlockSettlementAfterFlush<'a> {
+        bytes: Vec<u8>,
+        config: &'a Root,
+    }
+
+    impl Write for BlockSettlementAfterFlush<'_> {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.bytes.write(bytes)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            // Block the settlement staging file after the reply reaches stdout.
+            self.config.create_dir("agent-scheduler-staged-v1.json")?;
+            Ok(())
+        }
+    }
+
+    let node = Unfinished::new();
+    let scheduler = Scheduler(&node.config);
+    let mut list = list();
+    list["endpoint"] = "http://127.0.0.1:1/v1/chat/completions".into();
+    private::replace(
+        &node.config,
+        "models.json",
+        &serde_json::to_vec(&list).unwrap(),
+    )
+    .unwrap();
+    let models = models::tests::models(&list);
+    let request = job_json("flushed", MODEL_A, "batch", false).to_string();
+    let task: Job = decode(request.as_bytes()).unwrap();
+    let payload = client::payload(&task).unwrap();
+    let input = client::input_digest(&payload);
+    let binding = request_binding(&task, &payload);
+    let origin = evidence_domain(&node.data).unwrap();
+    let mut capture = evidence::Capture::open(&scheduler, &task, origin, binding).unwrap();
+    let holder = scheduler.hold().unwrap();
+    let key = reserve_dispatch(
+        &node.data,
+        &scheduler,
+        &task,
+        Role::Contributor,
+        models.model(MODEL_A).unwrap(),
+        models.max_in_flight(),
+        binding,
+        &holder,
+        || Ok(100),
+    )
+    .unwrap();
+    capture.publish_request(&task, request.as_bytes()).unwrap();
+    let text = json!({
+        "id": "fixture-receipt", "model": MODEL_A, "choices": [{
+            "index":0, "message":{"content":"fixture reply"}, "finish_reason":"stop",
+        }],
+    })
+    .to_string();
+    let delivery = client::checked_saved_reply(&task, &text).unwrap();
+    capture.retain(&key, &delivery).unwrap();
+    let mut reply = Reply::new(
+        BlockSettlementAfterFlush {
+            bytes: Vec::new(),
+            config: &node.config,
+        },
+        true,
+    );
+    let failure = deliver(
+        &node.data, &scheduler, &task, &key, input, delivery, false, &mut reply,
+    )
+    .unwrap_err();
+    assert_eq!(failure.details(), Failure::from(Error::Storage).details(),);
+    let envelope: Value = serde_json::from_slice(&reply.out.bytes).unwrap();
+    assert_eq!(envelope["data"]["text"], text);
+    assert!(!reply.json_failure());
+    std::fs::remove_dir(node._tree.0.join("config/agent-scheduler-staged-v1.json")).unwrap();
+    assert_eq!(
+        capture.completed(&task, Role::Contributor, input).unwrap(),
+        None
+    );
+    drop(holder);
+    let recover = |request: &str| {
+        let mut recovered = Reply::new(Vec::new(), true);
+        dispatch(
+            &node.data,
+            Scheduler(&node.config),
+            &[&node.data, &node.config],
+            &models,
+            Role::Contributor,
+            request.as_bytes(),
+            &mut recovered,
+        )
+        .unwrap();
+        assert_eq!(recovered.out, reply.out.bytes);
+    };
+    recover(&request);
+    assert_eq!(
+        capture.completed(&task, Role::Contributor, input).unwrap(),
+        Some(text)
+    );
+    let control = node.data.create_dir("contributor").unwrap();
+    private::replace(&control, "control.json", br#"{"run":false}"#).unwrap();
+    recover(&format!("{request}\n"));
+}
+
+/// A complete reply saved before it reached the caller is delivered again
+/// under its original key, from the saved copy: neither paused training nor
+/// a model with no free place refuses it, as nothing is sent. That holds
+/// for a reply whose output closed and for one whose process ended first. A
+/// new request is still refused while training is paused.
+#[test]
+fn a_saved_reply_reaches_the_caller_while_training_is_paused() {
+    let node = Unfinished::new();
+    let scheduler = Scheduler(&node.config);
+    let mut list = list();
+    list["endpoint"] = "http://127.0.0.1:1/v1/chat/completions".into();
+    private::replace(
+        &node.config,
+        "models.json",
+        &serde_json::to_vec(&list).unwrap(),
+    )
+    .unwrap();
+    let models = models::tests::models(&list);
+    let origin = evidence_domain(&node.data).unwrap();
+    // Admit the first step of `run` and save its complete reply, as
+    // `dispatch` does before delivery.
+    let save = |run: &str, model: &str| {
+        let request = job_json(run, model, "batch", false).to_string();
+        let task: Job = decode(request.as_bytes()).unwrap();
+        let payload = client::payload(&task).unwrap();
+        let binding = request_binding(&task, &payload);
+        let mut capture = evidence::Capture::open(&scheduler, &task, origin, binding).unwrap();
+        let holder = scheduler.hold().unwrap();
+        let key = reserve_dispatch(
+            &node.data,
+            &scheduler,
+            &task,
+            Role::Contributor,
+            models.model(model).unwrap(),
+            models.max_in_flight(),
+            binding,
+            &holder,
+            || Ok(100),
+        )
+        .unwrap();
+        capture.publish_request(&task, request.as_bytes()).unwrap();
+        let text = json!({
+            "id": format!("receipt-{run}"), "model": model, "choices": [{
+                "index":0, "message":{"content":"fixture reply"}, "finish_reason":"stop",
+            }],
+        })
+        .to_string();
+        let delivery = client::checked_saved_reply(&task, &text).unwrap();
+        capture.retain(&key, &delivery).unwrap();
+        (request, text, task, key, holder, delivery)
+    };
+    let (closed, closed_text, task, key, holder, delivery) = save("closed", MODEL_A);
+    let (reader, writer) = io::pipe().unwrap();
+    drop(reader);
+    assert!(matches!(
+        deliver(
+            &node.data,
+            &scheduler,
+            &task,
+            &key,
+            client::input_digest(&client::payload(&task).unwrap()),
+            delivery,
+            false,
+            &mut Reply::new(BufWriter::new(writer), false),
+        ),
+        Err(Failure::OutputUnavailable)
+    ));
+    drop(holder);
+    // Another run takes the first model's only place.
+    node.admit(&job("busy", MODEL_A, "interactive", false), 1, 100)
+        .unwrap();
+    // This process ends before it delivers or records anything.
+    let (ended, ended_text, ..) = save("ended", MODEL_B);
+    let control = node.data.create_dir("contributor").unwrap();
+    private::replace(&control, "control.json", br#"{"run":false}"#).unwrap();
+    let send = |request: &str| {
+        let mut reply = Reply::new(Vec::new(), false);
+        dispatch(
+            &node.data,
+            Scheduler(&node.config),
+            &[&node.data, &node.config],
+            &models,
+            Role::Contributor,
+            request.as_bytes(),
+            &mut reply,
+        )
+        .map(|()| reply.out)
+    };
+    for (request, text) in [(&ended, &ended_text), (&closed, &closed_text)] {
+        assert_eq!(send(request).unwrap(), text.as_bytes());
+        // The step is complete: its reply is read back as such.
+        assert_eq!(send(request).unwrap(), text.as_bytes());
+    }
+    let mut next = job_json("closed", MODEL_A, "batch", false);
+    next["step"] = 1.into();
+    for fresh in [next, job_json("fresh", MODEL_B, "batch", false)] {
+        assert_eq!(
+            send(&fresh.to_string()).unwrap_err().details(),
+            Failure::from(Error::Capacity).details()
+        );
+    }
+}
+
+/// A run keeps the provenance mode of its first step. A public step after
+/// a private one would have no origin to verify its evidence against, so it
+/// is refused before dispatch; a fresh run takes it.
+#[test]
+fn a_run_keeps_the_provenance_mode_it_started_with() {
+    let tree = TestTree::new();
+    let data = tree.root();
+    let config = data.create_dir("config").unwrap();
+    let holders = Holders::default();
+    let models = configured();
+    let admit = |task: &Job, payload: u8| {
+        holders.keep(&config, |holder| {
+            reserve_dispatch(
+                &data,
+                &Scheduler(&config),
+                task,
+                Role::Contributor,
+                models.model(MODEL_A).unwrap(),
+                models.max_in_flight(),
+                [payload; 32],
+                holder,
+                || Ok(100),
+            )
+        })
+    };
+    let complete = |task: &Job, key: &str| {
+        Scheduler(&config)
+            .settle(|state| {
+                state.finish(task, key, completed("fixture-receipt"), at(100), 0, [0; 32])
+            })
+            .unwrap();
+    };
+    for (run, first) in [("private-first", false), ("public-first", true)] {
+        let mut task = job(run, MODEL_A, "batch", false);
+        task.public_provenance = first;
+        let key = admit(&task, 1).unwrap();
+        complete(&task, &key);
+        task.step = 1;
+        task.public_provenance = !first;
+        assert_eq!(admit(&task, 2), Err(Error::Policy));
+        task.public_provenance = first;
+        let key = admit(&task, 2).unwrap();
+        complete(&task, &key);
+    }
+    let fresh = job("public-fresh", MODEL_A, "batch", false);
+    assert!(admit(&fresh, 2).is_ok());
+}
+
+/// A completed reply too large for the command's result is never recorded
+/// as a completed step: the request is refused as too large. With `--json`
+/// the bound is the whole envelope; without it the text prints as it is, so
+/// only the raw bound applies. A reply that fits is delivered as it is. A
+/// request the endpoint refused as busy before processing it is refused for
+/// capacity.
 #[test]
 fn only_a_reply_that_prints_completes_its_step() {
     use crate::local::manifest::schema::JSON_BYTES;
 
-    let delivered = |text: String| {
-        deliverable(client::Delivery {
-            outcome: completed("fixture-receipt"),
-            response: Some(text),
-            refusal: None,
-        })
+    let delivered = |text: &str, json: bool| {
+        deliverable(
+            client::Delivery {
+                outcome: completed("fixture-receipt"),
+                response: Some(text.into()),
+                refusal: None,
+            },
+            &Reply::new(io::sink(), json),
+        )
     };
-    // Each quote prints as two bytes: half the envelope does not fit.
-    let large = delivered("\"".repeat(JSON_BYTES / 2));
-    assert!(large.response.is_none());
-    assert!(matches!(large.outcome, Outcome::Failed));
-    assert_eq!(large.refusal, Some(Error::OutputTooLarge));
-    assert!(matches!(
-        Failure::from(large.refusal.unwrap()),
-        Failure::OutputTooLarge
-    ));
+    let refused = |delivery: client::Delivery| {
+        assert!(delivery.response.is_none());
+        assert!(matches!(delivery.outcome, Outcome::Failed));
+        assert_eq!(delivery.refusal, Some(Error::OutputTooLarge));
+        assert!(matches!(
+            Failure::from(delivery.refusal.unwrap()),
+            Failure::OutputTooLarge
+        ));
+    };
+    let printed = |delivery: client::Delivery, text: &str| {
+        assert_eq!(delivery.response.as_deref(), Some(text));
+        assert!(matches!(delivery.outcome, Outcome::Completed { .. }));
+    };
+    // Each quote prints as two bytes in the envelope: half of it does not
+    // fit. Nine MiB of backslashes take eighteen there.
+    let large = "\"".repeat(JSON_BYTES / 2);
+    let backslashes = "\\".repeat(9 << 20);
+    for text in [&large, &backslashes] {
+        refused(delivered(text, true));
+        printed(delivered(text, false), text);
+    }
     let fits = "\"".repeat(JSON_BYTES / 2 - 64);
-    let small = delivered(fits.clone());
-    assert_eq!(small.response.as_deref(), Some(fits.as_str()));
-    assert!(matches!(small.outcome, Outcome::Completed { .. }));
+    printed(delivered(&fits, true), &fits);
+    let raw = "x".repeat(JSON_BYTES);
+    printed(delivered(&raw, false), &raw);
+    refused(delivered(&format!("{raw}x"), false));
     assert_eq!(refusal(&Outcome::Retry(None), None), Error::Capacity);
     assert_eq!(refusal(&Outcome::Unknown, None), Error::Transport);
     assert_eq!(

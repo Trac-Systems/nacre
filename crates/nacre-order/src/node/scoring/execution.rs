@@ -751,7 +751,7 @@ struct WorkerScorers<'a, P> {
     selected: ScoreFamilies,
 }
 
-pub(super) fn declared_positions(item: WorkItem) -> u128 {
+pub(in crate::node) fn declared_positions(item: WorkItem) -> u128 {
     match item {
         WorkItem::Loss { length } | WorkItem::Choice { length } => length as u128,
         WorkItem::Generation {

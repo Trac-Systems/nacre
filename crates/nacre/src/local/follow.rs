@@ -44,6 +44,7 @@ use super::{
     manifest::schema::Code,
     network, private,
     roots::Root,
+    telemetry::TransportEvent,
 };
 
 const JOB_FILE: &str = "job.json";
@@ -578,6 +579,8 @@ pub(super) struct Session {
     quota: Arc<StagingQuota>,
     staging: PathBuf,
     hello: Hello,
+    archive_refusal: Option<([u8; 16], [u8; 16])>,
+    discovery_domain_refused: bool,
     /// Consecutive complete rounds in which no usable peer advertised any
     /// block of an unfinished candidate.
     unadvertised: BTreeMap<u64, u32>,
@@ -601,6 +604,8 @@ impl Session {
             quota,
             staging,
             hello,
+            archive_refusal: None,
+            discovery_domain_refused: false,
             unadvertised: BTreeMap::new(),
         })
     }
@@ -761,6 +766,7 @@ struct Outcome {
     rejected: u64,
     invalid_copies: u64,
     unassembled: u64,
+    failure: Option<Code>,
 }
 
 /// One coordinator step for a candidate.
@@ -916,19 +922,8 @@ fn run(
             .filter_map(|job| open.retry.claimed(job))
             .map(|(_, claimed)| claimed)
             .max();
-        let stopped = admission.update(|_, node| {
-            node.17.live.record(&outcome, claimed);
-            // The round's selection may have published the activation
-            // parent: the worker then stops at once (spec 06 Activation and
-            // migration).
-            if pause_missing_rules(node, id) {
-                return true;
-            }
-            let (done, total) = progress(node, claimed);
-            node.17.update(id, State::Running, done, total, None);
-            node.17.current = current_after(node, &outcome, settled, link);
-            node.6.check_open().is_err()
-        });
+        let stopped =
+            admission.update(|_, node| finish_round(node, id, &outcome, claimed, settled, link));
         if stopped.unwrap_or(true) {
             return;
         }
@@ -941,6 +936,30 @@ fn run(
             signal.wait(pause);
         }
     }
+}
+
+fn finish_round(
+    node: &mut Node,
+    id: Hash,
+    outcome: &Outcome,
+    claimed: Option<u64>,
+    settled: bool,
+    link: Option<network::Link>,
+) -> bool {
+    node.17.live.record(outcome, claimed);
+    // Selection may have published an activation parent. Stop at once if
+    // its rules are missing (spec 06 Activation and migration).
+    if pause_missing_rules(node, id) {
+        return true;
+    }
+    let (done, total) = progress(node, claimed);
+    if let Some(code) = outcome.failure {
+        node.17.update(id, State::Failed, done, total, Some(code));
+    } else {
+        node.17.update(id, State::Running, done, total, None);
+        node.17.current = current_after(node, outcome, settled, link);
+    }
+    node.6.check_open().is_err()
 }
 
 /// The head a finished round leaves current: a usable peer confirmed it,
@@ -1055,11 +1074,7 @@ pub(super) fn test_worker_round(
     let outcome = round(admission, &signal, wire, session, &peers, domain)?;
     let settled = session.retry.jobs().next().is_none();
     admission
-        .update(|_, node| {
-            let (done, total) = progress(node, None);
-            node.17.update(id, State::Running, done, total, None);
-            node.17.current = current_after(node, &outcome, settled, link);
-        })
+        .update(|_, node| finish_round(node, id, &outcome, None, settled, link))
         .expect("an open node");
     Ok(outcome.progressed)
 }
@@ -1090,6 +1105,7 @@ fn round(
     let mut meter = Meter::new();
     let mut advertised = BTreeSet::new();
     let mut answered = 0;
+    let mut discovery_domain_refused = false;
     // 1. Ask every usable peer for its descendants of the checked head.
     for &peer in peers {
         if signal.stopped() {
@@ -1100,8 +1116,29 @@ fn round(
         }) {
             Ok(query) => query,
             Err(Halt::Stop) => return Err(()),
+            Err(Halt::Step(error @ sync::Error::ArchiveIdentity { stored, current })) => {
+                let refusal = (stored, current);
+                if session.archive_refusal.replace(refusal) != Some(refusal) {
+                    let _ = admission.update(|_, node| {
+                        node.16.record(TransportEvent::FollowArchiveChanged);
+                    });
+                }
+                outcome.failure = Some(failure_code(&error));
+                return Ok(outcome);
+            }
+            // A failed durable write closed the retry store for this session:
+            // no peer can be queried again, so the job fails.
+            Err(Halt::Step(_)) if retry.failed() => {
+                outcome.failure = Some(Code::Unavailable);
+                return Ok(outcome);
+            }
+            Err(Halt::Step(sync::Error::Domain)) => {
+                discovery_domain_refused = true;
+                continue;
+            }
             Err(Halt::Step(_)) => continue,
         };
+        session.archive_refusal = None;
         let Ok(page) = with_attempt(peer, wire, &copies, &mut meter, |attempt| {
             retry.locate_page(&query, attempt)
         }) else {
@@ -1134,6 +1171,12 @@ fn round(
             Err(Halt::Stop) => return Err(()),
         }
     }
+    if discovery_domain_refused && !session.discovery_domain_refused {
+        let _ = admission.update(|_, node| {
+            node.16.record(TransportEvent::FollowDomainRefused);
+        });
+    }
+    session.discovery_domain_refused = discovery_domain_refused;
     // A candidate that no usable peer advertises in several complete rounds
     // cannot receive its missing data. Drop it so the batch can settle. A
     // returning peer's advertisement schedules it again.
@@ -1377,7 +1420,7 @@ fn rejected(error: &sync::Error) -> bool {
 
 fn failure_code(error: &sync::Error) -> Code {
     match error {
-        sync::Error::Domain => Code::WrongBranch,
+        sync::Error::Domain | sync::Error::ArchiveIdentity { .. } => Code::WrongBranch,
         sync::Error::Capacity(_) => Code::LimitExceeded,
         sync::Error::Archive(failure) => super::branch::read_code(failure),
         sync::Error::Incomplete | sync::Error::Protocol(_) => Code::Unverified,
@@ -1445,5 +1488,179 @@ mod backoff_tests {
         );
         // A reconnected peer has a new generation: retried at once.
         assert_eq!(backoff.after(vec![([1; 32], 2)], false), Some(IDLE));
+    }
+}
+
+#[cfg(all(test, unix))]
+mod archive_tests {
+    use super::*;
+    use crate::local::{
+        daemon::tests::{fixture, reopen_daemon},
+        fixture_daemon::fixture::{copy_node_catalog, copy_tokenizer},
+        status,
+    };
+    use nacre_codec::{Encode, List};
+    use nacre_p2p::{Control, DataProtocol, Get, Locate, Route, SidecarMessage};
+    use std::fs;
+
+    const PEER: Hash = [7; 32];
+
+    struct Discovery {
+        route: Route,
+        descendant: Option<Hash>,
+        queries: usize,
+    }
+
+    impl sync::Wire for Discovery {
+        fn generation(&self) -> u64 {
+            1
+        }
+
+        fn locate(&mut self, _: Peer, query: &Locate) -> Result<SidecarMessage, sync::Error> {
+            self.queries += 1;
+            let page = query.reply(self.route, |height| match height {
+                0 => Some(self.route.genesis),
+                1 => self.descendant,
+                _ => None,
+            })?;
+            Ok(SidecarMessage::ReceiveControl {
+                route: self.route,
+                peer: PEER,
+                packet: Control::Page(page),
+            })
+        }
+
+        fn fetch(&mut self, _: Peer, _: Get) -> Result<SidecarMessage, sync::Error> {
+            Err(sync::Error::Missing)
+        }
+
+        fn invalid_copy(&mut self, _: Peer) {
+            panic!("no copy came from the peer");
+        }
+    }
+
+    /// After the archive identity changes, an empty retry store rebinds and
+    /// follows. A queued one refuses. A rebind whose rename fails closes the
+    /// store, and the job fails even after the disk recovers.
+    fn archive_device_change(queued: bool, rename_fails: bool) {
+        let (_tree, launcher) = fixture();
+        let data = launcher.data_path();
+        copy_node_catalog(data);
+        copy_tokenizer(data);
+        let admission = reopen_daemon(&launcher, &["node/status"]);
+        let hello = admission
+            .update(|_, node| {
+                let at = node.0.read(Select::Height(0)).unwrap().at();
+                let net = Net::new(at.network, at.fork).unwrap();
+                let hello = Hello {
+                    protocol: DataProtocol::Origin,
+                    route: Route {
+                        net: nacre_p2p::Net {
+                            network: at.network,
+                            fork: at.fork,
+                        },
+                        genesis: at.block_id,
+                    },
+                    split: None,
+                    kinds: List::new(vec![5, 6]).unwrap(),
+                };
+                node.17.identity = (2208, 41);
+                node.17.start("operator", net, [3; 32]).unwrap();
+                node.16.test_source(hello.clone(), PEER, hello.clone());
+                node.16.test_running();
+                hello
+            })
+            .unwrap();
+        let remote = hello.encode_to_vec();
+        let mut wire = Discovery {
+            route: hello.route,
+            descendant: queued.then_some([9; 32]),
+            queries: 0,
+        };
+        let mut session = Session::open(data, hello.clone()).unwrap();
+        test_worker_round(&admission, &mut session, &[(PEER, &remote)], &mut wire).unwrap();
+        assert_eq!(wire.queries, 1);
+        assert_eq!(session.retry.jobs().count(), usize::from(queued));
+        drop(session);
+
+        admission
+            .update(|_, node| node.17.identity.0 = 2096)
+            .unwrap();
+        let store = data.join(FOLLOW_DIR).join(RETRY_DIR);
+        let before = fs::read(store.join("archive")).unwrap();
+        let mut session = Session::open(data, hello.clone()).unwrap();
+        if rename_fails {
+            sync::retry::FAIL_RENAME.set(Some("archive"));
+        }
+        test_worker_round(&admission, &mut session, &[(PEER, &remote)], &mut wire).unwrap();
+        let after = fs::read(store.join("archive")).unwrap();
+        let status = admission
+            .update(|_, node| status::local(node, &node.0.read(Select::Head).unwrap()).unwrap())
+            .unwrap();
+        let stopped = queued || rename_fails;
+        assert_eq!(status.get("following"), Some(&Value::Bool(!stopped)));
+        assert_eq!(session.retry.jobs().count(), usize::from(queued));
+        if stopped {
+            assert_eq!(
+                status.get("follow_reason").and_then(Value::as_str),
+                Some("failed")
+            );
+            assert_eq!(wire.queries, 1);
+            assert_eq!(before, after);
+            // Restarting the job against the same identity does not repeat the
+            // warning or reopen a closed store, even after the disk recovers.
+            admission
+                .update(|_, node| {
+                    let net = Net::new(hello.route.net.network, hello.route.net.fork).unwrap();
+                    node.17.start("operator", net, [4; 32]).unwrap();
+                })
+                .unwrap();
+            assert_eq!(sync::retry::FAIL_RENAME.get(), None);
+            test_worker_round(&admission, &mut session, &[(PEER, &remote)], &mut wire).unwrap();
+            assert_eq!(wire.queries, 1);
+            let status = admission
+                .update(|_, node| status::local(node, &node.0.read(Select::Head).unwrap()).unwrap())
+                .unwrap();
+            assert_eq!(status.get("following"), Some(&Value::Bool(false)));
+            assert_eq!(
+                status.get("follow_reason").and_then(Value::as_str),
+                Some("failed")
+            );
+        } else {
+            assert_eq!(status.get("follow_reason"), Some(&Value::Null));
+            assert_eq!(wire.queries, 2);
+            assert_eq!(&after[..8], &2096u64.to_le_bytes());
+            assert_eq!(&after[8..], &before[8..]);
+            assert!(
+                admission
+                    .update(|_, node| node.17.current())
+                    .unwrap()
+                    .is_some()
+            );
+        }
+        let (logs, _) = admission
+            .update(|_, node| node.16.logs(None, 32, None).unwrap())
+            .unwrap();
+        assert_eq!(
+            logs.iter().filter(|entry| entry.get("text").and_then(Value::as_str) == Some(
+                "Following stopped because the archive directory identity changed while retry work was queued."
+            )).count(),
+            usize::from(queued)
+        );
+    }
+
+    #[test]
+    fn empty_retry_store_follows_after_a_device_change() {
+        archive_device_change(false, false);
+    }
+
+    #[test]
+    fn empty_retry_store_fails_when_its_rebind_is_not_saved() {
+        archive_device_change(false, true);
+    }
+
+    #[test]
+    fn queued_retry_store_reports_a_device_change_once() {
+        archive_device_change(true, false);
     }
 }

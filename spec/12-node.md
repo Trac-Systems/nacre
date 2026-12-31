@@ -502,10 +502,35 @@ the cause and retain the keyless template. Require a verified score
 proof against those commitments before searching backed work and full
 block replay on staging.
 
-Measure nonce rate over completed checkpoints with monotonic time.
-Refresh at least once per second while checkpoints arrive and expire
-after five seconds. Count head wins and searches returned stale with
-saturating counters per run and payout. Keep a win after a reorg.
+Measure nonce rate (`hash_rate`) over completed checkpoints with
+monotonic time. Refresh at least once per second while checkpoints
+arrive and expire after five seconds. For `stale_work` count searches
+returned stale with a saturating counter per run and payout.
+
+For `blocks_won` use the selected chain from height 1 through the
+pinned block inclusive. Count a block once if its BlockPay (07)
+credits the payout account, even before maturity. Producer cuts,
+tips and author awards do not count. Include blocks mined elsewhere
+or before a restart. On reorganization subtract matching blocks in
+the detached suffix and add those in the new suffix.
+
+### Exam inventory
+
+For [13 `exam/inventory`](13-interfaces.md#2-operation-manifest) pin
+one checked publication for the catalog, trial assignments, opening
+transactions, receipts and closed Views. Use the same membership for
+local build review. Rebuild from authenticated inputs on rollback or
+snapshot recovery. A directory listing or the historical novelty index
+cannot establish membership.
+
+Stream verified metadata in ID order from an index or a bounded
+external merge. Reuse checked base entries by their catalog pins.
+Seek to the continuation without rebuilding the collection per page.
+Bound working memory to one page, one bounded object at a time and
+bounded index buffers. Charge any private scratch space under §6.
+Impose no additional total object, byte or page count ceiling. On
+insufficient capacity return limit-exceeded without truncation.
+Keep this derived index disposable and outside consensus.
 
 ### Optional workbench
 
@@ -1231,6 +1256,39 @@ Never panic on descriptor exhaustion.
 Report current resident memory, occupied data-volume bytes and process
 Metal allocations on the default device by bounded queries, with null
 for an unavailable measurement.
+
+For [live edit capacity](13-interfaces.md#live-edit-capacity) sample
+headroom under the admission lock without acquiring a reservation.
+Use the approved roots, device and limits for the attached training
+grant. `TrainingRoom` supplies tighter service budgets only. For each
+resource take the least remaining amount across the request, applicable
+operator, grant and job ceilings and measured capacity. Account for
+consumption and outstanding holds once in each applicable budget,
+including other jobs, replay, serving, evaluation and opening duties.
+Subtract only commitments still to be met from a free-space sample.
+Floor exhausted remainders at zero.
+
+* `memory_remaining` bounds peak live bytes. Use available host memory
+  under process and system limits less held work memory and unbacked
+  reservations. Include device headroom when required and charge a
+  shared pool once.
+* `storage_remaining` bounds additional bytes. Take the minimum across
+  the approved staging, export, scratch and output volumes after quotas,
+  allocation rounding and pending writes. Check the actual per-volume
+  peaks again under 13 Local edit size.
+* For `device_millis_remaining` use the work grant's lifetime or current
+  period allowance net of journal usage and holds. Separately take the
+  lesser of `room.device_millis` and time available on the device schedule
+  from now to the job deadline after other duties. Preserve one new
+  `opening_millis` on the filing grant and in that shared time in
+  addition to outstanding openings. Intersect the remaining time with
+  the net work allowance, then subtract `room.evaluation_millis`.
+  Keep the two grant ledgers separate. Never convert scoring work or
+  expected block intervals into available device time.
+
+Unknown measurements give `unavailable`. Report an uncovered mandatory
+reserve as `limit-exceeded`. A read cannot replace actual admission or
+renew any budget.
 
 For a supervised 13 agent run hold its slot and resource reservations
 until the entire process group drains. Sample running groups about

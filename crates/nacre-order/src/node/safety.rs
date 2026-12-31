@@ -600,6 +600,7 @@ impl<V: CheckedAncestry, M: EndpointModels> SafetyEvidence for NodeEvidence<'_, 
 
 pub(in crate::node) mod block;
 pub(in crate::node) mod roster;
+pub mod scanner;
 
 /// The replacement branch as seen by a displaced 59 after a reorg.
 pub trait ReplacementBranch {

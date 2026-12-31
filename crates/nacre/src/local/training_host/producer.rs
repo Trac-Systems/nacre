@@ -9,11 +9,21 @@ use nacre_order::{
     },
 };
 
-use crate::{status::Objects, training::Allowance};
+use crate::{
+    status::Objects,
+    training::{Allowance, commit::payload_workspace},
+};
 
 use super::{
-    super::{admit::Admission, codec::Value, measured, objects::Reference},
-    Code, MAX_INPUT, Node, enrollment, name, private, read_code, snapshot,
+    super::{
+        admit::Admission,
+        capacity::{EditCapacity, payload_error, payload_size},
+        codec::Value,
+        measured,
+        objects::Reference,
+        relay,
+    },
+    Code, Node, enrollment, name, private, read_code, snapshot,
 };
 
 struct Candidate {
@@ -22,6 +32,7 @@ struct Candidate {
     key: Hash,
     registered: Vec<Hash>,
     paid_filing: bool,
+    _memory: Option<private::EditMemory>,
 }
 
 pub(super) fn next_time(pin: &ReadPin<'_>) -> Result<u64, Code> {
@@ -49,6 +60,7 @@ pub(in crate::local) struct Landing {
     pub proof: TrialProof,
     pub signed: Vec<u8>,
     pub payloads: BTreeMap<Hash, Vec<u8>>,
+    pub(in crate::local) memory: Option<private::EditMemory>,
 }
 
 #[derive(Clone, Copy)]
@@ -99,7 +111,10 @@ pub(in crate::local) fn first<T>(
         }
     }
     let openings = node.16.relayed_openings(&pin, next);
-    for landing in local_landings(node, next)?.into_iter().chain(openings) {
+    for landing in super::local_landings(node, next)?
+        .into_iter()
+        .chain(openings)
+    {
         if let Some(found) = prepare(node, parent, Request::Landing(landing))? {
             return Ok(Some(found));
         }
@@ -144,6 +159,9 @@ pub(in crate::local) fn first<T>(
     let mut pending = pending?;
     crate::local::human_tx::openings::release(&node.0, &pin, &node.5, &mut pending)?;
     pending.exams.extend(relayed.exams);
+    // Node-local upgrade policy: while exam posting is paused this node's
+    // templates omit every 56 and 57, queued, scheduled or relayed.
+    crate::local::exam_pause::retain(crate::local::exam_pause::paused(), &mut pending.exams);
     pending.payments.extend(relayed.payments);
     if !pending.exams.is_empty() {
         let signed: Vec<_> = pending.exams.iter().map(Vec::as_slice).collect();
@@ -194,12 +212,23 @@ pub(in crate::local) fn local_registrations(
         {
             continue;
         }
-        if pin.registration(row.id, &mut 1).is_ok() {
+        if enrollment::retired(root, row.id)? || pin.registration(row.id, &mut 1).is_ok() {
+            continue;
+        }
+        if enrollment::window_cancelled(pin, row.terms.starts(), row.terms.closes()) {
             continue;
         }
         // A crash between publishing the queue file and recording the
         // acknowledgment can leave a complete, already exposed submission.
-        let signed = match private::read(root, &name("queued", row.id, "nbe"), MAX_INPUT) {
+        let wire = match pin.training_wire(row.terms.starts()) {
+            Ok(wire) => wire,
+            Err(nacre_order::node::Failure::NotFound | nacre_order::node::Failure::WrongBranch) => {
+                continue;
+            }
+            Err(error) => return Err(read_code(&error)),
+        };
+        let maximum = u64::try_from(wire.commitment_bytes).unwrap_or(u64::MAX);
+        let signed = match private::read(root, &name("queued", row.id, "nbe"), maximum) {
             Ok(signed) => signed,
             Err(error)
                 if error.kind() == std::io::ErrorKind::NotFound
@@ -242,64 +271,176 @@ fn by_tip(pin: &ReadPin<'_>, claims: impl Iterator<Item = Vec<u8>>) -> Vec<Vec<u
 /// against its recorded decision. A relayed opening of a peer takes its
 /// turn after them: openings carry no fee.
 pub(in crate::local) fn local_landings(node: &Node, next: u64) -> Result<Vec<Landing>, Code> {
-    let Some(root) = node.13.root.as_ref() else {
-        return Ok(Vec::new());
-    };
-    let mut landings = Vec::new();
-    for (principal, decision) in node.5.landing_disclosures(next) {
-        let review = decision.review;
-        let signed = match super::input(root, "released", review.opening, review.signed_length) {
-            // Never restaged from the protected opening: work/release-status
-            // reports "opening-missing" for operator review (13:924–929).
-            Err(Code::MissingData) => continue,
-            result => result?,
+    Landing::local(node, next, false)
+}
+
+impl Landing {
+    /// The delivery route of a released opening, using its complete signed
+    /// length and the proof dimensions frozen at the checked trial anchor.
+    pub(in crate::local) fn requires_direct_access(
+        node: &Node,
+        pin: &ReadPin<'_>,
+        start: u64,
+        signed: u64,
+        payload: u64,
+    ) -> Result<bool, Code> {
+        let anchor = start.checked_sub(1).ok_or(Code::Unavailable)?;
+        let anchor = node
+            .0
+            .read_on(pin.snapshot(), Select::Height(anchor))
+            .map_err(|_| Code::Unavailable)?;
+        let segments = anchor
+            .parameters()
+            .value(6, "Segments")
+            .and_then(|value| u64::try_from(value).ok())
+            .ok_or(Code::Unavailable)?;
+        Ok(relay::opening_bytes(signed, segments, payload).is_err())
+    }
+
+    pub(in crate::local) fn local(
+        node: &Node,
+        next: u64,
+        pending_relay: bool,
+    ) -> Result<Vec<Self>, Code> {
+        let Some(root) = node.13.root.as_ref() else {
+            return Ok(Vec::new());
         };
-        if h(HashContext::Reveal, &signed) != review.opening {
-            return Err(Code::Unverified);
-        }
-        let payload = node.5.review(principal, review.commit, |_, material| {
-            let raw = material.get(40..).ok_or(Code::Unverified)?;
-            if h(HashContext::EditPayload, raw) != review.payload {
-                return Err(Code::Unverified);
-            }
-            Ok(raw.to_vec())
-        })?;
-        let proof = enrollment::proof(root, review.opening)?;
-        let memory = nacre_host::available_memory().map_err(|_| Code::Unavailable)? / 8;
-        let rechecked = decision.recheck_landing(
-            &node.0,
-            &proof,
-            signed.as_slice().into(),
-            payload.as_slice().into(),
-            &mut Allowance {
-                work: memory,
-                scratch: memory,
-            },
-        );
-        match rechecked.map_err(super::reveal_operation::code) {
-            Ok(()) => {}
-            Err(
+        let pin = snapshot(node)?;
+        let authority = nacre_ledger::AuthorityPolicy::from_table(pin.parameters())
+            .map_err(|_| Code::Unavailable)?;
+        let candidates = node
+            .5
+            .landing_disclosures(next)
+            .map(|(principal, decision)| {
+                let review = decision.review;
+                let signed = enrollment::read_signed(
+                    root,
+                    "released",
+                    review.opening,
+                    review.signed_length,
+                    authority.reveal_bytes as u128,
+                    HashContext::Reveal,
+                )?;
+                let core = super::reveal_core(&pin, &signed)?;
+                if (core.commit, core.payload, core.length)
+                    != (review.commit, review.payload, review.length)
+                {
+                    return Err(Code::Unverified);
+                }
+                let proof = enrollment::proof(root, review.opening)?;
+                if pending_relay
+                    && relay::opening_bytes(
+                        review.signed_length,
+                        proof.delay.ends().len() as u64,
+                        core.length,
+                    )
+                    .is_err()
+                {
+                    return Ok(None);
+                }
+                if pin.ancestor(proof.draw_height).ok().map(|at| at.block_id) != Some(review.input)
+                {
+                    return Ok(None);
+                }
+                let capacity = EditCapacity::read(&pin, core.context.start)?;
+                payload_size(core.length, &capacity.landing, 0, 0)?;
+                let workspace = landing_workspace(core.length, &capacity.landing)?;
+                let configured = private::duty_memory_limit(&node.2)?;
+                let reservation = private::reserve_edit_memory(workspace, configured)
+                    .map_err(private::edit_io_code)?;
+                let payload =
+                    node.5
+                        .review_edit(principal, review.commit, core.length, |_, material| {
+                            let raw =
+                                enrollment::protected_payload(material, core.length, core.payload)?;
+                            copy_payload(raw)
+                        })?;
+                let memory = nacre_host::available_memory().map_err(|_| Code::Unavailable)? / 8;
+                let rechecked = decision.recheck_landing(
+                    &node.0,
+                    &proof,
+                    signed.as_slice().into(),
+                    payload.as_slice().into(),
+                    &mut Allowance {
+                        work: memory,
+                        scratch: memory,
+                    },
+                );
+                rechecked.map_err(super::reveal_operation::code)?;
+                let payloads = BTreeMap::from([(review.payload, payload)]);
+                Ok(Some(Landing {
+                    principal: principal.to_owned(),
+                    proof,
+                    signed,
+                    payloads,
+                    memory: Some(reservation),
+                }))
+            });
+        ready_landings(candidates)
+    }
+}
+
+fn ready_landings<T>(
+    candidates: impl Iterator<Item = Result<Option<T>, Code>>,
+) -> Result<Vec<T>, Code> {
+    let mut landings = Vec::new();
+    for candidate in candidates {
+        match candidate {
+            Ok(Some(landing)) => landings.push(landing),
+            Ok(None)
+            | Err(
                 Code::WrongBranch
                 | Code::Expired
                 | Code::Unverified
                 | Code::PermissionDenied
-                | Code::MissingData,
-            ) => continue,
+                | Code::MissingData
+                | Code::TooLarge
+                | Code::LimitExceeded,
+            ) => {}
             Err(error) => return Err(error),
         }
-        let payloads = BTreeMap::from([(review.payload, payload)]);
-        landings.push(Landing {
-            principal: principal.to_owned(),
-            proof,
-            signed,
-            payloads,
-        });
     }
     Ok(landings)
 }
 
+#[cfg(test)]
+#[test]
+fn a_landing_that_exhausts_memory_preserves_ready_landings() {
+    let ready = ready_landings([Ok(Some(1)), Err(Code::LimitExceeded), Ok(Some(3))].into_iter());
+    assert_eq!(ready, Ok(vec![1, 3]));
+}
+
+fn landing_workspace(length: u64, limits: &nacre_edit::Limits) -> Result<u64, Code> {
+    payload_workspace(length, limits)
+        .map_err(payload_error)?
+        .checked_add(length)
+        .ok_or(Code::LimitExceeded)
+}
+
+fn copy_payload(raw: &[u8]) -> Result<Vec<u8>, Code> {
+    let mut payload = Vec::new();
+    payload
+        .try_reserve_exact(raw.len())
+        .map_err(|_| Code::LimitExceeded)?;
+    payload.extend_from_slice(raw);
+    Ok(payload)
+}
+
 /// The landing decisions one producer pass reached, by principal.
 pub(in crate::local) type Decided = Vec<(String, LandingDecision)>;
+
+fn repair_only(pin: &ReadPin<'_>, commit: Hash) -> Result<bool, Code> {
+    if pin.ledger().ledger().safety_terms().is_none() {
+        return Ok(false);
+    }
+    let status = pin
+        .registration(commit, &mut 1)
+        .map_err(|error| read_code(&error))?;
+    let (_, signed) = pin
+        .signed_training_registration(status.registration.start, commit)
+        .map_err(|error| read_code(&error))?;
+    Ok(signed.repair_only().unwrap_or_default())
+}
 
 /// Keep each decision as that principal's private measurement of its signed
 /// edit (spec 05 Private measurements). A record that has gone stale on this
@@ -314,7 +455,19 @@ pub(in crate::local) fn record_decisions(node: &mut Node, decided: Decided) -> R
         if principal.is_empty() {
             continue;
         }
-        let measured = crate::local::measured::measured(&decision);
+        let repair = node
+            .0
+            .read_on(pin.snapshot(), Select::At(decision.parent))
+            .map_err(|error| read_code(&error))
+            .and_then(|parent| repair_only(&parent, decision.commitment));
+        let repair = match repair {
+            Ok(repair) => repair,
+            Err(Code::WrongBranch | Code::StaleReference | Code::NotFound | Code::MissingData) => {
+                continue;
+            }
+            Err(code) => return Err(code),
+        };
+        let measured = crate::local::measured::measured(&decision, repair);
         match node
             .5
             .record_measurement(&principal, &pin, decision.commitment, measured)
@@ -376,6 +529,7 @@ impl Landings {
                     key,
                     registered: Vec::new(),
                     paid_filing: false,
+                    _memory: landing.memory,
                 }));
             }
         }
@@ -405,6 +559,7 @@ fn capture(node: &Node, payout: Option<Hash>) -> Result<Captured, Code> {
             key,
             registered: Vec::new(),
             paid_filing: false,
+            _memory: None,
         }))));
     }
     let mut landings = Vec::new();
@@ -431,6 +586,7 @@ fn capture(node: &Node, payout: Option<Hash>) -> Result<Captured, Code> {
                 key,
                 registered,
                 paid_filing: false,
+                _memory: None,
             }))
         }
         Request::Transactions { signed, kind } => {
@@ -444,6 +600,7 @@ fn capture(node: &Node, payout: Option<Hash>) -> Result<Captured, Code> {
                 key: template.work_key,
                 registered: template.registered,
                 paid_filing: matches!(kind, TransactionKind::Filing),
+                _memory: None,
             }))
         }
     });
@@ -516,6 +673,7 @@ pub(in crate::local) struct PinnedTrial {
     payloads: BTreeMap<Hash, Vec<u8>>,
     commit: Hash,
     landing: u64,
+    _memory: private::EditMemory,
 }
 
 /// The validated target of a `work/check-trial` job: the
@@ -528,6 +686,8 @@ pub(in crate::local) struct TrialTarget {
     pub(in crate::local) payload: Hash,
     pub(in crate::local) landing: u64,
     pub(in crate::local) version: nacre_rules::trials::TrainingVersion,
+    length: u64,
+    start: u64,
 }
 
 pub(in crate::local) fn trial_target(
@@ -536,18 +696,28 @@ pub(in crate::local) fn trial_target(
     opening: Reference,
 ) -> Result<TrialTarget, Code> {
     let root = node.13.root()?;
-    let signed = match super::input(root, "opening", opening.id(), opening.bytes()) {
-        Err(Code::MissingData) => super::input(root, "released", opening.id(), opening.bytes())?,
-        result => result?,
-    };
-    if h(HashContext::Reveal, &signed) != opening.id() {
-        return Err(Code::Unverified);
-    }
     // An active trial's v7 opening decodes under its frozen rules.
     let head = node
         .0
         .read_on(parent, nacre_order::node::Select::Head)
         .map_err(|error| read_code(&error))?;
+    let maximum = nacre_ledger::AuthorityPolicy::from_table(head.parameters())
+        .map_err(|_| Code::Unavailable)?
+        .reveal_bytes as u128;
+    let read = |prefix| {
+        enrollment::read_signed(
+            root,
+            prefix,
+            opening.id(),
+            opening.bytes(),
+            maximum,
+            HashContext::Reveal,
+        )
+    };
+    let signed = match read("opening") {
+        Err(Code::MissingData) => read("released")?,
+        result => result?,
+    };
     let version = super::trial_version(&head, &signed)?;
     let core = super::reveal_core(&head, &signed)?;
     let landing = head
@@ -561,6 +731,8 @@ pub(in crate::local) fn trial_target(
         payload: core.payload,
         landing,
         version,
+        length: core.length,
+        start: core.context.start,
     })
 }
 
@@ -575,16 +747,26 @@ pub(in crate::local) fn pin_trial(
         commit,
         payload: payload_id,
         landing,
+        length,
+        start,
         ..
     } = trial_target(node, parent, opening)?;
     let root = node.13.root()?;
-    let payload = node.5.review(principal, commit, |_, material| {
-        let raw = material.get(40..).ok_or(Code::Unverified)?;
-        if h(HashContext::EditPayload, raw) != payload_id {
-            return Err(Code::StaleReference);
-        }
-        Ok(raw.to_vec())
-    })?;
+    let head = node
+        .0
+        .read_on(parent, Select::Head)
+        .map_err(|error| read_code(&error))?;
+    let capacity = EditCapacity::read(&head, start)?;
+    payload_size(length, &capacity.landing, 0, 0)?;
+    let configured = private::duty_memory_limit(&node.2)?;
+    let memory =
+        private::reserve_edit_memory(landing_workspace(length, &capacity.landing)?, configured)
+            .map_err(private::edit_io_code)?;
+    let payload = node
+        .5
+        .review_edit(principal, commit, length, |_, material| {
+            copy_payload(enrollment::protected_payload(material, length, payload_id)?)
+        })?;
     let proof = enrollment::proof(root, opening.id())?;
     let pin = node
         .0
@@ -597,6 +779,7 @@ pub(in crate::local) fn pin_trial(
         payloads: BTreeMap::from([(payload_id, payload)]),
         commit,
         landing,
+        _memory: memory,
     })
 }
 
@@ -650,7 +833,15 @@ pub(in crate::local) fn trial_rows(node: &Node, checked: TrialCheck) -> Result<V
         ),
         (at, "check.landing".into(), checked.landing.into(), "height"),
     ]);
-    rows.extend(measured::metrics("check", decision));
+    let parent = node
+        .0
+        .read_on(checked.parent, Select::At(at))
+        .map_err(|error| read_code(&error))?;
+    rows.extend(measured::metrics(
+        "check",
+        decision,
+        repair_only(&parent, decision.commitment)?,
+    ));
     Ok(rows.into_iter().map(measured::metric_value).collect())
 }
 
@@ -753,8 +944,22 @@ pub(in crate::local) fn produce_here(
     owner: &Admission<Node>,
     transactions: &[Vec<u8>],
 ) -> Result<(), Code> {
+    produce_fixture_block(owner, transactions, transactions.is_empty())
+}
+
+#[cfg(all(test, unix))]
+pub(in crate::local) fn produce_empty_here(owner: &Admission<Node>) -> Result<(), Code> {
+    produce_fixture_block(owner, &[], false)
+}
+
+#[cfg(all(test, unix))]
+fn produce_fixture_block(
+    owner: &Admission<Node>,
+    transactions: &[Vec<u8>],
+    include_training: bool,
+) -> Result<(), Code> {
     let stopping = || false;
-    let work = if transactions.is_empty() {
+    let work = if include_training {
         next_candidate(owner, None, &stopping)?
     } else {
         None
@@ -785,6 +990,7 @@ pub(in crate::local) fn produce_here(
                 key: template.work_key,
                 registered: template.registered,
                 paid_filing: false,
+                _memory: None,
             })
         })??,
     };

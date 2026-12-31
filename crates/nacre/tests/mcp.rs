@@ -102,10 +102,17 @@ fn stdio_lists_manifest_tools_with_input_output_and_authority_metadata() {
         if let Some(tag) = row["action_tag"].as_u64() {
             assert_eq!(input["properties"]["action"]["x-nacre-actionTag"], tag);
         }
+        let result = row["result"].as_str().unwrap();
+        let response_shape = if name == "nacre_node_relay_status" {
+            assert_eq!(result, "Page<Peer>");
+            "{items:[Peer,100],next_cursor:Text|null,relaying?:Relaying}"
+        } else {
+            result
+        };
         let response = inventory["response_envelope"]
             .as_str()
             .unwrap()
-            .replace("Result", row["result"].as_str().unwrap());
+            .replace("Result", response_shape);
         schema::assert_shape(&response, &tool["outputSchema"], inventory, "");
     }
     let start = tools.last().unwrap();

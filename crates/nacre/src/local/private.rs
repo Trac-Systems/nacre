@@ -2,21 +2,25 @@
 
 use std::{
     fs::File,
-    io::{self, Read},
+    io::{self, Read, Write},
+    sync::Mutex,
 };
 
 #[cfg(unix)]
-use std::{io::Write, path::PathBuf};
+use std::path::PathBuf;
+
+use nacre_codec::{Hash, HashContext, Hasher};
 
 #[cfg(unix)]
 use nix::unistd::Uid;
 #[cfg(unix)]
 use rustix::fs::{self, FileType, FlockOperation, Mode, OFlags, Stat};
 
-#[cfg(unix)]
 use super::roots::Root;
 #[cfg(unix)]
 use crate::failure::ConfigAccess;
+#[cfg(windows)]
+use windows::check_current_file;
 
 const CONFIG_DIR: &str = ".nacre";
 #[cfg(unix)]
@@ -284,21 +288,304 @@ fn is_current(dir: &Root, name: &str, opened: &Stat) -> io::Result<bool> {
     }
 }
 
-fn read_bytes(file: &File, max: u64) -> io::Result<Vec<u8>> {
+fn read_bytes(mut file: &File, max: u64) -> io::Result<Vec<u8>> {
     let size = file.metadata()?.len();
     if size > max {
         return Err(io::ErrorKind::FileTooLarge.into());
     }
+    let bytes = read_section(&mut file, size)?;
+    require_eof(&mut file)?;
+    Ok(bytes)
+}
+
+/// Read a known-length section of an already checked private descriptor.
+pub(super) fn read_section(input: &mut impl Read, length: u64) -> io::Result<Vec<u8>> {
+    let length = usize::try_from(length).map_err(|_| io::ErrorKind::OutOfMemory)?;
     let mut bytes = Vec::new();
     bytes
-        .try_reserve_exact(usize::try_from(size).map_err(|_| io::ErrorKind::FileTooLarge)?)
+        .try_reserve_exact(length)
         .map_err(|_| io::ErrorKind::OutOfMemory)?;
-    // Check the bytes read as well in case the already-open file grows.
-    file.take(max.saturating_add(1)).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > max {
+    bytes.resize(length, 0);
+    input.read_exact(&mut bytes)?;
+    Ok(bytes)
+}
+
+pub(super) fn require_eof(input: &mut impl Read) -> io::Result<()> {
+    loop {
+        match input.read(&mut [0]) {
+            Ok(0) => return Ok(()),
+            Ok(_) => return Err(io::ErrorKind::InvalidData.into()),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+/// Read an immutable object from its private descriptor and recheck the file
+/// name before releasing the bytes to the caller.
+pub(super) fn read_checked(
+    dir: &Root,
+    name: &str,
+    length: u64,
+    max: u64,
+    digest: Option<(HashContext, Hash)>,
+) -> io::Result<Vec<u8>> {
+    if length > max {
         return Err(io::ErrorKind::FileTooLarge.into());
     }
+    let mut file = open(dir, name)?;
+    if file.metadata()?.len() != length {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(usize::try_from(length).map_err(|_| io::ErrorKind::OutOfMemory)?)
+        .map_err(|_| io::ErrorKind::OutOfMemory)?;
+    copy_exact(&mut file, &mut bytes, length, digest)?;
+    check_current_file(dir, name, &file)?;
     Ok(bytes)
+}
+
+/// Transfer exactly the declared bytes, with a working set independent of the
+/// object length. The caller publishes the destination only after success.
+pub(super) fn copy_exact(
+    input: &mut impl Read,
+    mut output: impl Write,
+    mut length: u64,
+    digest: Option<(HashContext, Hash)>,
+) -> io::Result<()> {
+    let mut hasher = digest.map(|(context, expected)| (Hasher::new(context), expected));
+    let mut buffer = [0; 16 * 1024];
+    while length != 0 {
+        let count = length.min(buffer.len() as u64) as usize;
+        let chunk = &mut buffer[..count];
+        input.read_exact(chunk)?;
+        if let Some((hasher, _)) = &mut hasher {
+            hasher.update(chunk);
+        }
+        output.write_all(chunk)?;
+        length -= count as u64;
+    }
+    require_eof(input)?;
+    if hasher.is_some_and(|(hasher, expected)| hasher.finalize() != expected) {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(())
+}
+
+static EDIT_MEMORY: Mutex<u64> = Mutex::new(0);
+
+pub(super) fn held_edit_memory() -> Result<u64, super::manifest::schema::Code> {
+    EDIT_MEMORY
+        .lock()
+        .map(|held| *held)
+        .map_err(|_| super::manifest::schema::Code::Unavailable)
+}
+
+/// An existing duty can still be opened when new contribution is paused.
+pub(super) fn duty_memory_limit(data: &Root) -> Result<Option<u64>, super::manifest::schema::Code> {
+    super::contributor::memory_limit(data, false)
+}
+
+/// Keep concurrent protected-record operations within measured memory and an
+/// optional operator allowance. The caller holds this through the last copy.
+pub(super) fn reserve_edit_memory(bytes: u64, configured: Option<u64>) -> io::Result<EditMemory> {
+    let mut held = EDIT_MEMORY.lock().map_err(|_| io::ErrorKind::Other)?;
+    let available = nacre_host::available_memory().map_err(io::Error::other)?;
+    let total = held.checked_add(bytes).ok_or(io::ErrorKind::OutOfMemory)?;
+    if total > available || configured.is_some_and(|limit| total > limit) {
+        return Err(io::ErrorKind::OutOfMemory.into());
+    }
+    *held = total;
+    Ok(EditMemory(bytes))
+}
+
+/// Give an edit check the remaining capacity on the protected edit account.
+pub(super) fn reserve_edit_headroom(configured: Option<u64>) -> io::Result<EditMemory> {
+    let mut held = EDIT_MEMORY.lock().map_err(|_| io::ErrorKind::Other)?;
+    let available = nacre_host::available_memory()?;
+    let bytes = available
+        .min(configured.unwrap_or(u64::MAX))
+        .saturating_sub(*held);
+    *held += bytes;
+    Ok(EditMemory(bytes))
+}
+
+pub(super) struct EditMemory(u64);
+
+impl EditMemory {
+    pub(super) fn bytes(&self) -> u64 {
+        self.0
+    }
+
+    pub(super) fn reduce(&mut self, bytes: u64) {
+        assert!(bytes <= self.0);
+        if let Ok(mut held) = EDIT_MEMORY.lock() {
+            *held -= self.0 - bytes;
+            self.0 = bytes;
+        }
+    }
+}
+
+impl Drop for EditMemory {
+    fn drop(&mut self) {
+        if let Ok(mut held) = EDIT_MEMORY.lock() {
+            *held -= self.0;
+        }
+    }
+}
+
+pub(super) fn edit_disk_headroom(dir: &Root) -> Result<u128, super::manifest::schema::Code> {
+    use super::manifest::schema::Code;
+    #[cfg(unix)]
+    let dir = dir.launcher_dir();
+    #[cfg(windows)]
+    let dir = dir.directory();
+    let disk = super::journal::storage::disk_space(dir).map_err(edit_io_code)?;
+    let block = disk.allocation_block;
+    if block == 0 {
+        return Err(Code::Unavailable);
+    }
+    if disk.free_inodes == Some(0) {
+        return Ok(0);
+    }
+    Ok((disk.available_bytes / block).saturating_sub(1) * block)
+}
+
+/// Account for each new file separately, including the old side of an atomic
+/// replacement in the volume's existing use. The writer owns this directory.
+pub(super) fn check_edit_disk(dir: &Root, lengths: &[u64]) -> io::Result<()> {
+    #[cfg(unix)]
+    let dir = dir.launcher_dir();
+    #[cfg(windows)]
+    let dir = dir.directory();
+    let disk = super::journal::storage::disk_space(dir).map_err(io::Error::other)?;
+    check_disk_space(
+        lengths,
+        disk.allocation_block,
+        disk.available_bytes,
+        disk.free_inodes,
+    )
+}
+
+fn check_disk_space(
+    lengths: &[u64],
+    block: u128,
+    available: u128,
+    free_inodes: Option<u64>,
+) -> io::Result<()> {
+    if block == 0 {
+        return Err(io::ErrorKind::Other.into());
+    }
+    let required = lengths.iter().try_fold(0_u128, |total, length| {
+        total.checked_add(u128::from(*length).div_ceil(block) + 1)
+    });
+    if required.is_none_or(|blocks| blocks > available / block)
+        || free_inodes.is_some_and(|free| free < lengths.len() as u64)
+    {
+        return Err(io::ErrorKind::StorageFull.into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn protected_resources_refuse_short_or_unmeasured_space() {
+    let lengths = [4096, 4097];
+    let required = 5 * 4096;
+    assert!(check_disk_space(&lengths, 4096, required, Some(2)).is_ok());
+    for (available, inodes) in [(required - 1, 2), (required, 1)] {
+        assert_eq!(
+            check_disk_space(&lengths, 4096, available, Some(inodes))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::StorageFull
+        );
+    }
+    assert_eq!(
+        edit_io_code(check_disk_space(&lengths, 0, required, None).unwrap_err()),
+        super::manifest::schema::Code::Unavailable
+    );
+    assert!(matches!(
+        reserve_edit_memory(1, Some(0)),
+        Err(error) if error.kind() == io::ErrorKind::OutOfMemory
+    ));
+}
+
+#[cfg(test)]
+#[test]
+fn paused_training_preserves_duty_memory_limit() {
+    let tree = super::roots::tests::TestTree::new();
+    let data = Root::test_approved(&tree.0);
+    let contributor = data.create_dir("contributor").unwrap();
+    replace(
+        &contributor,
+        "control.json",
+        br#"{"run":false,"max_memory_gb":1}"#,
+    )
+    .unwrap();
+    assert_eq!(duty_memory_limit(&data), Ok(Some(1_000_000_000)));
+    assert!(matches!(
+        reserve_edit_memory(1_000_000_001, duty_memory_limit(&data).unwrap()),
+        Err(error) if error.kind() == io::ErrorKind::OutOfMemory
+    ));
+}
+
+pub(super) fn same_volume(first: &Root, second: &Root) -> io::Result<bool> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Ok(first.launcher_dir().metadata()?.dev() == second.launcher_dir().metadata()?.dev())
+    }
+    #[cfg(windows)]
+    {
+        Ok(first.directory().same_volume(second.directory()))
+    }
+}
+
+pub(super) fn edit_io_code(error: io::Error) -> super::manifest::schema::Code {
+    use super::manifest::schema::Code;
+    match error.kind() {
+        io::ErrorKind::NotFound => Code::MissingData,
+        io::ErrorKind::FileTooLarge => Code::TooLarge,
+        io::ErrorKind::OutOfMemory | io::ErrorKind::StorageFull => Code::LimitExceeded,
+        io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof => Code::Unverified,
+        io::ErrorKind::PermissionDenied => Code::PermissionDenied,
+        io::ErrorKind::WouldBlock => Code::Busy,
+        _ => Code::Unavailable,
+    }
+}
+
+#[cfg(unix)]
+fn check_current_file(dir: &Root, name: &str, file: &File) -> io::Result<()> {
+    let stat = fs::fstat(file)?;
+    check_file(&stat, Uid::effective())?;
+    if !is_current(dir, name, &stat)? {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn exact_copy_checks_length_digest_and_eof() {
+    let digest = nacre_codec::h(HashContext::EditPayload, b"example");
+    let digest = Some((HashContext::EditPayload, digest));
+    let mut copied = Vec::new();
+    copy_exact(&mut b"example".as_slice(), &mut copied, 7, digest).unwrap();
+    assert_eq!(copied, b"example");
+    for (mut input, length, kind) in [
+        (b"example".as_slice(), 6, io::ErrorKind::InvalidData),
+        (b"example".as_slice(), 8, io::ErrorKind::UnexpectedEof),
+        (b"another".as_slice(), 7, io::ErrorKind::InvalidData),
+    ] {
+        assert_eq!(
+            copy_exact(&mut input, io::sink(), length, digest)
+                .unwrap_err()
+                .kind(),
+            kind,
+        );
+    }
 }
 
 /// Open private, anonymous scratch on the same filesystem as the state.
@@ -488,6 +775,24 @@ pub(super) fn replace_bootstrap(data: &Root, name: &str, bytes: &[u8]) -> io::Re
 
 #[cfg(unix)]
 fn publish(dir: &File, staging: &File, name: &str, bytes: &[u8], locked: bool) -> io::Result<File> {
+    publish_sections(dir, staging, name, &[bytes], locked)
+}
+
+#[cfg(unix)]
+pub(super) fn replace_sections(dir: &Root, name: &str, sections: &[&[u8]]) -> io::Result<()> {
+    let dir = dir.launcher_dir();
+    publish_sections(dir, dir, name, sections, false)?;
+    dir.sync_all()
+}
+
+#[cfg(unix)]
+fn publish_sections(
+    dir: &File,
+    staging: &File,
+    name: &str,
+    sections: &[&[u8]],
+    locked: bool,
+) -> io::Result<File> {
     let draw = getrandom::u64;
     #[cfg(nacre_nt1_cli_test)]
     let draw = || {
@@ -513,7 +818,9 @@ fn publish(dir: &File, staging: &File, name: &str, bytes: &[u8], locked: bool) -
         if locked {
             fs::flock(&file, FlockOperation::NonBlockingLockExclusive)?;
         }
-        file.write_all(bytes)?;
+        for bytes in sections {
+            file.write_all(bytes)?;
+        }
         file.sync_all()?;
         fs::renameat(staging, temporary.as_str(), dir, name)?;
         Ok(file)
@@ -529,6 +836,16 @@ fn publish(dir: &File, staging: &File, name: &str, bytes: &[u8], locked: bool) -
 mod tests {
     use super::*;
     use crate::local::roots::tests::TestTree;
+
+    #[test]
+    fn a_replaced_private_file_fails_the_descriptor_recheck() {
+        let tree = TestTree::new();
+        let root = Root::test_approved(&tree.0);
+        replace_durable(&root, "record", b"first").unwrap();
+        let file = open(&root, "record").unwrap();
+        replace_durable(&root, "record", b"first").unwrap();
+        assert!(check_current_file(&root, "record", &file).is_err());
+    }
 
     thread_local! {
         pub(super) static PUBLICATION: std::cell::Cell<(u8, usize, usize)> =
@@ -691,8 +1008,8 @@ mod windows;
 pub(super) use windows::{
     check_config_dir, check_owned_dir, check_private_dir, config_dir, open, open_owned,
     publish_durable, publish_new, publish_new_durable, read, read_config, remove, replace,
-    replace_bootstrap, replace_durable, replace_locked, sample, sample_generation, scratch, stage,
-    sync,
+    replace_bootstrap, replace_durable, replace_locked, replace_sections, sample,
+    sample_generation, scratch, stage, sync,
 };
 
 #[cfg(all(test, windows))]

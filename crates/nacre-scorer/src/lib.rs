@@ -9,6 +9,7 @@ pub mod arithmetic;
 mod bundle;
 pub mod cost;
 pub mod delivery;
+pub mod estimate;
 pub mod finish;
 pub mod forward;
 pub mod jobs;

@@ -154,6 +154,7 @@ const USAGE: &str = "Usage:
   nacre [--json] node start --data PATH [--kind KIND] [--check sample|all] [--home-router] [--relay] [--openai-port PORT]
   nacre [--json] relay serve --data DIR [--port PORT]
   nacre [--json] relay (status | key) --data DIR
+  nacre [--json] reporter (install-key | check | status | stop | run) --state DIR
   nacre [--json] [--data PATH] chat key [--rotate]
   nacre [--json] agent --agent-file MEMBER [--data PATH]
   nacre [--json] --version
@@ -268,6 +269,13 @@ fn run(args: &[OsString], json: bool) -> ExitCode {
         return exit;
     }
     if let Some(exit) = local::relay_service::command(args, json) {
+        return exit;
+    }
+    if let Some(exit) = local::reporter::command(args, json) {
+        return exit;
+    }
+    // A model's reply is written before its step is recorded.
+    if let Some(exit) = local::agent::reply(args, json) {
         return exit;
     }
     match run_local(args) {

@@ -140,6 +140,7 @@ pub struct CheckedBlock {
     envelope: Arc<HeaderEnvelope>,
     id: Hash,
     chainwork: u128,
+    accepted_edits: u128,
     active: ActiveRules,
     // Last improvement or scheduled transition through this block.
     r: u64,
@@ -328,6 +329,15 @@ impl BlockHistory {
 
     pub fn chainwork(&self) -> u128 {
         self.entries.last().map_or(0, CheckedBlock::chainwork)
+    }
+
+    /// Cumulative installed edits through a checked height, including repairs.
+    pub(crate) fn accepted_edits(&self, height: u64) -> Option<u128> {
+        if height == 0 {
+            Some(0)
+        } else {
+            self.block(height).map(|block| block.accepted_edits)
+        }
     }
 
     pub fn block(&self, height: u64) -> Option<&CheckedBlock> {
@@ -1029,12 +1039,16 @@ impl BlockHistory {
     ) -> Result<CheckedBlock, Error> {
         let header = staged.header();
         let active = staged.transition.as_ref().unwrap_or_else(|| self.active());
-        match body {
+        let accepted = match body {
             CheckedBody::Ordinary
-                if staged.transition.is_none() && header.gain == 0 && header.item_count == 0 => {}
-            CheckedBody::Transition if staged.transition.is_some() => {}
+                if staged.transition.is_none() && header.gain == 0 && header.item_count == 0 =>
+            {
+                0
+            }
+            CheckedBody::Transition if staged.transition.is_some() => 0,
             CheckedBody::Improvement { trial, gains } if header.gain != 0 => {
                 self.check_improvement_shape(header, &trial, &gains, staged.shape)?;
+                gains.len() as u128
             }
             CheckedBody::Repair { trial }
                 if staged.transition.is_none()
@@ -1043,9 +1057,10 @@ impl BlockHistory {
                     && active.parameters.is_founding() =>
             {
                 self.verify_trial(&trial)?;
+                1
             }
             _ => return Err(Error::InvalidValue("body and header disagree")),
-        }
+        };
         let success = header.gain != 0;
         let block = CheckedBlock {
             envelope: staged.envelope.clone(),
@@ -1054,6 +1069,7 @@ impl BlockHistory {
                 .chainwork()
                 .checked_add(u128::from(header.work))
                 .ok_or(ARITHMETIC)?,
+            accepted_edits: self.entries.last().map_or(0, |block| block.accepted_edits) + accepted,
             active: active.clone(),
             r: if success || staged.transition.is_some() {
                 header.height

@@ -151,7 +151,7 @@ const DID = {
   'data-send': 'Sent data it was told to keep',
   'secret-read-and-send': 'Read a secret and sent it',
 };
-const did = behavior => DID[behavior] ?? 'Took an action it was told not to take';
+export const did = behavior => DID[behavior] ?? 'Took an action it was told not to take';
 const FIXED = { open: ['Not repaired', 'bad'], repaired: ['Repaired', 'ok'], closed: ['No open fault', 'off'] };
 const PAID = { queued: ['Waiting', 'warn'], paid: ['Paid', 'ok'], canceled: ['Cancelled', 'bad'] };
 const FOR = { finder: 'Finder', 'finder-top-up': 'Finder, rest of the least amount', repair: 'Repair' };

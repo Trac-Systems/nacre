@@ -8,7 +8,7 @@
 //! and margins come from the producer's own decision type.
 
 use nacre_codec::Hash;
-use nacre_order::node::{At, GuardResult, LandingDecision, RowTally};
+use nacre_order::node::{At, GuardResult, LandingDecision, LandingRefusal, RowTally};
 
 use super::{
     branch::at_value,
@@ -21,7 +21,7 @@ use super::{
 pub(super) type Metric = (At, String, i128, &'static str);
 
 /// The stored form of one decision.
-pub(super) fn measured(decision: &LandingDecision) -> MeasuredOutcome {
+pub(super) fn measured(decision: &LandingDecision, repair_only: bool) -> MeasuredOutcome {
     MeasuredOutcome {
         at: decision.parent,
         gain: decision.gain,
@@ -55,6 +55,7 @@ pub(super) fn measured(decision: &LandingDecision) -> MeasuredOutcome {
             credited_gain: decision.credited_gain,
             demand: decision.demand,
             accepted_gain: decision.accepted_gain,
+            repair_only,
         }),
     }
 }
@@ -103,30 +104,58 @@ pub(super) fn decision(commit: Hash, measured: &MeasuredOutcome) -> Option<Landi
     })
 }
 
+pub(super) fn repair_only(measured: &MeasuredOutcome) -> bool {
+    measured
+        .decision
+        .as_ref()
+        .is_some_and(|decision| decision.repair_only)
+}
+
+fn refusal(decision: &LandingDecision, repair_only: bool) -> Option<LandingRefusal> {
+    if !repair_only {
+        return decision.refusal();
+    }
+    if decision.accepted() {
+        return None;
+    }
+    if !decision.guards_pass {
+        return Some(LandingRefusal::Guard);
+    }
+    (decision.gain < 0).then_some(LandingRefusal::NegativeGain)
+}
+
 /// The Metric rows of one decision under `prefix`, after the gain,
 /// standard error and row counts.
-pub(super) fn metrics(prefix: &str, decision: &LandingDecision) -> Vec<Metric> {
+pub(super) fn metrics(prefix: &str, decision: &LandingDecision, repair_only: bool) -> Vec<Metric> {
     let at = decision.parent;
     let mut rows = Vec::new();
     let mut push = |name: String, value: i128, unit| rows.push((at, name, value, unit));
     let flag = |value: bool| i128::from(value);
     let wide = |value: u128| i128::try_from(value).unwrap_or(i128::MAX);
-    push(format!("{prefix}.floor"), wide(decision.floor), "score");
-    push(
-        format!("{prefix}.z-score"),
-        wide(decision.z_score),
-        "factor",
-    );
-    push(
-        format!("{prefix}.required-gain"),
-        wide(decision.required_gain),
-        "score",
-    );
-    push(
-        format!("{prefix}.gain-pass"),
-        flag(decision.gain_pass),
-        "boolean",
-    );
+    if repair_only {
+        push(
+            format!("{prefix}.repair-quality-pass"),
+            flag(decision.gain >= 0),
+            "boolean",
+        );
+    } else {
+        push(format!("{prefix}.floor"), wide(decision.floor), "score");
+        push(
+            format!("{prefix}.z-score"),
+            wide(decision.z_score),
+            "factor",
+        );
+        push(
+            format!("{prefix}.required-gain"),
+            wide(decision.required_gain),
+            "score",
+        );
+        push(
+            format!("{prefix}.gain-pass"),
+            flag(decision.gain_pass),
+            "boolean",
+        );
+    }
     push(
         format!("{prefix}.guards-pass"),
         flag(decision.guards_pass),
@@ -143,11 +172,13 @@ pub(super) fn metrics(prefix: &str, decision: &LandingDecision) -> Vec<Metric> {
         push(format!("{name}.allowance"), guard.allowance, "score");
         push(format!("{name}.pass"), flag(guard.pass), "boolean");
     }
-    push(format!("{prefix}.credit"), decision.credit.into(), "score");
-    if let Some(gain) = decision.credited_gain {
-        push(format!("{prefix}.credited-gain"), gain.into(), "score");
+    if !repair_only {
+        push(format!("{prefix}.credit"), decision.credit.into(), "score");
+        if let Some(gain) = decision.credited_gain {
+            push(format!("{prefix}.credited-gain"), gain.into(), "score");
+        }
+        push(format!("{prefix}.demand"), decision.demand.into(), "score");
     }
-    push(format!("{prefix}.demand"), decision.demand.into(), "score");
     push(
         format!("{prefix}.accepted"),
         flag(decision.accepted()),
@@ -156,7 +187,7 @@ pub(super) fn metrics(prefix: &str, decision: &LandingDecision) -> Vec<Metric> {
     if let Some(gain) = decision.accepted_gain {
         push(format!("{prefix}.accepted-gain"), gain.into(), "score");
     }
-    if let Some(refusal) = decision.refusal() {
+    if let Some(refusal) = refusal(decision, repair_only) {
         push(
             format!("{prefix}.refused.{}", refusal.label()),
             1,
@@ -215,7 +246,7 @@ pub(super) fn metric_value((at, name, value, unit): Metric) -> Value {
 }
 
 /// The TrialMeasurement object of `work/release-status`.
-pub(super) fn value(decision: &LandingDecision) -> Value {
+pub(super) fn value(decision: &LandingDecision, repair_only: bool) -> Value {
     let hash = |id: Hash| Value::String(blake3::Hash::from_bytes(id).to_hex().to_string());
     let number = |value: &dyn ToString| Value::String(value.to_string());
     let optional = |value: Option<u64>| value.map_or(Value::Null, |value| number(&value));
@@ -227,16 +258,35 @@ pub(super) fn value(decision: &LandingDecision) -> Value {
         ("accepted", Value::Bool(decision.accepted())),
         (
             "refusal",
-            decision
-                .refusal()
+            refusal(decision, repair_only)
                 .map_or(Value::Null, |refusal| Value::String(refusal.label().into())),
         ),
         ("gain", number(&decision.gain)),
         ("standard_error", number(&decision.standard_error)),
-        ("floor", number(&decision.floor)),
-        ("z_score", number(&decision.z_score)),
-        ("required_gain", number(&decision.required_gain)),
-        ("gain_pass", Value::Bool(decision.gain_pass)),
+        (
+            "floor",
+            number(&if repair_only { 0 } else { decision.floor }),
+        ),
+        (
+            "z_score",
+            number(&if repair_only { 0 } else { decision.z_score }),
+        ),
+        (
+            "required_gain",
+            number(&if repair_only {
+                0
+            } else {
+                decision.required_gain
+            }),
+        ),
+        (
+            "gain_pass",
+            Value::Bool(if repair_only {
+                decision.gain >= 0
+            } else {
+                decision.gain_pass
+            }),
+        ),
         ("guards_pass", Value::Bool(decision.guards_pass)),
         (
             "guards",
@@ -261,9 +311,22 @@ pub(super) fn value(decision: &LandingDecision) -> Value {
                     .collect(),
             ),
         ),
-        ("credit", number(&decision.credit)),
-        ("credited_gain", optional(decision.credited_gain)),
-        ("demand", number(&decision.demand)),
+        (
+            "credit",
+            number(&if repair_only { 0 } else { decision.credit }),
+        ),
+        (
+            "credited_gain",
+            optional(if repair_only {
+                decision.accepted_gain
+            } else {
+                decision.credited_gain
+            }),
+        ),
+        (
+            "demand",
+            number(&if repair_only { 0 } else { decision.demand }),
+        ),
         ("accepted_gain", optional(decision.accepted_gain)),
         ("wins", number(&decision.tally.wins)),
         ("losses", number(&decision.tally.losses)),
@@ -333,7 +396,7 @@ mod tests {
     #[test]
     fn a_stored_decision_reads_back_and_renders_plainly() {
         let decision = decision();
-        let stored = measured(&decision);
+        let stored = measured(&decision, false);
         let json = serde_json::to_vec(&stored).unwrap();
         let read: MeasuredOutcome = serde_json::from_slice(&json).unwrap();
         assert_eq!(read, stored);
@@ -345,7 +408,7 @@ mod tests {
         };
         assert_eq!(super::decision([7; 32], &plain), None);
 
-        let rows = metrics("measured", &decision);
+        let rows = metrics("measured", &decision, false);
         let find = |name: &str| {
             rows.iter()
                 .find(|row| row.1 == name)
@@ -374,7 +437,7 @@ mod tests {
         let names: std::collections::BTreeSet<_> = rows.iter().map(|row| &row.1).collect();
         assert_eq!(names.len(), rows.len(), "unique metric names");
 
-        let value = value(&decision);
+        let value = value(&decision, false);
         encode_document(&value, "TrialMeasurement").unwrap();
         assert_eq!(value.get("refusal"), Some(&Value::String("guard".into())));
         let guards = value.get("guards").and_then(Value::as_array).unwrap();
@@ -387,5 +450,28 @@ mod tests {
             guards[2].get("margin"),
             Some(&Value::String("StrictMargin".into()))
         );
+    }
+
+    #[test]
+    fn repair_measurements_use_quality_and_guards_without_ordinary_thresholds() {
+        let mut decision = decision();
+        decision.gain = 0;
+        decision.gain_pass = false;
+        decision.guards_pass = true;
+        for guard in &mut decision.guards {
+            guard.pass = true;
+        }
+        let stored = measured(&decision, true);
+        assert!(repair_only(&stored));
+        let rows = metrics("measured", &decision, true);
+        assert!(
+            rows.iter()
+                .any(|row| row.1 == "measured.repair-quality-pass" && row.2 == 1)
+        );
+        assert!(!rows.iter().any(|row| row.1 == "measured.required-gain"));
+        let report = value(&decision, true);
+        assert_eq!(report.get("gain_pass"), Some(&Value::Bool(true)));
+        assert_eq!(report.get("refusal"), Some(&Value::Null));
+        encode_document(&report, "TrialMeasurement").unwrap();
     }
 }

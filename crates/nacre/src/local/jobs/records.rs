@@ -315,21 +315,45 @@ pub(crate) struct CheckInput {
     pub(crate) proposed_tips: u128,
 }
 
-pub(super) fn check_input_bytes(has_tips: bool) -> u64 {
-    (CHECK_INPUT_BYTES + usize::from(has_tips) * size_of::<u128>()) as u64
+pub(super) fn check_input_bytes(has_tips: bool, has_build: bool) -> u64 {
+    (CHECK_INPUT_BYTES
+        + usize::from(has_tips) * size_of::<u128>()
+        + usize::from(has_build) * size_of::<Hash>()) as u64
 }
 
-pub(super) fn check_trailer(input: CheckInput) -> Vec<u8> {
-    let mut trailer = Vec::with_capacity(check_input_bytes(input.proposed_tips != 0) as usize);
+pub(super) fn check_trailer((input, build): (CheckInput, Option<CheckBuild>)) -> Vec<u8> {
+    let mut trailer =
+        Vec::with_capacity(check_input_bytes(input.proposed_tips != 0, build.is_some()) as usize);
     trailer.extend_from_slice(&input.payload.id());
     trailer.extend_from_slice(&input.payload.bytes().to_le_bytes());
     if input.proposed_tips != 0 {
         trailer.extend_from_slice(&input.proposed_tips.to_le_bytes());
     }
+    if let Some(build) = build {
+        trailer.extend_from_slice(&build.job);
+    }
     trailer
 }
 
-fn decode_check_input(trailer: &[u8]) -> Result<CheckInput> {
+fn decode_check_input(
+    trailer: &[u8],
+    review: Option<Hash>,
+) -> Result<(CheckInput, Option<CheckBuild>)> {
+    let (trailer, build) = if let Some(review) = review {
+        let (trailer, raw) = trailer.split_at(
+            trailer
+                .len()
+                .checked_sub(size_of::<Hash>())
+                .ok_or(Code::Unverified)?,
+        );
+        let build = CheckBuild {
+            job: raw.try_into().map_err(|_| Code::Unverified)?,
+            review,
+        };
+        (trailer, Some(build))
+    } else {
+        (trailer, None)
+    };
     let (payload, tips) = trailer
         .split_at_checked(CHECK_INPUT_BYTES)
         .ok_or(Code::Unverified)?;
@@ -352,10 +376,13 @@ fn decode_check_input(trailer: &[u8]) -> Result<CheckInput> {
         }
         tips
     };
-    Ok(CheckInput {
-        payload,
-        proposed_tips,
-    })
+    Ok((
+        CheckInput {
+            payload,
+            proposed_tips,
+        },
+        build,
+    ))
 }
 
 pub(super) fn chat_trailer(chat: ChatObjects) -> [u8; CHAT_OUTPUT_BYTES] {
@@ -457,7 +484,7 @@ pub(super) fn read_check_input(
     key: JobKey,
     len: u64,
     allowance: &mut Allowance,
-) -> Result<CheckInput> {
+) -> Result<(CheckInput, Option<CheckBuild>)> {
     allowance.charge(Usage::record_work(len)?, len)?;
     let mut file = open_record(dir, key.0, key.1)?;
     let bytes = read_bytes(&mut file, len)?;
@@ -465,7 +492,7 @@ pub(super) fn read_check_input(
     if !stored.job.state.scheduled_check() {
         return Err(Code::Unverified);
     }
-    decode_check_input(trailer)
+    decode_check_input(trailer, stored.job.check_review())
 }
 
 pub(super) fn load(
@@ -501,7 +528,7 @@ pub(super) fn load_checked(
             let bytes = read_record(file, len)?;
             let (stored, trailer) = decode_record(&bytes, key)?;
             if stored.job.state.scheduled_check() {
-                decode_check_input(trailer)?;
+                decode_check_input(trailer, stored.job.check_review())?;
             }
             if stored.job.chat {
                 decode_chat_output(trailer)?;

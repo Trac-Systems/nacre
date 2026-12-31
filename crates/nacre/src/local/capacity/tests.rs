@@ -20,6 +20,59 @@ use serde_json::json;
 use tokio::net::UnixStream;
 
 use super::*;
+
+#[test]
+fn payload_size_uses_landing_minima_and_remaining_package_space() {
+    use nacre_edit::DeliveryExponents;
+
+    let unit = nacre_edit::Limits::production();
+    let limit = 1u64 << 32;
+    for (anchor, parent) in [(0, 1), (1, 0), (1, 1)] {
+        let exponents = Exponents {
+            data: parent,
+            ..Exponents::default()
+        };
+        let frozen = Exponents {
+            data: anchor,
+            ..Exponents::default()
+        };
+        let active = unit.scale_delivery(DeliveryExponents {
+            data: exponents.landing(frozen).data,
+            ..DeliveryExponents::default()
+        });
+        let ceiling = limit << anchor.min(parent);
+        for length in [ceiling - 1, ceiling, ceiling + 1] {
+            assert_eq!(
+                payload_size(length, &active, 0, 65 << 20),
+                if length <= ceiling {
+                    Ok(length + 40)
+                } else {
+                    Err(Code::TooLarge)
+                },
+            );
+        }
+        assert_eq!(payload_size(ceiling - 1, &active, 1, 0), Ok(ceiling + 39));
+        assert_eq!(payload_size(ceiling, &active, 1, 0), Err(Code::TooLarge));
+    }
+    assert_eq!(payload_size(limit + 1, &unit, 0, 0), Err(Code::TooLarge));
+    let huge = unit.scale_delivery(DeliveryExponents {
+        data: 128,
+        ..DeliveryExponents::default()
+    });
+    assert_eq!(huge.values, u128::MAX);
+    assert_eq!(
+        payload_size(limit, &huge, u128::MAX, 0),
+        Err(Code::TooLarge)
+    );
+    assert_eq!(
+        payload_size(limit, &huge, 0, u64::MAX - limit + 1),
+        Err(Code::TooLarge)
+    );
+    assert_eq!(
+        payload_size(u64::MAX - 39, &huge, 0, 0),
+        Err(Code::TooLarge)
+    );
+}
 #[cfg(unix)]
 use crate::local::{daemon::Options, page::Pager, roots::Root};
 #[cfg(unix)]
@@ -48,6 +101,42 @@ async fn exchange(admission: &Admission<Node>, path: &str, credential: &str, bod
         connection::serve_one(admission, server, "localhost", Some(peer)),
     );
     serde_json::from_slice(&reply.unwrap().body).unwrap()
+}
+
+#[test]
+fn founding_payload_ceiling_counts_streamed_bytes() {
+    use std::io::{self, Read, Write};
+
+    struct Count(u64);
+
+    impl Write for Count {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            self.0 += data.len() as u64;
+            Ok(data.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let unit = nacre_edit::Limits::production();
+    let ceiling = 1u64 << 32;
+    for length in [ceiling - 1, ceiling, ceiling + 1] {
+        let mut counted = Count(0);
+        let result = payload_size(length, &unit, 0, 0).and_then(|_| {
+            let mut input = io::repeat(0).take(length);
+            crate::local::private::copy_exact(&mut input, &mut counted, length, None)
+                .map_err(crate::local::private::edit_io_code)
+        });
+        if length <= ceiling {
+            assert_eq!(result, Ok(()));
+            assert_eq!(counted.0, length);
+        } else {
+            assert_eq!(result, Err(Code::TooLarge));
+            assert_eq!(counted.0, 0);
+        }
+    }
 }
 
 fn find<'a>(items: &'a [Json], name: &str) -> &'a Json {

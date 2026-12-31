@@ -76,16 +76,20 @@ pub(crate) enum RefusalReason {
     /// scoring).
     ActiveTrialBackend,
     WorkLimitExceeded,
+    StampExhausted,
     /// No installed automation session holds the training permissions a
     /// node-signed filing needs.
     NoTrainingSession,
     /// The node is still generating the draw's delay proof for an opening
     /// it signs itself.
     DrawProofPending,
+    /// The approved build payload's recipe records a model, and work/build
+    /// takes only an unassisted script recipe (spec 13 §4).
+    AssistedBuildRecipe,
 }
 
 impl RefusalReason {
-    const ALL: [Self; 12] = [
+    const ALL: [Self; 14] = [
         Self::DescriptorShortage,
         Self::StorageShort,
         Self::CapacityShort,
@@ -96,8 +100,10 @@ impl RefusalReason {
         Self::WindowPassed,
         Self::ActiveTrialBackend,
         Self::WorkLimitExceeded,
+        Self::StampExhausted,
         Self::NoTrainingSession,
         Self::DrawProofPending,
+        Self::AssistedBuildRecipe,
     ];
 
     pub(crate) fn code(self) -> Code {
@@ -105,9 +111,12 @@ impl RefusalReason {
             Self::DescriptorShortage
             | Self::StorageShort
             | Self::CapacityShort
-            | Self::WorkLimitExceeded => Code::LimitExceeded,
+            | Self::WorkLimitExceeded
+            | Self::StampExhausted => Code::LimitExceeded,
             Self::MeasurementUnavailable | Self::NodeNotRunning => Code::Unavailable,
-            Self::HostAccessDenied | Self::HandleNotApproved => Code::PermissionDenied,
+            Self::HostAccessDenied | Self::HandleNotApproved | Self::AssistedBuildRecipe => {
+                Code::PermissionDenied
+            }
             Self::WindowPassed => Code::Expired,
             Self::ActiveTrialBackend => Code::Unsupported,
             Self::NoTrainingSession => Code::HumanActionRequired,
@@ -170,6 +179,10 @@ impl RefusalReason {
                 "The transaction work limit is too low.",
                 "Increase the work limit and review the transaction again.",
             ),
+            Self::StampExhausted => (
+                "The commitment's stamp attempts are exhausted.",
+                "Prepare a fresh stamp for the same checked intent.",
+            ),
             Self::NoTrainingSession => (
                 "No installed session key holds the training permissions this filing needs.",
                 "Grant a session key with training permissions 48 and 49 (and 47 on the founding network) once with the main key, and install its seed in the node's sessions directory.",
@@ -177,6 +190,10 @@ impl RefusalReason {
             Self::DrawProofPending => (
                 "The node is still generating the draw's delay proof.",
                 "Retry work reveal later.",
+            ),
+            Self::AssistedBuildRecipe => (
+                "The build payload's recipe records a model contributor, and work build takes only an unassisted script recipe.",
+                "Use work build only for an edit whose plan and data no model chose or wrote.",
             ),
         }
     }

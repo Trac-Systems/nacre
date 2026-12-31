@@ -6,9 +6,9 @@ import { call, collect, served, HEAD } from '/api.js';
 import { coin, fork } from '/charts.js';
 import { h, fill, icon } from '/dom.js';
 import { NACRE, address, ago, clock, count, until } from '/format.js';
-import { CONFLICT, chosenSplit, follows, headers, miner, node, standstill, startFollowing, synced, upgrade, warnings } from '/state.js';
+import { CONFLICT, LIGHT, chosenSplit, follows, headers, miner, node, standstill, startFollowing, synced, upgrade, warnings } from '/state.js';
 import { part } from '/training.js';
-import { button, copyBox, empty, id, notice, pill, table } from '/ui.js';
+import { button, copyBox, empty, id, named, notice, pill, table } from '/ui.js';
 import { strip } from '/views/blocks.js';
 import { LATEST, WINDOW, income } from '/views/mining.js';
 import { shared } from '/views/model.js';
@@ -52,14 +52,30 @@ const sync = scope => tile(scope, {
     return { status, peers, time: newest?.time, state: synced(status), minute: Math.floor(Date.now() / 60000) };
   },
   render: ({ status, peers, time, state: [state, tone] }, reload) => {
-    const behind = BigInt(status.lag);
     const following = follows(status);
+    const connected = peers !== undefined && ['Connected to', `${count(peers)} ${peers === 1 ? 'computer' : 'computers'}`];
+    // A light node is done once it has the newest block its way. Both blocks stay in view, without a count of what is left.
+    const light = LIGHT[status.follow_reason];
+    if (light) {
+      const [shown, checks, why] = light;
+      // A sampler without a candidate asks about no block. With one it stays pending until every archive answers without an error.
+      const sampler = status.follow_reason === 'archive-sampler';
+      const asked = !sampler || status.sources.length > 0;
+      const answers = sampler && asked && ['Archives', status.sources.every(source => source.response && !source.error) ? 'All three agree' : 'Pending'];
+      return {
+        mark: [following.text, following.tone],
+        figure: asked ? [count(status.head.height), h('span', null, shown)] : 'No candidate',
+        rows: [[named('Checks', why), checks], answers, ['Checked here', `Up to block ${count(status.verified.height)}`], connected],
+        actions: go('#/blocks', 'See blocks'),
+      };
+    }
+    const behind = BigInt(status.lag);
     const figure = behind > 0n ? `${count(behind)} ${behind === 1n ? 'block' : 'blocks'} to go` : state;
     // Without a sync job the figure says what the node does, and the pill what is missing.
     const mark = behind > 0n ? [state, tone] : following.start ? [following.tone === 'bad' ? 'Sync failed' : 'Sync is off', following.tone === 'bad' ? 'bad' : 'warn'] : [following.text, following.tone];
     return {
       mark, figure,
-      rows: [['Newest block', count(status.head.height)], time && ['Mined', ago(time)], peers !== undefined && ['Connected to', `${count(peers)} ${peers === 1 ? 'computer' : 'computers'}`]],
+      rows: [['Newest block', count(status.head.height)], time && ['Mined', ago(time)], connected],
       actions: following.start && served('node/sync') ? startFollowing(reload, true) : go('#/blocks', 'See blocks'),
     };
   },

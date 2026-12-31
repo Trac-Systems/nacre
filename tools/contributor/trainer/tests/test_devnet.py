@@ -6,6 +6,7 @@ Starts a node and a loopback HyperDHT seed, so run it only inside the loopback s
   python -m unittest test_devnet
 """
 import os
+from pathlib import Path
 import shutil
 import tempfile
 import unittest
@@ -13,6 +14,9 @@ import unittest
 from common import run_trainer, write_data, write_plan
 
 import devnet
+import layout
+from node import Node
+from test_analytic import write_capacity
 
 REQUIRED = ("NACRE_BIN", "NACRE_TEXT_TOKENIZER_DIR", "NACRE_TEST_SIDECAR_DEPS")
 
@@ -29,6 +33,17 @@ class Devnet(unittest.TestCase):
         cls.net.start()
         cls.dir = tempfile.mkdtemp(prefix="trainer-devnet-")
         cls.sources, cls.heldout = write_data(cls.dir)
+        client = Node(cls.net.data, nacre=cls.net.nacre, home=cls.net.home, export_root=cls.net.export)
+        cls.export, status = client.export("test-parent")
+        index, point = client.export_index(status)
+        model, binding = layout.load_export(cls.export, index)
+        if binding["point"] != point:
+            raise ValueError("fixture export differs from its checked point")
+        cls.limits = Path(cls.dir) / "limits.json"
+        write_capacity(cls.export, cls.limits)
+        cls.offline = Path(cls.dir) / "offline"
+        cls.offline.mkdir(mode=0o700)
+        model.save(cls.offline / "model.safetensors")
 
     @classmethod
     def tearDownClass(cls):
@@ -45,11 +60,12 @@ class Devnet(unittest.TestCase):
 
     def round_trip(self, label, plan):
         out = os.path.join(self.dir, label)
-        code, attempt, err, log = run_trainer("attempt", *self.net.trainer_args(), "--plan", plan, "--out", out,
-                                              "--sources", self.sources)
+        code, attempt, err, log = run_trainer("attempt", *self.net.trainer_args(), "--model-dir", str(self.offline),
+                                             "--plan", plan, "--out", out, "--sources", self.sources)
         self.assertEqual(code, 0, f"{err} {log[-2000:]}")
         self.assertGreater(attempt["gain_per_token"], 0)
-        code, result, err, log = run_trainer("evaluate", *self.net.trainer_args(), "--payload",
+        code, result, err, log = run_trainer("evaluate", *self.net.trainer_args(), "--model-dir", str(self.offline),
+                                             "--payload",
                                              os.path.join(out, "edit-payload.nbe"), "--heldout", self.heldout,
                                              "--seq-len", "64", "--windows", "8", "--device", "cpu",
                                              "--approve-build")
@@ -68,7 +84,8 @@ class Devnet(unittest.TestCase):
         return result
 
     def test_inspect_genesis(self):
-        code, out, err, _ = run_trainer("inspect", *self.net.trainer_args())
+        code, out, err, _ = run_trainer("inspect", *self.net.trainer_args(), "--model-dir", self.export,
+                                       "--rules", "a" * 64, "--limits", str(self.limits))
         self.assertEqual(code, 0, err)
         self.assertEqual(out["profile"], "tiny")
         self.assertTrue(out["zero_model"])

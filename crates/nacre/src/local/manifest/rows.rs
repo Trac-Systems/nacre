@@ -55,6 +55,7 @@ pub(in crate::local) const OPERATIONS: &[Operation] = &[
     op!(R "exam/plan" [source: "Select", start: "N"] => Immediate("ExamPlan"); requires_owner = true),
     // The frozen plan rows behind the closed ExamPlan.
     op!(R "exam/plan-view" [source: "Select", start: "N"] => Page("Metric"); requires_owner = true),
+    op!(R "exam/inventory" [at: "At"] => Page("ExamDocument"); requires_owner = true),
     op!(R "model/selection" [source: ("ChatSource")] => Immediate("ReleaseChoice"); requires_owner = true),
     op!(R "model/skipped" [] => Page("SkippedRange"); requires_owner = true),
     op!(R "model/info" [source: "Select"] => Immediate("Wire<Release>")),
@@ -148,7 +149,7 @@ pub(in crate::local) const OPERATIONS: &[Operation] = &[
     // The node prepares the record for the isolated signer, which returns
     // the core's authority to work/commit. With sign the node's installed
     // automation session signs it and the reply carries that authority.
-    op!(L "work/commit-prepare" [payload: "Ref<EditPayload>", repair_only: ("B"), expected: ("H"), sign: ("B")] => Immediate("CommitPrepared")),
+    op!(L "work/commit-prepare" [payload: "Ref<EditPayload>", repair_only: ("B"), expected: ("H"), bounty: ("H"), sign: ("B"), recover: ("B")] => Immediate("CommitPrepared")),
     op!(T "work/commit" [
         commit: "Ref<Commitment>",
         budget: "Budget",
@@ -183,6 +184,7 @@ pub(in crate::local) const OPERATIONS: &[Operation] = &[
     op!(R "work/agent-profiles" [] => Page("AgentProfile"); requires_owner = true),
     op!(L "work/agent-stop" [job_id: "H"] => Immediate("Ack")),
     op!(R "work/agent-status" [job_id: "H"] => Immediate("Progress")),
+    op!(R "bounty/status" [id: "H", source: "Select"] => Immediate("BountyStatus"); requires_owner = true),
     op!(R "bounty/list" [source: "Select"] => Page("Entry"); requires_owner = true),
     op!(R "bounty/show" [id: "H"] => Immediate("Ref<BountyRecord>"); requires_owner = true),
     op!(R "bounty/tokenize" [text: "Text<16384>", store: ("B")] => Immediate("BountyTokens"); requires_owner = true),
@@ -294,6 +296,7 @@ pub(in crate::local) const OPERATIONS: &[Operation] = &[
     op!(R "node/transport" [] => Immediate("Transport"); requires_owner = true),
     // Files shared with a contributor loop. The dashboard confirms the writes.
     op!(R "work/training-status" [] => Immediate("TrainingStatus"); requires_owner = true),
+    op!(R "work/training-reports" [] => Page("TrainingReport"); requires_owner = true),
     op!(R "work/training-history" [] => Page("TrainingAttempt"); requires_owner = true),
     op!(R "work/data-sources" [] => Page("DataSource"); requires_owner = true),
     op!(L "work/training-control" [run: "B", max_memory: ("N"), steering: "Text"] => Immediate("Ack"); requires_owner = true),
@@ -316,4 +319,6 @@ pub(in crate::local) const OPERATIONS: &[Operation] = &[
     op!(L "work/mining-stop" [] => Immediate("Ack"); requires_owner = true),
     // Transactions this node holds for the next block, by their public terms.
     op!(R "chain/pending" [] => Page("PendingTx"); requires_owner = true),
+    op!(R "work/edit-activity" [source: "Select", after: "N"] => Page("EditActivity"); requires_owner = true),
+    op!(R "work/edit-capacity" [at: "At", work: "H", filing: "H", room: "TrainingRoom"] => Immediate("LiveCapacity"); requires_owner = true),
 ];

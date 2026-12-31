@@ -51,15 +51,19 @@ def device_for(name=None):
 
 class Budget:
     def __init__(self, value, device):
-        value = dict(value or {})
+        value = {} if value is None else value
+        if not isinstance(value, dict):
+            raise Refused("budget must be an object")
         unknown = set(value) - {"seconds", "steps", "memory_gb"}
         if unknown:
             raise Refused(f"unsupported budget fields {sorted(unknown)}")
-        self.seconds = float(value.get("seconds", 3600))
-        self.steps = int(value.get("steps", 1000))
-        self.memory = float(value.get("memory_gb", 36)) * 1e9
-        if self.seconds <= 0 or self.steps <= 0 or self.memory <= 0:
-            raise Refused("budget values must be positive")
+        seconds, steps, memory = value.get("seconds", 3600), value.get("steps", 1000), value.get("memory_gb", 36)
+        if (type(steps) is not int or steps <= 0
+                or any(type(n) not in (int, float) or not 0 < n < math.inf for n in (seconds, memory))):
+            raise Refused("budget values must be finite and positive, and steps must be an integer")
+        self.seconds, self.steps, self.memory = float(seconds), steps, float(memory) * 1e9
+        if not math.isfinite(self.memory):
+            raise Refused("memory budget must be finite")
         self.device = device
         self.start = time.monotonic()
         # The memory calls need an indexed device; a bare "cuda" means the current one.
@@ -71,11 +75,23 @@ class Budget:
             torch.cuda.set_per_process_memory_fraction(min(1.0, self.memory / total), self.cuda)
             torch.cuda.reset_peak_memory_stats(self.cuda)
 
+    def limit_memory(self, limit):
+        if limit < self.memory:
+            self.memory = limit
+            if self.cuda is not None:
+                total = torch.cuda.get_device_properties(self.cuda).total_memory
+                torch.cuda.set_per_process_memory_fraction(min(1.0, self.memory / total), self.cuda)
+
     def elapsed(self):
         return time.monotonic() - self.start
 
     def expired(self):
         return self.elapsed() >= self.seconds
+
+    def check(self):
+        if self.expired():
+            raise OutOfBudget("the attempt exhausted its time budget")
+        self.check_measured()
 
     def require(self, estimate, what):
         if estimate > self.memory:
@@ -113,9 +129,14 @@ def memory_terms(config, table):
 
 
 def memory_estimate(config, trainable_cells, batch, length):
-    """Bytes: fp32 model, gradients and two AdamW moments for trainable cells, activations."""
+    """Bytes for the model, trainable copies, gradients, AdamW moments, checkpoint and activations."""
     model_bytes, per_token, per_position = memory_terms(config, layout.tensor_table(config))
-    return model_bytes + 16 * trainable_cells + batch * length * (per_token + length * per_position)
+    return model_bytes + 20 * trainable_cells + batch * length * (per_token + length * per_position)
+
+
+def validation_workspace(config, length, device):
+    model, token, position = memory_terms(config, layout.tensor_table(config))
+    return (model if device.type != "cpu" else 0) + length * (token + length * position)
 
 
 # Region selection.
@@ -143,18 +164,31 @@ def select(model, regions):
         if not matched:
             raise Refused(f"region {pattern} matches no main-path tensor")
         for name in matched:
+            full = (0, model.tensors[name].shape[0])
+            span = None
             if rows is not None:
                 lo, hi = rows
-                if not 0 <= lo < hi <= model.tensors[name].shape[0]:
+                if not 0 <= lo < hi <= full[1]:
                     raise Refused(f"rows {rows} outside {name}")
-                rows = (int(lo), int(hi))
-            if name in chosen and chosen[name] != rows:
+                span = (int(lo), int(hi))
+            if name in chosen and (chosen[name] or full) != (span or full):
                 raise Refused(f"conflicting row selections for {name}: select one row span per tensor")
-            chosen[name] = rows
+            if name not in chosen or span is not None:
+                chosen[name] = span
     return chosen
 
 
 VOCABULARY_TENSORS = ("embed_tokens.weight", "lm_head.weight")
+
+
+DEFAULT_INIT_STD = 0.02
+EARLY_STOP_DEFAULTS = {"eval_every": 50, "patience": 6, "min_delta": 0.001}
+
+
+def init_scale(value=DEFAULT_INIT_STD):
+    if type(value) not in (int, float) or not 0 < value <= 1:
+        raise Refused("init_std must be finite and in (0,1]")
+    return float(value)
 
 
 def initialize_zero(params, names, std, generator, seen=None):
@@ -162,6 +196,7 @@ def initialize_zero(params, names, std, generator, seen=None):
 
     Vocabulary tables initialize only the rows of tokens seen in the training data.
     """
+    std = init_scale(std)
     for name in names:
         t = params[name]
         if bool((t == 0).all()) and name in VOCABULARY_TENSORS and seen is not None:
@@ -181,6 +216,43 @@ def mean_loss(config, params, batch, quant):
     return forward.token_losses(config, params, batch, quant).mean()
 
 
+def fragment_batches(windows, batch_size):
+    """Batch equal-length fragments without padding or carrying prefix state."""
+    groups = {}
+    for window, records in enumerate(windows):
+        for record in records:
+            length = len(record)
+            group = groups.setdefault(length, [])
+            group.append((window, record))
+            if len(group) == batch_size:
+                yield _fragment_batch(group)
+                group.clear()
+    for group in groups.values():
+        if group:
+            yield _fragment_batch(group)
+
+
+def _fragment_batch(group):
+    indices, rows = zip(*group, strict=True)
+    return indices, torch.from_numpy(np.stack(rows, dtype=np.int64))
+
+
+@torch.no_grad()
+def indexed_loss_sums(config, tensors, windows, device, quant=True, chunk=4, *, budget=None):
+    params = {k: v.to(device) for k, v in tensors.items()}
+    sums = [0.0] * len(windows)
+    for indices, batch in fragment_batches(windows, chunk):
+        if budget is not None and budget.expired():
+            return None
+        # MPS has no float64: sum each window on the CPU (the same values).
+        losses = forward.token_losses(config, params, batch.to(device), quant).cpu().double().sum(1).tolist()
+        if budget is not None:
+            budget.check_measured()
+        for i, loss in zip(indices, losses, strict=True):
+            sums[i] += loss
+    return None if budget is not None and budget.expired() else sums
+
+
 @torch.no_grad()
 def window_losses(config, tensors, windows, device, quant=True, chunk=4):
     """Per-position losses [windows, positions] on the CPU (float64)."""
@@ -191,47 +263,64 @@ def window_losses(config, tensors, windows, device, quant=True, chunk=4):
 
 
 @torch.no_grad()
-def evaluate_windows(config, tensors, windows, device, quant=True, chunk=4):
+def evaluate_windows(config, tensors, windows, device, quant=True, chunk=4, *, budget=None):
+    """Mean loss in nats, or None if the budget expires during the comparison."""
+    if not isinstance(windows, torch.Tensor):
+        count = sum(len(row) - 1 for window in windows for row in window)
+        sums = indexed_loss_sums(config, tensors, windows, device, quant, chunk, budget=budget)
+        return None if sums is None else sum(sums) / count
     params = {k: v.to(device) for k, v in tensors.items()}
     total, count = 0.0, 0
     for i in range(0, windows.shape[0], chunk):
+        if budget is not None and budget.expired():
+            return None
         losses = forward.token_losses(config, params, windows[i:i + chunk].to(device), quant)
         total += float(losses.detach().cpu().double().sum())
         count += losses.numel()
-    return total / max(count, 1)
+        if budget is not None:
+            budget.check_measured()
+    return None if budget is not None and budget.expired() else total / max(count, 1)
 
 
-def gradient_train(model, selection, mixture, hyper, budget, device, extra_trainable=(), log=None):
-    """Train the selected tensors (and row spans). Returns trained tensors on the CPU."""
+def gradient_train(model, selection, mixture, hyper, budget, device, extra_trainable=(), log=None, *,
+                   validation=None, reserved=0):
+    """Train selected tensors and return the best validated checkpoint on the CPU."""
     lr = float(hyper.get("lr", 1e-3))
     batch = int(hyper.get("batch", 8))
     quant = bool(hyper.get("quant", False))
     clip = float(hyper.get("clip", 1.0))
     decay = float(hyper.get("weight_decay", 0.0))
     warmup = int(hyper.get("warmup", 20))
-    init_std = float(hyper.get("init_std", 0.02))
+    init_std = init_scale(hyper.get("init_std", DEFAULT_INIT_STD))
+    early_stop = EARLY_STOP_DEFAULTS | hyper
+    eval_every, patience, min_delta = (early_stop[k] for k in ("eval_every", "patience", "min_delta"))
     extra_trainable = set(extra_trainable)
+    for name in extra_trainable & selection.keys():
+        if selection[name] not in (None, (0, model.tensors[name].shape[0])):
+            raise Refused("a row span cannot restrict a tensor trained as new capacity")
     names = sorted(set(selection) | extra_trainable)
-    spans = {n: rows for n, rows in selection.items() if rows is not None}
-    if spans.keys() & extra_trainable:
-        raise Refused("a row span cannot restrict a tensor trained as new capacity")
     cells = sum(model.tensors[n].numel() for n in names)
-    budget.require(memory_estimate(model.config, cells, batch, mixture.length), "training")
+    # A batch over the memory budget is halved until it fits: the same data, fewer windows per step.
+    planned = batch
+    while batch > 1 and reserved + memory_estimate(model.config, cells, batch, mixture.length) > budget.memory:
+        batch //= 2
+    if log and batch != planned:
+        log(f"batch {planned} -> {batch} to fit the memory budget")
+    budget.require(reserved + memory_estimate(model.config, cells, batch, mixture.length), "training")
+    if validation is None:
+        validation = mixture.fixed(hyper.get("validation_windows", 8))
     generator = torch.Generator().manual_seed(int(hyper.get("_seed", 0)))
     base = model.tensors
     params = dict(base)
     for n in names:
         params[n] = base[n].clone()
-
-    def restore_unselected_rows():
-        # Initialization and AdamW decay can change rows even when their gradients are masked.
-        for n, (lo, hi) in spans.items():
-            params[n][:lo].copy_(base[n][:lo])
-            params[n][hi:].copy_(base[n][hi:])
-
     vocab_rows = hyper.get("vocab_rows", "seen")
     initialize_zero(params, names, init_std, generator, mixture.seen if vocab_rows == "seen" else None)
-    restore_unselected_rows()
+    for name, rows in selection.items():
+        if rows is not None:
+            lo, hi = rows
+            params[name][:lo].copy_(base[name][:lo])
+            params[name][hi:].copy_(base[name][hi:])
     params = {k: v.to(device) for k, v in params.items()}
     trainable = [params[n].requires_grad_(True) for n in names]
     masks = {}
@@ -246,50 +335,109 @@ def gradient_train(model, selection, mixture, hyper, budget, device, extra_train
             m = torch.zeros(params[n].shape[0], 1, device=device)
             m[torch.from_numpy(mixture.seen.astype(np.int64)).to(device)] = 1
             masks[n] = m
-    opt = torch.optim.AdamW(trainable, lr=lr, betas=(0.9, 0.999), eps=1e-8, weight_decay=decay)
+    # Masked tensors take AdamW's decoupled decay and the value clamp on
+    # their selected rows only, so every other row keeps its exact bits.
+    selected = {n: torch.nonzero(masks[n].reshape(-1)).reshape(-1) for n in masks}
+    groups = [{"params": [params[n] for n in names if n not in masks], "weight_decay": decay},
+              {"params": [params[n] for n in names if n in masks], "weight_decay": 0.0}]
+    opt = torch.optim.AdamW([group for group in groups if group["params"]], lr=lr, betas=(0.9, 0.999), eps=1e-8)
     steps = budget.steps
-    history = []
-    step = 0
-    for step in range(steps):
+    completed = 0
+    first_loss = last_loss = None
+    best = None
+    best_step = stale = 0
+    best_loss = patience_loss = math.inf
+    stop_reason = "budget"
+    for step in range(1, steps + 1):
         if budget.expired():
             break
-        scale = min(1.0, (step + 1) / max(warmup, 1)) * (0.1 + 0.9 * 0.5 * (1 + math.cos(math.pi * step / steps)))
+        scale = min(1.0, step / max(warmup, 1)) * (0.1 + 0.9 * 0.5 * (1 + math.cos(math.pi * (step - 1) / steps)))
         for group in opt.param_groups:
             group["lr"] = lr * scale
-        loss = mean_loss(model.config, params, mixture.batch(batch).to(device), quant)
         opt.zero_grad(set_to_none=True)
-        loss.backward()
+        windows = mixture.batch(batch)
+        if isinstance(windows, torch.Tensor):
+            loss = mean_loss(model.config, params, windows.to(device), quant)
+            loss.backward()
+            measured_loss = float(loss.detach())
+        else:
+            count = sum(len(row) - 1 for window in windows for row in window)
+            measured_loss = 0.0
+            for _, rows in fragment_batches(windows, batch):
+                loss = forward.token_losses(model.config, params, rows.to(device), quant).sum() / count
+                loss.backward()
+                measured_loss += float(loss.detach())
         for n in names:
             if n in masks and params[n].grad is not None:
                 params[n].grad.mul_(masks[n])
         torch.nn.utils.clip_grad_norm_(trainable, clip)
-        opt.step()
         with torch.no_grad():
-            for t in trainable:
-                t.clamp_(-16.0, 16.0)
             if decay:
-                restore_unselected_rows()
-        if step == 0:
-            budget.check_measured()
-        history.append(float(loss.detach()))
-        if log and (step % 10 == 0 or step == steps - 1):
-            log(f"step {step} loss {history[-1]:.4f} elapsed {budget.elapsed():.0f}s")
-    trained = dict(base)
-    for n in names:
-        trained[n] = params[n].detach().to("cpu")
-    del params, opt, trainable
-    return trained, {"steps": len(history), "first_loss": history[0] if history else None,
-                     "last_loss": history[-1] if history else None, "seconds": budget.elapsed()}
+                for n, m in masks.items():
+                    # 1 on unselected rows; AdamW's factor 1 - lr*decay on selected rows.
+                    params[n].mul_(1 - m + m * (1 - lr * scale * decay))
+            opt.step()
+            for n in names:
+                t = params[n]
+                if n in selected:
+                    rows = selected[n]
+                    t.index_copy_(0, rows, t.index_select(0, rows).clamp_(-16.0, 16.0))
+                else:
+                    t.clamp_(-16.0, 16.0)
+        budget.check_measured()
+        if step == 1:
+            first_loss = measured_loss
+        completed, last_loss = step, measured_loss
+        if log and ((step - 1) % 10 == 0 or step == steps):
+            log(f"step {step - 1} loss {measured_loss:.4f} elapsed {budget.elapsed():.0f}s")
+        if step % eval_every and step != steps:
+            continue
+        opt.zero_grad(set_to_none=True)
+        loss = evaluate_windows(model.config, params, validation, device, True, min(batch, 4), budget=budget)
+        if loss is None:
+            break
+        if not math.isfinite(loss):
+            raise Refused("training validation loss is nonfinite")
+        last_validation_loss = loss
+        if log:
+            log(f"step {step} validation loss {loss:.5f}")
+        if loss < best_loss:
+            best_step, best_loss = step, loss
+            if best is None:
+                best = {n: params[n].detach().to("cpu", copy=True) for n in names}
+            else:
+                for n, saved in best.items():
+                    saved.copy_(params[n].detach())
+        # Save any strict improvement, even when it is too small to reset patience.
+        if loss < patience_loss and patience_loss - loss >= min_delta:
+            patience_loss, stale = loss, 0
+        else:
+            stale += 1
+        if stale >= patience and step < steps:
+            stop_reason = "plateau"
+            break
+    if best is None:
+        raise OutOfBudget("training time expired before a validation checkpoint completed")
+    for n, rows in selected.items():
+        if n in extra_trainable:
+            continue
+        keep = torch.ones(best[n].shape[0], dtype=torch.bool)
+        keep[rows.cpu()] = False
+        if not torch.equal(best[n][keep].view(torch.int32), base[n][keep].view(torch.int32)):
+            raise Refused("training changed rows outside the selected region")
+    return base | best, {"steps": completed, "batch": batch, "first_loss": first_loss, "last_loss": last_loss,
+                         "seconds": budget.elapsed(), "best_step": best_step, "best_validation_loss": best_loss,
+                         "last_validation_loss": last_validation_loss, "stop_reason": stop_reason}
 
 
 # Export.
-def _row_spans(changed, gap=8):
+def _row_spans(changed):
     rows = np.flatnonzero(changed)
     if rows.size == 0:
         return []
     spans, lo, prev = [], rows[0], rows[0]
     for r in rows[1:]:
-        if r - prev > gap:
+        if r - prev > 1:
             spans.append((int(lo), int(prev) + 1))
             lo = r
         prev = r
@@ -305,45 +453,29 @@ def _is_router(name):
     return name.endswith(".mlp.gate.weight") or name.endswith(".mlp.gate.e_score_correction_bias")
 
 
-def export_ops(base, child_tensors, config, mode="replace", rank=8, selection=None):
-    """Ordinary operations turning `base` tensors (post-structure) into `child_tensors`.
-
-    Router rows are written per slot. LowRankAdd applies to 2D non-router tensors;
-    everything else uses Replace of changed row spans.
-    """
-    table = layout.tensor_table(config)
+def export_ops(base, child_tensors, config):
+    """Exact changed runs in canonical tensor, slot and row order."""
     ops = []
-    for ordinal, (name, shape) in enumerate(table):
+    for ordinal, (name, shape) in enumerate(layout.tensor_table(config)):
         old, new = base[name], child_tensors[name]
-        bits_old = old.contiguous().view(torch.int32)
-        bits_new = new.contiguous().view(torch.int32)
-        if torch.equal(bits_old, bits_new):
+        if old is new:
             continue
-        slot = _slot_of(name)
-        if _is_router(name):
-            prefix = name.split(".mlp.")[0]
-            block = config.mtp if prefix == "mtp" else config.layers[int(prefix.split(".")[1])]
-            changed = (bits_old != bits_new).reshape(shape[0], -1).any(1).numpy()
-            for row in np.flatnonzero(changed):
-                axes = [(int(row), int(row) + 1)] + [(0, d) for d in shape[1:]]
-                ops.append({"op": "replace", "region": edit.Region(ordinal, axes, block.ff["slots"][row][0]),
-                            "values": new[row:row + 1].numpy()})
-            continue
-        if mode == "low_rank" and len(shape) == 2:
-            lo, hi = (selection or {}).get(name) or (0, shape[0])
-            delta = new[lo:hi].double() - old[lo:hi].double()
-            U, S, Vh = torch.linalg.svd(delta, full_matrices=False)
-            r = int(min(rank, S.numel(), 64))
-            left = (U[:, :r] * S[:r]).float()
-            right = Vh[:r].float()
-            ops.append({"op": "low_rank_add", "region": edit.Region(ordinal, [(lo, hi), (0, shape[1])], slot),
-                        "rank": r, "left": left.numpy(), "right": right.numpy(), "scale": 1.0})
-            continue
-        changed = (bits_old != bits_new).reshape(shape[0], -1).any(1).numpy()
-        for lo, hi in _row_spans(changed):
-            axes = [(lo, hi)] + [(0, d) for d in shape[1:]]
-            ops.append({"op": "replace", "region": edit.Region(ordinal, axes, slot), "values": new[lo:hi].numpy()})
+        changed = (old.view(torch.int32) != new.view(torch.int32)).reshape(shape[0], -1).any(1).numpy()
+        ops.extend(row_ops(config, ordinal, name, new.numpy(), changed))
     return ops
+
+
+def row_ops(config, ordinal, name, values, changed):
+    if _is_router(name):
+        prefix = name.split(".mlp.")[0]
+        block = config.mtp if prefix == "mtp" else config.layers[int(prefix.split(".")[1])]
+        runs = ((int(row), int(row) + 1, block.ff["slots"][row][0]) for row in np.flatnonzero(changed))
+    else:
+        slot = _slot_of(name)
+        runs = ((lo, hi, slot) for lo, hi in _row_spans(changed))
+    tail = [(0, d) for d in values.shape[1:]]
+    return [{"op": "replace", "region": edit.Region(ordinal, [(lo, hi), *tail], slot),
+             "values": values[lo:hi]} for lo, hi, slot in runs]
 
 
 def payload_kind(structure, base_tensors, child_tensors):
@@ -380,6 +512,7 @@ def initialize_growth(model, ops, std, generator):
 
     Written tensors are replaced by copies, so a shallow copy of the model stays neutral.
     """
+    std = init_scale(std)
     config = model.config
     trainable = set()
     copied = set()
@@ -459,6 +592,7 @@ GROW_ONES = {0: ["norm.weight"], 3: ["self_attn.o_norm.weight"], 7: ["self_attn.
 
 def initialize_grow_step(model, before_config, before_tensors, op, std, generator):
     """Random or unit starts at one Grow step's new coordinates; returns the grown tensors."""
+    std = init_scale(std)
     axis = op["axis"]
     layer = op.get("layer")
     prefix = "" if layer is None else ("mtp." if layer == "mtp" else f"layers.{layer}.")
@@ -479,12 +613,13 @@ def initialize_grow_step(model, before_config, before_tensors, op, std, generato
     return set(touched)
 
 
-def grow(model, ops, std, seed):
+def grow(model, ops, std=DEFAULT_INIT_STD, seed=0):
     """Apply structure and new-capacity initialization; returns (neutral, grown model, trainable names).
 
     `neutral` is the zero-filled structural result (the payload's base for ordinary writes).
     Each Grow step's new coordinates are initialized right after its map; later maps keep them.
     """
+    std = init_scale(std)
     try:
         neutral = applying.apply(model, ops)
     except ValueError as error:
@@ -551,10 +686,11 @@ def weight_space(model, selection, mixture, hyper, budget, device, log=None):
     for n in targets:
         params[n].requires_grad_(True)  # outputs of the targets join the graph
     try:
-        for i in range(0, windows, 4):
+        batches = fragment_batches(mixture.fixed(windows, "train"), 4)
+        for i, (_, batch) in enumerate(batches):
             if budget.expired():
                 break
-            batch = mixture.batch(min(4, windows - i)).to(device)
+            batch = batch.to(device)
             forward.token_losses(model.config, params, batch, quant).mean().backward()
             for n in targets:
                 params[n].grad = None
@@ -569,7 +705,6 @@ def weight_space(model, selection, mixture, hyper, budget, device, log=None):
         if not grads[n]:
             continue
         X = torch.cat(captured[n]).cpu().double()
-        # Each output coordinate corresponds to a row of this projection.
         lo, hi = selection[n] or (0, model.tensors[n].shape[0])
         G = torch.cat(grads[n])[:, lo:hi].cpu().double()
         if float(X.abs().max()) == 0:

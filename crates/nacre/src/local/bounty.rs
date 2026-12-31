@@ -416,3 +416,54 @@ pub(super) fn send(call: Start<'_>, tag: u8) -> Result<Value, Code> {
         Value::String(super::human_tx::hex(id)),
     )]))
 }
+
+pub(super) fn status(call: Start<'_>) -> Result<Value, Code> {
+    use super::{
+        branch::at_value,
+        daemon::object,
+        human_tx::safety::{hash_value, number},
+    };
+
+    let (node, intent, input) = call.into_parts::<Node>()?;
+    let intent = intent.read()?;
+    let id = hash(&input, "id")?;
+    let pin = node
+        .0
+        .read_on(intent.branch, Select::At(intent.at))
+        .map_err(|error| intent.execution_error(&error))?;
+    let history = pin
+        .bounty_history(id, &mut 16_777_216)
+        .map_err(|error| intent.execution_error(&error))?;
+    let tags = history
+        .tags
+        .into_iter()
+        .map(|row| {
+            object([
+                ("height", number(row.tag.height)),
+                ("position", number(row.tag.position)),
+                ("commit", hash_value(row.tag.commit)),
+                ("author", hash_value(row.tag.author)),
+                (
+                    "gain",
+                    row.gain
+                        .map_or(Value::Null, |gain| Value::String(gain.to_string())),
+                ),
+                ("paid", row.paid.map_or(Value::Null, number)),
+            ])
+        })
+        .collect();
+    Ok(object([
+        ("at", at_value(history.at)),
+        ("id", hash_value(id)),
+        ("opened", at_value(history.opened)),
+        ("trial_blocks", number(history.trial_blocks)),
+        ("window", number(history.window)),
+        ("settled", history.settled.map_or(Value::Null, at_value)),
+        (
+            "revealed_at",
+            history.revealed_at.map_or(Value::Null, at_value),
+        ),
+        ("tags", Value::Array(tags)),
+        ("refund", history.refund.map_or(Value::Null, number)),
+    ]))
+}

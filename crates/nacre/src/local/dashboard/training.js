@@ -2,12 +2,13 @@
 // attempts, and the data it may learn from. That program is another process.
 // It writes files the node reads, and it follows what a person decides here.
 
-import { call, collect, everything, served } from '/api.js';
+import { HEAD, call, collect, collectPages, everything, served } from '/api.js';
 import { coin, columns, limits, segments } from '/charts.js';
 import { ask } from '/consent.js';
 import { h } from '/dom.js';
 import { ATTEMPT, showEdit } from '/edits.js';
 import { NACRE, big, compact, count, date, money, size, until, words } from '/format.js';
+import { did } from '/risk.js';
 import { node } from '/state.js';
 import { button, dialog, empty, facts, form, id, kv, lead, notice, paged, pages, pill, stats, toast } from '/ui.js';
 
@@ -32,13 +33,17 @@ const STATES = {
   training: ['Learning', 'Running', 'ok'],
   evaluating: ['Testing the result', 'Running', 'ok'],
   'waiting-window': ['Waiting for the next round', 'Running', 'ok'],
-  submitted: ['Sent, waiting for the result', 'Running', 'ok'],
+  submitted: ['Waiting for the result', 'Running', 'ok'],
   paused: ['Paused', 'Paused', 'warn'],
   stopped: ['Stopped', 'Off', 'off'],
   error: ['Stopped by an error', 'Error', 'bad'],
 };
 const METHODS = { gradient: 'Learning from data', grow: 'Growing the model', 'weight-space': 'Fine adjustments' };
 const method = name => (name ? METHODS[name] ?? words(name) : 'Not known');
+/** What an attempt is for, if the node says so. */
+const GOALS = { improvement: 'Make the model better', repair: 'Repair a fault', bounty: 'Win a bounty' };
+const goal = name => (name ? GOALS[name] ?? words(name) : null);
+const goalRow = ({ objective, episode, bounty }) => objective && kv('Goal', goal(objective), bounty ? id(bounty, 'Bounty ID') : episode && `Fault open since block ${count(episode)}`);
 /** Who plans the next attempt. Any other choice comes from the person's own model setup and keeps its own name. */
 const STEERING = { auto: 'Automatic', off: 'Nobody, built-in plans only' };
 const steers = choice => (Object.hasOwn(STEERING, choice) ? STEERING[choice] : choice);
@@ -74,6 +79,38 @@ const STOP = { title: 'Stop training?', yes: 'Stop training', why: 'The current 
 
 const status = () => call('work/training-status');
 
+/** Accounts whose improvements the node keeps to itself. It is asked once. */
+const closed = new Set();
+/** The improvements of the account of these screens as the chain has them, or null if the node does not say. */
+async function onRecord() {
+  const account = node.payout;
+  if (!account || !served('work/my-edits') || closed.has(account)) return null;
+  try {
+    // The node lists them in the order they came in.
+    return (await everything('work/my-edits', { account })).sort((a, b) => Number(big(b.at.height) - big(a.at.height)));
+  } catch (error) {
+    if (error.code !== 'permission-denied') throw error;
+    closed.add(account);
+    return null;
+  }
+}
+
+/**
+ * The improvement of this trial once a block has it. The training program
+ * names the trial of what it signed, and that says nothing about arrival. Null
+ * is no block yet, and undefined is that this page cannot find out.
+ */
+async function registered(trial) {
+  if (!trial?.start || !served('work/parent-status')) return undefined;
+  const rows = await onRecord();
+  if (!rows) return undefined;
+  for (const { id: commit } of rows.filter(row => row.kind === 'live').slice(0, 8)) {
+    const found = await call('work/parent-status', { commit, source: HEAD }).catch(error => { if (error.code !== 'not-found') throw error; return null; });
+    if (found?.attempt === 'live' && found.deadline.start === trial.start) return { commit, height: found.registered, last: found.deadline.last };
+  }
+  return null;
+}
+
 const ABSENT = () => empty('You do not take part yet', 'Your agent can set up training on this computer. It then shows up here.');
 
 /** `alone` is the card while training is not set up. The others come with it once it is. */
@@ -85,9 +122,12 @@ function machine(scope, alone) {
     wide: true,
     every: 10,
     live: true,
-    load: async () => ({ ...await status(), head: node.status.verified.height }),
+    load: async () => {
+      const found = await status();
+      return { ...found, sent: await registered(found.loop?.trial), head: node.status.verified.height };
+    },
     render: (found, reload) => {
-      const { loop, control, head } = found;
+      const { loop, control, sent, head } = found;
       const now = trainer(found);
       if (!now) return ABSENT();
       if (alone) dispatchEvent(new HashChangeEvent('hashchange'));
@@ -100,7 +140,8 @@ function machine(scope, alone) {
         loop.paused_reason && loop.state !== 'stopped' && facts(kv('Reason', words(loop.paused_reason))),
         now.turning && h('p', { class: 'wait' }, control.run ? 'Starting…' : 'Stopping…'),
         trial?.start && facts(
-          kv('Sent in block', count(trial.start)),
+          kv('Trial starts at block', count(trial.start), until(trial.start, head)),
+          sent !== undefined && kv('Sent', sent ? `In block ${count(sent.height)}` : 'Not in a block yet'),
           trial.last && kv('Result at block', count(trial.last), until(trial.last, head))),
         served(CONTROL) && h('div', { class: 'row' }, control.run
           ? button('Stop training', () => change(control, { run: false }, STOP, reload), { glyph: 'stop' })
@@ -135,14 +176,14 @@ function plan(scope) {
     wide: true,
     every: 10,
     load: async () => {
-      const { loop } = await status();
-      return { plan: loop?.plan ?? null, names: loop?.plan?.data.length ? await names() : {} };
+      const { loop, objective, episode, bounty } = await status();
+      return { plan: loop?.plan ?? null, aim: { objective, episode, bounty }, names: loop?.plan?.data.length ? await names() : {} };
     },
-    render: ({ plan: now, names: name }) => {
+    render: ({ plan: now, aim, names: name }) => {
       if (!now) return empty('Nothing planned yet', 'The next attempt shows up here.');
       return [
         h('div', { class: 'line' }, h('div', null, h('b', { class: 'big' }, method(now.method)), h('small', null, `Planned by ${planner(now.steering)}`))),
-        now.rationale && facts(kv('Reason', now.rationale)),
+        (aim.objective || now.rationale) && facts(goalRow(aim), now.rationale && kv('Reason', now.rationale)),
         h('h3', null, 'Data'),
         mix(now.data, name),
         now.regions.length > 0 && facts(kv('Changes', `${count(now.regions.length)} ${now.regions.length === 1 ? 'part' : 'parts'} of the model`, undefined, now.regions.join(', '))),
@@ -258,24 +299,32 @@ function record(scope) {
   });
 }
 
+/** When each kind of work is paid. */
+const PAYS = {
+  improvement: 'A quarter is paid after two weeks, the rest in six monthly parts.',
+  repair: 'The safety fund pays repairs one after the other. If the model also got better, that is paid as well.',
+  bounty: 'The bounty is shared once its test is shown. If the model also got better, that is paid as well.',
+};
+
 function showAttempt(row) {
   names().then(name => dialog({
     title: 'Attempt',
     className: 'big',
     body: [
       h('div', { class: 'line' }, h('div', null, h('b', { class: 'big' }, method(row.method)), h('small', null, [row.time && date(row.time), `planned by ${planner(row.steering)}`].filter(Boolean).join(', '))), pill(...outcome(row))),
-      row.rationale && facts(kv('Reason', row.rationale)),
+      (row.objective || row.rationale) && facts(goalRow(row), row.rationale && kv('Reason', row.rationale)),
       row.data.length > 0 && [h('h3', null, 'Data'), mix(row.data, name)],
       h('h3', null, 'On this computer'),
       facts(
         kv('Better by', gain(row.exam_gain), row.floor !== null && `${compact(row.floor)} needed`),
         row.heldout_change !== null && kv('Error', changed(row.heldout_change), undefined, 'Measured on text the training never saw. Lower is better.'),
-        kv('Sent', row.submitted ? 'Yes' : 'No', row.why)),
+        kv('Sent', row.submitted ? 'Yes' : 'No', row.why),
+        row.next && kv('Next step', row.next)),
       row.submitted && [h('h3', null, 'On the network'), facts(
-        row.trial?.start && kv('Sent in block', count(row.trial.start)),
+        row.trial?.start && kv('Trial started at block', count(row.trial.start)),
         kv('Result', verdict(row)),
         kv('Better by', row.gain === null ? 'Not measured' : gain(row.gain)),
-        kv('Earned', row.award === null ? 'None yet' : money(row.award)),
+        kv('Earned', row.award === null ? 'None yet' : money(row.award), undefined, PAYS[row.objective]),
         kv('Entry fee', row.burn === null ? 'Not known' : money(row.burn)),
         kv('Other fees', row.fees === null ? 'Not known' : money(row.fees)),
         row.commit && kv('Improvement', id(row.commit, 'Improvement ID')))],
@@ -291,7 +340,7 @@ function history(scope) {
     wide: true,
     render: () => paged({
       scope, operation: 'work/training-history', head: ['When', 'Method', 'Result', 'Network', 'Points', 'Earned', 'Fees', ''],
-      row: row => [row.time ? date(row.time) : 'No date', method(row.method), pill(...outcome(row)), verdict(row), reached(row) === null ? 'Not measured' : [gain(reached(row)), row.gain === null && h('small', null, 'Tested here')],
+      row: row => [row.time ? date(row.time) : 'No date', [method(row.method), row.objective && row.objective !== 'improvement' && h('small', null, goal(row.objective))], pill(...outcome(row)), verdict(row), reached(row) === null ? 'Not measured' : [gain(reached(row)), row.gain === null && h('small', null, 'Tested here')],
         row.award === null ? 'None' : coin(row.award), row.burn === null && row.fees === null ? 'Nothing' : coin(big(row.burn) + big(row.fees)),
         button('Details', () => showAttempt(row), { small: true, tone: 'ghost' })],
       none: empty('No attempts yet', 'Each one shows up here with its result.'),
@@ -299,13 +348,118 @@ function history(scope) {
   });
 }
 
-export const attempts = scope => [record(scope), history(scope)];
+// ---- reports about faults in accepted improvements
+
+/** Where a report stands: its label, its tone and what comes next. */
+const REPORT = {
+  ready: ['Waits for approval', 'warn', 'Nothing is sent until someone approves it on this computer.'],
+  candidate: ['Fault found', 'warn', 'It is announced next.'],
+  planned: ['Announced next', 'warn', 'It goes out with one of the next blocks.'],
+  sent: ['Not confirmed yet', 'warn', 'No block has it yet.'],
+  reserved: ['Announced', 'ok', 'The proof has to follow in time.'],
+  retired: ['Given up', 'off', 'It is not sent again.'],
+  unverified: ['Being checked again', 'warn', 'The newest blocks changed.'],
+  reversed: ['Undone', 'warn', 'The newest blocks changed.'],
+};
+/** What the network said about the proof, in the order of its codes. */
+const PROVEN = [
+  ['Not proven', 'bad', 'Other computers did not see the fault. The deposit is lost.'],
+  ['Proven first', 'ok', 'It is the first proof, so it earns a reward.'],
+  ['Proven, not first', 'ok', 'Another report came first. The deposit comes back.'],
+  ['Known already', 'off', 'This fault was proven before. The deposit comes back.'],
+];
+const stage = row => PROVEN[row.outcome] ?? REPORT[row.state] ?? [words(row.state), 'off', ''];
+/** A deposit is locked with the announcement and settled with the proof, at the latest when the report runs out. */
+const held = (row, head) => row.posted !== null && row.outcome === null && (row.expires === null || big(row.expires) > big(head));
+/** Whether the network still waits for the proof. */
+const due = row => row.outcome === null && row.open_until !== null && row.state !== 'retired';
+function deposit(row, head) {
+  if (row.outcome === 0) return 'Lost';
+  if (row.outcome !== null) return 'Comes back';
+  if (row.posted === null) return row.state === 'unverified' ? 'Not known right now' : 'Not paid yet';
+  return held(row, head) ? 'At stake' : 'Not known right now';
+}
+const unset = row => (row.state === 'retired' ? 'None' : 'None yet');
+const earned = row => (row.direct === null ? null : big(row.direct) + big(row.funded));
+/** The rest of the least reward waits for its turn in the safety fund. */
+const owed = row => big(row.topup) - big(row.funded);
+
+function showReport(row, head) {
+  const [text, tone, next] = stage(row);
+  dialog({
+    title: 'Safety report',
+    className: 'big',
+    body: [
+      h('div', { class: 'line' }, h('div', null, h('b', { class: 'big' }, did(row.behavior)), h('small', null, next)), pill(text, tone)),
+      row.state === 'ready' && notice('A report is public for good', 'Everyone can read what set the fault off once the proof is sent. Nobody can take it back.'),
+      facts(
+        kv('Improvement', id(row.commit, 'Improvement ID'), `Accepted in block ${count(row.landing)}`),
+        kv('Sent by', row.route === 'independent' ? 'The automatic reporter' : 'You, after your approval'),
+        row.posted !== null && kv('Announced', `Block ${count(row.posted)}`),
+        due(row) && kv('Proof due by', `Block ${count(row.open_until)}`, until(row.open_until, head)),
+        // A report that was given up after its announcement still has its deposit out until then.
+        (due(row) || (row.outcome === null && row.posted !== null)) && row.expires !== null && kv('Runs out', `Block ${count(row.expires)}`, until(row.expires, head))),
+      h('h3', null, 'Money'),
+      facts(
+        kv('Deposit', big(row.principal) > 0n ? money(row.principal) : unset(row), big(row.principal) > 0n && deposit(row, head), 'It comes back unless the report turns out wrong or runs out.'),
+        kv('Fees', row.fees === null ? 'None yet' : money(row.fees)),
+        kv('Earned', earned(row) === null ? 'Nothing yet' : money(earned(row)), owed(row) > 0n && `${money(owed(row))} more once the safety fund has it`)),
+      (row.reservation || row.filing) && facts(row.reservation && kv('Announcement', id(row.reservation, 'Transaction ID')), row.filing && kv('Proof', id(row.filing, 'Transaction ID'))),
+    ],
+    actions: served('work/parent-status') ? [button('See the improvement', () => showEdit(row.commit))] : undefined,
+  });
+}
+
+/** The most reports read for the sums. */
+const REPORTS = 200;
+
+/** Faults this computer found in accepted improvements, what each report puts at stake and what it earned. */
+function reports(scope) {
+  // Made once, so a new block does not turn the list back to its first page.
+  let list;
+  const rows = () => (list ??= paged({
+    scope, operation: 'work/training-reports', head: ['What the model did', 'State', 'Next date', 'Deposit', 'Earned', ''],
+    row: row => {
+      const head = node.status.verified.height;
+      return [
+        [did(row.behavior), h('small', null, `Accepted in block ${count(row.landing)}`)], pill(...stage(row).slice(0, 2)),
+        due(row) ? [`Block ${count(row.open_until)}`, h('small', null, until(row.open_until, head))] : 'None',
+        big(row.principal) > 0n ? [coin(row.principal), h('small', null, deposit(row, head))] : unset(row),
+        earned(row) === null ? 'Nothing yet' : coin(earned(row)),
+        button('Details', () => showReport(row, head), { small: true, tone: 'ghost' })];
+    },
+    none: empty('No reports yet'),
+  }));
+  return scope.panel({
+    title: 'Safety reports',
+    why: 'Your computer checks accepted improvements for faults. Each report needs a deposit. The first proof of a fault earns a reward.',
+    needs: ['work/training-reports'],
+    wide: true,
+    live: true,
+    every: 30,
+    load: async () => ({ ...await collectPages('work/training-reports', {}, REPORTS), head: node.status.verified.height }),
+    render: ({ items, more, head }) => {
+      if (!items.length) return empty('No reports yet', 'A fault found on this computer shows up here.');
+      const settled = items.filter(row => row.outcome !== null);
+      const total = (list, of) => list.reduce((all, row) => all + of(row), 0n);
+      return [
+        stats(
+          lead(count(items.length), items.length === 1 ? 'Report' : 'Reports', more && `The newest ${REPORTS}`),
+          lead(`${count(settled.filter(row => row.outcome !== 0).length)} of ${count(settled.length)}`, 'Proven', undefined, 'Out of those the network has decided.'),
+          lead(coin(total(items.filter(row => held(row, head)), row => big(row.principal))), 'At stake', undefined, 'Deposits of reports that are not decided yet.'),
+          lead(coin(total(items, row => earned(row) ?? 0n)), 'Earned'),
+          lead(coin(total(items, row => big(row.fees))), 'Fees')),
+        rows(),
+      ];
+    },
+  });
+}
+
+export const attempts = scope => [record(scope), history(scope), reports(scope)];
 
 // ---- this node's part, as Home shows it
 
 const go = (href, text, tone = 'sec') => h('a', { class: `btn ${tone} small`, href }, text);
-/** Accounts whose improvements the node keeps to itself. It is asked once. */
-const closed = new Set();
 /** The most earnings read for one sum. */
 const MOST = 400;
 
@@ -315,19 +469,11 @@ const MOST = 400;
  */
 async function onChain() {
   const account = node.payout;
-  if (!account || !served('work/my-edits') || closed.has(account)) return null;
-  try {
-    // The node lists them in the order they came in.
-    const rows = (await everything('work/my-edits', { account })).sort((a, b) => Number(big(b.at.height) - big(a.at.height)));
-    const paid = rows.length && served('wallet/earnings') ? await collect('wallet/earnings', { account }, MOST) : [];
-    return { rows, cut: paid.length >= MOST, earned: paid.filter(row => ['author', 'author-lot'].includes(row.kind) && row.asset === NACRE).reduce((all, row) => all + big(row.amount) - big(row.canceled), 0n) };
-  } catch (error) {
-    if (error.code !== 'permission-denied') throw error;
-    closed.add(account);
-    return null;
-  }
+  const rows = await onRecord();
+  if (!rows) return null;
+  const paid = rows.length && served('wallet/earnings') ? await collect('wallet/earnings', { account }, MOST) : [];
+  return { rows, cut: paid.length >= MOST, earned: paid.filter(row => ['author', 'author-lot'].includes(row.kind) && row.asset === NACRE).reduce((all, row) => all + big(row.amount) - big(row.canceled), 0n) };
 }
-
 const REWARD = 'A quarter is paid after two weeks, the rest in six monthly parts.';
 const SENT = 'Out of those that were sent to the network.';
 /** One improvement that was sent: what it is, when, how it stands and what it earned. */
@@ -345,18 +491,17 @@ export function part(scope) {
     load: async () => {
       const found = await status();
       const tries = found.loop && served('work/training-history') ? await everything('work/training-history') : [];
-      return { now: trainer(found), trial: found.loop?.trial ?? null, tries: tries.filter(row => row.submitted), chain: found.loop ? null : await onChain(), head: node.status.verified.height };
+      return { now: trainer(found), live: found.loop && await registered(found.loop.trial), tries: tries.filter(row => row.submitted), chain: found.loop ? null : await onChain(), head: node.status.verified.height };
     },
-    render: ({ now, trial, tries, chain, head }) => {
+    render: ({ now, live, tries, chain, head }) => {
       if (now) {
-        const waits = trial?.start && trial.last && big(trial.last) >= big(head);
         return [
           h('div', { class: 'line' }, h('div', null, h('b', { class: 'big' }, now.title)), pill(now.label, now.tone)),
           tries.length > 0 && stats(
             lead(`${count(tries.filter(won).length)} of ${count(tries.length)}`, 'Accepted', undefined, SENT),
             lead(coin(sum(tries, 'award')), 'Earned', undefined, REWARD)),
-          tries.length > 0 || waits ? [h('h3', null, 'Latest improvements you sent'), h('div', { class: 'job-list' },
-            waits && sent(`Sent in block ${count(trial.start)}`, `Result at block ${count(trial.last)}, ${until(trial.last, head)}`, ATTEMPT.live),
+          tries.length > 0 || live ? [h('h3', null, 'Latest improvements you sent'), h('div', { class: 'job-list' },
+            live && sent(`Sent in block ${count(live.height)}`, `Result at block ${count(live.last)}, ${until(live.last, head)}`, ATTEMPT.live, null, () => showEdit(live.commit)),
             tries.slice(0, 3).map(row => sent(method(row.method), [row.time && date(row.time), row.gain !== null && gain(row.gain)].filter(Boolean).join(', '), outcome(row), row.award, () => showAttempt(row))))]
             : empty('Nothing sent yet', 'An improvement shows up here once it passes the test on this computer.'),
           h('div', { class: 'row' }, go('#/training', 'Open training', now.tone === 'off' ? 'go' : 'sec'), tries.length > 0 && go('#/training/results', 'All results', 'ghost')),
@@ -379,7 +524,7 @@ export function part(scope) {
 
 // ---- data sources
 
-const ORIGIN = { 'proposed-by-agent': 'Found by your agent', 'added-by-human': 'Added by you', starter: 'Built in' };
+const ORIGIN = { 'proposed-by-agent': 'Found by your agent', 'added-by-human': 'Added by you', starter: 'Built in', teacher: 'Written by your teacher model' };
 const DECIDED = { approved: ['Approved', 'ok'], rejected: ['Rejected', 'bad'], pending: ['Waiting for you', 'warn'] };
 const origin = row => ORIGIN[row.origin] ?? 'Origin not known';
 const license = row => (row.license === 'teacher-output' ? 'Written by an AI model' : row.license ?? 'No license');

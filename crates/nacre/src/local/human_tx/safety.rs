@@ -648,6 +648,8 @@ fn prepare(data: Option<&Path>, input: &Value, json: bool) -> Result<ExitCode, F
         return prepare_open(&launcher, &input, json);
     }
     let mut terminal = human_terminal()?;
+    // A plain confirmation: it reads the typed yes and derives no key.
+    terminal.reserve_confirmation();
     let root = launcher.root(RootKind::Data)?;
     let subject = Launcher::subject(launcher.config(), Client::Cli)?;
     let proof = wire(&input, "proof")?;
@@ -720,6 +722,8 @@ fn prepare(data: Option<&Path>, input: &Value, json: bool) -> Result<ExitCode, F
 fn prepare_open(launcher: &Launcher, input: &Value, json: bool) -> Result<ExitCode, Failure> {
     use nacre_ledger::evidence::SafetyProof;
     let mut terminal = human_terminal()?;
+    // A plain confirmation: it reads the typed yes and derives no key.
+    terminal.reserve_confirmation();
     let root = launcher.root(RootKind::Data)?;
     let subject = Launcher::subject(launcher.config(), Client::Cli)?;
     let reporter = hash(input, "reporter")?;

@@ -398,7 +398,7 @@ fn source_field<const N: usize>(value: &str) -> Result<BoundedString<N>> {
     BoundedString::new(value.to_owned()).map_err(|_| Error::Provenance)
 }
 
-fn fixture_match(text: &str, fixtures: &BTreeSet<Hash>) -> bool {
+pub(super) fn fixture_match(text: &str, fixtures: &BTreeSet<Hash>) -> bool {
     let bytes = text.as_bytes();
     fixtures.contains(&blob_id(bytes)) || fixtures.contains(&normalized_id(bytes))
 }

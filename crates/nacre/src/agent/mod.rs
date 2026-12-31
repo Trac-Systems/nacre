@@ -6,6 +6,7 @@
 //! drives the node through MCP or the CLI.
 
 mod client;
+mod evidence;
 mod models;
 pub(in crate::local) use models::{MAX_ID_BYTES, MAX_MODELS, Models, steering, steering_choice};
 mod policy;
@@ -24,6 +25,7 @@ use std::{
     fs::File,
     io::{self, BufRead, BufReader, BufWriter, Read, Seek, Write},
     path::Path,
+    process::ExitCode,
     time::SystemTime,
 };
 
@@ -46,7 +48,7 @@ use self::{
         Candidate, Destination, HistoryCheckpoint, HistoryRoot, Inventory, LegacyInventory,
         read_paged,
     },
-    scheduler::{Scheduler, seconds},
+    scheduler::{MAX_SHARD_REQUESTS, Scheduler, seconds},
 };
 use super::launcher::{Launcher, RootKind};
 
@@ -65,7 +67,18 @@ enum Error {
     Policy,
     Credential,
     Capacity,
+    /// No verified outcome: a timeout, a lost connection, a server error or
+    /// an overload reply that may have been processed. The identical request
+    /// may be asked again at its step, under the same idempotency key.
     Transport,
+    /// A complete reply without a finished answer: a finish reason other
+    /// than "stop" or no text. Nothing was recorded at its step, so the
+    /// identical request may be asked again there, at most three times.
+    Unfinished,
+    /// A complete reply the node refuses as final: a client error or
+    /// redirect status, a reply that is no text chat completion it reads,
+    /// or another model's.
+    Rejected,
     Provenance,
     Contamination,
     Novelty,
@@ -111,7 +124,19 @@ impl From<Error> for Failure {
             }
             Error::Credential => "The key file named in models.json is unavailable or not private.",
             Error::Capacity => "Development capacity is unavailable.",
-            Error::Transport => "The development request did not produce a verified result.",
+            Error::Transport => {
+                "The development request has no verified outcome (a timeout, a lost connection or a \
+                 server error); the same request may be asked again at this step."
+            }
+            Error::Unfinished => {
+                "The model's reply ended without a finished answer (a finish reason other than stop, \
+                 or no text); the same request may be asked again at this step, at most three times."
+            }
+            Error::Rejected => {
+                "The endpoint refused the request (a client error or redirect status), or its reply was \
+                 not a text chat completion of the requested model; the run cannot continue at this \
+                 step."
+            }
             Error::Provenance => "The development origin or review evidence could not be verified.",
             Error::Contamination => "The material overlaps excluded or held-out material.",
             Error::Novelty => "The material failed the novelty or family check.",
@@ -123,8 +148,20 @@ impl From<Error> for Failure {
 
 type Result<T> = std::result::Result<T, Error>;
 
-pub(crate) fn run(args: &[OsString]) -> std::result::Result<String, Failure> {
-    let [operation, flag, path] = args else {
+/// What every `nacre agent OPERATION --data PATH` reads: the approved data
+/// root, the scheduler configuration, every approved root and the input.
+struct Context<'a> {
+    data: &'a Root,
+    config: &'a Root,
+    approved: Vec<&'a Root>,
+    input: Vec<u8>,
+}
+
+fn with_context<T>(
+    args: &[OsString],
+    operate: impl FnOnce(&Context<'_>) -> std::result::Result<T, Failure>,
+) -> std::result::Result<T, Failure> {
+    let [_, flag, path] = args else {
         return Err(Failure::Usage(
             "Expected an agent operation and --data PATH.",
         ));
@@ -140,9 +177,7 @@ pub(crate) fn run(args: &[OsString]) -> std::result::Result<String, Failure> {
     let (roots, config) = windows::approved_data(Path::new(path))?;
     #[cfg(windows)]
     let (data, config) = (roots[0].as_ref().ok_or(Failure::DataRootDenied)?, &config);
-    let scheduler = Scheduler(config);
     let input = read_bounded(io::stdin().lock())?;
-    let models = || Models::read(config);
     #[cfg(unix)]
     let approved: Vec<_> = [
         RootKind::Data,
@@ -155,72 +190,111 @@ pub(crate) fn run(args: &[OsString]) -> std::result::Result<String, Failure> {
     .collect();
     #[cfg(windows)]
     let approved: Vec<_> = roots.iter().flatten().collect();
-    let output = match operation.to_str() {
-        Some(role @ ("contributor" | "teacher")) => {
-            let role = if role == "teacher" {
-                Role::Teacher
-            } else {
-                Role::Contributor
-            };
-            let models = models()?.ok_or_else(models::off)?;
-            dispatch(data, scheduler, &approved, &models, role, &input)
-        }
-        Some("models") => {
-            let models = models()?;
-            let steering = super::contributor::steering_in_force(data, models.as_ref())?;
-            Ok(selection(models.as_ref(), &steering))
-        }
-        Some("recipe") => commit_recipe(data, scheduler, models()?.as_ref(), &input),
-        Some("check-post" | "check-pool") => {
-            let destination = if operation == "check-post" {
-                Destination::Post
-            } else {
-                Destination::Pool
-            };
-            let candidates: Vec<Candidate> = decode(&input)?;
-            let root = crate::status::open_tokenizer_dir(data)?;
-            let tokenizer = nacre_text::Tokenizer::load_files(|file| root.open_read(file))
-                .map_err(|_| Error::Provenance)?;
-            let models = models()?;
-            check_publication(
-                data,
-                scheduler,
-                models.as_ref(),
-                &candidates,
-                destination,
-                |text| tokenizer.encode(text).map_err(|_| Error::Provenance),
-            )
-        }
-        Some("pack-history") => provenance::pack_history(scheduler.0, decode(&input)?),
-        Some("fingerprint") => {
-            let candidate: Candidate = decode(&input)?;
-            Ok(format!("{}\n", hex(&provenance::fingerprint(&candidate)?)))
-        }
-        Some("confirm-cancel") => {
-            #[derive(Deserialize)]
-            #[serde(deny_unknown_fields)]
-            struct Confirmation {
-                run: String,
-                idempotency_key: String,
-            }
-            let confirmation: Confirmation = decode(&input)?;
-            scheduler.settle(|state| {
-                state.confirm_cancel(&confirmation.run, &confirmation.idempotency_key)
-            })?;
-            Ok("Confirmed cancellation recorded.\n".into())
-        }
-        _ => return Err(Failure::Usage("Unknown agent operation.")),
-    }?;
-    Ok(output)
+    operate(&Context {
+        data,
+        config,
+        approved,
+        input,
+    })
 }
 
-/// How `nacre agent OPERATION` prints its result. A model's reply and the
-/// model selection are documents a program reads back whole: a reply comes
-/// after its request reached the model and its step was recorded, so the
-/// generic text bound would refuse a completed, paid request. Their bound is
-/// the whole JSON envelope (`JSON_BYTES`, escapes and newline included). A
-/// JSON reply takes at most twice its bytes there, so every reply of up to
-/// half of it, less the framing, prints.
+/// `nacre agent contributor|teacher --data PATH`: the job's request, whose
+/// reply is written to standard output, whole in the `--json` envelope or as
+/// it is, before its step is recorded. `None` for every other command.
+pub(crate) fn reply(args: &[OsString], json: bool) -> Option<ExitCode> {
+    let [command, operation, ..] = args else {
+        return None;
+    };
+    let role = match operation.to_str() {
+        Some("contributor") if command == "agent" => Role::Contributor,
+        Some("teacher") if command == "agent" => Role::Teacher,
+        _ => return None,
+    };
+    let mut json_failure = json;
+    let result = with_context(&args[1..], |context| {
+        let models = Models::read(context.config)?.ok_or_else(models::off)?;
+        let mut reply = Reply::new(io::stdout().lock(), json);
+        let result = dispatch(
+            context.data,
+            Scheduler(context.config),
+            &context.approved,
+            &models,
+            role,
+            &context.input,
+            &mut reply,
+        );
+        json_failure = reply.json_failure();
+        result
+    });
+    Some(match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(failure) => failure.report(json_failure),
+    })
+}
+
+pub(crate) fn run(args: &[OsString]) -> std::result::Result<String, Failure> {
+    with_context(args, |context| {
+        let (data, config, input) = (context.data, context.config, &context.input[..]);
+        let scheduler = Scheduler(config);
+        let models = || Models::read(config);
+        let output = match args[0].to_str() {
+            Some("models") => {
+                let models = models()?;
+                let steering = super::contributor::steering_in_force(data, models.as_ref())?;
+                Ok(selection(models.as_ref(), &steering))
+            }
+            Some("recipe") => commit_recipe(data, scheduler, models()?.as_ref(), input),
+            Some(operation @ ("check-post" | "check-pool")) => {
+                let destination = if operation == "check-post" {
+                    Destination::Post
+                } else {
+                    Destination::Pool
+                };
+                let candidates: Vec<Candidate> = decode(input)?;
+                let root = crate::status::open_tokenizer_dir(data)?;
+                let tokenizer = nacre_text::Tokenizer::load_files(|file| root.open_read(file))
+                    .map_err(|_| Error::Provenance)?;
+                let models = models()?;
+                check_publication(
+                    data,
+                    scheduler,
+                    models.as_ref(),
+                    &candidates,
+                    destination,
+                    |text| tokenizer.encode(text).map_err(|_| Error::Provenance),
+                )
+            }
+            Some("pack-history") => provenance::pack_history(scheduler.0, decode(input)?),
+            Some("fingerprint") => {
+                let candidate: Candidate = decode(input)?;
+                Ok(format!("{}\n", hex(&provenance::fingerprint(&candidate)?)))
+            }
+            Some("confirm-cancel") => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Confirmation {
+                    run: String,
+                    idempotency_key: String,
+                }
+                let confirmation: Confirmation = decode(input)?;
+                scheduler.settle(|state| {
+                    state.confirm_cancel(&confirmation.run, &confirmation.idempotency_key)
+                })?;
+                Ok("Confirmed cancellation recorded.\n".into())
+            }
+            _ => return Err(Failure::Usage("Unknown agent operation.")),
+        }?;
+        Ok(output)
+    })
+}
+
+/// How `nacre agent OPERATION` prints its result. A model's reply, which
+/// `reply` writes, and the model selection are documents a program reads back
+/// whole: a reply comes after its request reached the model, so the generic
+/// text bound would refuse a completed, paid request. Their bound is the
+/// whole JSON envelope (`JSON_BYTES`, escapes and newline included). A JSON
+/// reply takes at most twice its bytes there, so every reply of up to half
+/// of it, less the framing, prints.
 pub(crate) fn output(args: &[OsString]) -> Output {
     match args.first().and_then(|operation| operation.to_str()) {
         Some("contributor" | "teacher" | "models") => Output::Document,
@@ -276,22 +350,61 @@ fn dispatch(
     models: &Models,
     role: Role,
     input: &[u8],
-) -> Result<String> {
+    reply: &mut Reply<impl Write>,
+) -> std::result::Result<(), Failure> {
     let job: Job = decode(input)?;
     let model = job.identify(role, models)?;
+    if role == Role::Teacher && job.step >= MAX_SHARD_REQUESTS {
+        return Err(Error::Policy.into());
+    }
     let _fixture_dirs = require_fixture_trees(data)?;
     require_running(data, &scheduler)?;
     let payload = client::payload(&job)?;
+    let binding = request_binding(&job, &payload);
+    let input_id = client::input_digest(&payload);
+    let mut capture = if job.public_provenance && job.mode == policy::Mode::Batch {
+        let origin = evidence_domain(data)?;
+        let capture = evidence::Capture::open(&scheduler, &job, origin, binding)?;
+        if let Some(response) = capture.completed(&job, role, input_id)? {
+            same_list(scheduler.0, models)?;
+            if !reply.fits(&response) {
+                return Err(Failure::OutputTooLarge);
+            }
+            return reply
+                .write(&response)
+                .map_err(|error| Failure::startup_io(error, Failure::OutputUnavailable));
+        }
+        // A reply saved before it reached the caller needs no new transport,
+        // so none of its checks applies.
+        if let Some((key, saved)) = capture.saved(&job)? {
+            // Held until the outcome is recorded, also when that fails.
+            let holder = scheduler.hold()?;
+            if resume_saved(
+                data,
+                &scheduler,
+                &job,
+                role,
+                (binding, origin),
+                &key,
+                &holder,
+                || {
+                    same_list(scheduler.0, models)?;
+                    seconds(SystemTime::now())
+                },
+            )? {
+                let delivery = deliverable(saved, reply);
+                return deliver(
+                    data, &scheduler, &job, &key, input_id, delivery, false, reply,
+                );
+            }
+        }
+        Some(capture)
+    } else {
+        None
+    };
     let credential = credential(models, &job, role, approved_roots)?;
     let route = Route::new(models, model, credential.as_ref());
     let client = client::Client::resolve()?;
-    let mut binding = Hasher::new(HashContext::RecipeInput);
-    binding.update(&[
-        u8::from(job.public_provenance),
-        u8::from(job.mode == policy::Mode::Batch),
-    ]);
-    binding.update(&job.timeout_seconds.to_le_bytes());
-    binding.update(&payload);
     // Held until the outcome is recorded, also when that fails.
     let holder = scheduler.hold()?;
     let idempotency = reserve_dispatch(
@@ -301,7 +414,7 @@ fn dispatch(
         role,
         model,
         models.max_in_flight(),
-        binding.finalize(),
+        binding,
         &holder,
         || {
             same_list(scheduler.0, models)?;
@@ -309,51 +422,167 @@ fn dispatch(
         },
     )?;
     let interrupted = Cell::new(false);
-    let delivery = deliverable(client.send(&job, &payload, &route, &idempotency, |_| {
-        let stop = stopped(data);
-        interrupted.set(interrupted.get() || stop);
-        stop
-    }));
+    let saved = if let Some(capture) = capture.as_mut() {
+        capture.publish_request(&job, input)?;
+        capture.pending(&job, &idempotency)?
+    } else {
+        None
+    };
+    let delivery = if let Some(saved) = saved {
+        deliverable(saved, reply)
+    } else {
+        let delivery = deliverable(
+            client.send(&job, &payload, &route, &idempotency, &holder, |_| {
+                let stop = stopped(data);
+                interrupted.set(interrupted.get() || stop);
+                stop
+            }),
+            reply,
+        );
+        if let Some(capture) = capture.as_ref() {
+            capture.retain(&idempotency, &delivery)?;
+        }
+        delivery
+    };
+    deliver(
+        data,
+        &scheduler,
+        &job,
+        &idempotency,
+        input_id,
+        delivery,
+        interrupted.get(),
+        reply,
+    )
+}
+
+fn request_binding(job: &Job, payload: &[u8]) -> Hash {
+    let mut binding = Hasher::new(HashContext::RecipeInput);
+    binding.update(&[
+        u8::from(job.public_provenance),
+        u8::from(job.mode == policy::Mode::Batch),
+    ]);
+    binding.update(&job.timeout_seconds.to_le_bytes());
+    binding.update(payload);
+    binding.finalize()
+}
+
+/// Where `nacre agent contributor|teacher` writes a model's reply: the whole
+/// `--json` envelope, bounded by `JSON_BYTES` with escapes and newline, or
+/// the text as it is, bounded by `MAX_BYTES`.
+struct Reply<W> {
+    out: W,
+    json: bool,
+    delivered: bool,
+}
+
+impl<W: Write> Reply<W> {
+    fn new(out: W, json: bool) -> Self {
+        Self {
+            out,
+            json,
+            delivered: false,
+        }
+    }
+
+    /// Once the result is flushed, report later errors on standard error.
+    fn json_failure(&self) -> bool {
+        self.json && !self.delivered
+    }
+
+    fn fits(&self, text: &str) -> bool {
+        if self.json {
+            crate::failure::write_success_text(io::sink(), text, Output::Document).is_ok()
+        } else {
+            text.len() as u64 <= MAX_BYTES
+        }
+    }
+
+    /// Write `text` and flush it to the caller.
+    fn write(&mut self, text: &str) -> io::Result<()> {
+        if self.json {
+            crate::failure::write_success_text(&mut self.out, text, Output::Document)?;
+        } else {
+            self.out.write_all(text.as_bytes())?;
+        }
+        self.out.flush()?;
+        self.delivered = true;
+        Ok(())
+    }
+}
+
+/// Record the outcome of the request `job` admitted under `key`. A reply
+/// completes its step only once it was written and flushed to the caller;
+/// one that was not keeps its attempt open under the same key, so the same
+/// request fetches it again.
+#[allow(clippy::too_many_arguments)]
+fn deliver(
+    data: &Root,
+    scheduler: &Scheduler<'_>,
+    job: &Job,
+    key: &str,
+    input: Hash,
+    delivery: client::Delivery,
+    interrupted: bool,
+    reply: &mut Reply<impl Write>,
+) -> std::result::Result<(), Failure> {
     let refused = refusal(&delivery.outcome, delivery.refusal);
-    scheduler.settle(|state| {
-        if interrupted.get() || stopped(data) {
+    let observe = |state: &mut scheduler::State| {
+        if interrupted || stopped(data) {
             state.observe_stop();
         }
+    };
+    let finish = |state: &mut scheduler::State, outcome| {
+        observe(state);
         state.finish(
-            &job,
-            &idempotency,
-            delivery.outcome,
+            job,
+            key,
+            outcome,
             SystemTime::now(),
             getrandom::u64().unwrap_or(0),
-            digest(&payload),
+            input,
         )
-    })?;
-    delivery.response.ok_or(refused)
+    };
+    let Some(text) = delivery.response else {
+        scheduler.settle(|state| finish(state, delivery.outcome))?;
+        return Err(refused.into());
+    };
+    if let Err(error) = reply.write(&text) {
+        // Should this fail too, the reservation stays until this process
+        // ends; the next admission then frees it the same way.
+        let _ = scheduler.settle(|state| {
+            observe(state);
+            state.undelivered(job, key)
+        });
+        return Err(Failure::startup_io(error, Failure::OutputUnavailable));
+    }
+    scheduler.settle(|state| finish(state, delivery.outcome))?;
+    Ok(())
 }
 
 /// Why a request gave no reply: the client's own refusal, else capacity for
 /// a request the endpoint refused as busy before processing it (it is asked
 /// again with the same idempotency key, as after a capacity refusal), else
-/// no verified result.
+/// the class of a complete reply the node did not take, else no verified
+/// outcome.
 fn refusal(outcome: &scheduler::Outcome, refusal: Option<Error>) -> Error {
     refusal.unwrap_or(match outcome {
         scheduler::Outcome::Retry(_) => Error::Capacity,
+        scheduler::Outcome::Unfinished => Error::Unfinished,
+        scheduler::Outcome::Failed | scheduler::Outcome::Conflict { completed: true } => {
+            Error::Rejected
+        }
         _ => Error::Transport,
     })
 }
 
-/// `delivery`, unless its reply cannot print as the command's result: the
-/// whole `--json` envelope, escapes and newline included, is bounded by
-/// `JSON_BYTES`. Such a reply completes no step, so a step is recorded only
-/// for a reply the caller receives; the request is refused as too large.
-fn deliverable(delivery: client::Delivery) -> client::Delivery {
-    let fits =
-        |text: &str| crate::failure::write_success_text(io::sink(), text, Output::Document).is_ok();
+/// `delivery`, unless its reply cannot print as the command's result in the
+/// output the caller chose (see `Reply`). Such a reply completes no step, so
+/// a step is recorded only for a reply the caller receives; the request is
+/// refused as too large.
+fn deliverable<W: Write>(delivery: client::Delivery, reply: &Reply<W>) -> client::Delivery {
     match &delivery.response {
-        Some(text) if !fits(text) => client::Delivery {
-            refusal: Some(Error::OutputTooLarge),
-            ..client::Delivery::failed(scheduler::Outcome::Failed)
-        },
+        Some(text) if !reply.fits(text) => client::Delivery::too_large(scheduler::Outcome::Failed),
         _ => delivery,
     }
 }
@@ -389,22 +618,252 @@ fn reserve_dispatch(
     clock: impl FnOnce() -> Result<u64>,
 ) -> Result<String> {
     require_running(data, scheduler)?;
-    scheduler
+    let origin = (job.public_provenance && job.mode == policy::Mode::Batch)
+        .then(|| evidence_domain(data))
+        .transpose()?;
+    // A refusal still records the places it freed and the reservations it
+    // first found without a holder, so their age counts from then.
+    scheduler.update(|state| {
+        let now = clock();
+        if let Ok(now) = now {
+            state.release_abandoned(holder, now)?;
+        }
+        if stopped(data) {
+            state.observe_stop();
+            return Ok(Err(Error::Capacity));
+        }
+        if origin.is_some() && super::contributor::training_memory(data).is_err() {
+            return Ok(Err(Error::Capacity));
+        }
+        let now = now?;
+        if total.is_some_and(|limit| state.in_flight() >= limit) {
+            return Ok(Err(Error::Capacity));
+        }
+        Ok(state.reserve_held(job, role, model, now, (payload, origin), holder))
+    })?
+}
+
+/// Take back the attempt of `job` open under `key`, whose reply was saved
+/// before it reached the caller, for `holder`. Only a stop and a changed
+/// list refuse it: the saved reply is delivered as it is, never sent again,
+/// so it needs no free place and no running training. Gives `false` when no
+/// attempt of this request is open under `key`.
+#[allow(clippy::too_many_arguments)]
+fn resume_saved(
+    data: &Root,
+    scheduler: &Scheduler<'_>,
+    job: &Job,
+    role: Role,
+    (payload, origin): (Hash, Hash),
+    key: &str,
+    holder: &scheduler::Holder,
+    // Runs under the scheduler lock, as for `reserve_dispatch`.
+    clock: impl FnOnce() -> Result<u64>,
+) -> Result<bool> {
+    scheduler.update(|state| {
+        let now = clock();
+        if let Ok(now) = now {
+            state.release_abandoned(holder, now)?;
+        }
+        if stopped(data) {
+            state.observe_stop();
+            return Ok(Err(Error::Capacity));
+        }
+        now?;
+        Ok(state.resume_held(job, role, (payload, Some(origin)), key, holder))
+    })?
+}
+
+fn evidence_domain(data: &Root) -> Result<Hash> {
+    let mut hasher = blake3::Hasher::new_derive_key("nacre/local/agent-evidence-domain/v1");
+    #[cfg(unix)]
+    {
+        let identity = data.launcher_dir().metadata()?;
+        hasher.update(&identity.dev().to_le_bytes());
+        hasher.update(&identity.ino().to_le_bytes());
+    }
+    #[cfg(windows)]
+    {
+        let identity = data.identity()?;
+        hasher.update(&identity.volume_serial.to_le_bytes());
+        hasher.update(&identity.id);
+    }
+    Ok(*hasher.finalize().as_bytes())
+}
+
+#[derive(Clone, Copy, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+pub(in crate::local) enum EvidenceRole {
+    Teacher,
+    Contributor,
+}
+
+impl From<EvidenceRole> for Role {
+    fn from(role: EvidenceRole) -> Self {
+        match role {
+            EvidenceRole::Teacher => Self::Teacher,
+            EvidenceRole::Contributor => Self::Contributor,
+        }
+    }
+}
+
+pub(in crate::local) struct EvidenceStep<'a> {
+    pub ordinal: usize,
+    pub request: &'a str,
+    pub job: &'a [u8],
+    pub reply: &'a str,
+}
+
+pub(in crate::local) struct EvidenceRun<'a> {
+    pub id: &'a str,
+    pub role: EvidenceRole,
+    pub steps: Vec<EvidenceStep<'a>>,
+}
+
+pub(in crate::local) fn check_build_roles(
+    config: &Root,
+    model: &str,
+    roles: &[EvidenceRole],
+) -> std::result::Result<(), super::manifest::schema::Code> {
+    use super::manifest::schema::Code;
+
+    let models = Models::read(config)
+        .map_err(|_| Code::PermissionDenied)?
+        .ok_or(Code::PermissionDenied)?;
+    let model = models.model(model).ok_or(Code::PermissionDenied)?;
+    if roles.iter().all(|role| {
+        model.has(match role {
+            EvidenceRole::Teacher => models::ModelRole::Teacher,
+            EvidenceRole::Contributor => models::ModelRole::Contributor,
+        })
+    }) {
+        Ok(())
+    } else {
+        Err(Code::PermissionDenied)
+    }
+}
+
+/// Check the exact transport input and reply content against the scheduler,
+/// in the original run scopes, without creating or changing any run.
+pub(in crate::local) fn verify_build_evidence(
+    config: &Root,
+    data: &Root,
+    model: &str,
+    runs: &[EvidenceRun<'_>],
+    planning_window: Option<std::ops::RangeInclusive<u64>>,
+    deadline: std::time::Instant,
+) -> std::result::Result<(), super::manifest::schema::Code> {
+    use super::manifest::schema::Code;
+
+    let verify = || -> Result<()> {
+        let models = Models::read(config)
+            .map_err(|_| Error::Policy)?
+            .ok_or(Error::Policy)?;
+        let domain = evidence_domain(data)?;
+        let mut fixture_ids = BTreeSet::new();
+        let fixtures = fixture_tree(data, Some(&mut fixture_ids))?;
+        let mut jobs = BTreeSet::new();
+        let mut requests = BTreeSet::new();
+        Scheduler(config).update(|state| {
+            same_list(config, &models)?;
+            for run in runs {
+                if !identifier(run.id) || !jobs.insert(run.id) {
+                    return Err(Error::Provenance);
+                }
+                let role = run.role.into();
+                let checked = run
+                    .steps
+                    .iter()
+                    .map(|step| {
+                        if std::time::Instant::now() >= deadline {
+                            return Err(Error::Capacity);
+                        }
+                        let job: Job = decode(step.job)?;
+                        if job.identify(role, &models)?.id() != model
+                            || job.run != run.id
+                            || job.step != step.ordinal
+                            || job.mode != policy::Mode::Batch
+                            || !job.public_provenance
+                            || !identifier(step.request)
+                            || !requests.insert(step.request)
+                        {
+                            return Err(Error::Provenance);
+                        }
+                        if provenance::fixture_match(step.reply, &fixture_ids)
+                            || job
+                                .chat
+                                .message_contents()
+                                .any(|text| provenance::fixture_match(text, &fixture_ids))
+                        {
+                            return Err(Error::Contamination);
+                        }
+                        Ok(scheduler::Evidence {
+                            step: step.ordinal,
+                            id: step.request,
+                            input: client::input_digest(&client::payload(&job)?),
+                            output: blob_id(step.reply.as_bytes()),
+                        })
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                state.verify_evidence(run.id, role, model, domain, &checked, deadline)?;
+                if role == Role::Contributor {
+                    state.check_build_run(run.id, checked.len(), planning_window.as_ref())?;
+                }
+            }
+            if fixture_tree(data, None)? != fixtures {
+                return Err(Error::Provenance);
+            }
+            Ok(())
+        })
+    };
+    verify().map_err(|error| match error {
+        Error::Capacity => Code::LimitExceeded,
+        Error::Policy => Code::PermissionDenied,
+        _ => Code::Unverified,
+    })
+}
+
+#[cfg(all(test, unix))]
+pub(in crate::local) fn record_teacher_fixture(
+    config: &Root,
+    data: &Root,
+    saved_job: &[u8],
+    request: &str,
+    reply: &str,
+) {
+    let models = Models::read(config).unwrap().unwrap();
+    let job: Job = decode(saved_job).unwrap();
+    let model = job.identify(Role::Teacher, &models).unwrap();
+    let domain = evidence_domain(data).unwrap();
+    let scheduler = Scheduler(config);
+    let holder = scheduler.hold().unwrap();
+    let key = scheduler
         .update(|state| {
-            state.release_abandoned(holder)?;
-            if stopped(data) {
-                state.observe_stop();
-                return Ok(None);
-            }
-            let now = clock()?;
-            if total.is_some_and(|limit| state.in_flight() >= limit) {
-                return Err(Error::Capacity);
-            }
-            state
-                .reserve_held(job, role, model, now, payload, holder)
-                .map(Some)
-        })?
-        .ok_or(Error::Capacity)
+            state.reserve_held(
+                &job,
+                Role::Teacher,
+                model,
+                1,
+                ([0; 32], Some(domain)),
+                &holder,
+            )
+        })
+        .unwrap();
+    scheduler
+        .settle(|state| {
+            state.finish(
+                &job,
+                &key,
+                scheduler::Outcome::Completed {
+                    id: request.into(),
+                    output: Some(blob_id(reply.as_bytes())),
+                },
+                SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(2),
+                0,
+                client::input_digest(&client::payload(&job)?),
+            )
+        })
+        .unwrap();
 }
 
 /// Under the scheduler lock, the list in `config` is still `models`, so a

@@ -121,7 +121,7 @@ fn mining_status(admission: &Admission<Node>) -> (bool, String, bool) {
 /// Every `node/logs` text so far.
 fn logs(admission: &Admission<Node>) -> Vec<String> {
     let (entries, _) = admission
-        .update(|_, node| node.16.logs(1024, None).unwrap())
+        .update(|_, node| node.16.logs(None, 1024, None).unwrap())
         .unwrap();
     entries
         .iter()

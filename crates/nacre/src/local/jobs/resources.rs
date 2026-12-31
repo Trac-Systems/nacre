@@ -39,6 +39,26 @@ impl Allowance {
     }
 }
 
+/// Peak of one streaming EditPayload owner decode. The wire covers all
+/// factor words. The operation vector and region axes expand in memory.
+/// The recipe has a separate bound and can contain many short strings.
+pub(in crate::local) fn edit_decode_memory(bytes: u64, limits: &nacre_edit::Limits) -> Result<u64> {
+    let bytes = u128::from(bytes);
+    let operations = bytes.min(limits.operations);
+    let operation = size_of::<nacre_edit::Op>() as u128 + 8 * size_of::<nacre_edit::Span>() as u128;
+    let recipe = bytes.min(limits.recipe_bytes);
+    let memory = bytes
+        .checked_add(
+            operations
+                .checked_mul(operation)
+                .ok_or(Code::LimitExceeded)?,
+        )
+        .and_then(|total| total.checked_add(recipe.checked_mul(8)?))
+        .and_then(|total| total.checked_add(32_768))
+        .ok_or(Code::LimitExceeded)?;
+    u64::try_from(memory).map_err(|_| Code::LimitExceeded)
+}
+
 pub(super) fn buffer(len: usize) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     bytes
@@ -50,6 +70,34 @@ pub(super) fn buffer(len: usize) -> Result<Vec<u8>> {
 
 pub(super) fn reserve_disk(dir: &Directory, lengths: &[u64]) -> Result<()> {
     reserve_disk_checked(dir, lengths).map_err(Failure::request_code)
+}
+
+/// A receipt directory can be mounted separately from the object store.
+/// Sum concurrent writes only when they use the same volume.
+pub(super) fn reserve_edit_disk(
+    objects: &Directory,
+    object_lengths: &[u64],
+    receipts: &Directory,
+    record_lengths: &[u64],
+) -> Result<()> {
+    #[cfg(unix)]
+    let same_volume = objects
+        .metadata()
+        .map_err(|error| measurement_failure(error).request_code())?
+        .dev()
+        == receipts
+            .metadata()
+            .map_err(|error| measurement_failure(error).request_code())?
+            .dev();
+    #[cfg(windows)]
+    let same_volume = objects.identity().volume_serial == receipts.identity().volume_serial;
+    if same_volume {
+        let lengths = [object_lengths, record_lengths].concat();
+        reserve_disk(receipts, &lengths)
+    } else {
+        reserve_disk(objects, object_lengths)?;
+        reserve_disk(receipts, record_lengths)
+    }
 }
 
 pub(super) fn reserve_disk_checked(
@@ -138,4 +186,8 @@ fn measured_work_memory_and_disk_check_both_neighbors() {
         check_disk(&[1], 0, u128::MAX, None),
         Err(Failure::Refused(RefusalReason::MeasurementUnavailable))
     ));
+    assert_eq!(
+        measurement_failure(io::Error::other("no measurement")).request_code(),
+        Code::Unavailable
+    );
 }

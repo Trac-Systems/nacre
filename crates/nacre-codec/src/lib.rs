@@ -4,6 +4,7 @@
 
 mod address;
 mod collections;
+pub mod contributor_text;
 mod encoding;
 pub mod exam;
 mod hash;

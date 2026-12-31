@@ -1,6 +1,7 @@
 use std::{
     collections::BTreeMap,
-    io::{Cursor, Read},
+    fs::File,
+    io::{self, Cursor, Read, Seek, SeekFrom},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -8,21 +9,24 @@ use std::{
     time::{Duration, Instant},
 };
 
-use nacre_codec::{Hash, HashContext, h};
+use nacre_codec::{Hash, HashContext, Hasher};
 use nacre_exam::CatalogSource;
 use nacre_order::node::Coordinator;
 use nacre_work::{
     ScriptAllowance, ScriptObject, ScriptObjectKind, ScriptOrigin, ScriptOutput, ScriptRecord,
 };
 
-use crate::agent::{
-    build::{self, Build, Inputs, JobStore, Scope},
-    jobs::{
-        self,
-        journaled::{Live, PinnedSource},
-        operation::{self, Intent as AgentIntent, Launch},
+use crate::{
+    agent::{
+        build::{self, Build, Inputs, JobStore, Scope},
+        jobs::{
+            self,
+            journaled::{Live, PinnedSource},
+            operation::{self, Intent as AgentIntent, Launch},
+        },
+        runner::{self, Allowance, Host, Profile, Resources, Supervisor},
     },
-    runner::{self, Allowance, Host, Profile, Resources, Supervisor},
+    failure::{Failure, RefusalReason},
 };
 
 use super::{
@@ -41,14 +45,15 @@ use super::{
         spend::Training,
         units::WorkHeight,
     },
-    Code, MAX_INPUT, fixture, name, private, storage,
+    Code, Resource, fixture, name, open_sized, prospective_edit_limits, read_exact_chunks, storage,
+    teacher,
 };
 
 const IMAGE: &[u8] = b"nacre built-in inert script v1";
 const ENVIRONMENT: &[u8] = b"no executable or external inputs";
 const RESULT: &[u8] = b"approved edit";
 const LIMITS: runner::Limits = runner::Limits {
-    resources: Resources([1, 1, MAX_INPUT * 2, MAX_INPUT, 0]),
+    resources: Resources([1, 1, IMAGE.len() as u64, RESULT.len() as u64, 0]),
     elapsed: Duration::from_secs(5),
 };
 
@@ -75,6 +80,7 @@ pub(in crate::local) struct Agents {
     /// No fixture starts until each is accounted for (spec 12 §6).
     unrecovered: AtomicBool,
     live: BTreeMap<Hash, Running>,
+    teacher_usage: Option<(Hash, u128)>,
 }
 
 impl Agents {
@@ -85,6 +91,7 @@ impl Agents {
             storage: None,
             unrecovered: AtomicBool::new(false),
             live: BTreeMap::new(),
+            teacher_usage: None,
         }
     }
 
@@ -238,7 +245,7 @@ pub(in crate::local) fn profiles(call: Start<'_>) -> Result<Value, Code> {
     };
     let mut rows = Vec::new();
     match node.13.grant(&read.principal, net) {
-        Ok(_) => {
+        Ok(grant) if grant.teacher_build.is_none() => {
             rows.push(value("inert", profile(None), LIMITS, 1));
             if cfg!(target_os = "macos")
                 && node.13.agents.storage.is_some()
@@ -251,7 +258,7 @@ pub(in crate::local) fn profiles(call: Start<'_>) -> Result<Value, Code> {
                 }));
             }
         }
-        Err(Code::HumanActionRequired) => {}
+        Ok(_) | Err(Code::HumanActionRequired) => {}
         Err(code) => return Err(code),
     }
     let mut revision = blake3::Hasher::new();
@@ -278,10 +285,19 @@ pub(in crate::local) fn authorize(
         check,
         WorkHeight::new(node.checked_head()?.height),
         |who, net, label| {
+            if teacher::requested(check.input) {
+                if check.operation != build::OPERATION {
+                    return Err(Code::PermissionDenied);
+                }
+                return teacher::admit(node, who, net, label, check.input);
+            }
             if label != "inert" && check.operation != jobs::START {
                 return Err(Code::PermissionDenied);
             }
             let grant = node.13.grant(who.principal, net)?;
+            if grant.teacher_build.is_some() {
+                return Err(Code::PermissionDenied);
+            }
             let (profile, resources) = if label != "inert" {
                 // Only a reviewed fixture listed for this principal (spec 13 §7),
                 // once each group a previous node left is drained (spec 12 §6).
@@ -319,8 +335,25 @@ pub(in crate::local) fn meter(
     }
     let grant = node.13.grant(&launch.principal, launch.job.net)?;
     let mut upper = super::Cost::default();
-    if launch.profile.data != [0; 32] {
-        upper.set(super::Resource::DeviceMillis, LIMITS.elapsed.as_millis());
+    if teacher::is_teacher(launch.profile) {
+        teacher::preflight(node, launch)?;
+        upper.set(
+            Resource::DeviceMillis,
+            launch.request.limits.elapsed.as_millis(),
+        );
+    } else if launch.profile.data != [0; 32] {
+        if grant.build_payload != Some(launch.profile.data) || !is_inert(&launch.profile) {
+            return Err(Code::PermissionDenied);
+        }
+        let pin = launch.source.reopen(&node.0)?;
+        let limits = prospective_edit_limits(&pin)?;
+        let (file, bytes) = open_inert_payload(node, launch, &limits)?;
+        let reference =
+            super::super::objects::Reference::declared("EditPayload", bytes, launch.profile.data)?;
+        node.7
+            .preflight_edit_build(launch, &pin, reference, None, (None, 0))?;
+        check_inert_payload(launch.profile.data, &file, bytes, grant.device_millis)?;
+        upper.set(Resource::DeviceMillis, LIMITS.elapsed.as_millis());
     } else if !is_inert(&launch.profile) {
         // A fixture run holds its whole elapsed allowance (spec 08 §11.2).
         upper.set(
@@ -338,6 +371,17 @@ pub(in crate::local) fn meter(
     }))
 }
 
+pub(in crate::local) fn dispatch_usage(node: &Node, launch: &Launch) -> Option<super::Cost> {
+    let (_, elapsed) = node
+        .13
+        .agents
+        .teacher_usage
+        .filter(|(id, _)| *id == launch.job.id)?;
+    let mut cost = super::Cost::default();
+    cost.set(Resource::DeviceMillis, elapsed);
+    Some(cost)
+}
+
 pub(in crate::local) fn execute(call: Start<'_>, operation: &str) -> Result<Value, Code> {
     let (node, intent, input) = call.into_parts::<Node>()?;
     let Intent::Agent(intent) = intent else {
@@ -345,7 +389,16 @@ pub(in crate::local) fn execute(call: Start<'_>, operation: &str) -> Result<Valu
     };
     match (operation, intent) {
         (build::OPERATION, AgentIntent::Start(launch)) => {
-            build_edit(node, launch)?;
+            if teacher::is_teacher(launch.profile) {
+                let started = Instant::now();
+                let result = teacher::execute(node, launch, started);
+                let measured = started.elapsed().as_nanos().div_ceil(1_000_000);
+                let charged = measured.min(launch.request.limits.elapsed.as_millis());
+                node.13.agents.teacher_usage = Some((launch.job.id, charged));
+                result?;
+            } else {
+                build_edit(node, launch)?;
+            }
             job_id(launch.job.id)
         }
         (jobs::START, AgentIntent::Start(launch)) => {
@@ -470,15 +523,24 @@ fn publish_build(
     report: runner::Report,
 ) -> Result<(), Code> {
     let pin = launch.source.reopen(&node.0)?;
-    let root = node.13.root()?;
-    let raw = private::read(root, &name("build", launch.profile.data, "nbe"), MAX_INPUT)
-        .map_err(storage)?;
-    let id = h(HashContext::EditPayload, &raw);
-    if id != launch.profile.data {
-        return Err(Code::StaleReference);
+    let grant = node.13.grant(&launch.principal, launch.job.net)?;
+    if grant.build_payload != Some(launch.profile.data) {
+        return Err(Code::PermissionDenied);
     }
+    let limits = prospective_edit_limits(&pin)?;
+    let (mut file, bytes) = open_inert_payload(node, launch, &limits)?;
+    check_inert_payload(launch.profile.data, &file, bytes, grant.device_millis)?;
+    file.rewind().map_err(storage)?;
     let payload =
-        nacre_edit::EditPayload::decode(&raw, &pin.edit_limits()).map_err(|_| Code::Unverified)?;
+        nacre_edit::EditPayload::read_sized(&file, bytes, &limits).map_err(super::edit_code)?;
+    // A model-assisted edit records its model as the origin (spec 04
+    // Recipe), and work/build takes only an unassisted script recipe.
+    if !matches!(
+        payload.recipe.contributor,
+        nacre_edit::Origin::Script { .. }
+    ) {
+        return Err(Failure::Refused(RefusalReason::AssistedBuildRecipe).request_code());
+    }
     if !payload.recipe.data.is_empty()
         || !payload.recipe.probes.is_empty()
         || payload.recipe.method.starts_with("log/")
@@ -487,13 +549,15 @@ fn publish_build(
     }
 
     let version = node.0.model_at(&pin).map_err(|error| read_code(&error))?;
+    let recipe = payload.recipe;
+    drop(payload.operations);
     let record = ScriptRecord {
         release: pin.release(),
         revision: pin.snapshot().revision,
         origin: ScriptOrigin::Reviewed,
         program: object_ref("ScriptProgram", IMAGE),
         environment: object_ref("ScriptEnvironment", ENVIRONMENT),
-        recipe: payload.recipe,
+        recipe,
         data: vec![],
         probes: vec![],
         order: vec![],
@@ -501,22 +565,30 @@ fn publish_build(
     let output = ScriptOutput {
         result: object_ref("ScriptResult", RESULT),
         payload: ScriptObject {
-            id,
-            bytes: raw.len() as u64,
+            id: launch.profile.data,
+            bytes,
             origin: ScriptOrigin::Reviewed,
         },
     };
     let mut inputs = InertInputs {
         scope,
-        raw: &raw,
+        payload: file,
         record: &record,
         output,
     };
-    let bytes = u128::from(output.payload.bytes) + 256;
+    let bytes = [
+        output.payload,
+        record.program,
+        record.environment,
+        output.result,
+    ]
+    .into_iter()
+    .map(|object| u128::from(object.bytes))
+    .sum::<u128>();
     let mut allowance = ScriptAllowance {
         log_bytes: 0,
-        storage_bytes: bytes,
-        reread_bytes: bytes,
+        storage_bytes: 0,
+        reread_bytes: bytes + 4,
         hash_bytes: bytes,
         opens: 4,
     };
@@ -552,6 +624,32 @@ fn publish_build(
     })
 }
 
+fn open_inert_payload(
+    node: &Node,
+    launch: &Launch,
+    limits: &nacre_edit::Limits,
+) -> Result<(File, u64), Code> {
+    let root = node.13.root()?;
+    open_sized(
+        root,
+        &name("build", launch.profile.data, "nbe"),
+        limits.payload_bytes,
+        None,
+    )
+}
+
+fn check_inert_payload(id: Hash, file: &File, bytes: u64, device_millis: u64) -> Result<(), Code> {
+    let deadline = Instant::now()
+        .checked_add(Duration::from_millis(device_millis))
+        .ok_or(Code::LimitExceeded)?;
+    let mut hash = Hasher::new(HashContext::EditPayload);
+    read_exact_chunks(file, bytes, deadline, |chunk| hash.update(chunk))?;
+    if hash.finalize() != id {
+        return Err(Code::StaleReference);
+    }
+    Ok(())
+}
+
 fn object_ref(kind: &str, body: &[u8]) -> ScriptObject {
     let mut hash = api_hasher(kind);
     hash.update(body);
@@ -564,13 +662,36 @@ fn object_ref(kind: &str, body: &[u8]) -> ScriptObject {
 
 struct InertInputs<'a> {
     scope: Scope,
-    raw: &'a [u8],
+    payload: File,
     record: &'a ScriptRecord,
     output: ScriptOutput,
 }
 
-impl<'a> Inputs for InertInputs<'a> {
-    type Reader = Cursor<&'a [u8]>;
+enum InertReader {
+    Inline(Cursor<&'static [u8]>),
+    Payload(File),
+}
+
+impl Read for InertReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Inline(reader) => reader.read(buf),
+            Self::Payload(reader) => reader.read(buf),
+        }
+    }
+}
+
+impl Seek for InertReader {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        match self {
+            Self::Inline(reader) => reader.seek(pos),
+            Self::Payload(reader) => reader.seek(pos),
+        }
+    }
+}
+
+impl Inputs for InertInputs<'_> {
+    type Reader = InertReader;
 
     fn check(&self, scope: Scope) -> Result<(), Code> {
         (scope == self.scope)
@@ -592,10 +713,14 @@ impl<'a> Inputs for InertInputs<'a> {
                 (self.record.environment, ENVIRONMENT)
             }
             build::Object::Script(ScriptObjectKind::Result) => (self.output.result, RESULT),
-            build::Object::Script(ScriptObjectKind::Payload) => (self.output.payload, self.raw),
+            build::Object::Script(ScriptObjectKind::Payload) if self.output.payload.id == id => {
+                let mut file = self.payload.try_clone()?;
+                file.rewind()?;
+                return Ok(Some(InertReader::Payload(file)));
+            }
             _ => return Ok(None),
         };
-        Ok((reference.id == id).then(|| Cursor::new(bytes)))
+        Ok((reference.id == id).then(|| InertReader::Inline(Cursor::new(bytes))))
     }
 }
 

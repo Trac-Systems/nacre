@@ -38,9 +38,8 @@ impl TransportStartup {
     }
 }
 
-/// Only fixed messages, the operator's own cap values and the operator's
-/// read allowlist cross the log boundary. Sidecar text, peer identifiers and
-/// request data cannot be stored in this type.
+/// Only fixed messages, operator settings and redacted measurements cross
+/// the log boundary. Sidecar text and peer identifiers stay private.
 #[derive(Clone, Copy)]
 pub(super) enum TransportEvent {
     Startup(TransportStartup),
@@ -59,7 +58,17 @@ pub(super) enum TransportEvent {
     Caps(super::limits::Applied),
     /// The configured read allowlist for agents, recorded once at startup.
     AgentReads(super::agent_reads::AgentReads),
+    FollowArchiveChanged,
+    FollowDomainRefused,
     Mining(MiningEvent),
+    LocalCheckShortfall {
+        principal: Hash,
+        at: At,
+        payload_bytes: u64,
+        resource: &'static str,
+        required: u128,
+        available: u128,
+    },
 }
 
 /// The host miner's supervision events.
@@ -82,7 +91,35 @@ impl TransportEvent {
         let (level, text) = match self {
             Self::Caps(applied) => return ("info", applied.text().into()),
             Self::AgentReads(reads) => return ("info", reads.text().into()),
+            Self::LocalCheckShortfall {
+                at,
+                payload_bytes,
+                resource,
+                required,
+                available,
+                ..
+            } => {
+                return (
+                    "warn",
+                    format!(
+                        "Local check for {payload_bytes} payload bytes at network {} fork {} height {} block {} requires {required} bytes of {resource} with {available} bytes available.",
+                        at.network,
+                        at.fork,
+                        at.height,
+                        blake3::Hash::from_bytes(at.block_id).to_hex(),
+                    )
+                    .into(),
+                );
+            }
             Self::Mining(event) => event.message(),
+            Self::FollowArchiveChanged => (
+                "warn",
+                "Following stopped because the archive directory identity changed while retry work was queued.",
+            ),
+            Self::FollowDomainRefused => (
+                "warn",
+                "Following refused a discovery query because the peer and archive transport domains did not match.",
+            ),
             Self::Startup(TransportStartup::Mode { home_router: true }) => (
                 "info",
                 "Home router mode: on (32 peers, 3 parallel connection attempts, random-port hole punching disabled).",
@@ -163,6 +200,7 @@ impl TransportLog {
 
     pub(super) fn page(
         &self,
+        principal: Option<Hash>,
         limit: u32,
         after: LogPosition,
     ) -> Result<(Vec<Value>, LogPosition), Code> {
@@ -173,11 +211,20 @@ impl TransportLog {
         if offset < first || offset > end || end > self.next {
             return Err(Code::StaleCursor);
         }
-        let count = u64::from(limit).min(end - offset);
-        let items = self
+        let mut visible = self
             .entries
-            .range((offset - first) as usize..(offset + count - first) as usize)
-            .map(|entry| {
+            .range((offset - first) as usize..(end - first) as usize)
+            .enumerate()
+            .filter(|(_, entry)| match entry.event {
+                TransportEvent::LocalCheckShortfall {
+                    principal: owner, ..
+                } => principal == Some(owner),
+                _ => true,
+            });
+        let items = visible
+            .by_ref()
+            .take(limit as usize)
+            .map(|(_, entry)| {
                 let (level, text) = entry.event.message();
                 object([
                     ("time_ms", Value::String(entry.time_ms.to_string())),
@@ -186,14 +233,17 @@ impl TransportLog {
                 ])
             })
             .collect();
-        let next = offset + count;
-        Ok((items, (next < end).then_some((next, end))))
+        let next = visible
+            .next()
+            .map(|(index, _)| (offset + index as u64, end));
+        Ok((items, next))
     }
 }
 
 pub(super) fn logs(call: super::registry::Start<'_>) -> Result<Value, Code> {
     let (node, intent, input) = call.into_parts::<super::daemon::Node>()?;
     let intent = intent.read()?;
+    let principal = Some(super::jobs::principal_key(&intent.principal));
     let codec = super::codec::OperationCodec::new("node/logs")?;
     node.1
         .page_keyed(
@@ -201,7 +251,7 @@ pub(super) fn logs(call: super::registry::Start<'_>) -> Result<Value, Code> {
             &codec,
             &input,
             (intent.branch, intent.at),
-            |limit, after| node.16.logs(limit, after),
+            |limit, after| node.16.logs(principal, limit, after),
         )
         .map(super::page::Page::into_value)
 }
@@ -425,13 +475,13 @@ mod tests {
     #[test]
     fn transport_view_retains_bounded_snapshots() {
         let mut log = TransportLog::default();
-        assert_eq!(log.page(20, None), Ok((vec![], None)));
+        assert_eq!(log.page(None, 20, None), Ok((vec![], None)));
         log.record(TransportEvent::Connected { relayed: false });
         log.record(TransportEvent::Disconnected { relayed: false });
-        let (_, cursor) = log.page(1, None).unwrap();
+        let (_, cursor) = log.page(None, 1, None).unwrap();
         assert_eq!(cursor, Some((1, 2)));
         log.record(TransportEvent::Reconnected { relayed: false });
-        let (items, next) = log.page(100, cursor).unwrap();
+        let (items, next) = log.page(None, 100, cursor).unwrap();
         assert_eq!(items.len(), 1);
         assert_eq!(
             items[0].get("text").and_then(Value::as_str),
@@ -442,11 +492,11 @@ mod tests {
         for _ in 0..LOG_CAPACITY {
             log.record(TransportEvent::Connected { relayed: false });
         }
-        assert_eq!(log.page(100, cursor), Err(Code::StaleCursor));
+        assert_eq!(log.page(None, 100, cursor), Err(Code::StaleCursor));
         let mut cursor = None;
         let mut read = 0;
         loop {
-            let (items, next) = log.page(100, cursor).unwrap();
+            let (items, next) = log.page(None, 100, cursor).unwrap();
             assert!(items.len() <= 100);
             read += items.len();
             cursor = next;

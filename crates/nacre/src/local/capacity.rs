@@ -3,7 +3,7 @@
 use std::{fmt::Display, time::UNIX_EPOCH};
 
 use nacre_order::node::{
-    At, BudgetChecks, BudgetReport,
+    At, BudgetChecks, BudgetReport, ReadPin, TrainingWire,
     capacity::{Host, Source},
 };
 use nacre_rules::{
@@ -29,6 +29,69 @@ const CLASSES: [&str; 4] = ["short-loss", "long-loss", "graded", "generation"];
 const RAW: &str = "raw-work";
 const CHECK: &str = "check-work";
 pub(super) const ANSWER_CLASSES: [&str; 2] = ["short", "retrieval"];
+
+/// Registration and landing limits obtained together on one checked branch.
+/// A prospective registration uses the selected anchor. Once filed, the
+/// registration limits come from the frozen window and the landing limits
+/// from the selected parent.
+pub(in crate::local) struct EditCapacity {
+    pub(in crate::local) release: nacre_store::Release,
+    pub(in crate::local) rules: nacre_codec::Hash,
+    pub(in crate::local) wire: TrainingWire,
+    pub(in crate::local) landing: nacre_edit::Limits,
+}
+
+impl EditCapacity {
+    pub(in crate::local) fn read<D>(pin: &ReadPin<'_, D>, start: u64) -> Result<Self, Code> {
+        let anchor = start.checked_sub(1).ok_or(Code::Unavailable)?;
+        let anchor = pin.ancestor(anchor).map_err(|_| Code::Unavailable)?;
+        let wire = if anchor == pin.at() && pin.at() == pin.published_head() {
+            pin.next_registration().map(|next| next.wire)
+        } else {
+            pin.training_wire(start)
+        }
+        .map_err(|_| Code::Unavailable)?;
+        let landing = pin.training_landing(start).map_err(|_| Code::Unavailable)?;
+        if wire.attempt.start != start
+            || wire.attempt.anchor != anchor.block_id
+            || wire.attempt.net.network_id() != anchor.network
+            || wire.attempt.net.fork_id() != anchor.fork
+            || landing.parent != pin.release()
+            || landing.limits.payload_bytes > wire.edit.payload_bytes
+        {
+            return Err(Code::Unavailable);
+        }
+        Ok(Self {
+            release: pin.release(),
+            rules: pin
+                .header()
+                .map_or(pin.genesis().rules, |header| header.rules),
+            wire,
+            landing: landing.limits,
+        })
+    }
+}
+
+/// Check the exact encoded size against both the individual and remaining
+/// payload budgets before narrowing. Body bytes count only toward the package.
+pub(in crate::local) fn payload_size(
+    length: u64,
+    limits: &nacre_edit::Limits,
+    listed_payload_bytes: u128,
+    body_bytes: u64,
+) -> Result<u64, Code> {
+    crate::training::commit::check_payload_size(length, limits, listed_payload_bytes, body_bytes)
+        .map_err(payload_error)
+}
+
+pub(in crate::local) fn payload_error(error: nacre_edit::Error) -> Code {
+    match error {
+        nacre_edit::Error::Limit("payload bytes" | "encoded bytes") => Code::TooLarge,
+        nacre_edit::Error::Limit("allocation" | "host index") => Code::LimitExceeded,
+        nacre_edit::Error::Io(_) => Code::Unavailable,
+        _ => Code::Unverified,
+    }
+}
 
 pub(super) fn budget(call: Start<'_>) -> Result<Value, Code> {
     let (node, intent, input) = call.into_parts::<Node>()?;
@@ -69,11 +132,29 @@ pub(super) fn budget(call: Start<'_>) -> Result<Value, Code> {
                         }
                     }
                 }
+                if let Ok(terms) = EditCapacity::read(pin, start) {
+                    binding_metrics(
+                        terms.release,
+                        terms.rules,
+                        pin.parameters().hash(),
+                        &mut out,
+                    );
+                    edit_limit_metrics("frozen", &terms.wire.edit, &mut out);
+                    edit_limit_metrics("landing", &terms.landing, &mut out);
+                    out.push(
+                        "capacity.frozen.commit-bytes",
+                        terms.wire.commitment_bytes,
+                        "bytes",
+                    );
+                } else {
+                    out.flag("capacity.edit.unavailable", true);
+                }
                 return Ok(out.items);
             }
             let report = pin.budget_status().map_err(|error| read_code(&error))?;
             let next_budget = pin.next_score_budget().map_err(|error| read_code(&error))?;
             budget_metrics(&report, next_budget, &mut out);
+            edit_metrics(pin, &report, &mut out);
             observation_metrics(
                 pin.snapshot().head.height - pin.at().height,
                 NextWorkKey::for_pin(pin),
@@ -87,6 +168,146 @@ pub(super) fn budget(call: Start<'_>) -> Result<Value, Code> {
         },
     )?;
     Ok(page.into_value())
+}
+
+fn edit_metrics<D>(pin: &ReadPin<'_, D>, report: &BudgetReport, out: &mut Metrics) {
+    let rules = pin
+        .header()
+        .map_or(pin.genesis().rules, |header| header.rules);
+    binding_metrics(pin.release(), rules, pin.parameters().hash(), out);
+    let parameters = report.parameters;
+    let selected = report.selected;
+    let chunks = parameters.chunk_limits(selected.effective);
+    for (name, value, unit) in [
+        (
+            "positions",
+            chunks.positions.saturating_sub(selected.positions),
+            "positions",
+        ),
+        (
+            "raw-bytes",
+            chunks.bytes.saturating_sub(selected.raw_bytes),
+            "bytes",
+        ),
+        (
+            "regular-work",
+            selected
+                .landing_budget
+                .saturating_sub(selected.regular_work.saturating_add(selected.position_work)),
+            RAW,
+        ),
+        ("live-work", selected.headroom(), RAW),
+        (
+            "package-u64",
+            u128::from(u64::MAX - selected.package_bytes),
+            "bytes",
+        ),
+    ] {
+        out.push(format_args!("capacity.block.remaining.{name}"), value, unit);
+    }
+    out.push(
+        "capacity.unit.unbonded-work",
+        pin.mining_grant_parameters().unbonded_budget,
+        RAW,
+    );
+    for (name, value, unit) in [
+        ("product-unit", parameters.product_unit, "products"),
+        ("body-base", parameters.body_base, "bytes"),
+        ("header-bytes", parameters.header_bytes, "bytes"),
+    ] {
+        out.push(format_args!("capacity.coefficient.{name}"), value, unit);
+    }
+    for (chapter, parameter, name, unit) in [
+        (6, "CommitBytes", "commit-bytes", "bytes"),
+        (6, "AuthorityBytes", "authority-bytes", "bytes"),
+        (6, "RevealBytes", "reveal-bytes", "bytes"),
+        (6, "Segments", "delay-segments", "hashes"),
+        (7, "Maturity", "maturity", "work-height"),
+        (7, "FreeTrial", "free-trial", "trial"),
+        (7, "CommitBase", "commit-base", "base-units"),
+        (7, "CommitUse", "commit-use", "base-units"),
+        (7, "CommitStructure", "commit-structure", "base-units"),
+    ] {
+        if let Some(value) = pin.parameters().value(chapter, parameter) {
+            out.push(format_args!("capacity.parameter.{name}"), value, unit);
+        } else {
+            out.not_applicable(format_args!("capacity.parameter.{name}"));
+        }
+    }
+    if let Some(safety) = pin.ledger().ledger().safety_terms() {
+        out.push(
+            "capacity.price.author-pledge",
+            safety.author_pledge,
+            "base-units",
+        );
+    } else {
+        out.not_applicable("capacity.price.author-pledge");
+    }
+    let next = pin
+        .at()
+        .height
+        .checked_add(1)
+        .and_then(|start| EditCapacity::read(pin, start).ok());
+    if let Some(next) = next {
+        let start = next.wire.attempt;
+        out.push("capacity.next.start", start.start.into(), "work-height");
+        out.push("capacity.next.trial", start.trial.into(), "trial");
+        out.push(
+            "capacity.next.commit-bytes",
+            next.wire.commitment_bytes,
+            "bytes",
+        );
+        edit_limit_metrics("next", &next.wire.edit, out);
+    } else {
+        out.flag("capacity.next.unavailable", true);
+    }
+    edit_limit_metrics("unit", &pin.unit_edit_limits(), out);
+}
+
+fn binding_metrics(
+    release: nacre_store::Release,
+    rules: nacre_codec::Hash,
+    parameters: nacre_codec::Hash,
+    out: &mut Metrics,
+) {
+    for (name, id) in [
+        ("rules", rules),
+        ("parameters", parameters),
+        ("release.model", release.point.model),
+    ] {
+        for (index, word) in id.as_chunks::<8>().0.iter().enumerate() {
+            let word = u64::from_le_bytes(*word);
+            out.push(
+                format_args!("capacity.binding.{name}.{index}"),
+                word.into(),
+                "u64",
+            );
+        }
+    }
+}
+
+fn edit_limit_metrics(phase: &str, limits: &nacre_edit::Limits, out: &mut Metrics) {
+    for (name, value, unit) in [
+        ("payload-bytes", limits.payload_bytes, "bytes"),
+        ("block-payload-bytes", limits.block_payload_bytes, "bytes"),
+        ("cells", limits.cells, "cells"),
+        ("structure-cells", limits.structural_cells, "cells"),
+        ("values", limits.values, "words"),
+        ("rank", limits.rank, "rank"),
+        ("products", limits.products, "products"),
+        ("block-products", limits.block_products, "products"),
+        ("operations", limits.operations, "operations"),
+        ("uses", limits.uses, "uses"),
+        ("declared-uses", limits.declared_uses, "uses"),
+        ("declaration-bytes", limits.declaration_bytes, "bytes"),
+        ("positions", limits.chunks.positions, "positions"),
+        ("raw-bytes", limits.chunks.bytes, "bytes"),
+        ("slots", limits.edits, "slots"),
+        ("regular-work", limits.score_budget, RAW),
+        ("historical-job-work", limits.historical_job_work, RAW),
+    ] {
+        out.push(format_args!("capacity.edit.{phase}.{name}"), value, unit);
+    }
 }
 
 pub(super) struct Observation {

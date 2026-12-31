@@ -269,17 +269,28 @@ export function unsynced() {
   return newest && node.mine(newest.producer) ? 'Making blocks' : 'Getting blocks';
 }
 
+/**
+ * What a light node checks, when it does not check blocks itself: the name of the block it shows, the way it checks,
+ * and why. Its checked block stays the first one, so the gap to that block is no work left to do. A header-only node
+ * shows the header its trusted pin selects. Its warning names any later linked header. A sampler shows the candidate
+ * it asks its archives about, if it has one.
+ */
+export const LIGHT = {
+  'headers-only': ['Selected header', 'Block headers only', 'This node takes block headers from a source it trusts and checks only that they link up. It does not check the blocks themselves.'],
+  'archive-sampler': ['Candidate block', 'Answers from three archives', 'This node asks three archives whether each checked the same block and can share it. It does not check the blocks themselves.'],
+};
+
 /** Whether this node is where the network is, in one word for the top bar and for Home. */
 export function synced(status) {
+  // A light node takes its blocks from another one and never follows by itself.
+  if (Object.hasOwn(LIGHT, status.follow_reason)) return ['In sync', 'ok'];
   if (BigInt(status.lag) > 0n) return ['Catching up', 'warn'];
   const doing = unsynced();
   if (doing) return [doing, 'warn'];
   const { text, tone } = follows(status);
-  // A light node takes its blocks from another one and never follows by itself.
-  if (tone === 'ok' || LIGHT.includes(status.follow_reason)) return ['In sync', 'ok'];
+  if (tone === 'ok') return ['In sync', 'ok'];
   return [tone === 'warn' ? text : 'Not in sync', 'warn'];
 }
-const LIGHT = ['headers-only', 'archive-sampler'];
 
 const FOLLOW = {
   'not-started': ['Off', 'off', '', true],

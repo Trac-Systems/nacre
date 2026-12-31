@@ -1,7 +1,7 @@
 """Data sources: the human-approved registry in `contributor/sources.json`
 and the one read-only dataset search the daemon runs for the steering agent.
 
-The loop adds entries as "pending" and never changes a status. Only the
+The loop adds entries as "pending" and never changes a decision. Only the
 human approves or rejects a source (dashboard, or `loop.py sources decide`
 at a terminal), either one at a time or once for many through a standing
 source policy: `contributor/source-policy.json`, which only the person
@@ -10,6 +10,12 @@ size limit). A new entry that matches it enters approved, recorded as
 decided by "policy"; every other entry waits as pending. Without the file
 every source waits. Training uses approved entries only.
 
+Teacher text (origin "teacher") is pinned by the SHA-256 of its data.jsonl
+and approved by a policy only when the policy lists the "teacher" origin
+itself: a policy that names no origins keeps its default ones. A pending
+teacher entry nobody decided, also one an earlier version wrote without
+its pin, is offered to the policy again (`reconsider_teacher`).
+
 The search is a single fixed endpoint (the Hugging Face Hub dataset search),
 called with a query string only. Results are cut down to name, revision,
 license, size and card URL. A proposed source is accepted as pending only
@@ -17,18 +23,26 @@ if it came from an earlier search result, and its license is read from the
 source's own card at the pinned revision, never from the model.
 """
 
+import hashlib
 import json
 import os
+from pathlib import Path
 import re
+import stat
+import sys
 import time
 import urllib.parse
 import urllib.request
 
 from . import store
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "data"))
+from fetch_pins import inventory as fetch_inventory
+from registry_lock import LockBusy, SourceError, registry_lock
+
 VERSION = 1
 STATUSES = ("pending", "approved", "rejected")
-ORIGINS = ("proposed-by-agent", "added-by-human", "starter")
+ORIGINS = ("proposed-by-agent", "added-by-human", "starter", "teacher")
 FIELDS = ("id", "name", "url", "revision", "license", "license_evidence_url", "size_bytes", "origin",
           "provenance_note", "status", "decided_by", "decided_at")
 SOURCE_ID = re.compile(r"^[a-z0-9][a-z0-9._-]{0,95}$")
@@ -52,17 +66,13 @@ OPEN_LICENSES = {
 }
 
 
-class SourceError(ValueError):
+MAX_ROWS = 1000
+MAX_REGISTRY_BYTES = 2 << 20
+TEACHER_REVISION = re.compile(r"[0-9a-f]{64}")
+
+
+class RegistryFull(SourceError):
     pass
-
-
-class LockBusy(SourceError):
-    """Another writer held sources.json.lock too long: skip and retry next poll."""
-
-
-LOCK_RETRY_SECONDS = 0.05
-LOCK_WAIT_SECONDS = 5.0
-LOCK_STALE_SECONDS = 30.0
 
 
 def path(contributor):
@@ -73,79 +83,13 @@ def incoming_path(contributor):
     return "%s/sources.incoming.json" % contributor
 
 
-def _read_lock(lock):
-    """The lock's bytes and modification time, or None if it is gone.
-    A lock not owned by this account, or writable by others, is refused."""
-    try:
-        fd = os.open(lock, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
-    except FileNotFoundError:
-        return None
-    try:
-        info = os.fstat(fd)
-        if info.st_uid != os.getuid() or info.st_mode & 0o022:
-            raise SourceError("sources.json.lock has another owner or is writable by others; refused")
-        data = b""
-        while True:
-            chunk = os.read(fd, 4096)
-            if not chunk:
-                break
-            data += chunk
-        return data, info.st_mtime
-    finally:
-        os.close(fd)
-
-
-def _remove_lock(lock, expected):
-    """Remove LOCK only if its bytes are still EXPECTED."""
-    seen = _read_lock(lock)
-    if seen is not None and seen[0] == expected:
-        try:
-            os.remove(lock)
-        except FileNotFoundError:
-            pass
-
-
-def _take_lock(contributor, by, clock, sleep):
-    """Create sources.json.lock exclusively; returns (path, bytes written)."""
-    lock = path(contributor) + ".lock"
-    end = clock() + LOCK_WAIT_SECONDS
-    removed_stale = False
-    while True:
-        content = json.dumps({"pid": os.getpid(), "at": int(clock() * 1000), "by": by}).encode()
-        try:
-            fd = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
-        except FileExistsError:
-            seen = _read_lock(lock)
-            if seen is None:
-                continue
-            # Staleness comes from the file's modification time.
-            if not removed_stale and clock() - seen[1] > LOCK_STALE_SECONDS:
-                removed_stale = True
-                _remove_lock(lock, seen[0])
-                continue
-            if clock() >= end:
-                raise LockBusy("sources.json is locked by another writer")
-            sleep(LOCK_RETRY_SECONDS)
-            continue
-        try:
-            os.write(fd, content)
-        finally:
-            os.close(fd)
-        return lock, content
-
-
-def update(contributor, change, by="loop", clock=time.time, sleep=time.sleep):
-    """Read-modify-write sources.json under the shared writer lock
-    (sources.json.lock, created exclusively). CHANGE gets the current entries
-    and returns (entries to save or None, result)."""
-    lock, content = _take_lock(contributor, by, clock, sleep)
-    try:
+def update(contributor, change, by="loop", clock=time.time, sleep=time.sleep, *, wait=True):
+    """Read-modify-write sources.json under the shared writer lock."""
+    with registry_lock(path(contributor) + ".lock", by, clock=clock, sleep=sleep, wait=wait):
         entries, result = change(load(contributor))
         if entries is not None:
             save(contributor, entries)
         return result
-    finally:
-        _remove_lock(lock, content)
 
 
 def load(contributor):
@@ -156,10 +100,26 @@ def load(contributor):
 
 
 def save(contributor, entries):
-    store.write_json(path(contributor), {"version": VERSION, "sources": entries}, mode=0o644)
+    encoded = registry_bytes(entries)
+    if len(entries) > MAX_ROWS or len(encoded) > MAX_REGISTRY_BYTES:
+        raise RegistryFull("the source registry is full")
+    # The node reads and writes the registry only as an owner-only file.
+    store.write_atomic(path(contributor), encoded, mode=store.PRIVATE)
 
 
-POLICY_ORIGINS = ("starter", "proposed-by-agent")
+def registry_bytes(entries):
+    return (json.dumps({"version": VERSION, "sources": entries}, indent=1, sort_keys=True) + "\n").encode()
+
+
+def room(contributor, sample):
+    entries = load(contributor)
+    return (len(entries) < MAX_ROWS
+            and len(registry_bytes([*entries, sample])) <= MAX_REGISTRY_BYTES)
+
+
+POLICY_ORIGINS = ("starter", "proposed-by-agent", "teacher")
+# A policy that names no origins: teacher text needs its explicit opt-in.
+DEFAULT_POLICY_ORIGINS = ("starter", "proposed-by-agent")
 
 
 def policy_path(contributor):
@@ -169,21 +129,30 @@ def policy_path(contributor):
 def load_policy(contributor):
     """The person's standing source policy, or None (ask for every source).
     A malformed file approves nothing."""
-    data = store.read_json(policy_path(contributor), None)
-    if not isinstance(data, dict) or data.get("version") != 1:
+    try:
+        fd = os.open(policy_path(contributor), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as handle:
+            info = os.fstat(handle.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                    or info.st_nlink != 1 or info.st_mode & 0o022 or not 0 < info.st_size <= MAX_REGISTRY_BYTES):
+                return None
+            data = store.decode_json(handle.read(MAX_REGISTRY_BYTES + 1))
+    except (OSError, ValueError):
+        return None
+    if (not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] != 1
+            or set(data) - {"version", "licenses", "origins", "max_bytes"}):
         return None
     licenses = data.get("licenses")
     if not isinstance(licenses, list) or not licenses or not all(
-            isinstance(item, str) and 0 < len(item) <= 64 for item in licenses):
+            isinstance(item, str) and bool(item.strip()) and 0 < len(item) <= 64 for item in licenses):
         return None
-    origins = data.get("origins", list(POLICY_ORIGINS))
-    if not isinstance(origins, list) or not set(origins) <= set(POLICY_ORIGINS):
+    origins = data.get("origins", list(DEFAULT_POLICY_ORIGINS))
+    if not isinstance(origins, list) or not all(isinstance(item, str) and item in POLICY_ORIGINS for item in origins):
         return None
     max_bytes = data.get("max_bytes")
-    if max_bytes is not None and (not isinstance(max_bytes, int) or isinstance(max_bytes, bool)
-                                  or max_bytes <= 0):
+    if "max_bytes" in data and (type(max_bytes) is not int or max_bytes <= 0):
         return None
-    return {"licenses": {item.lower() for item in licenses}, "origins": set(origins), "max_bytes": max_bytes}
+    return {"licenses": {item.casefold() for item in licenses}, "origins": set(origins), "max_bytes": max_bytes}
 
 
 def policy_matches(policy, entry):
@@ -194,15 +163,35 @@ def policy_matches(policy, entry):
         return False
     license_value = entry.get("license")
     size = entry.get("size_bytes")
-    return (isinstance(license_value, str) and license_value.lower() in policy["licenses"]
-            and entry.get("origin") in policy["origins"]
+    revision = entry.get("revision")
+    origin = entry.get("origin")
+    if not isinstance(origin, str):
+        return False
+    if origin == "teacher" and (
+            not isinstance(revision, str) or not TEACHER_REVISION.fullmatch(revision)
+            or type(size) is not int or size <= 0):
+        return False
+    if "fetch_pin" in entry:
+        try:
+            _, size = fetch_inventory(entry)
+        except ValueError:
+            return False
+    return (isinstance(license_value, str) and license_value.casefold() in policy["licenses"]
+            and origin in policy["origins"]
             and isinstance(entry.get("revision"), str) and bool(entry["revision"])
-            and (policy["max_bytes"] is None or (isinstance(size, int) and 0 <= size <= policy["max_bytes"])))
+            and (policy["max_bytes"] is None or (type(size) is int and 0 <= size <= policy["max_bytes"])))
 
 
 def public(entry):
     """The contract fields of an entry, in contract order."""
     return {field: entry.get(field) for field in FIELDS}
+
+
+def local_entry(entry):
+    result = public(entry)
+    if "fetch_pin" in entry:
+        result["fetch_pin"] = entry["fetch_pin"]
+    return result
 
 
 def approved(entries):
@@ -218,24 +207,90 @@ def add_pending(contributor, new_entries, clock=time.time):
     Re-reads the file right before the write so a decision the dashboard made
     meanwhile is kept.
     """
-    policy = load_policy(contributor)
-
     def change(current):
+        policy = load_policy(contributor)
         known = {entry["id"] for entry in current}
         added = []
         for entry in new_entries:
-            if entry["id"] in known:
+            if entry["id"] in known or entry.get("origin") == "teacher":
                 continue
+            if "fetch_pin" in entry:
+                fetch_inventory(entry)
             if policy_matches(policy, entry):
                 decision = {"status": "approved", "decided_by": "policy", "decided_at": int(clock() * 1000)}
             else:
                 decision = {"status": "pending", "decided_by": None, "decided_at": None}
-            entry = public({**entry, **decision})
+            entry = local_entry({**entry, **decision})
             current.append(entry)
             known.add(entry["id"])
             added.append(entry["id"])
         return (current if added else None), added
     return update(contributor, change)
+
+
+def file_pin(path):
+    """(SHA-256 hex, size in bytes) of the file at PATH, from one read."""
+    digest, size = hashlib.sha256(), 0
+    with open(path, "rb") as handle:
+        while True:
+            chunk = handle.read(1 << 20)
+            if not chunk:
+                break
+            digest.update(chunk)
+            size += len(chunk)
+    return digest.hexdigest(), size
+
+
+def undecided(entry):
+    return entry.get("status") == "pending" and entry.get("decided_by") is None and entry.get("decided_at") is None
+
+
+def register_teacher(contributor, shards, clock=time.time, *, insert=True, wait=True):
+    """Publish verified shards and reconsider undecided entries under one lock."""
+    def change(current):
+        policy = load_policy(contributor)
+        positions = {entry["id"]: index for index, entry in enumerate(current)}
+        changed = {}
+        length = len(registry_bytes(current))
+        for ident, (pin, still_current) in shards.items():
+            idx = positions.get(ident)
+            entry = current[idx] if idx is not None else None
+            if entry is None and not insert:
+                continue
+            if entry is not None:
+                if not undecided(entry) or entry.get("url") != pin["url"] or entry.get("license") != pin["license"]:
+                    continue
+                earlier = (entry.get("origin") == "added-by-human" and entry.get("revision") is None
+                           and entry["license"] == "teacher-output")
+                if not earlier and not teacher_match(entry, pin):
+                    continue
+            if not still_current():
+                continue
+            rewritten = public({**(entry or pin), "origin": "teacher", "revision": pin["revision"],
+                                "size_bytes": pin["size_bytes"], "status": "pending",
+                                "provenance_note": pin["provenance_note"]})
+            if policy_matches(policy, rewritten):
+                rewritten.update(status="approved", decided_by="policy", decided_at=int(clock() * 1000))
+            if entry == rewritten:
+                continue
+            if entry is None and current:
+                delta = len(registry_bytes([{}, rewritten])) - len(registry_bytes([{}]))
+            else:
+                delta = len(registry_bytes([rewritten])) - len(registry_bytes([entry] if entry else []))
+            if length + delta > MAX_REGISTRY_BYTES or (entry is None and len(current) >= MAX_ROWS):
+                continue
+            if idx is None:
+                current.append(rewritten)
+            else:
+                current[idx] = rewritten
+            length += delta
+            changed[ident] = rewritten["status"]
+        return (current if changed else None), changed
+    return update(contributor, change, wait=wait)
+
+
+def teacher_match(entry, pin):
+    return all(entry.get(key) == pin.get(key) for key in ("id", "url", "origin", "revision", "license", "size_bytes"))
 
 
 def decide(contributor, source, status, clock=time.time):
@@ -246,6 +301,8 @@ def decide(contributor, source, status, clock=time.time):
     def change(current):
         for entry in current:
             if entry["id"] == source:
+                if status == "approved" and "fetch_pin" in entry:
+                    fetch_inventory(entry)
                 entry["status"] = status
                 entry["decided_by"] = "human"
                 # Always later than the decision it replaces, even with clock skew.
@@ -277,8 +334,12 @@ def take_incoming(contributor):
 
     def change(current):
         merged = merge(current, entries)
-        return (merged if merged != [public(e) for e in current] else None), True
-    update(contributor, change)
+        return (merged if merged != [local_entry(e) for e in current] else None), True
+    try:
+        update(contributor, change)
+    except RegistryFull:
+        os.remove(taken)
+        raise
     os.remove(taken)
     return True
 
@@ -286,9 +347,18 @@ def take_incoming(contributor):
 def merge(local, remote):
     """Union of two registries for the mirror. For each ID the later human
     or policy decision wins; an entry nobody decided stays pending."""
+    local_by_id = {entry["id"]: entry for entry in local if isinstance(entry.get("id"), str)}
+    accepted = []
+    for entry in remote:
+        original = local_by_id.get(entry.get("id"))
+        if accept_mirror(original, entry):
+            entry = public(entry)
+            if original and "fetch_pin" in original:
+                entry["fetch_pin"] = original["fetch_pin"]
+            accepted.append(entry)
     merged = {}
     order = []
-    for entry in list(remote) + list(local):
+    for entry in accepted + list(local):
         ident = entry.get("id")
         if not isinstance(ident, str):
             continue
@@ -302,17 +372,34 @@ def merge(local, remote):
                 item.get("decided_at"), int) else -1
         if stamp(entry) > stamp(old):
             merged[ident] = entry
-    return [public(merged[ident]) for ident in order]
+    return [local_entry(merged[ident]) for ident in order]
+
+
+def accept_mirror(local, remote):
+    if "fetch_pin" in remote:
+        return False
+    if local and "fetch_pin" in local:
+        return (remote.get("decided_by") == "human" and remote.get("status") == "rejected"
+                and all(remote.get(field) == local.get(field) for field in
+                        ("origin", "url", "revision", "license", "license_evidence_url", "size_bytes")))
+    if local and local.get("origin") == "teacher":
+        return (teacher_match(local, remote) and remote.get("provenance_note") == local.get("provenance_note")
+                and remote.get("decided_by") == "human"
+                and (remote.get("status") == "rejected" or local.get("status") != "rejected"))
+    return remote.get("origin") != "teacher" and not (
+        local and local.get("url") == "local:%s" % local["id"])
 
 
 def starter_entries(manifest):
     entries = []
     for item in manifest.get("sources", []):
-        entries.append(public({
+        pin = {"fetch_pin": item["fetch_pin"]} if "fetch_pin" in item else {}
+        entries.append(local_entry({
             "id": item["id"], "name": item["name"], "url": item["url"], "revision": item["revision"],
             "license": item["license"], "license_evidence_url": item["license_evidence_url"],
             "size_bytes": item.get("size_bytes"), "origin": "starter",
             "provenance_note": item.get("provenance_note", ""),
+            **pin,
         }))
     return entries
 

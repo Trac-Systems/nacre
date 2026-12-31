@@ -3,11 +3,11 @@
 //! The Node checks a payload only when it is the verified build result of
 //! the same principal in the daemon's job store, at the selected point. The
 //! check is admitted under that build job's work-only grant and request
-//! ceiling, with no debit. A standalone node has no review owner, so a recipe
-//! that names probe results, data or a run log is refused as a missing
-//! private input. The worker runs the check under the admission lock and
-//! publishes only the Verdict, whose detail never carries recipe settings,
-//! locators or payload bytes.
+//! ceiling, with no debit. The worker resolves recipe inputs from the
+//! private review bound to the verified build. It is prepared and stored
+//! under the admission lock, verified with the node released, and publishes
+//! only the Verdict. Its detail never carries recipe settings, locators or
+//! payload bytes.
 
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -28,14 +28,13 @@ use crate::local::{
     head::Intent as NodeRead,
     jobs::{Caps, CheckInput},
     journal::{Budget as GrantBudget, Debit},
+    private,
     registry::Start,
     spend::{Limits as GrantLimits, Training},
+    telemetry::TransportEvent,
+    training_host::{check_payload_bytes, payload_bound, teacher},
     units::{BudgetExpiry, WorkHeight},
 };
-
-/// Verdict bytes the Node accepts. A verdict detail is a fixed reason or
-/// the resource summary, well below this.
-const VERDICT_BYTES: u64 = 4096;
 
 /// One admitted check of one build result.
 #[derive(Clone, PartialEq, Eq)]
@@ -47,11 +46,16 @@ pub(in crate::local) struct CheckIntent {
     pub(in crate::local) at: At,
     snapshot: BranchSnapshot,
     pub(in crate::local) reference: Reference,
+    build: build::Scope,
     proposed_tips: u128,
     caps: Caps,
 }
 
 impl CheckIntent {
+    pub(in crate::local) fn has_teacher_review(&self) -> bool {
+        self.build.teacher_review.is_some()
+    }
+
     fn live(&self, auth: &Auth) -> Result<()> {
         let invoking = Invoker {
             principal: &self.principal,
@@ -112,11 +116,13 @@ impl Checks {
                     () = ready.notified() => {}
                 }
                 let admission = Arc::clone(&admission);
-                if tokio::task::spawn_blocking(move || Self::run_next(&admission))
-                    .await
-                    .is_err()
-                {
-                    break;
+                match tokio::task::spawn_blocking(move || Self::run_next(&admission)).await {
+                    Ok(Some(Err(_))) => {
+                        // Failed journal writes leave the check queued for retry.
+                        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    }
+                    Ok(_) => {}
+                    Err(_) => break,
                 }
             }
         }))
@@ -126,24 +132,32 @@ impl Checks {
     /// its code. An invalid edit completes it with an invalid Verdict.
     pub(in crate::local) fn run_next(admission: &Admission<Node>) -> Option<Result<()>> {
         let (id, plan) = admission
+            .update(|_, node| node.10.pending.pop_front())
+            .ok()
+            .flatten()?;
+        let result = check(admission, id, &plan);
+        admission
             .update(|_, node| {
-                let next = node.10.pending.pop_front();
+                let mut result = result;
+                match result {
+                    Err(Code::Cancelled) => {
+                        if let Err(error) = node.7.cancel(&plan.principal, id) {
+                            node.10.pending.push_back((id, plan));
+                            result = Err(error);
+                        }
+                    }
+                    Err(code) => {
+                        let _ = node.7.fail(&plan.principal, id, code);
+                    }
+                    Ok(()) => {}
+                }
                 if !node.10.pending.is_empty() {
                     node.10.ready.notify_one();
                 }
-                next
+                Some(result)
             })
-            .ok()??;
-        let result = admission
-            .update(|auth, node| check(auth, node, id, &plan))
-            .and_then(|result| result);
-        if let Err(code) = result {
-            let _ = admission.update(|_, node| match code {
-                Code::Cancelled => Ok(()),
-                code => node.7.fail(&plan.principal, id, code),
-            });
-        }
-        Some(result)
+            .ok()
+            .flatten()
     }
 }
 
@@ -187,10 +201,37 @@ pub(in crate::local) fn authorize(
     if (at.network, at.fork) != domain || (snapshot.head.network, snapshot.head.fork) != domain {
         return Err(Code::WrongBranch);
     }
-    let (receipt, build) = node
-        .7
-        .build_receipt(invoking.principal, &node.0, &pin, reference)?;
+    let (receipt, build) = if let Some(plan) = pinned {
+        node.7.build_receipt_for(
+            invoking.principal,
+            &node.0,
+            &pin,
+            reference,
+            Some(plan.build.job.id),
+        )?
+    } else {
+        crate::local::training_host::applicable_build(
+            node,
+            invoking.principal,
+            check.net,
+            &pin,
+            reference,
+        )?
+    };
     let grant = receipt.job.grant.ok_or(Code::PermissionDenied)?;
+    if receipt.teacher_review.is_some() {
+        if invoking.client != Client::Cli || !matches!(selector, Select::Head) || proposed_tips != 0
+        {
+            return Err(Code::PermissionDenied);
+        }
+        if at != node.checked_head()? {
+            return Err(Code::StaleReference);
+        }
+    }
+    if pinned.is_some_and(|plan| plan.build != receipt) {
+        return Err(Code::StaleReference);
+    }
+    check_size_at(&node.0, &pin, reference)?;
     let id = match pinned {
         Some(plan) => plan.binding.id,
         None => {
@@ -218,6 +259,7 @@ pub(in crate::local) fn authorize(
         at,
         snapshot,
         reference,
+        build: receipt,
         proposed_tips,
         caps,
     };
@@ -251,13 +293,22 @@ pub(in crate::local) fn execute(call: Start<'_>) -> Result<Value> {
         .0
         .read_on(plan.snapshot, Select::At(plan.at))
         .map_err(read_code)?;
-    node.7
-        .build_receipt(&plan.principal, &node.0, &pin, plan.reference)?;
+    let (build, _) = node.7.build_receipt_for(
+        &plan.principal,
+        &node.0,
+        &pin,
+        plan.reference,
+        Some(plan.build.job.id),
+    )?;
+    if build != plan.build {
+        return Err(Code::StaleReference);
+    }
+    check_size_at(&node.0, &pin, plan.reference)?;
     node.10
         .pending
         .try_reserve(1)
         .map_err(|_| Code::LimitExceeded)?;
-    node.7.queue_check(
+    node.7.queue_check_for(
         (plan.binding, crate::local::source::WORK_CHECK_LOCAL),
         &plan.principal,
         &pin,
@@ -266,6 +317,7 @@ pub(in crate::local) fn execute(call: Start<'_>) -> Result<Value> {
             payload: plan.reference,
             proposed_tips: plan.proposed_tips,
         },
+        plan.has_teacher_review().then_some(plan.build),
     )?;
     node.10.pending.push_back((plan.binding.id, plan.clone()));
     node.10.ready.notify_one();
@@ -279,14 +331,93 @@ pub(in crate::local) fn execute(call: Start<'_>) -> Result<Value> {
     )])))
 }
 
-/// The check on the Node's own coordinator, job store and objects.
-fn check(auth: &Auth, node: &mut Node, id: Hash, plan: &CheckIntent) -> Result<()> {
+fn check_size_at<S: CatalogSource, D: Clone>(
+    chain: &Coordinator<S, D>,
+    pin: &ReadPin<'_, D>,
+    reference: Reference,
+) -> Result<Limits> {
+    let start = pin.at().height.checked_add(1).ok_or(Code::LimitExceeded)?;
+    let wire = pin.training_wire(start).map_err(read_code)?;
+    let head = chain.read(Select::Head).map_err(read_code)?;
+    let landing = head.training_landing(start).map_err(read_code)?;
+    check_payload_bytes(
+        reference.bytes(),
+        payload_bound(&wire.edit, &landing.limits),
+    )?;
+    Ok(wire.edit)
+}
+
+/// The check on the Node's own coordinator, job store and objects. The
+/// node is held only to prepare the check on its pinned head and to store
+/// the result. The edit is verified, and its local panel scored, with the
+/// node released, so the node keeps answering meanwhile (spec 13 §2).
+fn check(admission: &Admission<Node>, id: Hash, plan: &CheckIntent) -> Result<()> {
+    // The edit headroom stays reserved until the Verdict is stored.
+    let (live, review, mut allowance, _reservation) =
+        admission.update(|auth, node| prepare(auth, node, id, plan))??;
+    let height = plan.build.at.height;
+    let verdict = live.finish(&mut allowance, |input| {
+        review.as_ref()?.input(height, input)
+    });
+    admission.update(|auth, node| {
+        record_shortfall(node, plan, allowance.shortfall.take());
+        store(auth, node, id, plan, (verdict?, review), &allowance)
+    })?
+}
+
+/// A prepared check, its bound review, its allowance and the edit headroom
+/// reserved for it.
+type Prepared = (
+    LiveCheck<Pinned<crate::status::Objects, nacre_exam::Public>>,
+    Option<teacher::Review>,
+    Allowance,
+    private::EditMemory,
+);
+
+/// A known workspace or payload read shortfall, in the originating
+/// principal's log.
+fn record_shortfall(node: &mut Node, plan: &CheckIntent, shortfall: Option<Shortfall>) {
+    if let Some(shortfall) = shortfall {
+        node.16.record(TransportEvent::LocalCheckShortfall {
+            principal: plan.build.principal,
+            at: plan.at,
+            payload_bytes: plan.reference.bytes(),
+            resource: shortfall.resource,
+            required: shortfall.required,
+            available: shortfall.available,
+        });
+    }
+}
+
+/// The check's pin, reservations and payload, taken under the node lock.
+/// The job is running from here on.
+fn prepare(auth: &Auth, node: &mut Node, id: Hash, plan: &CheckIntent) -> Result<Prepared> {
     plan.live(auth)?;
-    let Node(chain, _, _, _, _, _, _, jobs, _, _, checks, ..) = node;
-    jobs.begin_check(&plan.principal, id)?;
-    let pin = chain
+    let pin = node
+        .0
         .read_on(plan.snapshot, Select::At(plan.at))
         .map_err(read_code)?;
+    let limits = check_size_at(&node.0, &pin, plan.reference)?;
+    let review = teacher::bound_review(node, &plan.principal, plan.build, &pin, plan.reference)?;
+    let operator_cap = crate::local::contributor::training_memory(&node.2)?;
+    let review_bytes = review.as_ref().map_or(0, teacher::Review::resident_bytes);
+    let reservation =
+        private::reserve_edit_headroom(operator_cap.map(|cap| cap.saturating_sub(review_bytes)))
+            .map_err(|error| {
+                crate::failure::Failure::startup_io(
+                    error,
+                    crate::failure::Failure::Refused(
+                        crate::failure::RefusalReason::MeasurementUnavailable,
+                    ),
+                )
+                .request_code()
+            })?;
+    let workspace = reservation.bytes();
+    let decode =
+        crate::local::jobs::resources::edit_decode_memory(plan.reference.bytes(), &limits)?;
+    let chain = &node.0;
+    let jobs = &mut node.7;
+    let checks = &node.10;
     let access = Access {
         principal: &plan.principal,
         operation: WORK_CHECK_LOCAL,
@@ -294,48 +425,109 @@ fn check(auth: &Auth, node: &mut Node, id: Hash, plan: &CheckIntent) -> Result<(
         net: plan.binding.net,
     };
     let mut source = super::super::Allowance {
-        metadata: u64::MAX,
-        reads: u64::MAX,
-        bytes: u64::MAX,
-        memory: u64::MAX,
+        metadata: workspace,
+        reads: 0,
+        bytes: 0,
+        memory: workspace,
     };
-    let available = nacre_host::available_memory().map_err(|_| Code::Unavailable)?;
     let mut allowance = Allowance {
-        read_bytes: u128::MAX,
-        lookups: u64::MAX,
-        // Share the measured headroom with the job spool and other owners.
-        workspace: available / 8,
-        verdict_bytes: VERDICT_BYTES,
+        read_bytes: u128::from(workspace),
+        lookups: u64::try_from(
+            limits
+                .data
+                .checked_add(limits.probes)
+                .and_then(|refs| refs.checked_add(1))
+                .ok_or(Code::LimitExceeded)?,
+        )
+        .map_err(|_| Code::LimitExceeded)?,
+        workspace,
+        // The codec measures the whole result before reserving its buffer.
+        verdict_bytes: workspace,
+        shortfall: None,
     };
-    let checks = &*checks;
     let lookup = |release: &Release| checks.version(release);
-    let verdict = jobs.with_build_receipt(
+    let bounty = review.as_ref().and_then(teacher::Review::bounty_id);
+    let live = (|| {
+        allowance.fit(u128::from(plan.reference.bytes()) + u128::from(decode))?;
+        jobs.check_build(&plan.principal, id, plan.build)?;
+        jobs.begin_check(&plan.principal, id)?;
+        jobs.with_build_receipt_for(
+            &plan.principal,
+            chain,
+            &pin,
+            plan.reference,
+            Some(plan.build.job.id),
+            |scope, objects| {
+                if scope != plan.build {
+                    return Err(Code::StaleReference);
+                }
+                let held = checks.pool.hold(&pin, access, None, &mut source, lookup)?;
+                let run = Check::from_receipt(
+                    chain,
+                    &held,
+                    access,
+                    (scope, plan.reference),
+                    pin.upgraded_rule_documents()
+                        .unwrap_or((&checks.rules, &checks.formats)),
+                )?;
+                run.prepare_live(
+                    chain,
+                    access,
+                    objects,
+                    (&mut allowance, plan.proposed_tips),
+                    lookup,
+                    |head| Pinned::new(chain, head, bounty),
+                )
+            },
+        )
+    })();
+    record_shortfall(node, plan, allowance.shortfall.take());
+    Ok((live?, review, allowance, reservation))
+}
+
+/// Store the Verdict, the teacher check record and the job's final state.
+/// A grant that ended, or a head that changed, while the check ran is
+/// refused as before; a job cancelled meanwhile stays cancelled.
+fn store(
+    auth: &Auth,
+    node: &mut Node,
+    id: Hash,
+    plan: &CheckIntent,
+    (verdict, review): (PendingVerdict, Option<teacher::Review>),
+    allowance: &Allowance,
+) -> Result<()> {
+    plan.live(auth)?;
+    let chain = &node.0;
+    let jobs = &mut node.7;
+    let access = Access {
+        principal: &plan.principal,
+        operation: WORK_CHECK_LOCAL,
+        job: Some(id),
+        net: plan.binding.net,
+    };
+    let teacher = match (&verdict.verdict, review) {
+        (Verdict::Valid(charge), Some(_))
+            if plan.proposed_tips == 0
+                && charge
+                    .evidence
+                    .is_some_and(|evidence| evidence.safety.allows_filing()) =>
+        {
+            Some(crate::local::jobs::TeacherCheck::verified(
+                plan.build,
+                plan.reference,
+                charge.price,
+            )?)
+        }
+        _ => None,
+    };
+    let encoded = verdict.encode(chain, access, allowance)?;
+    jobs.store_scheduled_verdict(
         &plan.principal,
+        id,
         chain,
-        &pin,
-        plan.reference,
-        |scope, objects| {
-            let held = checks.pool.hold(&pin, access, None, &mut source, lookup)?;
-            let run = Check::from_receipt(
-                chain,
-                &held,
-                access,
-                (scope, plan.reference),
-                pin.upgraded_rule_documents()
-                    .unwrap_or((&checks.rules, &checks.formats)),
-            )?;
-            // No review owner: every recipe input is a missing private input.
-            run.run_live(
-                chain,
-                access,
-                objects,
-                (&mut allowance, plan.proposed_tips),
-                lookup,
-                |_| None,
-            )
-        },
+        encoded.bytes,
+        &encoded.raw,
+        teacher,
     )?;
-    let encoded = verdict.encode(chain, access, &allowance)?;
-    jobs.finish_scheduled_verdict(&plan.principal, id, chain, encoded.bytes, &encoded.raw)?;
     Ok(())
 }

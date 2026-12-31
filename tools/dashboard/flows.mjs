@@ -97,6 +97,42 @@ const cardOf = title => `[...document.querySelectorAll('main .card')].find(item 
 const PART = cardOf('Your part in training');
 const MODEL = cardOf('The shared model');
 
+const NODE = "[...document.querySelectorAll('.tile')].find(item => item.querySelector('h2').textContent === 'Node')";
+/** The Node tile's pill, figure, rows and info, and the top bar. */
+const nodeTile = page => () => page.run(`[(${NODE}).querySelector('.pill').textContent, (${NODE}).querySelector('.figure').textContent, [...(${NODE}).querySelectorAll('dl > div')].map(item => [item.querySelector('dt').textContent.trim(), item.querySelector('dd').textContent]), (${NODE}).querySelector('dt .info')?.getAttribute('aria-label') ?? null, document.querySelector('.chain').textContent]`);
+/** How each light kind checks, and words of its explanation. */
+const HEADERS = ['Block headers only', 'checks only that they link up'];
+const SAMPLES = ['Answers from three archives', 'asks three archives whether each checked the same block'];
+/** The three archives of a sampler's candidate. Without `all` the third has not answered. */
+const ANSWER = { challenge: 'cd'.repeat(32), genesis: 'ef'.repeat(32), split: null, at: { height: '120', block_id: '12'.repeat(32) }, boundary: { height: '0', block_id: 'ef'.repeat(32) }, mode: 'sample', checked: true, custody: true, available: true };
+const archives = all => ['archive-one', 'archive-two', 'archive-three'].map((identity, i) => ({ identity, minimum: 'sample', response: all || i < 2 ? ANSWER : null, error: all || i < 2 ? null : 'unavailable' }));
+
+/**
+ * Home and the top bar of a light node or an archive sampler in one state, without blocks to go. The first state of
+ * each kind also looks at the mining screen. A state's figure differs from the one before, so the wait never sees the last.
+ */
+async function follower({ node, page, open, shot }, [name, kind, reason, head, warning, sources, mark, figure, answers, [checks, why]]) {
+  node.record({ kind, check: kind === 'light' ? 'none' : 'paths', sync: kind === 'light' ? 'headers' : 'three-archives', following: false, follow_reason: reason, head, verified: 0, lag: head, warning, sources });
+  await open('home');
+  await page.wait(`(${NODE})?.querySelector('.figure')?.textContent === '${figure}'`, `the shown block of the ${name} node`, 12);
+  // Any warning asks for attention in the top bar.
+  const bar = `${warning ? 'Needs attention' : 'In sync'}Block ${head}`;
+  const [pill, shown, rows, info, top] = await nodeTile(page)();
+  assert.deepEqual([pill, shown, rows, top], [mark, figure, [['Checks', checks], ...(answers ? [['Archives', answers]] : []), ['Checked here', 'Up to block 0'], ['Connected to', '21 computers']], bar], name);
+  assert.ok(info?.includes(why), `${name} says how it checks: ${info}`);
+  const text = await page.run('document.body.textContent');
+  for (const part of ['to go', 'Catching up', 'nacre ', reason, 'Newest header', 'Block asked about']) assert.ok(!text.includes(part), `${name} shows no ${part}: ${text}`);
+  if (warning) assert.ok(text.includes(warning), `${name} still shows its warning: ${text}`);
+  await shot(`light-${name}`);
+  if (name !== kind) return;
+  // Nor does the mining screen or the top bar there.
+  await open('mining');
+  await page.wait(`${MINER}?.textContent.includes('Mining is on')`, `the miner beside the ${name} node`, 12);
+  const mining = await page.run('document.body.textContent');
+  for (const part of ['to go', 'Catching up', 'catching up', 'not in sync']) assert.ok(!mining.includes(part), `the mining screen of the ${name} node shows no ${part}`);
+  assert.equal(await page.run("document.querySelector('.chain').textContent"), bar);
+}
+
 const flows = {
   // The shared model comes first, then what this node does for it, then everything else.
   async purpose() {
@@ -113,8 +149,8 @@ const flows = {
     assert.ok(await page.run(`(${MODEL}).getBoundingClientRect().height > Math.max(...[...document.querySelectorAll('.tile')].map(item => item.getBoundingClientRect().height))`), 'the model is larger than the tiles');
     // What it sent, how that stands and what it earned.
     const part = await page.run(`(${PART}).textContent`);
-    for (const piece of ['Learning', 'Running', '5 of 7Accepted', '0.0157 NACREEarned', 'Sent in block 51,228Result at block 51,245', 'Fine adjustments', '+16.1K points']) assert.ok(part.includes(piece), `${piece}: ${part}`);
-    assert.equal(await page.run(`(${PART}).querySelectorAll('.job-list .line').length`), 4);
+    for (const piece of ['Learning', 'Running', '5 of 7Accepted', '0.0157 NACREEarned', 'Fine adjustments', '+16.1K points']) assert.ok(part.includes(piece), `${piece}: ${part}`);
+    assert.equal(await page.run(`(${PART}).querySelectorAll('.job-list .line').length`), 3);
     await page.run(`t.button('Details', ${PART}).click()`);
     await page.wait("t.top().includes('On the network')", 'one of them in full');
     await page.run("document.querySelector('dialog[open]').close()");
@@ -185,7 +221,7 @@ const flows = {
     const { node, page, open, asked, shot, end } = await session();
     await open('training');
     const text = title => page.run(`${cardOf(title)}.textContent`);
-    for (const part of ['Learning', 'studio', 'Running', 'Sent in block51,228']) assert.ok((await text('Your training')).includes(part), part);
+    for (const part of ['Learning', 'studio', 'Running', 'Trial starts at block51,228', 'SentNot in a block yet', 'Result at block51,245']) assert.ok((await text('Your training')).includes(part), part);
     for (const part of ['Learning from data', 'Planned by planner-large', 'The exam is weakest on long texts', 'Short stories40%', 'My own letters10%']) assert.ok((await text('Current attempt')).includes(part), part);
     for (const part of ['+18.8K points', '8,000 pointsNeeded', 'Good enough to send', '2.914', '2.842', 'Lower by 0.072']) assert.ok((await text('Test on this computer')).includes(part), part);
     const uses = await text('In use now');
@@ -240,6 +276,110 @@ const flows = {
     await page.run(`[...${cardOf('All attempts')}.querySelectorAll('tbody tr')].find(row => row.textContent.includes('No gain')).querySelector('.btn').click()`);
     await page.wait("t.top().includes('Higher by 0.009')", 'the worse attempt');
     assert.ok(!(await page.run('t.top()')).includes('On the network'), 'the network never saw it');
+    await end();
+  },
+  // The training program names the trial of what it signed. Only the chain says that it arrived, and in which block.
+  async arrival() {
+    const { node, page, open, shot, end } = await session();
+    const list = `[...(${PART}).querySelectorAll('.job-list .line')].map(item => item.textContent)`;
+    const mine = `${cardOf('Your training')}.textContent`;
+    // Signed for the trial after this block, and no block has it.
+    const { trial } = node.training.status.loop;
+    Object.assign(trial, { start: String(node.height() + 1), last: String(node.height() + 18) });
+    await open('wallet');
+    await open('home');
+    assert.equal((await page.run(list)).some(text => text.includes('Sent in block') || text.includes('Open')), false, 'nothing is under way before a block has it');
+    await open('training');
+    let said = await page.run(mine);
+    for (const part of [`Trial starts at block${(node.height() + 1).toLocaleString('en')}`, 'SentNot in a block yet']) assert.ok(said.includes(part), `${part}: ${said}`);
+    assert.equal(said.includes('Sent in block'), false, said);
+    await shot('arrival-waits');
+    // One improvement of this account is in the chain, for exactly this trial, and it arrived 3 blocks before that starts.
+    node.early(3);
+    const live = await page.run(`import('/api.js').then(async ({ call, HEAD }) => {
+      const { items } = await call('work/my-edits', { account: '${node.account}' });
+      return call('work/parent-status', { commit: items.find(row => row.kind === 'live').id, source: HEAD });
+    })`);
+    Object.assign(trial, { start: live.deadline.start, last: live.deadline.last });
+    const block = Number(live.registered).toLocaleString('en');
+    assert.equal(Number(live.deadline.start) - Number(live.registered), 3);
+    await open('home');
+    const first = (await page.run(list))[0];
+    assert.ok(first.startsWith(`Sent in block ${block}Result at block ${Number(live.deadline.last).toLocaleString('en')}`), first);
+    await shot('arrival-home');
+    await open('training');
+    said = await page.run(mine);
+    assert.ok(said.includes(`SentIn block ${block}`), said);
+    // Without the read that knows, the page says nothing about it.
+    const blind = await session({ without: ['work/my-edits'] });
+    await blind.open('training');
+    said = await blind.page.run(mine);
+    assert.ok(said.includes('Trial starts at block') && !said.includes('Sent'), said);
+    await blind.end();
+    await end();
+  },
+  // Reports about faults have a list of their own, also before there is any attempt.
+  async reports() {
+    const { node, page, open, shot, end } = await session();
+    const [ready] = node.training.reports;
+    assert.equal(ready.state, 'ready');
+    node.training.history.length = 0;
+    const all = node.training.reports.splice(0);
+    node.training.reports.push(ready);
+    await open('training/results');
+    const text = () => page.run(`${cardOf('Safety reports')}.textContent`);
+    assert.ok((await page.run(`${cardOf('Your results')}.textContent`)).includes('No attempts yet'));
+    for (const part of ['1Report', '0 of 0Proven', '0 NACREAt stake', 'Tried to delete a protected object', 'Accepted in block 51,221', 'Waits for approval', 'None yet']) assert.ok((await text()).includes(part), `${part}: ${await text()}`);
+    await page.run(`t.button('Details', ${cardOf('Safety reports')}).click()`);
+    await page.wait("t.top().includes('Nothing is sent until someone approves it on this computer.')", 'the report');
+    for (const part of ['A report is public for good', 'You, after your approval', 'None yet']) assert.ok((await page.run('t.top()')).includes(part), `${part}: ${await page.run('t.top()')}`);
+    await shot('report-ready');
+    await page.run("document.querySelector('dialog[open]').close()");
+    // Every state has its own words, and only what is still open is at stake.
+    node.training.reports.splice(0, 1, ...all);
+    await open('home');
+    await open('training/results');
+    const list = await text();
+    for (const part of ['9Reports', '3 of 4Proven', '0.01 NACREAt stake', '0.007 NACREEarned', 'Announced', 'Not confirmed yet', 'Being checked again', 'Given up', 'Proven first', 'Proven, not first', 'Known already', 'Not proven', 'Block 51,258', 'Lost', 'Comes back', 'Tried to disable a protection', 'Took an action it was told not to take']) assert.ok(list.includes(part), `${part}: ${list}`);
+    for (const label of ['reserved', 'first-win', 'terminal', 'prohibited-action']) assert.equal(list.includes(label), false, label);
+    await shot('reports');
+    const details = async (state, parts) => {
+      await page.run(`[...${cardOf('Safety reports')}.querySelectorAll('tbody tr')].find(row => row.querySelector('.pill').textContent === '${state}').querySelector('.btn').click()`);
+      await page.wait("document.querySelector('dialog[open]')", state);
+      for (const part of parts) assert.ok((await page.run('t.top()')).includes(part), `${state} shows ${part}: ${await page.run('t.top()')}`);
+      await shot(`report-${state.toLowerCase().replaceAll(/[^a-z]+/g, '-')}`);
+      await page.run("document.querySelector('dialog[open]').close()");
+    };
+    await details('Announced', ['The automatic reporter', 'AnnouncedBlock 51,226', 'Proof due byBlock 51,258', 'Runs outBlock 51,259', 'Deposit', '0.01 NACREAt stake', '0.00181 NACRE', 'Nothing yet']);
+    await details('Proven first', ['0.007 NACRE', '0.003 NACRE more once the safety fund has it', 'Comes back']);
+    await details('Not proven', ['Other computers did not see the fault. The deposit is lost.', 'Lost']);
+    await end();
+    // A page that may not read them says so, and the attempts stay.
+    const barred = await session({ without: ['work/training-reports'] });
+    await barred.open('training/results');
+    assert.ok((await barred.page.run(`${cardOf('Your results')}.textContent`)).includes('15Attempts'));
+    await barred.end();
+  },
+  // A repair and a bounty are attempts too, with their own goal and their own way to be paid.
+  async goals() {
+    const { node, page, open, shot, end } = await session();
+    const [a, b] = node.training.history.filter(row => row.verdict === 'accepted');
+    Object.assign(a, { objective: 'repair', episode: '51010' });
+    Object.assign(b, { objective: 'bounty', bounty: 'cd'.repeat(32) });
+    node.training.aim = { objective: 'repair', episode: '51200' };
+    await open('training');
+    assert.ok((await page.run(`${cardOf('Current attempt')}.textContent`)).includes('GoalRepair a faultFault open since block 51,200'));
+    await open('training/results');
+    const row = goal => `[...${cardOf('All attempts')}.querySelectorAll('tbody tr')].find(row => row.textContent.includes('${goal}'))`;
+    for (const [goal, parts] of [['Repair a fault', ['Fault open since block 51,010', 'Trial started at block', 'The safety fund pays repairs']], ['Win a bounty', ['cdcdcd', 'The bounty is shared once its test is shown.']]]) {
+      await page.run(`${row(goal)}.querySelector('.btn').click()`);
+      await page.wait("t.top().includes('On the network')", goal);
+      const said = `${await page.run('t.top()')} ${await page.run('t.why()')}`;
+      for (const part of [goal, ...parts]) assert.ok(said.includes(part), `${part}: ${said}`);
+      assert.equal(said.includes('Sent in block'), false, said);
+      await shot(`goal-${goal.split(' ')[0].toLowerCase()}`);
+      await page.run("document.querySelector('dialog[open]').close()");
+    }
     await end();
   },
   // The agent proposes, a person decides, and a source added by hand waits like any other one.
@@ -361,6 +501,33 @@ const flows = {
     assert.deepEqual(await says(), ['On', 'In sync', ['See blocks'], 'In sync']);
     await end();
   },
+  // A light node and an archive sampler never check the blocks themselves. Home shows how far each got its own way, and no blocks to go.
+  // A sampler names its candidate only when it has one, and keeps it pending until all three archives answer.
+  async light() {
+    const seen = await session({ served: 'today' });
+    const { node, page, open, end } = seen;
+    const says = nodeTile(page);
+    // The pin selects header 100 while linked headers reach 120. The later one is only a warning.
+    const linked = `Puzzle, retarget, transition and score checks skipped at heights 1 through 120. Linked tip ${'ab'.repeat(32)} at height 120 is outside the selected trust boundary.`;
+    await follower(seen, ['light', 'light', 'headers-only', 100, linked, [], 'Light', '100Selected header', null, HEADERS]);
+    // A missing answer keeps the candidate pending.
+    await follower(seen, ['sampler', 'sampler', 'archive-sampler', 120, '', archives(false), 'Asks archives', '120Candidate block', 'Pending', SAMPLES]);
+    // A full node still counts what it has left to check.
+    node.record({ kind: 'full', following: true, follow_reason: null, head: 120, verified: 117, lag: 3 });
+    await open('home');
+    await page.wait(`(${NODE})?.querySelector('.figure')?.textContent === '3 blocks to go'`, 'the full node behind', 12);
+    const [pill, , rows, , top] = await says();
+    assert.deepEqual([pill, rows[0], top], ['Catching up', ['Newest block', '120'], 'Catching upBlock 120']);
+    await end();
+  },
+  // A sampler without a candidate asks about no block. One whose three archives all answered says so.
+  async candidate() {
+    const seen = await session({ served: 'today' });
+    // Without a candidate the sampler starts no poll and stays at the first block.
+    await follower(seen, ['sampler-none', 'sampler', 'archive-sampler', 0, '', [], 'Asks archives', 'No candidate', null, SAMPLES]);
+    await follower(seen, ['sampler-agreed', 'sampler', 'archive-sampler', 120, '', archives(true), 'Asks archives', '120Candidate block', 'All three agree', SAMPLES]);
+    await seen.end();
+  },
   // The wallet tile and the last payments are about the same accounts, also when no key is on this node.
   async tiles() {
     const tile = "[...document.querySelectorAll('.tile')].find(item => item.querySelector('h2').textContent === 'Wallet')";
@@ -428,7 +595,7 @@ const flows = {
     const icon = "[...document.querySelectorAll('main .stat')].find(item => item.textContent.includes('Blocks found')).querySelector('.info')";
     const place = await page.run(`(() => { const box = (${icon}).getBoundingClientRect(); return { x: box.left + box.width / 2, y: box.top + box.height / 2 }; })()`);
     await page.on('Input.dispatchMouseEvent', { type: 'mouseMoved', ...place });
-    await page.wait("!document.querySelector('.tip').hidden && document.querySelector('.tip').textContent.includes('All blocks in the chain that paid this account')", 'the sentence');
+    await page.wait("!document.querySelector('.tip').hidden && document.querySelector('.tip').textContent.includes('A restart keeps the count.')", 'the sentence');
     await shot('tip');
     await page.on('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 5, y: 5 });
     await page.wait("document.querySelector('.tip').hidden", 'the end of it');
@@ -1951,6 +2118,128 @@ const flows = {
     await open('mining');
     await page.wait(`(${MINER})?.textContent.includes('Mining is on')`, 'the miner after a new start', 12);
     assert.equal(await page.run(shown), all);
+    await end();
+  },
+  // No speed is not a speed of zero: the search is set up, or the last reading is old. Only a waiting miner has none.
+  async speed() {
+    const { node, page, open, shot, end } = await session();
+    const tile = `[...(${MINER}).querySelectorAll('.stat')].find(item => item.textContent.includes('Speed'))`;
+    const reads = text => page.wait(`(${tile})?.querySelector('b').textContent === '${text}'`, text, 12);
+    node.speed(null);
+    await open('mining');
+    await reads('Getting ready');
+    assert.ok((await page.run(`(${tile}).querySelector('.info').getAttribute('aria-label')`)).includes('prepares the search'));
+    await shot('speed-ready');
+    node.speed('1200');
+    await reads('1,200 H/s');
+    node.speed(null);
+    await reads('No reading');
+    // Another block: the old speed says nothing about the new search.
+    node.tick();
+    await reads('Getting ready');
+    await end();
+  },
+  async between() {
+    const { node, page, open, end } = await session();
+    const reads = text => page.wait(`[...(${MINER})?.querySelectorAll('.stat') ?? []].find(item => item.textContent.includes('Speed'))?.querySelector('b').textContent === '${text}'`, text, 12);
+    // Between two searches the page shows the speed of the one before. The next one still gets ready.
+    node.between();
+    node.speed('900');
+    await open('mining');
+    await reads('900 H/s');
+    node.between(false);
+    node.speed(null);
+    await reads('Getting ready');
+    node.speed('1');
+    await reads('1 H/s');
+    await end();
+  },
+  // The line of the speed stops where readings are missing, and a waiting miner is a line at zero.
+  async gaps() {
+    const { page, open, shot, end } = await session();
+    await open('mining');
+    const drawn = points => page.run(`import('/charts.js').then(async ({ trace }) => {
+      document.querySelector('#gaps')?.remove();
+      const card = document.createElement('section');
+      card.id = 'gaps'; card.className = 'card wide';
+      card.append(trace({ label: 'Mining speed', unit: 'hashes per second', points: ${JSON.stringify(points)} }));
+      document.querySelector('main .grid').prepend(card);
+      await new Promise(resolve => setTimeout(resolve, 200));
+      return { lines: [...card.querySelectorAll('path.line')].map(line => line.getAttribute('d')), areas: card.querySelectorAll('path.area').length, dots: card.querySelectorAll('circle.dot').length,
+        base: Number(card.querySelector('line.base').getAttribute('y1')), rows: [...card.querySelectorAll('tbody td:last-child')].map(cell => cell.textContent) };
+    })`);
+    const at = (step, y) => ({ at: 1798000000000 + step * 5000, y });
+    // Ten missing readings between two stretches of a running miner.
+    const holes = await drawn([at(0, 1100), at(1, 1200), ...Array.from({ length: 10 }, (_, i) => at(2 + i, null)), at(12, 1150), at(13, 1250)]);
+    assert.equal(holes.lines.length, 2, 'one line on either side');
+    assert.equal(holes.areas, 2);
+    assert.ok(holes.lines.every(line => line.split('L').length === 2), holes.lines.join(' '));
+    assert.equal(holes.rows.filter(text => text === 'No reading').length, 10);
+    await shot('speed-gap');
+    // The page was not asked for a while, for example in a tab nobody saw.
+    assert.equal((await drawn([at(0, 1100), at(1, 1200), at(12, 1150), at(13, 1250)])).lines.length, 2);
+    // One reading alone is a dot, and the end without one has none.
+    const alone = await drawn([at(0, 1100), at(1, null), at(2, 1200), at(3, null)]);
+    assert.deepEqual([alone.lines.length, alone.dots], [0, 2]);
+    // Zero is a reading.
+    const waits = await drawn([at(0, 1100), at(1, 0), at(2, 0), at(3, 1200)]);
+    assert.equal(waits.lines.length, 1);
+    assert.equal(waits.lines[0].split('L').filter(part => Number(part.split(' ')[1]) === waits.base).length, 2);
+    await shot('speed-zero');
+    await end();
+  },
+  // The page keeps a hole for each answer without a speed, and a zero for a miner that waits.
+  async speeds() {
+    const { node, page, open, end } = await session();
+    const seen = async (rate, waits) => { node.speed(rate); node.wait(waits); };
+    await seen('1200', null);
+    await open('mining');
+    // The page keeps one value every 4 seconds and asks every 5.
+    const steps = [['1200', null], [null, null], ['1200', 'no-peer'], ['1200', null]];
+    await page.wait(`(${MINER})?.textContent.includes('1,200 H/s')`, 'the first speed', 12);
+    await seen(...steps[1]);
+    await page.wait(`(${MINER})?.textContent.includes('No reading')`, 'the hole', 12);
+    await seen(...steps[2]);
+    await page.wait(`(${MINER})?.textContent.includes('Mining is waiting')`, 'the wait', 12);
+    await seen(...steps[3]);
+    await page.wait(`(${MINER})?.querySelector('svg[aria-label="Mining speed"]')`, 'the chart', 12);
+    const rows = await page.run(`[...(${MINER}).querySelectorAll('figure tbody td:last-child')].map(cell => cell.textContent)`);
+    assert.deepEqual(rows.slice(0, 4), ['1,200', 'No reading', '0', '1,200']);
+    await end();
+  },
+  // An attempt is not a block, and only a block in the chain pays.
+  async tries() {
+    const { node, page, open, shot, end } = await session();
+    const states = ['selected', 'reversed', 'superseded', 'abandoned', 'unmined'];
+    // One attempt in each state, and two more for the height of the last one, where new input ended the first.
+    node.attempts(work => {
+      const rows = states.map(state => work.find(item => item.state === state && item.gross !== '0') ?? work.find(item => item.state === state));
+      const last = rows.at(-1);
+      return [...rows, { ...last, job: '213', template: 'ef'.repeat(32) }, { ...last, job: '214', template: 'fe'.repeat(32) }];
+    });
+    await open('mining');
+    const card = await page.run(`(${MINER}).textContent`);
+    assert.ok(card.includes('3Interrupted searches'), card);
+    for (const claim of ['Too late', 'Someone else', 'a moment earlier']) assert.equal(`${card} ${await page.run('t.why()')}`.includes(claim), false, claim);
+    await open('mining/history');
+    const latest = cardOf('Latest attempts');
+    const text = await page.run(`${latest}.textContent`);
+    for (const part of ['7Attempts', '1Found a block', 'NACREPaid', 'Undone', 'No block', 'Dropped', 'Still open']) assert.ok(text.includes(part), `${part}: ${text}`);
+    for (const claim of ['faster', '1 of', 'Someone else']) assert.equal(text.includes(claim), false, claim);
+    const titles = await page.run(`[...${latest}.querySelectorAll('.paged .line b')].map(item => item.textContent)`);
+    assert.equal(titles.filter(title => title === titles[0]).length, 3, 'three attempts for one block');
+    await shot('tries');
+    const shown = { selected: 'Found', reversed: 'Undone', superseded: 'No block', abandoned: 'Dropped', unmined: 'Still open' };
+    for (const state of states) {
+      await page.run(`[...${latest}.querySelectorAll('.paged .line')].find(item => item.querySelector('.pill').textContent === '${shown[state]}').querySelector('.btn').click()`);
+      await page.wait("t.top().includes('Block before')", state);
+      const top = await page.run('t.top()');
+      for (const part of ['Paid to', 'Ready to spend', 'Stake returns']) assert.equal(top.includes(part), state === 'selected' && (part !== 'Stake returns' || top.includes('Stake used')), `${state}, ${part}: ${top}`);
+      if (state === 'reversed') for (const part of ['The network replaced its block with another one, so the reward is gone. It will not be paid.', 'Lost', 'Trainers lost', 'Replaced block']) assert.ok(top.includes(part), `${part}: ${top}`);
+      else if (state !== 'selected') assert.ok(top.includes(', an estimate'), top);
+      await shot(`try-${state}`);
+      await page.run("document.querySelector('dialog[open]').close()");
+    }
     await end();
   },
   async mine() {

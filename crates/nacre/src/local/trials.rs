@@ -217,10 +217,32 @@ pub(super) fn release_status(call: Start<'_>) -> Result<Value, Code> {
         .edit_outcome(&intent.principal, commit)?
         .and_then(|(_, outcome)| outcome?.measured.as_ref())
         .filter(|row| pin.ancestor(row.at.height).is_ok_and(|at| at == row.at))
-        .and_then(|row| super::measured::decision(commit, row));
-    let missing =
-        |decision: &Decision| super::training_host::released_missing(node, &decision.review);
-    let mut value = release_value(&pin, &status, decisions, measured.as_ref(), missing)?;
+        .and_then(|row| {
+            super::measured::decision(commit, row)
+                .map(|decision| (decision, super::measured::repair_only(row)))
+        });
+    let delivery = |decision: &Decision| {
+        let review = &decision.review;
+        if super::training_host::released_missing(node, &pin, review)? {
+            return Ok(ReleaseDelivery::Missing);
+        }
+        let direct = super::training_host::Landing::requires_direct_access(
+            node,
+            &pin,
+            status.deadline.heights.a,
+            review.signed_length,
+            review.length,
+        )?;
+        Ok(if direct {
+            ReleaseDelivery::Direct
+        } else {
+            ReleaseDelivery::Relay
+        })
+    };
+    let measured = measured
+        .as_ref()
+        .map(|(decision, repair)| (decision, *repair));
+    let mut value = release_value(&pin, &status, decisions, measured, delivery)?;
     // The principal's latest check-trial job on an opening of this
     // commitment, against the node's head (spec 13 §1.1, CheckTiming).
     if let Some((job, run)) = node.11.trials.latest(&intent.principal, commit) {
@@ -248,39 +270,48 @@ pub(super) fn release_status(call: Start<'_>) -> Result<Value, Code> {
     Ok(value)
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum ReleaseDelivery {
+    Missing,
+    Relay,
+    Direct,
+}
+
 fn release_value<D>(
     pin: &ReadPin<'_, D>,
     status: &ParentStatus,
     decisions: &[Decision],
-    measured: Option<&nacre_order::node::LandingDecision>,
-    released_missing: impl FnOnce(&Decision) -> Result<bool, Code>,
+    measured: Option<(&nacre_order::node::LandingDecision, bool)>,
+    delivery: impl FnOnce(&Decision) -> Result<ReleaseDelivery, Code>,
 ) -> Result<Value, Code> {
     let dates = status.deadline.heights;
     let latest = decisions.last();
-    let draw_current = latest
+    let draw_input = latest
         .filter(|_| dates.s <= pin.at().height)
-        .map(|decision| {
-            pin.ancestor(dates.s)
-                .map(|input| input.block_id == decision.review.input)
-        })
+        .map(|_| pin.ancestor(dates.s).map(|input| input.block_id))
         .transpose()
         .map_err(|error| read_code(&error))?;
+    let draw_current = draw_input
+        .zip(latest)
+        .map(|(input, decision)| input == decision.review.input);
+    let current = draw_input.and_then(|input| {
+        decisions
+            .iter()
+            .rev()
+            .find(|decision| decision.review.input == input)
+    });
     // 13:924–929: a live decision on the current draw whose staged opening
     // is gone cannot land. It keeps the attempt and waits for the operator.
-    let opening_missing = match latest {
-        Some(decision) if draw_current == Some(true) && status.attempt == TrainingResult::Live => {
-            released_missing(decision)?
-        }
-        _ => false,
+    let delivery = match current {
+        Some(decision) if status.attempt == TrainingResult::Live => Some(delivery(decision)?),
+        _ => None,
     };
     let next = pin.at().height.checked_add(1).ok_or(Code::Unverified)?;
     let mask = (status.occupied() && next >= dates.f)
         .then(|| pin.training_signal_mask(dates.a))
         .transpose()
         .map_err(|error| read_code(&error))?;
-    let released_signals = latest
-        .filter(|_| draw_current == Some(true))
-        .map_or(0, |decision| decision.review.signals);
+    let released_signals = current.map_or(0, |decision| decision.review.signals);
     let accepted = status.accepted.map(|accepted| accepted.accepted_position);
     if status.registration.expected.is_some() && accepted.is_some_and(|position| position != 0) {
         return Err(Code::Unverified);
@@ -289,19 +320,23 @@ fn release_value<D>(
         TrainingResult::Landed => "landed",
         TrainingResult::Forfeited => "forfeited",
         TrainingResult::Cancelled => "cancelled",
-        TrainingResult::Live if opening_missing => "opening-missing",
+        TrainingResult::Live if delivery == Some(ReleaseDelivery::Missing) => "opening-missing",
         TrainingResult::Live if next < dates.f => "waiting-for-burial",
         TrainingResult::Live if status.link() == "parent-result" => "parent-result",
-        TrainingResult::Live if draw_current == Some(false) => "draw-changed",
+        TrainingResult::Live if current.is_none() && draw_current == Some(false) => "draw-changed",
         TrainingResult::Live if mask.is_some_and(|mask| released_signals & !mask != 0) => {
             "stale-signals"
         }
         TrainingResult::Live if next == dates.b => {
             match pin.check_training_release(dates.a, status.registration.id, 0, released_signals) {
+                Ok(()) if delivery == Some(ReleaseDelivery::Direct) => "disclosed-direct-access",
                 Ok(()) => "landing-parent",
                 Err(Failure::Invalid(_) | Failure::Edit(nacre_edit::Error::Stale(_))) => "blocked",
                 Err(error) => return Err(read_code(&error)),
             }
+        }
+        TrainingResult::Live if delivery == Some(ReleaseDelivery::Direct) => {
+            "disclosed-direct-access"
         }
         TrainingResult::Live if status.registration.expected.is_some() => "awaiting-parent",
         TrainingResult::Live => "release-window",
@@ -324,7 +359,9 @@ fn release_value<D>(
         ),
         (
             "measured",
-            measured.map_or(Value::Null, super::measured::value),
+            measured.map_or(Value::Null, |(decision, repair)| {
+                super::measured::value(decision, repair)
+            }),
         ),
     ]))
 }
@@ -403,6 +440,74 @@ fn hash(bytes: [u8; 32]) -> Value {
 
 fn number(value: impl ToString) -> Value {
     Value::String(value.to_string())
+}
+
+#[cfg(test)]
+#[test]
+fn release_status_checks_the_disclosure_on_a_returning_branch() {
+    crate::training::reveal::tests::with_registered_edit(|node, _, id| {
+        let trial = node.read(Select::Head).unwrap().trial(1).unwrap();
+        while node.tip().release.point.height < trial.heights.f - 1 {
+            node.stage_fixture_payment(node.tip().release.block_id, [1; 32])
+                .unwrap();
+            node.follow([]).unwrap();
+        }
+        let pin = node.read(Select::Head).unwrap();
+        let status = pin.registration(id, &mut 1).unwrap();
+        let input = pin.ancestor(trial.heights.s).unwrap().block_id;
+        let decision = |draw, input| Decision {
+            review: crate::training::reveal::Review {
+                commit: id,
+                opening: draw,
+                author: status.registration.author,
+                seed: [3; 32],
+                view: [4; 32],
+                draw,
+                input,
+                payload: [5; 32],
+                length: 10,
+                signed_length: 20,
+                signals: 0,
+                landing: trial.heights.b,
+                expected: None,
+                rebase: false,
+            },
+            attempt: crate::training::reveal::Attempt {
+                id: [6; 32],
+                grant: [7; 32],
+                job: id,
+            },
+            head: pin.at().block_id,
+            checked_through: pin.at().height,
+        };
+        let current = decision([8; 32], input);
+        let later = decision([9; 32], [10; 32]);
+        let value = release_value(&pin, &status, &[current, later], None, |checked| {
+            assert_eq!(checked.review, current.review);
+            Ok(ReleaseDelivery::Missing)
+        })
+        .unwrap();
+        assert_eq!(
+            value.get("phase").and_then(Value::as_str),
+            Some("opening-missing")
+        );
+        assert_eq!(
+            value
+                .get("latest")
+                .and_then(|row| row.get("current_input"))
+                .and_then(Value::as_bool),
+            Some(false)
+        );
+        let direct = release_value(&pin, &status, &[current, later], None, |checked| {
+            assert_eq!(checked.review, current.review);
+            Ok(ReleaseDelivery::Direct)
+        })
+        .unwrap();
+        assert_eq!(
+            direct.get("phase").and_then(Value::as_str),
+            Some("disclosed-direct-access")
+        );
+    });
 }
 
 #[cfg(test)]

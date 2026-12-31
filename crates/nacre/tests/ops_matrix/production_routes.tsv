@@ -140,6 +140,7 @@ work/check-trial	job:human-action-required
 work/commit	human-action-required
 work/commit-prepare	human-action-required
 work/data-sources	ok
+work/edit-capacity	human-action-required
 work/loss-map	ok
 work/mining-exposure	ok
 work/mining-setup	not-found
@@ -159,4 +160,5 @@ work/source-add	invalid-argument
 work/source-decide	not-found
 work/training-control	invalid-argument
 work/training-history	ok
+work/training-reports	ok
 work/training-status	ok

@@ -24,13 +24,24 @@ pub(crate) struct RetryLimits {
 #[derive(Debug)]
 pub(crate) enum Error {
     Domain,
+    #[allow(
+        dead_code,
+        reason = "Only the daemon uses the identities to deduplicate warnings"
+    )]
+    ArchiveIdentity {
+        stored: [u8; 16],
+        current: [u8; 16],
+    },
     Generation,
     Protocol(nacre_codec::Error),
     Archive(nacre_order::node::Failure),
     Io(std::io::Error),
     Capacity(&'static str),
     Missing,
-    WrongCopy { kind: u8, id: Hash },
+    WrongCopy {
+        kind: u8,
+        id: Hash,
+    },
     Reply,
     Incomplete,
     Deadline,
@@ -40,6 +51,9 @@ impl std::fmt::Display for Error {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Domain => out.write_str("archive transport domain"),
+            Self::ArchiveIdentity { .. } => {
+                out.write_str("the archive directory identity changed while retry work was queued")
+            }
             Self::Generation => out.write_str("archive transport generation"),
             Self::Protocol(error) => write!(out, "archive transport record: {error}"),
             Self::Archive(error) => write!(out, "checked archive: {error}"),

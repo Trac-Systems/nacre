@@ -71,6 +71,11 @@ pub(in crate::local) const PRIMITIVES: &[(&str, &str)] = &[
 
 // Label fields with enumerated values in §1.1, including the 01 template roles.
 pub(in crate::local) const ENUM_VALUES: &[(&str, &[&str])] = &[
+    ("TrainingReport.route", &["terminal", "independent"]),
+    (
+        "ActivityBlock.outcome",
+        &["ordinary", "active", "failed", "rejected"],
+    ),
     ("ArchiveCheck.mode", &["sample", "all"]),
     (
         "Completion.finish_reason",
@@ -116,6 +121,44 @@ pub(in crate::local) const SCHEMAS: &[(&str, &str)] = &[
     ("Page<T>", PAGE_SHAPE),
     ("At", "{network:U,fork:U,height:N,block_id:H}"),
     ("Select", "{at:At} or {height:N} or {head:true}"),
+    (
+        "ExamInventory",
+        "{at:At,rules:H,release:H,manifest:H,pool:H,suites:H,policy:U,tokenizer:H,total:N,digest:H}",
+    ),
+    (
+        "ExamDocument",
+        "{binding:ExamInventory,index:N,document:Ref<Document>,kind:U,sha256:H,token_count:U,loss_kinds:[U,7],base:B}",
+    ),
+    (
+        "EditActivity",
+        "{header:ActivityHeader} or {block:ActivityBlock} or {edit:ActivityEdit} or {part:ActivityPart}",
+    ),
+    (
+        "ActivityHeader",
+        "{from:At,at:At,from_rules:H,rules:H,from_model:H,model:H,next:Deadline|null,live:N,blocks:N,accepted:N}",
+    ),
+    ("ActivityBlock", "{at:At,parent:H,outcome:Label,accepted:N}"),
+    (
+        "ActivityEdit",
+        "{at:At,commit:H,author:H,deadline:Deadline,repair_only:B,expected:H|null,bounty:H|null,target:Wire<Target>|null,declaration_bytes:N,accesses:N}",
+    ),
+    (
+        "ActivityPart",
+        "{commit:H,offset:N,declaration:bytes<1048576>} or {commit:H,offset:N,region:Wire<Region>,owner:Text,slot:U|null,shape:[U,3],mode:U} or {commit:H,offset:N,change:N,layer:Wire<LayerRef>|null}",
+    ),
+    ("Objectives", "{repair:B,bounties:B,safety_reports:B}"),
+    (
+        "TrainingReport",
+        "{id:H,at:At,commit:H,landing:N,position:N,behavior:Label,route:Label,state:Label,reservation:H|null,filing:H|null,posted:N|null,open_until:N|null,expires:N|null,principal:A,disposition:Label,fees:A|null,direct:A|null,topup:A|null,funded:A|null,outcome:U|null,why:Text,next:Label}",
+    ),
+    (
+        "BountyStatus",
+        "{at:At,id:H,opened:At,trial_blocks:N,window:N,settled:At|null,revealed_at:At|null,tags:[TagResult,2],refund:A|null}",
+    ),
+    (
+        "TagResult",
+        "{height:N,position:N,commit:H,author:H,gain:i128|null,paid:A|null}",
+    ),
     (
         "ChatSource",
         "{stable:true} or {latest:true} or {at:At} or {height:N}",
@@ -195,7 +238,11 @@ pub(in crate::local) const SCHEMAS: &[(&str, &str)] = &[
         "CommitPrepared",
         "{at:At,prepared:H,deadline:Deadline,register_by:N,author:H,payer:H,payload:H,\
         payload_bytes:N,fee:A,stamp_bits:U,stamp:N,rebase:B,initial:B,core:bytes<9437184>,\
-        commit:Ref<Commitment>|null,authority:bytes<131072>|null}",
+        commit:Ref<Commitment>|null,authority:bytes<131072>|null,filing?:FilingRecovery}",
+    ),
+    (
+        "FilingRecovery",
+        "{at:At,state:Label,carried_at:At|null,queue_absent:B,retry_remaining:B}",
     ),
     ("Job", "{job_id:H}"),
     (
@@ -490,7 +537,7 @@ pub(in crate::local) const SCHEMAS: &[(&str, &str)] = &[
     // dollar, memory in bytes, held-out loss and weights in millionths.
     (
         "TrainingStatus",
-        "{loop:TrainingLoop|null,control:TrainingControl,models:[Text,16]}",
+        "{loop:TrainingLoop|null,control:TrainingControl,models:[Text,16],objectives?:Objectives,objective?:Label,episode?:N|null,bounty?:H|null}",
     ),
     ("TrainingControl", "{run:B,max_memory:N|null,steering:Text}"),
     (
@@ -520,8 +567,8 @@ pub(in crate::local) const SCHEMAS: &[(&str, &str)] = &[
         "TrainingAttempt",
         "{time:N|null,trial:TrainingTrial|null,commit:H|null,method:Label|null,data:[TrainingData,64],\
         rationale:Text|null,steering:Label|null,exam_gain:i128|null,floor:i128|null,\
-        heldout_change:i128|null,submitted:B,why:Text|null,outcome:Label|null,verdict:Label|null,gain:i128|null,\
-        award:A|null,burn:A|null,fees:A|null}",
+        heldout_change:i128|null,submitted:B,why:Text|null,next:Text|null,outcome:Label|null,verdict:Label|null,gain:i128|null,\
+        award:A|null,burn:A|null,fees:A|null,objective?:Label,episode?:N|null,bounty?:H|null}",
     ),
     (
         "DataSource",
@@ -556,10 +603,56 @@ pub(in crate::local) const SCHEMAS: &[(&str, &str)] = &[
         "Agent",
         "{source:Select,profile:Label,budget:Budget,signals:U}",
     ),
+    (
+        "TrainingRoom",
+        "{memory_bytes:A,storage_bytes:A,device_millis:N,evaluation_millis:N}",
+    ),
+    ("CapacityScale", "{coefficient:A,exponent:N}"),
+    (
+        "CapacityScales",
+        "{score:CapacityScale,data:CapacityScale,positions:CapacityScale,registration:CapacityScale}",
+    ),
+    (
+        "LiveCapacity",
+        "{version:U,phase:Label,point:At,rules:H,release:Text<164>,scales:CapacityScales,limits:EditLimits,prices:EditPrices,one_unit_limits:EditLimits|null}",
+    ),
+    (
+        "EditLimits",
+        concat!(
+            "{payload_bytes:A,block_payload_bytes:A,operations:A,uses:A,declared_uses:A,declaration_bytes:A,",
+            "cells:A,values:A,positions:A,rank:A,products:A,block_products:A,structural_cells:A,raw_bytes:A,",
+            "recipe_bytes:A,data:A,requests:A,text_bytes:A,locator_bytes:A,settings_bytes:A,ref_bytes:A}"
+        ),
+    ),
+    (
+        "EditPrices",
+        concat!(
+            "{policy:U,start:N,trial:N,slots:A,registration_slots:A,registration_bytes:A,registration_overhead_bytes:A,",
+            "commit_bytes:A,commit_overhead_bytes:A,authority_bytes:A,reveal_bytes:A,signed_commit_bytes:A,signed_reveal_bytes:A,",
+            "header_bytes:A,header_limit:A,body_bytes:A,body_limit:A,block_limit:A,package_overhead_bytes:A,coverage_bytes:A,coverage_limit:A,",
+            "regular_work_remaining:A,total_work_remaining:A,auxiliary_work:A,uncovered_tests:A,historical_service:A,historical_job:A,",
+            "promised_work:A,forward_limit:A,zero_bond:B,unbonded_work:A,base_burn:A,use_burn:A,growth_burn:A,pledge:A,",
+            "fee_remaining:A,spend_remaining:A,funds_available:A,free_start:N,free_trial:N,producer_direct:B,pending_bytes:A,",
+            "pending_commit_bytes:A,memory_remaining:A,storage_remaining:A,device_millis_remaining:N,growth_cells:A,",
+            "growth_cells_per_tick:A,gain_demand:A,author_award_if_sole_accepted:A}"
+        ),
+    ),
     ("Metric", "{at:At,name:Label,value:i128,unit:Label}"),
     (
         "Verdict",
-        "{at:At,valid:B,detail:Text,growth?:GrowthPreview}",
+        "{at:At,valid:B,detail:Text,growth?:GrowthPreview,size?:EditSize,safety?:EditSafety,bounty?:TagCheck}",
+    ),
+    (
+        "EditSize",
+        "{parent_cells:A,child_cells:A,credit:N,charge:N,floor:A,z_score:A}",
+    ),
+    (
+        "TagCheck",
+        "{id:H,record:H,landing:N,work:A,compatible:B,eligible:B}",
+    ),
+    (
+        "EditSafety",
+        "{child:H,open_since:N|null,tests:N,covered:N,outstanding:N,permanent_pass:B,guards_pass:B}",
     ),
     (
         "GrowthPreview",

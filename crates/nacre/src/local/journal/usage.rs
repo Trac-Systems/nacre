@@ -819,6 +819,26 @@ impl Store {
         Ok(&self.grant(id)?.held)
     }
 
+    /// Outstanding device reservations on the node's active domain.
+    /// Amounts already drawn from an opening hold are in the attempt only.
+    pub(in crate::local) fn outstanding_device_millis(&self, domain: (u32, u32)) -> u128 {
+        self.grants
+            .values()
+            .filter(|grant| (grant.provision.owner.network, grant.provision.owner.fork) == domain)
+            .fold(0u128, |total, grant| {
+                grant
+                    .attempts
+                    .values()
+                    .filter(|attempt| attempt.actual.is_none())
+                    .fold(
+                        total.saturating_add(grant.held.get(Resource::DeviceMillis)),
+                        |total, attempt| {
+                            total.saturating_add(attempt.intent.upper.get(Resource::DeviceMillis))
+                        },
+                    )
+            })
+    }
+
     /// Unresolved opening holds that no outstanding attempt still needs:
     /// every attempt naming the hold, by protection or use, has settled or
     /// been abandoned. `(job, effect)` pairs in effect order.

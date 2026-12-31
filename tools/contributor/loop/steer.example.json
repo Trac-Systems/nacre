@@ -1,15 +1,12 @@
 {
-  "state": "/Users/owner/.nacre-contributor/steer",
-  "contributor": "/Users/owner/Library/Application Support/nacre/data/contributor",
-  "exchange": "/Users/owner/.nacre-contributor/exchange",
+  "state": "/var/lib/nacre/data/contributor-loop",
+  "contributor": "/var/lib/nacre/data/contributor",
+  "exchange": "/var/lib/nacre/data/contributor-loop",
   "transport": {
-    "rsync": "training-1:/var/lib/nacre/data"
+    "local": "/var/lib/nacre/data"
   },
-  "remote_contributor": "contributor",
-  "remote_outbox": "contributor-loop/steer/outbox",
-  "remote_inbox": "contributor-loop/steer/inbox",
-  "nacre": "/Users/owner/bin/nacre",
-  "data": "/Users/owner/Library/Application Support/nacre/data",
+  "nacre": "/opt/nacre/nacre",
+  "data": "/var/lib/nacre/data",
   "timeout_seconds": 600,
   "poll_seconds": 30
 }

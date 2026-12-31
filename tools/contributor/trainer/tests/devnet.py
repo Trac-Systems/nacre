@@ -17,8 +17,10 @@ import time
 
 REPO = os.path.realpath(os.path.join(os.path.dirname(__file__), "..", "..", "..", ".."))
 PRINCIPAL = "trainer-operator"
-OPERATIONS = ["chain/head", "jobs/list", "jobs/read", "jobs/status", "model/export", "model/info",
-              "node/status", "node/stop", "work/build", "work/check-local"]
+OPERATIONS = ["node/principal", "node/sync", "chain/head", "chain/trials", "exam/inventory", "model/info",
+              "model/export", "jobs/status", "jobs/read", "compute/budget", "work/edit-capacity", "work/build",
+              "work/check-local", "work/commit-prepare", "work/commit", "work/reveal", "work/release-status",
+              "work/results", "work/edit-activity"]
 
 
 def private_write(path, raw):
@@ -65,7 +67,8 @@ class Devnet:
         self.info = json.loads(out.stdout)
         os.mkdir(self.export, 0o700)
         approvals = os.path.join(self.home, ".nacre", "approvals.json")
-        value = json.load(open(approvals))
+        with open(approvals) as handle:
+            value = json.load(handle)
         value["export"] = self.export
         private_write(approvals, json.dumps(value).encode())
         os.mkdir(os.path.join(self.data, "training"), 0o700)
@@ -127,15 +130,7 @@ class Devnet:
         return ["--node", self.data, "--nacre", self.nacre, "--home", self.home]
 
     def close(self, keep=False):
-        try:
-            self.cli("node", "stop")
-        except Exception:
-            pass
         for p in reversed(self.processes):
-            deadline = time.monotonic() + 60
-            if p.args and str(p.args[0]).endswith("nacre"):
-                while p.poll() is None and time.monotonic() < deadline:
-                    time.sleep(0.5)
             if p.poll() is None:
                 if p.stdin:
                     p.stdin.close()
@@ -144,5 +139,6 @@ class Devnet:
                     p.wait(20)
                 except subprocess.TimeoutExpired:
                     p.kill()
+                    p.wait()
         if not keep:
             shutil.rmtree(self.root, ignore_errors=True)

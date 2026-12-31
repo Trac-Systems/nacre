@@ -556,6 +556,7 @@ impl<'a> TransactionQueue<'a> {
                         height: journal.height(),
                         index: raw.len() as u32,
                         tx: tx.core.to_vec(),
+                        tx_version: authority.policy().transaction_version(),
                     },
                 );
             }

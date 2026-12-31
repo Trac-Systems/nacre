@@ -60,6 +60,103 @@ fn agreed(path: &str, session: &Browser, consent: &str, body: &str) -> String {
 }
 
 #[tokio::test]
+async fn training_status_and_history_keep_a_duty_visible_during_training() {
+    let rig = Rig::new(READS).await;
+    let session = rig.sign_in_as(OPERATOR, READS).await;
+    let folder = install(&rig);
+    fs::write(
+        folder.join("status.json"),
+        br#"{"version":1,"state":"training","duty":{"phase":"filed","trial":{"last":12}}}"#,
+    )
+    .unwrap();
+    let why = "Registration was detached. Checking the signed ID again.";
+    fs::write(
+        folder.join("history.jsonl"),
+        format!(
+            "{{\"cycle\":1,\"submitted\":true,\"burn\":5}}\n{}\n",
+            json!({"cycle":1,"submitted":false,"outcome":"not-registered","why":why}),
+        ),
+    )
+    .unwrap();
+    let status = accepted(
+        &rig.send(&browser("/v1/work/training-status", &session, "{}"))
+            .await,
+    );
+    assert_eq!(status["loop"]["state"], "training");
+    assert_eq!(status["loop"]["trial"]["last"], "12");
+    assert_eq!(
+        status["loop"]["paused_reason"],
+        "Registration is unconfirmed. Checking the signed ID again."
+    );
+    let history = accepted(
+        &rig.send(&browser("/v1/work/training-history", &session, "{}"))
+            .await,
+    );
+    assert_eq!(history["items"].as_array().unwrap().len(), 1);
+    assert_eq!(history["items"][0]["why"], why);
+    assert_eq!(history["items"][0]["submitted"], false);
+    assert_eq!(history["items"][0]["burn"], Value::Null);
+}
+
+/// A report that waits for approval shows before any attempt exists, only
+/// to a page that may read it, and never with what set the fault off.
+#[tokio::test]
+async fn a_report_ready_for_review_shows_without_an_attempt() {
+    const REPORTS: &str = "work/training-reports";
+    let mut reads = [READS, &[REPORTS]].concat();
+    reads.sort_unstable();
+    let rig = Rig::new(&reads).await;
+    let session = rig.sign_in_as(OPERATOR, &reads).await;
+    let read = async |name: &str| {
+        accepted(
+            &rig.send(&browser(&format!("/v1/{name}"), &session, "{}"))
+                .await,
+        )
+    };
+    let folder = rig.tree.0.join("data/contributor");
+    fs::create_dir(&folder).unwrap();
+    assert_eq!(read(REPORTS).await["items"], json!([]));
+
+    // The browser tools draw the same rows. They name another chain, so
+    // this node repeats no state or amount from them.
+    let kept = include_str!("../../../../../../tools/dashboard/training/reports.jsonl");
+    fs::write(folder.join("reports.jsonl"), kept).unwrap();
+    let foreign = read(REPORTS).await;
+    let foreign = foreign["items"].as_array().unwrap();
+    assert_eq!(foreign.len(), kept.lines().count());
+    for row in foreign {
+        assert_eq!(row["state"], "unverified");
+        for name in ["posted", "outcome", "fees", "direct"] {
+            assert_eq!(row[name], Value::Null, "{name}");
+        }
+    }
+
+    let mut ready: Value = serde_json::from_str(kept.lines().last().unwrap()).unwrap();
+    assert_eq!(ready["state"], "ready");
+    ready["at"] = json!({"network": rig.at.network, "fork": rig.at.fork,
+        "height": rig.at.height.to_string(),
+        "block_id": blake3::Hash::from_bytes(rig.at.block_id).to_hex().to_string()});
+    fs::write(folder.join("reports.jsonl"), format!("{ready}\n")).unwrap();
+    assert_eq!(read(REPORTS).await["items"], json!([ready]));
+    assert_eq!(read("work/training-history").await["items"], json!([]));
+
+    let mut open = ready.clone();
+    open["proof"] = json!("what set it off");
+    fs::write(folder.join("reports.jsonl"), format!("{open}\n")).unwrap();
+    let reply = rig
+        .send(&browser(&format!("/v1/{REPORTS}"), &session, "{}"))
+        .await;
+    refused(&reply, 409, "unverified");
+    assert!(!reply.contains("what set it off"));
+
+    let other = rig.sign_in_as(OPERATOR, READS).await;
+    let reply = rig
+        .send(&browser(&format!("/v1/{REPORTS}"), &other, "{}"))
+        .await;
+    refused(&reply, 403, "permission-denied");
+}
+
+#[tokio::test]
 async fn the_page_reads_what_the_loop_wrote() {
     let rig = Rig::new(READS).await;
     let session = rig.sign_in_as(OPERATOR, READS).await;

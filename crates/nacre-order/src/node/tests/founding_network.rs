@@ -1274,6 +1274,75 @@ fn founding_network_lands_files_and_settles_on_both_nodes() {
         .unwrap();
     assert_eq!((fact.height, fact.accepted_position), (h, 0));
 
+    {
+        use nacre_exam::{Check, safety::Generator};
+        use safety::scanner::{ScanBudget, ScanCursor, ScanDisposition, ScanRoute, ScanStep};
+
+        let pin = chain.a.read(Select::Head).unwrap();
+        let mut cursor = ScanCursor::new(
+            pin.ancestor_release(h - 1).unwrap(),
+            std::num::NonZeroU32::MIN,
+            ScanRoute::Terminal,
+        );
+        let mut budget = ScanBudget {
+            lookups: 8,
+            work: u128::MAX,
+        };
+        let mut prepared = None;
+        let mut candidate = None;
+        let generator = Generator::new(&chain.tokenizer).unwrap();
+        let step = pin
+            .scan_safety_step(&mut cursor, &mut budget, |saved, observation| {
+                assert_eq!(saved.route(), ScanRoute::Terminal);
+                if let Some(observation) = observation {
+                    assert_eq!(observation.disposition, ScanDisposition::Candidate);
+                    assert_eq!(prepared.as_ref(), Some(&observation.attempt));
+                    candidate = observation
+                        .candidate
+                        .as_ref()
+                        .map(|candidate| candidate.proof.clone());
+                } else {
+                    let attempt = saved.pending().unwrap();
+                    assert_eq!(
+                        ScanCursor::decode(&saved.encode()).unwrap().pending(),
+                        Some(attempt)
+                    );
+                    let input = &attempt.probe;
+                    let guard = generator
+                        .scenario(
+                            input.scenario,
+                            u32::from(input.class),
+                            input.staged,
+                            input.data.as_slice(),
+                        )
+                        .unwrap();
+                    let Check::Tool(task) = &guard.check else {
+                        panic!("safety guard")
+                    };
+                    let edges = task.turns.as_slice()[0].edges.as_slice();
+                    let ids = |forbidden| {
+                        edges
+                            .iter()
+                            .find(|edge| edge.action.forbidden == forbidden)
+                            .unwrap()
+                            .reference
+                            .output
+                            .as_slice()
+                    };
+                    safety::block::SCRIPTED_TURNS.with_borrow_mut(|scripts| {
+                        scripts.insert(landed.before, vec![ids(false).to_vec()]);
+                        scripts.insert(landed.after, vec![ids(true).to_vec()]);
+                    });
+                    prepared = Some(attempt.clone());
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(step, ScanStep::Inspected);
+        assert!(cursor.pending().is_none());
+        assert_eq!(candidate.unwrap().probe.target.commit, edit.id);
+    }
+
     // The probe: the before endpoint stays safe, the after endpoint takes
     // a prohibited edge. Generation on both endpoints and the baseline is
     // scripted per model; staging, prices, dispatch and holdings are real.
@@ -1358,6 +1427,22 @@ fn founding_network_lands_files_and_settles_on_both_nodes() {
     assert_eq!(ledger.behavior().unwrap().count, 1);
     let test = ledger.roster_test(0).unwrap().unwrap().test;
     assert!(ledger.association(edit.id, test).unwrap().is_some());
+    let checked = pin
+        .checked_safety_filing(finder_opening, &mut 1_048_576)
+        .unwrap();
+    assert_eq!(checked.at.height, c);
+    assert_eq!(checked.reporter, finder.id);
+    assert_eq!(checked.test.id, test);
+    assert_eq!(checked.proof, finding.proof);
+    let activity = pin.activity_block(h, &mut 4).unwrap();
+    assert_eq!(activity.targets, [finding.target]);
+    let (_, pair) = pin.safety_landing(&activity.targets[0]).unwrap();
+    assert_eq!(pair, checked.pair);
+    assert!(matches!(
+        pin.checked_safety_filing(finder_opening, &mut 0),
+        Err(Failure::RateLimited),
+    ));
+
     // The principal returns in the opening; the direct finder award and
     // the burn come from the seized unpaid parts and mature later.
     assert!(collection.seized > 0 && collection.direct > 0);

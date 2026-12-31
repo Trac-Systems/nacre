@@ -110,3 +110,84 @@ fn the_terminal_miner_keeps_the_saved_thread_count() {
     };
     assert!(other.checked(&config).is_err());
 }
+
+/// The speed of the search that runs now, with a controlled clock.
+#[test]
+fn a_new_search_takes_no_speed_from_the_one_before() {
+    use crate::mining::host::Sample;
+
+    let start = Instant::now();
+    let at = |ms: u64| start + Duration::from_millis(ms);
+    let statistics = Statistics::default();
+    let rate = |now| statistics.values(now).0;
+    let mut sample = Sample::default();
+    let mut completed = |now| {
+        if let Some(rate) = sample.completed(now) {
+            statistics.measured(now, Some(rate));
+        }
+    };
+
+    // The first nonce only starts the clock, however long the setup took.
+    completed(at(9_000));
+    assert_eq!(rate(at(9_000)), None, "one nonce is no sample");
+    for step in 1..=100 {
+        completed(at(9_000 + step * 10));
+    }
+    assert_eq!(rate(at(10_000)), Some(100));
+
+    // The parent changes while that rate is fresh. The next search drops it
+    // before its template shows, prepares for longer than a rate lasts and
+    // then completes its first nonce.
+    assert_eq!(rate(at(10_050)), Some(100), "between the two searches");
+    statistics.measured(at(10_100), None);
+    assert_eq!(rate(at(10_100)), None, "the old rate on a new search");
+    let mut sample = Sample::default();
+    sample.range();
+    assert_eq!(sample.completed(at(16_500)), None, "setup is no hashing");
+    assert_eq!(rate(at(16_500)), None, "no zero for a first nonce");
+    let measured = sample.completed(at(17_500));
+    assert_eq!(measured, Some(1));
+    statistics.measured(at(17_500), measured);
+    assert_eq!(rate(at(22_499)), Some(1));
+    assert_eq!(rate(at(22_500)), None, "an old sample is not a zero");
+}
+
+/// Less than one nonce a second is still not nothing, and neither setup nor
+/// the pause between two ranges on one parent lowers a rate.
+#[test]
+fn a_sample_counts_only_the_time_spent_hashing() {
+    use crate::mining::host::Sample;
+
+    let start = Instant::now();
+    let at = |ms: u64| start + Duration::from_millis(ms);
+    let mut slow = Sample::default();
+    assert_eq!(slow.completed(at(0)), None);
+    assert_eq!(slow.completed(at(4_000)), Some(1));
+
+    // Two ranges of 600 ms each with a pause of a minute between them.
+    let mut short = Sample::default();
+    let mut rates = Vec::new();
+    for first in [0, 60_000] {
+        short.range();
+        rates.extend((0..=60).filter_map(|step| short.completed(at(first + step * 10))));
+    }
+    assert_eq!(rates, [100]);
+    assert_eq!(short.short(), None, "a full sample stands");
+}
+
+/// A search that finds its block within a second still has a speed.
+#[test]
+fn a_short_search_has_a_rate_once_it_ends() {
+    use crate::mining::host::Sample;
+
+    let start = Instant::now();
+    let mut sample = Sample::default();
+    assert_eq!(sample.short(), None, "nothing completed");
+    assert_eq!(sample.completed(start), None);
+    assert_eq!(sample.short(), None, "one nonce is no sample");
+    for step in 1..=30u64 {
+        let now = start + Duration::from_millis(step * 10);
+        assert_eq!(sample.completed(now), None);
+    }
+    assert_eq!(sample.short(), Some(100));
+}

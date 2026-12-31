@@ -9,9 +9,12 @@ approval in a scratch HOME so the real ~/.nacre stays untouched.
 With --principal and --operations it also writes the CLI selection
 (cli.json) and one multi-operation grant row (grants.json, operations
 sorted). With --payout it writes the host mining configuration (mining.json).
+With --definition it installs genesis.nbe and parameters.nbe from a disposable
+test definition written by test_definition.py (the same catalog objects) instead
+of the trace's own.
 
 Usage: prepare_node.py --repo REPO --tokenizer DIR --home HOME --data DATA
-           [--principal LABEL --operations A,B,...] [--payout HEX]
+           [--principal LABEL --operations A,B,...] [--payout HEX] [--definition DIR]
 """
 import argparse
 import hashlib
@@ -44,6 +47,7 @@ def main():
     parser.add_argument("--principal")
     parser.add_argument("--operations")
     parser.add_argument("--payout")
+    parser.add_argument("--definition")
     args = parser.parse_args()
 
     trace_dir = os.path.join(args.repo, "spec", "traces")
@@ -61,6 +65,11 @@ def main():
         if len(found) != 1:
             sys.exit(f"expected one {kind}")
         single[kind] = bytes.fromhex(found[0]["nbe"])
+    genesis_id = [o["id"] for o in objects if o["type"] == "Genesis"][0]
+    if args.definition:
+        single["Genesis"] = open(os.path.join(args.definition, "genesis.nbe"), "rb").read()
+        single["ParameterTable"] = open(os.path.join(args.definition, "parameters.nbe"), "rb").read()
+        genesis_id = json.load(open(os.path.join(args.definition, "definition.json")))["genesis"]
 
     private_dir(args.data)
     data = os.path.realpath(args.data)
@@ -95,7 +104,6 @@ def main():
     if args.payout:
         mining = {"version": 1, "payout": args.payout}
         private_file(os.path.join(config, "mining.json"), json.dumps(mining).encode())
-    genesis_id = [o["id"] for o in objects if o["type"] == "Genesis"][0]
     print(json.dumps({"data": data, "home": args.home, "catalog_objects": count, "genesis": genesis_id,
                       "network": network}))
 

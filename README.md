@@ -85,7 +85,7 @@ The project publishes the network definition here. Join only the network named i
 - **Genesis hash:** `74b06e8b0cf168058703709ca3b620ec76dc64d9ca5f3da4515aae0fb2de1ab2`
 - **Network:** 1, fork 0, profile `nacre`, founded 2026-12-30 at 09:22 UTC (time 1798622520000 ms), with the starting
   work measured for 1,600 hashes per second; from the first block on, work follows the hash power all miners bring
-- **Bundle:** the release asset `nacre-network-bundle` of [v0.0.12](https://github.com/Trac-Systems/nacre/releases/tag/v0.0.12),
+- **Bundle:** the release asset `nacre-network-bundle` of [v0.0.13](https://github.com/Trac-Systems/nacre/releases/tag/v0.0.13),
   a tar archive with SHA-256 `20a169e9b6ccc7636ef38a208f2ac58d24e4884d519d2103989f12e1922f9cea`. Its inventory is the
   asset `nacre-network-bundle.inventory.json`, SHA-256 `ad69adc8daeb584f216e8f120df2051786d94bc4d3e7b64057f0df9879d51ab0`.
 - **Source revision:** `8ce3c794a6dbd46ae5e560234075ce4a481b0a391a46f04b16d87c1b961b165f`
@@ -93,7 +93,7 @@ The project publishes the network definition here. Join only the network named i
   `352c97de5427ad53a359468ef26b56a216c2270648e20bf2688a49cbcc266a53`), whose work adjusted only every 120 blocks, and
   the earlier ones founded with v0.0.6 (genesis `edb60f4acc676ba6bc96e495a2f964941642d847772a5e6b60e23a640980b5da`) and
   v0.0.3 (genesis `7ae0088135dacebda0dd2f6b19d6637115b286a8d078e6c8ea22ac58347c7a72`). All three are retired. On Linux
-  and macOS a node still on one of them moves over by itself when it starts with v0.0.12: it checks this bundle against
+  and macOS a node still on one of them moves over by itself when it starts with v0.0.12 or later: it checks this bundle against
   the pins built into the release, keeps its keys, wallet, approvals and settings, keeps the old chain in a private
   sibling folder and starts on this network with a fresh balance. On Windows the node refuses to start on a retired
   network; provision this bundle into an emptied data folder as below.

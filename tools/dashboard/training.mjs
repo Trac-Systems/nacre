@@ -7,6 +7,8 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
 const kept = readFileSync(new URL('./training/answers.json', import.meta.url), 'utf8');
+/** One report in each state, newest first as the node lists them. The unit test reads the same file. */
+const reported = readFileSync(new URL('./training/reports.jsonl', import.meta.url), 'utf8').trim().split('\n').map(line => JSON.parse(line)).reverse();
 /** The page confirms these like a payment. */
 export const TRAINING = ['work/training-control', 'work/source-add', 'work/source-decide'];
 
@@ -17,10 +19,10 @@ export function training(scene) {
   const { status, history, sources } = JSON.parse(kept);
   const empty = scene === 'empty';
   const self = {
-    status, history: empty ? [] : history, sources: empty ? [] : sources, silent: 0,
-    pages: { 'work/training-history': () => self.history, 'work/data-sources': () => self.sources },
+    status, history: empty ? [] : history, sources: empty ? [] : sources, reports: empty ? [] : structuredClone(reported), silent: 0,
+    pages: { 'work/training-history': () => self.history, 'work/training-reports': () => self.reports, 'work/data-sources': () => self.sources },
     single: {
-      'work/training-status': () => ({ control: self.status.control, models: self.status.models, loop: empty || !self.status.loop ? null : { ...self.status.loop, written: String(Date.now() - 20000 - self.silent * 60000) } }),
+      'work/training-status': () => ({ control: self.status.control, models: self.status.models, ...self.aim, loop: empty || !self.status.loop ? null : { ...self.status.loop, written: String(Date.now() - 20000 - self.silent * 60000) } }),
       'work/training-control': ({ run, max_memory = null, steering }) => { self.status.control = { run, max_memory, steering }; return { accepted: true }; },
       'work/source-add': input => {
         if (!input.url.startsWith('https://')) refuse('invalid-argument', 'The request is invalid.');

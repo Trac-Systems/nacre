@@ -362,7 +362,7 @@ fn the_log_names_a_relayed_peer_relayed() {
         };
         observe(&network.0, 0, event);
     }
-    let (items, _) = network.logs(10, None).unwrap();
+    let (items, _) = network.logs(None, 10, None).unwrap();
     let texts: Vec<_> = items
         .iter()
         .filter_map(|item| item.get("text").and_then(Value::as_str))

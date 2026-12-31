@@ -277,6 +277,18 @@ pub(super) fn approved_scope(config: &Root, subject: &Subject) -> Result<Scope, 
     scope.ok_or_else(|| Code::PermissionDenied.into())
 }
 
+/// The subject's standing policy row allows every named operation.
+pub(super) fn check_standing(
+    config: &Root,
+    subject: &Subject,
+    operations: &[&str],
+) -> Result<(), Code> {
+    let approved = approved_scope(config, subject).map_err(request_code)?;
+    operations
+        .iter()
+        .try_for_each(|operation| approved.authorize(operation))
+}
+
 fn check_policy_with_budget(
     config: &Root,
     subject: &Subject,

@@ -241,6 +241,9 @@ impl Samples {
                 (_, "At") => self.at.clone(),
                 (_, "Select") => select.clone(),
                 (_, "Budget") => budget.clone(),
+                (_, "TrainingRoom") => json!({
+                    "memory_bytes":"1","storage_bytes":"1","device_millis":"1","evaluation_millis":"0"
+                }),
                 (_, "Price") => json!({"price_in":"0","price_out":"0"}),
                 (_, "Submit" | "TransferSubmit") => {
                     let valid_until = if name == "chain/dispute" {
@@ -1149,6 +1152,7 @@ fn check_mcp_without_decisions(
         let input = samples.request(row);
         let expected = match name {
             "chain/head" | "model/info" | "model/versions" => routes.expected(Surface::Unix, row),
+            "work/edit-capacity" => "permission-denied",
             // These answer only the dashboard's own browser session.
             "approval/list" | "approval/show" | "approval/approve" | "approval/deny" => "not-found",
             "wallet/new-account" | "work/mining-setup" | "work/mining-start"

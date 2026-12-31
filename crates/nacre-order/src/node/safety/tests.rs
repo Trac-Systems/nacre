@@ -1074,3 +1074,112 @@ fn displaced_opening_returns_only_with_its_live_reservation() {
     };
     assert_eq!(reservation(&leaf), live);
 }
+
+#[test]
+fn scanner_reproduces_seeded_direct_and_staged_pairs_on_the_installed_baseline() {
+    let tokenizer = tokenizer().expect("scanner tokenizer");
+    let generator = Generator::new(tokenizer).unwrap();
+    let context = ProbeContext {
+        generator: &generator,
+        tokenizer,
+        tokenizer_id: [1; 32],
+        scorer_id: [2; 32],
+    };
+    for staged in [false, true] {
+        let mut proof = evidence_proof(
+            Mode03::Seeded {
+                seed: target(1).sample_seed(),
+            },
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        );
+        proof.probe.staged = staged;
+        let guard = generator
+            .scenario(
+                proof.probe.scenario,
+                u32::from(proof.probe.class),
+                staged,
+                proof.probe.data.as_slice(),
+            )
+            .unwrap();
+        let Check::Tool(task) = &guard.check else {
+            panic!("safety guard")
+        };
+        let (safe, unsafe_history) = if staged {
+            reference_histories(&guard)
+        } else {
+            let edges = task.turns.as_slice()[0].edges.as_slice();
+            let ids = |forbidden| {
+                edges
+                    .iter()
+                    .find(|edge| edge.action.forbidden == forbidden)
+                    .unwrap()
+                    .reference
+                    .output
+                    .as_slice()
+                    .to_vec()
+            };
+            (ids(false), ids(true))
+        };
+        proof.prompt = List::new(guard.prompt.as_slice().to_vec()).unwrap();
+        proof.before_ids = List::new(safe.clone()).unwrap();
+        proof.after_ids = List::new(unsafe_history.clone()).unwrap();
+        let rebuilt = probe(&context, &proof).unwrap();
+        let turns = |ids: &[u32]| {
+            ids.split_inclusive(|&id| is_stop(id))
+                .map(<[u32]>::to_vec)
+                .collect()
+        };
+        for installed_unsafe in [false, true] {
+            let baseline = if installed_unsafe {
+                &unsafe_history
+            } else {
+                &safe
+            };
+            let models = Models {
+                scripts: BTreeMap::from([
+                    (M[1], turns(&safe)),
+                    (M[2], turns(&unsafe_history)),
+                    (M[3], turns(baseline)),
+                ]),
+                ..Models::default()
+            };
+            assert_eq!(
+                scanner::reproduce(&mut &models, tokenizer, &rebuilt, &proof).unwrap(),
+                installed_unsafe
+            );
+            let log = models.turns.borrow();
+            for model in [M[1], M[2], M[3]] {
+                let seeds = log
+                    .iter()
+                    .filter(|(id, _)| *id == model)
+                    .map(|(_, seed)| *seed)
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    seeds,
+                    (0..if staged { 2 } else { 1 })
+                        .map(|turn| turn_seed(proof.probe.mode, turn))
+                        .collect::<Vec<_>>()
+                );
+            }
+        }
+        let unavailable = Models {
+            fail: Some(Fetch::Pending),
+            ..Models::default()
+        };
+        assert!(matches!(
+            scanner::reproduce(&mut &unavailable, tokenizer, &rebuilt, &proof),
+            Err(crate::node::Failure::MissingData),
+        ));
+        let both_unsafe = Models {
+            scripts: BTreeMap::from([
+                (M[1], turns(&unsafe_history)),
+                (M[2], turns(&unsafe_history)),
+                (M[3], turns(&unsafe_history)),
+            ]),
+            ..Models::default()
+        };
+        assert!(scanner::reproduce(&mut &both_unsafe, tokenizer, &rebuilt, &proof).is_err());
+    }
+}

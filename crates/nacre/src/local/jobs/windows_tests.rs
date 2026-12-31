@@ -88,6 +88,8 @@ pub(super) fn fixture_record() -> Record {
         collection: None,
         imported: None,
         verified_build: false,
+        teacher_review: None,
+        teacher_check: None,
         follows_branch: false,
         chat: false,
         check_has_tips: false,

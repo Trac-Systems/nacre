@@ -204,6 +204,13 @@ impl Queue {
     }
 }
 
+#[cfg(all(test, unix))]
+thread_local! {
+    /// The next replacement of this record fails at its rename, once.
+    pub(crate) static FAIL_RENAME: std::cell::Cell<Option<&'static str>> =
+        const { std::cell::Cell::new(None) };
+}
+
 // The framing files and cached copies share one exclusively held private
 // directory. A failed durable replacement closes this handle to further writes.
 struct Store {
@@ -300,7 +307,18 @@ impl Store {
             fs::remove_file(&temp)?;
             return Err(error);
         }
-        let renamed = fs::rename(&temp, self.path.join(name))
+        #[cfg(all(test, unix))]
+        let renamed = match FAIL_RENAME.get() {
+            Some(record) if record == name => {
+                FAIL_RENAME.set(None);
+                Err(io::Error::other("rename failed"))
+            }
+            _ => Ok(()),
+        };
+        #[cfg(not(all(test, unix)))]
+        let renamed = Ok(());
+        let renamed = renamed
+            .and_then(|()| fs::rename(&temp, self.path.join(name)))
             .and_then(|()| sync_directory(&self.directory).map(|_| ()));
         if let Err(error) = renamed {
             self.failed = true;
@@ -643,17 +661,20 @@ impl Retry {
         if let Some(mut file) = self.store.read("archive", identity.len() as u64)? {
             let mut stored = [0; 16];
             file.read_exact(&mut stored)?;
-            if identity != stored {
-                return Err(Error::Domain);
+            if identity == stored {
+                return Ok(());
             }
-        } else {
-            if !self.queue.candidates.is_empty() {
-                return Err(Error::Incomplete);
+            if !self.queue.candidates.is_empty() || !self.queue.genesis.is_empty() {
+                return Err(Error::ArchiveIdentity {
+                    stored,
+                    current: identity,
+                });
             }
-            self.store
-                .replace("archive", |file| Ok(file.write_all(&identity)?))?;
+        } else if !self.queue.candidates.is_empty() {
+            return Err(Error::Incomplete);
         }
-        Ok(())
+        self.store
+            .replace("archive", |file| Ok(file.write_all(&identity)?))
     }
 
     fn save(&mut self, queue: Queue) -> Result<(), Error> {
@@ -685,6 +706,12 @@ impl Retry {
 
     pub(crate) fn waiters(&self) -> impl Iterator<Item = Waiter> + '_ {
         self.queue.waiters()
+    }
+
+    /// Whether a failed durable replacement closed the store to writes for
+    /// this session. No later request can be issued.
+    pub(crate) fn failed(&self) -> bool {
+        self.store.failed
     }
 
     pub(crate) fn jobs(&self) -> impl Iterator<Item = u64> + '_ {

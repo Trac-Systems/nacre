@@ -1,13 +1,16 @@
 # systemd unit template for the contributor loop on the training machine.
 # Replace @USER@, @PYTHON@, @LOOP@ (this directory), @CONFIG@, @DATA@ (the
-# node data root) and @WORK@ (the loop's work directory), and choose the caps
+# node data root), @WORK@, @OUTPUT@ (the private teacher output root),
+# and @EXPORT@ (the approved export root). Set @STOP_TIMEOUT@ to allow an
+# in-flight request or preparation to finish. Choose the caps
 # for this machine: @MEMORY@ (about half your RAM) and @CPU@ (the cores the
 # loop may use x 100%). Then:
 #   install -m 0644 nacre-contributor.service /etc/systemd/system/
 #   systemctl daemon-reload && systemctl enable --now nacre-contributor
-# The caps hold the whole group (daemon, trainer, evaluator and any external signer).
+# The caps apply to the daemon, producer, preparer, trainer and evaluator.
+# Set the source policy, model credentials and dedicated grant before starting.
 [Unit]
-Description=Nacre contributor loop (train, check, submit)
+Description=Nacre contributor loop (produce, train, check, file)
 After=network-online.target
 Wants=network-online.target
 
@@ -17,8 +20,8 @@ User=@USER@
 ExecStart=@PYTHON@ -I @LOOP@/loop.py daemon --config @CONFIG@
 Restart=always
 RestartSec=30
-KillMode=control-group
-TimeoutStopSec=120
+KillMode=mixed
+TimeoutStopSec=@STOP_TIMEOUT@
 MemoryMax=@MEMORY@
 MemorySwapMax=0
 CPUQuota=@CPU@
@@ -27,7 +30,7 @@ IOSchedulingClass=idle
 CPUSchedulingPolicy=batch
 NoNewPrivileges=yes
 PrivateTmp=yes
-ReadWritePaths=@DATA@ @WORK@
+ReadWritePaths=@DATA@ @WORK@ @OUTPUT@ @EXPORT@
 UMask=0077
 
 [Install]

@@ -42,16 +42,19 @@ const BAD: Error = Error::InvalidValue("local Wire framing");
 pub(in crate::local) enum Owner {
     Action,
     Key,
+    LayerRef,
     Mode,
     PendingRecovery,
     Plan,
     Proof,
     PublicKey,
+    Region,
     Release,
     Sig,
     Slice,
     Sponsor,
     TabOpen,
+    Target,
 }
 
 impl Owner {
@@ -59,16 +62,19 @@ impl Owner {
         Some(match name {
             "Action" => Self::Action,
             "Key" => Self::Key,
+            "LayerRef" => Self::LayerRef,
             "Mode03" => Self::Mode,
             "PendingRecovery" => Self::PendingRecovery,
             "Plan" => Self::Plan,
             "Proof" => Self::Proof,
             "PublicKey" => Self::PublicKey,
+            "Region" => Self::Region,
             "Release" => Self::Release,
             "Sig" => Self::Sig,
             "Slice" => Self::Slice,
             "Sponsor" => Self::Sponsor,
             "TabOpen" => Self::TabOpen,
+            "Target" => Self::Target,
             _ => return None,
         })
     }
@@ -77,16 +83,19 @@ impl Owner {
         match self {
             Self::Action => LARGE_TX_MAX,
             Self::Key => 2 + HYBRID_KEY,
+            Self::LayerRef => 5,
             Self::Mode => 33,
             Self::PendingRecovery => AUTH_RULE_MAX + 8,
             Self::Plan => PLAN_MAX,
             Self::Proof => 1 + 16 * HYBRID_SLH_SIG,
             Self::PublicKey => HYBRID_KEY,
+            Self::Region => nacre_store::Region::MAX_ENCODED_LEN,
             Self::Release => RELEASE_BYTES,
             Self::Sig => 2 + HYBRID_SLH_SIG,
             Self::Slice => 1 + 2 + 128,
             Self::Sponsor => 43 + AUTH_RULE_MAX,
             Self::TabOpen => 56 + 2 + HYBRID_KEY,
+            Self::Target => nacre_ledger::evidence::Target::MAX_ENCODED_LEN,
         }
     }
 
@@ -153,6 +162,11 @@ impl Owner {
         match self {
             Self::Action => action(reader),
             Self::Key => hybrid(reader, false),
+            Self::LayerRef => match u8::decode(reader)? {
+                0 => take(reader, 4),
+                1 => Ok(()),
+                _ => Err(BAD),
+            },
             Self::Mode => mode(reader),
             Self::PendingRecovery => {
                 auth_rule(reader, true, true)?;
@@ -161,6 +175,9 @@ impl Owner {
             Self::Plan => plan(reader),
             Self::Proof => proof(reader),
             Self::PublicKey => public_key(reader).map(|_| ()),
+            Self::Region => nacre_store::Region::decode_from(reader)
+                .map(|_| ())
+                .map_err(|_| BAD),
             Self::Release => release(reader),
             Self::Sig => hybrid(reader, true),
             Self::Slice => match u8::decode(reader)? {
@@ -177,6 +194,7 @@ impl Owner {
                 optional(reader, |r| auth_rule(r, true, true))
             }
             Self::TabOpen => tab_open(reader),
+            Self::Target => nacre_ledger::evidence::Target::decode(reader).map(|_| ()),
         }
     }
 }

@@ -68,7 +68,7 @@ impl Request {
     }
 
     pub(super) fn check<D>(&self, pin: &ReadPin<'_, D>) -> Result<()> {
-        owners::codec(self.kind)?.check_length(&Context::from_pin(pin, None), self.bytes)
+        Imported(import_kind(self.kind)?).check_bytes(pin, self.bytes)
     }
 }
 
@@ -108,6 +108,27 @@ impl Imported {
 
     pub(super) fn has_endpoint(self) -> bool {
         self.0.endpoint.is_some()
+    }
+
+    fn check_bytes<D>(self, pin: &ReadPin<'_, D>, bytes: u64) -> Result<()> {
+        if self.kind() == "EditPayload" {
+            let limits = crate::local::training_host::prospective_edit_limits(pin)?;
+            crate::local::training_host::check_payload_bytes(bytes, limits.payload_bytes)?;
+        }
+        self.0.check_length(&Context::from_pin(pin, None), bytes)
+    }
+
+    fn import_demand(
+        self,
+        limits: &nacre_edit::Limits,
+        bytes: u64,
+        descriptor: u64,
+        publication: u64,
+    ) -> Result<Demand> {
+        if self.kind() == "EditPayload" {
+            return Demand::edit(limits, bytes, descriptor, publication);
+        }
+        Demand::checked(self.kind(), bytes, descriptor, publication)
     }
 
     fn resolve_endpoint<'a, S: CatalogSource, D: Clone>(
@@ -631,6 +652,23 @@ impl Demand {
             .ok_or(Code::LimitExceeded)?;
         Ok(Self { work, memory })
     }
+
+    fn edit(
+        limits: &nacre_edit::Limits,
+        bytes: u64,
+        descriptor: u64,
+        publication: u64,
+    ) -> Result<Self> {
+        let work = bytes
+            .checked_add(descriptor)
+            .and_then(|bytes| bytes.checked_mul(16))
+            .and_then(|work| work.checked_add(publication))
+            .ok_or(Code::LimitExceeded)?;
+        let memory = resources::edit_decode_memory(bytes, limits)?
+            .checked_add(descriptor)
+            .ok_or(Code::LimitExceeded)?;
+        Ok(Self { work, memory })
+    }
 }
 
 fn metadata_work(lengths: &[u64]) -> Result<u64> {
@@ -640,7 +678,125 @@ fn metadata_work(lengths: &[u64]) -> Result<u64> {
     records::publication_work(total)
 }
 
+#[derive(Default)]
+pub(in crate::local) struct BuildWorkspace {
+    pub(in crate::local) memory_cap: Option<u64>,
+    pub(in crate::local) retained: u64,
+    pub(in crate::local) deadline: Option<std::time::Instant>,
+}
+
+impl BuildWorkspace {
+    fn check_time(&self) -> Result<()> {
+        if self
+            .deadline
+            .is_some_and(|end| std::time::Instant::now() >= end)
+        {
+            return Err(Code::LimitExceeded);
+        }
+        Ok(())
+    }
+}
+
 impl Jobs {
+    fn limit_edit_workspace(
+        &self,
+        measured: Allowance,
+        allowance: &mut Allowance,
+        retained: u64,
+        cap: Option<u64>,
+    ) -> Result<()> {
+        let resident = if self.scoped_reopen {
+            measured
+                .memory
+                .checked_sub(allowance.memory)
+                .ok_or(Code::LimitExceeded)?
+        } else {
+            self.index.usage().resident()?
+        };
+        let memory = super::super::contributor::edit_memory(
+            &self.data,
+            measured.memory,
+            cap,
+            retained.checked_add(resident).ok_or(Code::LimitExceeded)?,
+        )?;
+        allowance.memory = allowance.memory.min(memory);
+        Ok(())
+    }
+
+    fn reserve_edit_disk(&self, principal: Hash, objects: &[u64], records: &[u64]) -> Result<()> {
+        let scope = records::principal_dir(&self.dir, principal, false)?;
+        resources::reserve_edit_disk(
+            self.objects.directory(),
+            objects,
+            scope.as_ref().unwrap_or(&self.dir),
+            records,
+        )
+    }
+
+    pub(in crate::local) fn preflight_edit_build<D>(
+        &self,
+        launch: &crate::agent::jobs::operation::Launch,
+        pin: &ReadPin<'_, D>,
+        reference: Reference,
+        review: Option<Hash>,
+        workspace: (Option<u64>, u64),
+    ) -> Result<()> {
+        let principal = principal_key(&launch.principal);
+        let job = Self::starting_record(
+            (launch.job, crate::agent::build::OPERATION).into(),
+            pin,
+            (launch.caps, 1),
+            (State::Running, None, &[], false),
+        )?;
+        let imported = Imported::build()?;
+        let (output, _) = imported.output(pin.at(), reference.id(), reference.bytes(), None)?;
+        let prepared = Record {
+            state: State::Prepared(output),
+            imported: Some(imported),
+            verified_build: true,
+            teacher_review: review,
+            ..job
+        };
+        let complete = Record {
+            state: State::Complete(output),
+            done: job.total,
+            ..prepared
+        };
+        let start = self.record_size(principal, job)?;
+        let prepare = self.record_size(principal, prepared)?.max(start);
+        let complete = self.record_size(principal, complete)?.max(prepare);
+        let mut allowance = self.allowance()?;
+        allowance.memory = super::super::contributor::edit_memory(
+            &self.data,
+            allowance.memory,
+            workspace.0,
+            workspace.1,
+        )?;
+        let scoped = self.read_index(principal, &mut allowance)?;
+        let index = scoped.as_ref().unwrap_or(&self.index);
+        index.check_start((principal, job.id))?;
+        let publication = metadata_work(&[start, prepare, complete])?;
+        let demand = Demand::edit(
+            &pin.edit_limits(),
+            reference.bytes(),
+            output.descriptor.bytes,
+            publication,
+        )?;
+        allowance.check(demand.work, demand.memory.max(complete))?;
+
+        // The source is already on disk. Two successive atomic saves can
+        // temporarily hold the old receipt and its replacement together.
+        self.reserve_edit_disk(
+            principal,
+            &[reference.bytes().max(1), output.descriptor.bytes],
+            &[
+                prepare,
+                complete,
+                u64::from(!index.has_principal(principal)),
+            ],
+        )
+    }
+
     /// Publish the exact EditPayload verified for an already running build.
     /// The caller holds the live read pin and an immutable, rewindable source.
     /// An identical receipt can recover the prepared result after reopening.
@@ -652,6 +808,25 @@ impl Jobs {
         pin: &ReadPin<'_, D>,
         payload: &VerifiedPayload,
         source: &mut (impl Read + Seek),
+    ) -> Result<Reference> {
+        self.accept_build_with_workspace(
+            principal,
+            node,
+            pin,
+            (binding, payload),
+            source,
+            BuildWorkspace::default(),
+        )
+    }
+
+    pub(in crate::local) fn accept_build_with_workspace<S: CatalogSource, D: Clone>(
+        &mut self,
+        principal: &str,
+        node: &Coordinator<S, D>,
+        pin: &ReadPin<'_, D>,
+        (binding, payload): (JobBinding, &VerifiedPayload),
+        source: &mut (impl Read + Seek),
+        workspace: BuildWorkspace,
     ) -> Result<Reference> {
         let principal = principal_key(principal);
         let scope = payload.scope();
@@ -683,13 +858,17 @@ impl Jobs {
             if job.state.active() && job.caps.expiry.is_some_and(|end| head >= end) {
                 return Err(Code::Expired);
             }
-            if !jobs.scoped_reopen {
-                allowance.memory -= jobs.index.usage().resident()?;
-            }
+            workspace.check_time()?;
+            jobs.limit_edit_workspace(
+                measured,
+                allowance,
+                workspace.retained,
+                workspace.memory_cap,
+            )?;
             jobs.accept_build_indexed(
                 key,
                 &live,
-                payload.edit_payload()?,
+                (payload.edit_payload()?, scope.teacher_review, workspace),
                 source,
                 measured,
                 allowance,
@@ -701,7 +880,7 @@ impl Jobs {
         &mut self,
         key: JobKey,
         pin: &ReadPin<'_, D>,
-        reference: Reference,
+        (reference, teacher_review, workspace): (Reference, Option<Hash>, BuildWorkspace),
         source: &mut (impl Read + Seek),
         measured: Allowance,
         allowance: &mut Allowance,
@@ -711,14 +890,14 @@ impl Jobs {
         let (principal, _) = key;
         let imported = Imported::build()?;
         let context = Context::from_pin(pin, None);
-        imported.0.check_length(&context, reference.bytes())?;
+        imported.check_bytes(pin, reference.bytes())?;
         let (output, descriptor) =
             imported.output(pin.at(), reference.id(), reference.bytes(), None)?;
         let artifact = output.descriptor.typed(ARTIFACT)?;
         if job
             .state
             .live_output()
-            .is_some_and(|expected| expected != output)
+            .is_some_and(|expected| expected != output || job.teacher_review != teacher_review)
         {
             return Err(Code::StaleReference);
         }
@@ -726,6 +905,7 @@ impl Jobs {
             state: State::Prepared(output),
             imported: Some(imported),
             verified_build: true,
+            teacher_review,
             ..job
         };
         let complete = Record {
@@ -748,8 +928,8 @@ impl Jobs {
                 .check(measured)?;
         }
         let publication = metadata_work(&[prepare_size, complete_size])?;
-        let demand = Demand::checked(
-            imported.kind(),
+        let demand = Demand::edit(
+            &context.edit_limits,
             reference.bytes(),
             artifact.bytes(),
             publication,
@@ -779,8 +959,8 @@ impl Jobs {
                 Err(Code::MissingData)
             };
         }
-        reserve_disk(
-            &self.dir,
+        self.reserve_edit_disk(
+            principal,
             &[
                 if have_payload {
                     0
@@ -788,10 +968,10 @@ impl Jobs {
                     reference.bytes().max(1)
                 },
                 if have_artifact { 0 } else { artifact.bytes() },
-                prepare_size,
-                complete_size,
             ],
+            &[prepare_size, complete_size],
         )?;
+        workspace.check_time()?;
         if prepare_size != 0 {
             self.save(principal, prepared, true, measured, allowance)?;
         }
@@ -814,6 +994,7 @@ impl Jobs {
                 .import(artifact, &mut descriptor.as_slice())?;
         }
         self.objects.sync_jobs()?;
+        workspace.check_time()?;
         #[cfg(test)]
         if std::mem::take(&mut self.fail_before_complete) {
             return Err(Code::Unavailable);
@@ -858,6 +1039,8 @@ impl Jobs {
             collection: None,
             imported: Some(imported),
             verified_build: false,
+            teacher_review: None,
+            teacher_check: None,
             follows_branch: false,
             chat: false,
             check_has_tips: false,
@@ -872,6 +1055,45 @@ impl Jobs {
                 records::size_with_work(principal, job, Some(&jobs.session), &mut allowance.work)?;
             let objects = jobs.objects.directory();
             let bindings = SourceBinding::directory(objects, false)?;
+            if request.kind == "EditPayload" {
+                jobs.limit_edit_workspace(measured, allowance, 0, None)?;
+                let (output, _) = imported.output(at, request.digest, request.bytes, None)?;
+                let prepared = Record {
+                    state: State::Prepared(output),
+                    done: job.total,
+                    ..job
+                };
+                let complete = Record {
+                    state: State::Complete(output),
+                    ..prepared
+                };
+                let prepare_size = jobs.record_size(principal, prepared)?.max(record_size);
+                let complete_size = jobs.record_size(principal, complete)?.max(prepare_size);
+                jobs.growth(key, complete_size)?.check(measured)?;
+                let publication = metadata_work(&[record_size, prepare_size, complete_size])?;
+                let demand = Demand::edit(
+                    &pin.edit_limits(),
+                    request.bytes,
+                    output.descriptor.bytes,
+                    publication,
+                )?;
+                allowance.check(demand.work, demand.memory.max(complete_size))?;
+                jobs.reserve_edit_disk(
+                    principal,
+                    &[
+                        request.bytes,
+                        request.bytes,
+                        output.descriptor.bytes,
+                        BINDING_BYTES as u64,
+                        u64::from(bindings.is_none()),
+                    ],
+                    &[
+                        prepare_size,
+                        complete_size,
+                        u64::from(!jobs.index.has_principal(principal)),
+                    ],
+                )?;
+            }
             reserve_disk(
                 &jobs.dir,
                 &[
@@ -960,6 +1182,10 @@ impl Jobs {
         let entry = self.entry(key)?;
         let job = entry.record;
         let (imported, pin) = live_import(job, binding, node)?;
+        let edit = imported.kind() == "EditPayload";
+        if edit {
+            self.limit_edit_workspace(measured, allowance, 0, None)?;
+        }
         let (pin, expected) = if let State::Prepared(output) = job.state {
             (pin, output.page)
         } else {
@@ -1024,13 +1250,13 @@ impl Jobs {
         .max(intent_size);
         self.growth(key, complete_size)?.check(measured)?;
         let publication = metadata_work(&[running_size, intent_size, complete_size])?;
-        let demand = Demand::checked(
-            imported.kind(),
+        let demand = imported.import_demand(
+            &context.edit_limits,
             job.total,
             descriptor.len() as u64,
             publication,
         )?;
-        let completion = completion_demand(imported, output, complete_size)?;
+        let completion = completion_demand(imported, output, complete_size, &context.edit_limits)?;
         let stage_work = demand
             .work
             .checked_sub(verified_source_work)
@@ -1069,21 +1295,25 @@ impl Jobs {
                 result => result?,
             }
         }
-        reserve_disk(
-            &self.dir,
-            &[
-                if have_page { 0 } else { job.total.max(1) },
-                job.total.max(1),
-                if have_descriptor {
-                    0
-                } else {
-                    output.descriptor.bytes
-                },
-                running_size,
-                if prepared { 0 } else { intent_size },
-                complete_size,
-            ],
-        )?;
+        let object_lengths = [
+            if have_page { 0 } else { job.total.max(1) },
+            job.total.max(1),
+            if have_descriptor {
+                0
+            } else {
+                output.descriptor.bytes
+            },
+        ];
+        let record_lengths = [
+            running_size,
+            if prepared { 0 } else { intent_size },
+            complete_size,
+        ];
+        if edit {
+            self.reserve_edit_disk(principal, &object_lengths, &record_lengths)?;
+        } else {
+            reserve_disk(&self.dir, &[object_lengths, record_lengths].concat())?;
+        }
 
         if !have_page {
             let input = source.as_deref_mut().ok_or(Code::MissingData)?;
@@ -1150,6 +1380,10 @@ impl Jobs {
         self.with_writable_index(principal, |jobs, measured, allowance| {
             let job = jobs.entry((principal, binding.id))?.record;
             let (imported, pin) = live_import(job, binding, node)?;
+            let edit = imported.kind() == "EditPayload";
+            if edit {
+                jobs.limit_edit_workspace(measured, allowance, 0, None)?;
+            }
             let manifest = imported.manifest(&pin, allowance)?;
             let context = Context::from_pin(&pin, manifest.as_ref());
             let State::Prepared(output) = job.state else {
@@ -1160,7 +1394,7 @@ impl Jobs {
                 ..job
             };
             let size = jobs.record_size(principal, complete)?;
-            let demand = completion_demand(imported, output, size)?;
+            let demand = completion_demand(imported, output, size, &context.edit_limits)?;
             allowance.check(demand.work, demand.memory)?;
             allowance.charge(demand.work - metadata_work(&[size])?, demand.memory)?;
             let scope = job.scope(principal);
@@ -1187,14 +1421,21 @@ impl Jobs {
                 jobs.objects
                     .retain_imported_item_proof(owner, &pin, reference, &mut file)?;
             } else {
-                let mut general = jobs.objects.scoped(owner, &pin, manifest.as_ref());
-                match general.resolve(imported.kind(), reference) {
-                    Ok(_) => {}
-                    Err(Code::NotFound) => {
-                        reserve_disk(&jobs.dir, &[output.page.bytes.max(1), size])?;
-                        general.import(reference, &mut file)?;
-                    }
+                let general = jobs.objects.scoped(owner, &pin, manifest.as_ref());
+                let present = match general.resolve(imported.kind(), reference) {
+                    Ok(_) => true,
+                    Err(Code::NotFound) => false,
                     Err(code) => return Err(code),
+                };
+                if !present {
+                    if edit {
+                        jobs.reserve_edit_disk(principal, &[output.page.bytes.max(1)], &[size])?;
+                    } else {
+                        reserve_disk(&jobs.dir, &[output.page.bytes.max(1), size])?;
+                    }
+                    jobs.objects
+                        .scoped(owner, &pin, manifest.as_ref())
+                        .import(reference, &mut file)?;
                 }
             }
             jobs.objects.sync_jobs()?;
@@ -1248,11 +1489,16 @@ impl Jobs {
     }
 }
 
-fn completion_demand(imported: Imported, output: Output, record_bytes: u64) -> Result<Demand> {
+fn completion_demand(
+    imported: Imported,
+    output: Output,
+    record_bytes: u64,
+    limits: &nacre_edit::Limits,
+) -> Result<Demand> {
     let verification = ReadCost::checked(output, false, 0)?;
     // The owner allowance includes verifying the job copy and publishing or
     // verifying the same bytes in the general reference scope.
-    let owner = imported.verification_demand(output.page.bytes)?;
+    let owner = imported.import_demand(limits, output.page.bytes, 0, 0)?;
     let publication = metadata_work(&[record_bytes])?;
     Ok(Demand {
         work: verification
@@ -1288,9 +1534,7 @@ fn live_import<S: CatalogSource, D: Clone>(
     let Some(imported) = job.imported.filter(|_| !job.verified_build) else {
         return Err(Code::InvalidArgument);
     };
-    imported
-        .0
-        .check_length(&Context::from_pin(&pin, None), job.total)?;
+    imported.check_bytes(&pin, job.total)?;
     Ok((imported, pin))
 }
 
@@ -1669,9 +1913,13 @@ mod tests {
                 let prepare_size = jobs.record_size(key, prepared).unwrap();
                 let complete_size = jobs.record_size(key, complete).unwrap();
                 let work = metadata_work(&[prepare_size, complete_size]).unwrap();
-                let demand =
-                    Demand::checked("EditPayload", reference.bytes(), artifact.bytes(), work)
-                        .unwrap();
+                let demand = Demand::edit(
+                    &pin.edit_limits(),
+                    reference.bytes(),
+                    artifact.bytes(),
+                    work,
+                )
+                .unwrap();
                 let memory = jobs.index.usage().resident().unwrap() + demand.memory;
                 let blocks = [
                     reference.bytes(),
@@ -2420,7 +2668,9 @@ mod tests {
                 + (source.path.len() + source.kind.len() + 3 * size_of::<u64>() + size_of::<Hash>())
                     as u64;
             let stage = 16 * (job.total + descriptor.len() as u64) + metadata;
-            let completion = completion_demand(imported, output, complete).unwrap();
+            let completion =
+                completion_demand(imported, output, complete, &nacre_edit::Limits::default())
+                    .unwrap();
             let work = stage.max(completion.work) + binding_work;
             let memory = 32 * descriptor.len() as u64 + 32768;
             let lengths = [

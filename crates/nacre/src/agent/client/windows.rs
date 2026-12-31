@@ -126,12 +126,16 @@ impl Client {
         Ok((child, input, output))
     }
 
+    /// One request. The caller keeps its holder lease until this returns,
+    /// and `wait` returns only once the child's job is empty or its
+    /// termination failed, so the lease outlives the child.
     pub(super) fn exchange(
         &self,
         job: &Job,
         body: &[u8],
         route: &Route<'_>,
         idempotency: &str,
+        _holder: &Holder,
         stopped: impl Fn(bool) -> bool,
     ) -> Result<PipeReply> {
         let timeout = Duration::from_secs(job.timeout_seconds);

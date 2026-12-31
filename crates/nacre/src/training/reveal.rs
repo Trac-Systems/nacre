@@ -359,9 +359,7 @@ impl<'a, D: Clone> Checked<'a, D> {
             return Err(Error::Signals);
         }
         let edit = self.head.training_landing(self.context.start)?.limits;
-        if u128::from(length) > edit.payload_bytes.min(edit.block_payload_bytes) {
-            return Err(nacre_edit::Error::Limit("payload bytes").into());
-        }
+        super::commit::check_payload_size(length, &edit, 0, 0)?;
         allowance.charge(opening_demand(
             inputs.registration.len(),
             inputs.signed.len(),
@@ -385,8 +383,8 @@ impl<'a, D: Clone> Checked<'a, D> {
         if actual_payload != core.payload {
             return Err(TrialError::Opening.into());
         }
-        let derived =
-            EditPayload::decode(&payload, &edit)?.declaration(self.context.start - 1, &edit)?;
+        let derived = EditPayload::read_sized(payload.as_ref(), length, &edit)?
+            .declaration(self.context.start - 1, &edit)?;
         let binding = RevealBinding {
             context: self.context,
             commit: self.registration.id,
@@ -593,6 +591,14 @@ pub(crate) fn decode_registration<'a>(
     bytes: &'a [u8],
     limits: &Limits,
 ) -> Result<(CommitmentCore<'a>, Declaration, &'a [u8]), Error> {
+    let (core, declaration, wire, _) = decode_registration_with_repair(bytes, limits)?;
+    Ok((core, declaration, wire))
+}
+
+pub(crate) fn decode_registration_with_repair<'a>(
+    bytes: &'a [u8],
+    limits: &Limits,
+) -> Result<(CommitmentCore<'a>, Declaration, &'a [u8], bool), Error> {
     let mut reader = Reader::new(bytes);
     let mut declaration = None;
     let mut decode = |reader: &mut Reader<'a>| {
@@ -601,20 +607,22 @@ pub(crate) fn decode_registration<'a>(
     };
     // A version 8 core keeps its pledge terms in the signed bytes. An
     // unknown leading u16 fails the version check of the prepared form.
-    let core = if super::pledged(bytes) {
-        super::pledged_view(&nacre_rules::PledgedCore::decode_prefix(
-            &mut reader,
-            &mut decode,
-        )?)
+    let (core, repair_only) = if super::pledged(bytes) {
+        let pledged = nacre_rules::PledgedCore::decode_prefix(&mut reader, &mut decode)?;
+        (super::pledged_view(&pledged), pledged.repair_only)
     } else {
         let version = super::claimed_version(bytes).unwrap_or_default();
-        CommitmentCore::decode_prefix_for(&mut reader, version, &mut decode)?
+        (
+            CommitmentCore::decode_prefix_for(&mut reader, version, &mut decode)?,
+            false,
+        )
     };
     let wire = &bytes[..bytes.len() - reader.remaining()];
     Ok((
         core,
         declaration.expect("decoded registration declaration"),
         wire,
+        repair_only,
     ))
 }
 
@@ -1032,6 +1040,16 @@ pub(crate) mod tests {
         delegated: bool,
         expected: Option<Hash>,
     ) -> Pending {
+        register_edit(node, start, delegated, expected, edit())
+    }
+
+    fn register_edit(
+        node: &mut Node<'_>,
+        start: u64,
+        delegated: bool,
+        expected: Option<Hash>,
+        edit: EditPayload,
+    ) -> Pending {
         let pin = node.read(Select::Head).unwrap();
         assert_eq!(pin.at().height + 1, start);
         let wire = pin.training_wire(start).unwrap();
@@ -1051,12 +1069,9 @@ pub(crate) mod tests {
         } else {
             Signer::Master
         };
-        let payload: Arc<[u8]> = edit().encode(&wire.edit).unwrap().into();
-        let declaration = edit()
-            .declaration(start - 1, &wire.edit)
-            .unwrap()
-            .encode(&wire.edit)
-            .unwrap();
+        let payload: Arc<[u8]> = edit.encode(&wire.edit).unwrap().into();
+        let declared = edit.declaration(start - 1, &wire.edit).unwrap();
+        let declaration = declared.encode(&wire.edit).unwrap();
         let context = TrainingContext {
             net: (attempt.net.network_id(), attempt.net.fork_id()),
             anchor: attempt.anchor,
@@ -1080,11 +1095,16 @@ pub(crate) mod tests {
             fee: 0,
             stamp: 0,
         };
-        let bits = (pin.parameters().value(6, "StampBits").unwrap()
-            + pin.parameters().value(6, "FreeBits").unwrap()) as u32;
+        let bits = pin.parameters().value(6, "StampBits").unwrap()
+            + pin.parameters().value(6, "FreeBits").unwrap()
+            + if declared.changes.is_empty() {
+                0
+            } else {
+                pin.parameters().value(6, "StructureBits").unwrap()
+            };
         let mut raw = loop {
             let raw = core.wire();
-            if nacre_rules::admission::stamp_passes(&raw, bits) {
+            if nacre_rules::admission::stamp_passes(&raw, bits as u32) {
                 break raw;
             }
             core.stamp = core.stamp.checked_add(1).unwrap();
@@ -1245,6 +1265,53 @@ pub(crate) mod tests {
         let (mut node, _) = base(&archive.0, &objects);
         let pending = register(&mut node, 1, false, None);
         test(&mut node, &archive.0, pending.id());
+    }
+
+    pub(crate) fn with_structural_registered_edit(test: impl FnOnce(&Node<'_>, Hash)) {
+        let archive = Scratch::new();
+        let objects = fixture_genesis_objects(repository()).unwrap();
+        let (mut node, _) = base(&archive.0, &objects);
+        let pin = node.read(Select::Head).unwrap();
+        let manifest = pin.manifest().unwrap();
+        let nacre_model::FeedForward::Dense { width } = manifest.config().layers[0].feed_forward
+        else {
+            panic!("expected a dense first layer");
+        };
+        let mut payload = edit();
+        payload.operations.insert(
+            0,
+            Op::Widen {
+                layer: nacre_edit::LayerRef::Main(0),
+                new_intermediate: width as u32 + 16,
+            },
+        );
+        let pending = register_edit(&mut node, 1, false, None, payload);
+        test(&node, pending.id());
+    }
+
+    pub(crate) fn with_large_registered_edit(test: impl FnOnce(&Node<'_>, Hash)) {
+        let archive = Scratch::new();
+        let objects = fixture_genesis_objects(repository()).unwrap();
+        let (mut node, _) = base(&archive.0, &objects);
+        let mut payload = edit();
+        payload.operations = (0..16_384)
+            .map(|row| Op::Replace {
+                dst: Region {
+                    tensor_id: 0,
+                    slot: None,
+                    axes: vec![
+                        Span {
+                            lo: row,
+                            hi: row + 1,
+                        },
+                        Span { lo: 0, hi: 1 },
+                    ],
+                },
+                values: vec![1.0f32.to_bits()],
+            })
+            .collect();
+        let pending = register_edit(&mut node, 1, false, None, payload);
+        test(&node, pending.id());
     }
 
     pub(crate) fn operation_opening(
@@ -2493,6 +2560,7 @@ pub(crate) mod tests {
                 height: 6,
                 index,
                 tx,
+                tx_version: 1,
             }))
         };
         assert!(matches!(

@@ -257,29 +257,46 @@ export function line({ label: name, unit, points }) {
   });
 }
 
-/** One value over the last minutes. `points`: { at, y } with the time in milliseconds. */
-export function trace({ label: name, unit, points, show = compact }) {
+/**
+ * One value over the last minutes. `points`: { at, y } with the time in
+ * milliseconds. A missing reading has a null `y`. The line stops there, and
+ * also where nothing was read for longer than `pause`, so it never joins two
+ * readings across time nobody measured.
+ */
+export function trace({ label: name, unit, points, show = compact, pause = 20000 }) {
   const [first, last] = [points[0].at, points.at(-1).at];
-  const ys = points.map(point => point.y);
+  const known = points.filter(point => point.y !== null);
+  const runs = [];
+  points.forEach((point, i) => {
+    if (point.y === null) return;
+    const before = points[i - 1];
+    if (!before || before.y === null || point.at - before.at > pause) runs.push([]);
+    runs.at(-1).push(point);
+  });
+  const said = ({ y }) => (y === null ? 'No reading' : show(y));
   return chart({
     label: name,
     height: 130,
-    table: { head: ['Time', unit], rows: points.map(point => [clock(point.at), show(point.y)]) },
+    table: { head: ['Time', unit], rows: points.map(point => [clock(point.at), said(point)]) },
     draw: (width, height) => {
       const right = width - 8;
-      const { y, parts } = frame({ width, height, left: LEFT, bottom: 22, high: Math.max(...ys) || 1, unit });
+      const { y, parts } = frame({ width, height, left: LEFT, bottom: 22, high: Math.max(...known.map(point => point.y)) || 1, unit });
       const x = at => LEFT + ((at - first) / (last - first || 1)) * (right - LEFT);
-      const path = points.map((point, i) => `${i ? 'L' : 'M'}${x(point.at)} ${y(point.y)}`).join('');
+      const spot = (point, r) => s('circle', { cx: x(point.at), cy: y(point.y), r, class: 'dot' });
       return [
         parts,
-        s('path', { d: `${path}V${y(0)}H${x(first)}z`, class: 'area' }),
-        s('path', { d: path, class: 'line' }),
-        s('circle', { cx: x(last), cy: y(ys.at(-1)), r: 4, class: 'dot' }),
+        runs.map(run => {
+          // A reading without a neighbor has no line, so it is a dot.
+          if (run.length === 1) return spot(run[0], 3);
+          const path = run.map((point, i) => `${i ? 'L' : 'M'}${x(point.at)} ${y(point.y)}`).join('');
+          return [s('path', { d: `${path}V${y(0)}H${x(run[0].at)}z`, class: 'area' }), s('path', { d: path, class: 'line' })];
+        }),
+        points.at(-1).y !== null && spot(points.at(-1), 4),
         label(LEFT, height - 4, clock(first)), label(right, height - 4, clock(last), 'end'),
         points.map((point, i) => {
           const from = i === 0 ? LEFT : (x(points[i - 1].at) + x(point.at)) / 2;
           const to = i === points.length - 1 ? width : (x(point.at) + x(points[i + 1].at)) / 2;
-          return hover(s('rect', { x: from, y: 0, width: Math.max(1, to - from), height, class: 'hit' }), [[unit, show(point.y)], [clock(point.at), '']]);
+          return hover(s('rect', { x: from, y: 0, width: Math.max(1, to - from), height, class: 'hit' }), [[unit, said(point)], [clock(point.at), '']]);
         }),
       ];
     },

@@ -238,6 +238,7 @@ pub(crate) struct ObjectStore {
     item_proof_limit: ProofUsage,
     // Keyed by principal, genesis and record ID.
     issued_records: BTreeMap<(Hash, Hash, Hash), IssuedRecord>,
+    pub(super) exam_inventory: super::exam_inventory::Cache,
     #[cfg(test)]
     publication_sync_error: Option<io::Error>,
 }
@@ -358,6 +359,7 @@ impl ObjectStore {
             item_proofs: Cell::new(None),
             item_proof_limit: ITEM_PROOF_LIMIT,
             issued_records: BTreeMap::new(),
+            exam_inventory: Default::default(),
             #[cfg(test)]
             publication_sync_error: None,
         })

@@ -4,6 +4,7 @@ use nacre_codec::{HashContext, h};
 use nacre_edit::{
     AdmissionLocks, CheckedDeclaration, Declaration, EditPayload, Limits, Prefix, TrialContext,
 };
+use nacre_order::node::{BountyTagCheck, BountyTagPlan, EditSafety, EditSafetyPin};
 use nacre_rules::{
     Formats, RuleSet,
     admission::ResourceCharge,
@@ -20,6 +21,7 @@ use crate::{
     agent::build,
     local::{
         branch,
+        capacity::{EditCapacity, payload_size},
         objects::{ObjectStore, Reference},
     },
 };
@@ -77,22 +79,56 @@ pub(crate) struct Allowance {
     /// edit engine. Logical buffer estimates are used for early admission.
     pub workspace: u64,
     pub verdict_bytes: u64,
+    shortfall: Option<Shortfall>,
+}
+
+#[derive(Clone, Copy)]
+struct Shortfall {
+    resource: &'static str,
+    required: u128,
+    available: u128,
 }
 
 impl Allowance {
     fn read(&mut self, bytes: u64) -> Result<()> {
-        self.read_bytes = self
-            .read_bytes
-            .checked_sub(u128::from(bytes))
-            .ok_or(Code::LimitExceeded)?;
+        let bytes = u128::from(bytes);
+        self.require("payload read work", bytes, self.read_bytes)?;
+        self.read_bytes -= bytes;
         Ok(())
     }
 
-    fn fit(&self, bytes: u128) -> Result<()> {
-        if bytes > u128::from(self.workspace) {
+    fn fit(&mut self, bytes: u128) -> Result<()> {
+        self.require("workspace", bytes, u128::from(self.workspace))
+    }
+
+    fn require(&mut self, resource: &'static str, required: u128, available: u128) -> Result<()> {
+        if required > available {
+            self.shortfall = Some(Shortfall {
+                resource,
+                required,
+                available,
+            });
             return Err(Code::LimitExceeded);
         }
         Ok(())
+    }
+
+    fn scoring_refusal(&mut self, occupied: u128, error: Unscored) -> Code {
+        let error = match error {
+            Unscored::Refused(error) => error,
+            Unscored::Code(code) => return code,
+        };
+        if let Failure::CapacityPending(report) = &error
+            && let Some(shortfall) = report.memory_shortfall.filter(|bytes| *bytes > 0)
+            && let Some(available) = report.available_memory
+        {
+            self.shortfall = Some(Shortfall {
+                resource: "workspace",
+                required: (occupied + available).saturating_add(shortfall),
+                available: occupied + available,
+            });
+        }
+        read_code(error)
     }
 
     fn check_input(
@@ -115,25 +151,26 @@ impl Allowance {
     }
 }
 
+#[cfg(test)]
 fn with_workspace<T>(
     host: &Budget,
     allowance: &mut Allowance,
     work: impl FnOnce(&mut Allowance) -> Result<T>,
 ) -> Result<T> {
     let _reservation = reserve(host, allowance.workspace)?;
-    let limit = usize::try_from(allowance.workspace).map_err(|_| Code::LimitExceeded)?;
-    measured_workspace(limit, || work(allowance)).0
+    Workspace::open(allowance)?.run(allowance, |allowance, _| work(allowance))
 }
 
+#[cfg(test)]
 fn measured_workspace<T, E: From<Code>>(
     limit: usize,
-    work: impl FnOnce() -> std::result::Result<T, E>,
+    work: impl FnOnce(&Scope) -> std::result::Result<T, E>,
 ) -> (std::result::Result<T, E>, usize) {
-    if !alloc::SUPPORTED {
+    if !alloc::SUPPORTED || !alloc::installed() {
         return (Err(Code::Unavailable.into()), 0);
     }
     let scope = Scope::new(limit);
-    let result = scope.run(work);
+    let result = scope.run(|| work(&scope));
     let peak = scope.peak();
     let result = if peak > scope.limit() {
         Err(Code::LimitExceeded.into())
@@ -141,6 +178,21 @@ fn measured_workspace<T, E: From<Code>>(
         result
     };
     (result, peak)
+}
+
+/// The 04 selector of the local edit replay. The founding catalog versions
+/// the whole definition set, so every file of a founding network carries
+/// the founding version while its edit payloads keep the current 04 replay
+/// grammar. A block checks those edits, whatever built them, without a
+/// selector: Grow only on a manifest 2 model, neutral structural rebase
+/// allowed. Selector 7 replays them the same way.
+fn edit_selector(parameters: &nacre_rules::ParameterTable, formats: &Formats) -> u16 {
+    let selector = formats.catalog()[4].version;
+    if parameters.is_founding() && selector == nacre_rules::FOUNDING_FORMAT_VERSION {
+        nacre_edit::D21D_EDIT_DEFINITION
+    } else {
+        selector
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -166,7 +218,7 @@ impl Terms {
             || rules.formats != formats.hash()
             || rules.parameters != parameters.hash()
         {
-            return Err(Code::Unverified);
+            return Err(Code::Unavailable);
         }
         if parameters.value(4, "Version") != Some(u128::from(nacre_edit::VERSION))
             || parameters.value(4, "Axes") != Some(3)
@@ -178,7 +230,11 @@ impl Terms {
             .height
             .checked_add(1)
             .ok_or(Code::InvalidArgument)?;
-        let training = pin.training_wire(start).map_err(read_code)?;
+        let capacity = EditCapacity::read(pin, start)?;
+        if capacity.rules != rules_id || capacity.release != pin.release() {
+            return Err(Code::Unavailable);
+        }
+        let training = capacity.wire;
         let parameter = |name| {
             parameters
                 .value(6, name)
@@ -195,7 +251,7 @@ impl Terms {
         let landing = end("TrialBlocks")?;
         let attempt = training.attempt;
         if attempt.anchor != pin.at().block_id || attempt.start != start {
-            return Err(Code::Unverified);
+            return Err(Code::Unavailable);
         }
         Ok(Self {
             context: TrialContext {
@@ -207,7 +263,7 @@ impl Terms {
                 last_inclusion: landing,
             },
             last_registration: close,
-            selector: formats.catalog()[4].version,
+            selector: edit_selector(parameters, formats),
             frozen: training.edit,
             unit: pin.unit_edit_limits(),
             commit_unit: parameters.value(6, "CommitBytes").ok_or(Code::Unverified)?,
@@ -245,6 +301,7 @@ impl Terms {
 
 /// A checked source and exact import receipt. A caller's Ref may identify
 /// these bytes but cannot supply provenance or a predicted base model.
+#[derive(Clone)]
 pub(crate) struct Check {
     source: Source,
     terms: Terms,
@@ -349,10 +406,34 @@ impl Check {
         terms: Terms,
         application: Application<'_>,
     ) -> Result<Verdict> {
+        let raw = self.load(
+            node,
+            objects,
+            allowance,
+            (&terms.frozen, application.limits(&terms.frozen)),
+        )?;
+        Verdict::from_assessment(assess(
+            &self.source.0.version,
+            &terms,
+            &raw,
+            declaration,
+            application,
+            allowance,
+            reviewed,
+        ))
+    }
+
+    /// The exact payload bytes of the receipt, read from the build's scope.
+    fn load<S: CatalogSource, D: Clone>(
+        &self,
+        node: &Coordinator<S, D>,
+        objects: &mut ObjectStore,
+        allowance: &mut Allowance,
+        (frozen, live): (&Limits, &Limits),
+    ) -> Result<Vec<u8>> {
         let bytes = self.reference.bytes();
-        if u128::from(bytes) > self.terms.frozen.payload_bytes {
-            return Err(Code::InvalidArgument);
-        }
+        payload_size(bytes, frozen, 0, 0)?;
+        payload_size(bytes, live, 0, 0)?;
         allowance.fit(u128::from(bytes))?;
         let build = node
             .read_on(self.receipt.snapshot(), Select::At(self.receipt.at))
@@ -378,19 +459,12 @@ impl Check {
         .map_err(|_| Code::LimitExceeded)?;
         object.copy_to(&mut raw)?;
         allowance.read(bytes)?;
-        if h(HashContext::EditPayload, &raw) != self.reference.id() {
+        if u64::try_from(raw.len()).ok() != Some(bytes)
+            || h(HashContext::EditPayload, &raw) != self.reference.id()
+        {
             return Err(Code::Unverified);
         }
-
-        Verdict::from_assessment(assess(
-            &self.source.0.version,
-            &terms,
-            &raw,
-            declaration,
-            application,
-            allowance,
-            reviewed,
-        ))
+        Ok(raw)
     }
 
     fn run_live<S: CatalogSource, D: Clone>(
@@ -398,31 +472,65 @@ impl Check {
         node: &Coordinator<S, D>,
         access: Access<'_>,
         objects: &mut ObjectStore,
-        (allowance, tips): (&mut Allowance, u128),
+        (allowance, tips, bounty): (&mut Allowance, u128, Option<Hash>),
         lookup: impl FnOnce(&Release) -> Result<Option<Arc<PinnedVersion>>>,
         reviewed: impl FnMut(Input) -> Option<ReviewedInput>,
     ) -> Result<PendingVerdict> {
+        self.prepare_live(node, access, objects, (allowance, tips), lookup, |_| {
+            OnNode { node, bounty }
+        })?
+        .finish(allowance, reviewed)
+    }
+
+    /// The part of a live check that reads the node: the live head, the
+    /// landing terms, the payload bytes and the panel's inputs. The
+    /// workspace's measured scope opens here and is held until
+    /// [`LiveCheck::finish`], which verifies the edit and scores its panel
+    /// without the node. The caller holds the workspace's reservation.
+    pub(in crate::local) fn prepare_live<S: CatalogSource, D: Clone, P: Panel>(
+        &self,
+        node: &Coordinator<S, D>,
+        access: Access<'_>,
+        objects: &mut ObjectStore,
+        (allowance, tips): (&mut Allowance, u128),
+        lookup: impl FnOnce(&Release) -> Result<Option<Arc<PinnedVersion>>>,
+        panel: impl FnOnce(&ReadPin<'_, D>) -> P,
+    ) -> Result<LiveCheck<P>> {
         let head = self
             .source
             .publish(node, access, |_| self.terms.live_head(node))?;
+        if self.receipt.teacher_review.is_some() && self.receipt.at != head.at() {
+            return Err(Code::StaleReference);
+        }
         let landing = head
             .training_landing(self.terms.context.start)
-            .map_err(read_code)?;
-        with_workspace(&self.source.0.host, allowance, |allowance| {
+            .map_err(|_| Code::Unavailable)?;
+        let checked = EditCapacity::read(&head, self.terms.context.start)?;
+        if checked.wire.edit != self.terms.frozen || checked.landing != landing.limits {
+            return Err(Code::Unavailable);
+        }
+        let workspace = Workspace::open(allowance)?;
+        let applied = workspace.run(allowance, |allowance, _| {
             if head.at().height < self.terms.context.start {
-                return self.run_at(
+                let raw = self.load(
                     node,
                     objects,
-                    None,
                     allowance,
-                    reviewed,
-                    self.terms,
-                    Application::Opening {
-                        minimum: self.minimum,
-                        limits: &landing.limits,
-                        forward: landing.forward,
-                    },
-                );
+                    (&self.terms.frozen, &landing.limits),
+                )?;
+                let parameter = |name| head.parameters().value(6, name);
+                let measure = self.receipt.teacher_review.map(|_| Measure {
+                    panel: panel(&head),
+                    at: head.at(),
+                    floor: parameter("Floor"),
+                    z_score: parameter("ZScore"),
+                });
+                return Ok(Applied::Opening {
+                    raw,
+                    limits: landing.limits,
+                    forward: landing.forward,
+                    measure,
+                });
             }
             if landing.last_structure_or_transition >= self.terms.context.start {
                 return Err(Code::StaleReference);
@@ -468,28 +576,35 @@ impl Check {
             // disposable prefix is applied at the next height of the live head.
             let mut terms = self.terms;
             terms.context.first_inclusion = head.at().height + 1;
-            let result = self.run_at(
+            let (writes, reads) = (collect(landing.writes)?, collect(landing.reads)?);
+            let raw = self.load(
                 node,
                 objects,
-                None,
                 &mut run_allowance,
-                reviewed,
-                terms,
-                Application::Landing {
-                    parent: &parent,
-                    limits: &landing.limits,
-                    forward: landing.forward,
-                    minimum: head.ledger().state().minimum,
-                    intervening_structure: false,
-                    writes: collect(landing.writes)?,
-                    reads: collect(landing.reads)?,
-                },
+                (&terms.frozen, &landing.limits),
             );
             allowance.read_bytes = run_allowance.read_bytes;
             allowance.lookups = run_allowance.lookups;
-            result
+            allowance.shortfall = run_allowance.shortfall;
+            Ok(Applied::Landing {
+                raw: raw?,
+                parent,
+                limits: landing.limits,
+                forward: landing.forward,
+                minimum: head.ledger().state().minimum,
+                writes,
+                reads,
+                terms: Box::new(terms),
+                allowance: run_allowance,
+            })
+        })?;
+        Ok(LiveCheck {
+            check: self.clone(),
+            head: head.snapshot(),
+            workspace,
+            applied,
+            tips,
         })
-        .map(|verdict| self.pending(head.snapshot(), verdict, tips))
     }
 
     fn pending(
@@ -509,6 +624,347 @@ impl Check {
     }
 }
 
+/// A live check's node reads, taken under the node lock. [`Self::finish`]
+/// verifies the edit and scores its panel on them with the node released.
+pub(in crate::local) struct LiveCheck<P> {
+    check: Check,
+    head: BranchSnapshot,
+    workspace: Workspace,
+    applied: Applied<P>,
+    tips: u128,
+}
+
+enum Applied<P> {
+    Opening {
+        raw: Vec<u8>,
+        limits: Limits,
+        forward: ForwardTerms,
+        measure: Option<Measure<P>>,
+    },
+    Landing {
+        raw: Vec<u8>,
+        parent: Arc<PinnedVersion>,
+        limits: Limits,
+        forward: ForwardTerms,
+        minimum: u128,
+        writes: Vec<RegionBinding>,
+        reads: Vec<RegionBinding>,
+        terms: Box<Terms>,
+        allowance: Allowance,
+    },
+}
+
+/// The local panel of a teacher-reviewed opening and the head's terms for
+/// its evidence.
+struct Measure<P> {
+    panel: P,
+    at: At,
+    floor: Option<u128>,
+    z_score: Option<u128>,
+}
+
+impl<P: Panel> LiveCheck<P> {
+    /// Verify the prepared edit in the reserved workspace. Nothing here
+    /// reads the node: a head change is refused when the verdict is encoded.
+    pub(in crate::local) fn finish(
+        self,
+        allowance: &mut Allowance,
+        reviewed: impl FnMut(Input) -> Option<ReviewedInput>,
+    ) -> Result<PendingVerdict> {
+        let Self {
+            check,
+            head,
+            workspace,
+            applied,
+            tips,
+        } = self;
+        let anchor = &check.source.0.version;
+        let verdict = workspace.run(allowance, |allowance, scope| match applied {
+            Applied::Opening {
+                raw,
+                limits,
+                forward,
+                measure,
+            } => {
+                let evidence = |parent: &PinnedVersion,
+                                child: &nacre_edit::Candidate,
+                                scratch: u128,
+                                allowance: &mut Allowance| {
+                    let measure = measure.as_ref().ok_or(Code::Internal)?;
+                    // The panel scores in what the check leaves of its
+                    // workspace, by the larger of the logical and the
+                    // measured occupancy.
+                    let occupied = scratch.max(scope.live() as u128);
+                    allowance.fit(occupied)?;
+                    let workspace = u128::from(allowance.workspace) - occupied;
+                    let at = measure.at;
+                    // The build and point retained with the result reproduce
+                    // the independent panel's seed.
+                    let mut seed =
+                        blake3::Hasher::new_derive_key("nacre work/check-local panel v1");
+                    seed.update(&check.receipt.job.id);
+                    seed.update(&at.block_id);
+                    seed.update(&child.manifest().model_hash());
+                    let seed = *seed.finalize().as_bytes();
+                    let safety = measure
+                        .panel
+                        .safety(at, parent, child, seed, workspace)
+                        .map_err(|error| allowance.scoring_refusal(occupied, error))?;
+                    let bounty = measure
+                        .panel
+                        .bounty(parent.manifest(), child.manifest(), workspace)
+                        .map_err(|error| allowance.scoring_refusal(occupied, error))?;
+                    let parameter = |value: Option<u128>| value.ok_or(Code::Unverified);
+                    Ok(EditEvidence {
+                        safety,
+                        bounty,
+                        seed,
+                        floor: parameter(measure.floor)?,
+                        z_score: parameter(measure.z_score)?,
+                    })
+                };
+                Verdict::from_assessment(assess(
+                    anchor,
+                    &check.terms,
+                    &raw,
+                    None,
+                    Application::Opening {
+                        minimum: check.minimum,
+                        limits: &limits,
+                        forward,
+                        evidence: measure.as_ref().map(|_| &evidence as &MeasureEdit<'_>),
+                    },
+                    allowance,
+                    reviewed,
+                ))
+            }
+            Applied::Landing {
+                raw,
+                parent,
+                limits,
+                forward,
+                minimum,
+                writes,
+                reads,
+                terms,
+                allowance: mut run_allowance,
+            } => {
+                let result = Verdict::from_assessment(assess(
+                    anchor,
+                    &terms,
+                    &raw,
+                    None,
+                    Application::Landing {
+                        parent: &parent,
+                        limits: &limits,
+                        forward,
+                        minimum,
+                        intervening_structure: false,
+                        writes,
+                        reads,
+                    },
+                    &mut run_allowance,
+                    reviewed,
+                ));
+                allowance.read_bytes = run_allowance.read_bytes;
+                allowance.lookups = run_allowance.lookups;
+                allowance.shortfall = run_allowance.shortfall;
+                result
+            }
+        })?;
+        drop(workspace);
+        Ok(check.pending(head, verdict, tips))
+    }
+}
+
+/// The measured allocation scope of one live check's workspace. Each step
+/// that runs in it is charged to the same counters, so a check measured in
+/// several steps has the peak of one. The caller reserves the workspace's
+/// bytes from the measured edit headroom and holds them while this lives.
+struct Workspace {
+    scope: Scope,
+}
+
+impl Workspace {
+    fn open(allowance: &Allowance) -> Result<Self> {
+        let limit = usize::try_from(allowance.workspace).map_err(|_| Code::LimitExceeded)?;
+        if !alloc::SUPPORTED || !alloc::installed() {
+            return Err(Code::Unavailable);
+        }
+        Ok(Self {
+            scope: Scope::new(limit),
+        })
+    }
+
+    /// Run one step. A peak beyond the workspace is refused, and recorded
+    /// as its shortfall, even when the step itself succeeded.
+    fn run<T>(
+        &self,
+        allowance: &mut Allowance,
+        work: impl FnOnce(&mut Allowance, &Scope) -> Result<T>,
+    ) -> Result<T> {
+        let result = self.scope.run(|| work(allowance, &self.scope));
+        allowance.fit(self.scope.peak() as u128)?;
+        result
+    }
+}
+
+/// Why a local panel did not score: the node's refusal, kept whole so a
+/// measured memory shortfall can be reported, or the code of a fault taken
+/// while its pin was prepared.
+pub(in crate::local) enum Unscored {
+    Refused(Failure),
+    Code(Code),
+}
+
+impl From<Code> for Unscored {
+    fn from(code: Code) -> Self {
+        Self::Code(code)
+    }
+}
+
+/// The local panel of a teacher-reviewed check (spec 13 §2).
+pub(in crate::local) trait Panel {
+    fn safety(
+        &self,
+        at: At,
+        parent: &PinnedVersion,
+        child: &nacre_edit::Candidate,
+        seed: Hash,
+        workspace: u128,
+    ) -> std::result::Result<EditSafety, Unscored>;
+
+    fn bounty(
+        &self,
+        parent: &nacre_store::Manifest,
+        child: &nacre_store::Manifest,
+        workspace: u128,
+    ) -> std::result::Result<Option<BountyTagCheck>, Unscored>;
+}
+
+/// Scores on the coordinator's head while the caller holds the node.
+struct OnNode<'a, S, D> {
+    node: &'a Coordinator<S, D>,
+    bounty: Option<Hash>,
+}
+
+impl<S: CatalogSource, D: Clone> Panel for OnNode<'_, S, D> {
+    fn safety(
+        &self,
+        at: At,
+        parent: &PinnedVersion,
+        child: &nacre_edit::Candidate,
+        seed: Hash,
+        workspace: u128,
+    ) -> std::result::Result<EditSafety, Unscored> {
+        self.node
+            .local_edit_safety(at, parent, child, seed, workspace)
+            .map_err(Unscored::Refused)
+    }
+
+    fn bounty(
+        &self,
+        parent: &nacre_store::Manifest,
+        child: &nacre_store::Manifest,
+        workspace: u128,
+    ) -> std::result::Result<Option<BountyTagCheck>, Unscored> {
+        let Some(id) = self.bounty else {
+            return Ok(None);
+        };
+        let head = self.node.read(Select::Head).map_err(Unscored::Refused)?;
+        head.bounty_tag_check(id, parent, child, workspace)
+            .map(Some)
+            .map_err(Unscored::Refused)
+    }
+}
+
+/// Scores on an owned pin of the head, taken under the node lock, so the
+/// node keeps answering while the panel generates. A failure to take the
+/// pin is reported where the panel would have read the head.
+pub(in crate::local) struct Pinned<S, D> {
+    pin: Result<EditSafetyPin<S, D>>,
+    bounty: Option<Result<BountyTagPlan>>,
+}
+
+impl<S: CatalogSource + Clone, D: Clone> Pinned<S, D> {
+    pub(in crate::local) fn new(
+        node: &Coordinator<S, D>,
+        head: &ReadPin<'_, D>,
+        bounty: Option<Hash>,
+    ) -> Self {
+        Self {
+            pin: node.pin_edit_safety().map_err(read_code),
+            bounty: bounty.map(|id| head.bounty_tag_plan(id).map_err(read_code)),
+        }
+    }
+
+    fn pin(&self) -> Result<&EditSafetyPin<S, D>> {
+        self.pin.as_ref().map_err(|code| *code)
+    }
+}
+
+impl<S: CatalogSource + Clone, D: Clone> Panel for Pinned<S, D> {
+    fn safety(
+        &self,
+        at: At,
+        parent: &PinnedVersion,
+        child: &nacre_edit::Candidate,
+        seed: Hash,
+        workspace: u128,
+    ) -> std::result::Result<EditSafety, Unscored> {
+        let pin = self.pin()?;
+        #[cfg(test)]
+        panel_hold::scoring();
+        pin.score(at, parent, child, seed, workspace)
+            .map_err(Unscored::Refused)
+    }
+
+    fn bounty(
+        &self,
+        parent: &nacre_store::Manifest,
+        child: &nacre_store::Manifest,
+        workspace: u128,
+    ) -> std::result::Result<Option<BountyTagCheck>, Unscored> {
+        let Some(plan) = &self.bounty else {
+            return Ok(None);
+        };
+        let plan = plan.as_ref().map_err(|code| *code)?;
+        self.pin()?
+            .bounty_tag_check(plan, parent, child, workspace)
+            .map(Some)
+            .map_err(Unscored::Refused)
+    }
+}
+
+/// A test holds a check as its local panel starts scoring on the owned
+/// pin, to show what the node serves meanwhile. The hold is armed for the
+/// calling thread only, so checks of concurrent tests are not held.
+#[cfg(test)]
+pub(in crate::local) mod panel_hold {
+    use std::{cell::RefCell, sync::mpsc};
+
+    thread_local! {
+        static HOLD: RefCell<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>> =
+            const { RefCell::new(None) };
+    }
+
+    /// Hold the next pinned panel scored on this thread: `started`
+    /// receives once it scores, and it continues once `resume` sends.
+    pub(in crate::local) fn next() -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
+        let (started, scoring) = mpsc::channel();
+        let (resume, resumed) = mpsc::channel();
+        HOLD.with_borrow_mut(|hold| *hold = Some((started, resumed)));
+        (scoring, resume)
+    }
+
+    pub(super) fn scoring() {
+        if let Some((started, resume)) = HOLD.with_borrow_mut(Option::take) {
+            let _ = started.send(());
+            let _ = resume.recv();
+        }
+    }
+}
+
 /// The node owner supplies the exact checked landing state and all touches
 /// since A, including restored values. This is separate from previewing A.
 enum Application<'a> {
@@ -519,6 +975,7 @@ enum Application<'a> {
         minimum: u128,
         limits: &'a Limits,
         forward: ForwardTerms,
+        evidence: Option<&'a MeasureEdit<'a>>,
     },
     Landing {
         parent: &'a PinnedVersion,
@@ -529,6 +986,15 @@ enum Application<'a> {
         writes: Vec<RegionBinding>,
         reads: Vec<RegionBinding>,
     },
+}
+
+impl<'a> Application<'a> {
+    fn limits(&self, frozen: &'a Limits) -> &'a Limits {
+        match self {
+            Self::Preview { .. } => frozen,
+            Self::Opening { limits, .. } | Self::Landing { limits, .. } => limits,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -548,6 +1014,7 @@ impl From<nacre_edit::Error> for Refusal {
         use nacre_edit::Error::*;
         match error {
             Invalid(reason) | Stale(reason) => Self::Invalid(reason),
+            Limit("encoded bytes" | "payload bytes") => Self::Local(Code::TooLarge),
             Limit("allocation" | "host index") => Self::Local(Code::LimitExceeded),
             Limit(reason) => Self::Invalid(reason),
             Encoding(_) => Self::Invalid("payload encoding"),
@@ -580,9 +1047,93 @@ impl From<nacre_store::Error> for Refusal {
 
 type Assessment<T> = std::result::Result<T, Refusal>;
 
+type MeasureEdit<'a> = dyn Fn(&PinnedVersion, &nacre_edit::Candidate, u128, &mut Allowance) -> Result<EditEvidence>
+    + 'a;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct EditEvidence {
+    safety: EditSafety,
+    bounty: Option<BountyTagCheck>,
+    seed: Hash,
+    floor: u128,
+    z_score: u128,
+}
+
+impl EditEvidence {
+    fn fields(self, price: nacre_edit::EditPrice) -> impl Iterator<Item = (String, Value)> {
+        use crate::local::{daemon::object, human_tx::safety::hash_value};
+
+        let number = |value: u128| Value::String(value.to_string());
+        [
+            (
+                "size".into(),
+                object([
+                    ("parent_cells", number(price.size)),
+                    ("child_cells", number(price.candidate_size)),
+                    ("credit", number(u128::from(price.credit.credit))),
+                    ("charge", number(u128::from(price.charge))),
+                    ("floor", number(self.floor)),
+                    ("z_score", number(self.z_score)),
+                ]),
+            ),
+            (
+                "safety".into(),
+                object([
+                    ("child", hash_value(self.safety.child)),
+                    (
+                        "open_since",
+                        self.safety
+                            .open_since
+                            .map_or(Value::Null, |height| number(u128::from(height))),
+                    ),
+                    ("tests", number(u128::from(self.safety.tests))),
+                    ("covered", number(u128::from(self.safety.covered))),
+                    ("outstanding", number(u128::from(self.safety.outstanding))),
+                    ("permanent_pass", Value::Bool(self.safety.permanent_pass)),
+                    ("guards_pass", Value::Bool(self.safety.guards_pass)),
+                ]),
+            ),
+        ]
+        .into_iter()
+        .chain(self.bounty.map(|bounty| {
+            (
+                "bounty".into(),
+                object([
+                    ("id", hash_value(bounty.id)),
+                    ("record", hash_value(bounty.record)),
+                    ("landing", number(bounty.landing.into())),
+                    ("work", number(bounty.work)),
+                    ("compatible", Value::Bool(bounty.compatible)),
+                    ("eligible", Value::Bool(bounty.eligible)),
+                ]),
+            )
+        }))
+    }
+}
+
+/// A stored application predating the local panel cannot authorize filing.
+pub(in crate::local) fn filing_evidence(verdict: &Value) -> bool {
+    let Some(safety) = verdict.get("safety") else {
+        return false;
+    };
+    let count = |key| {
+        safety
+            .get(key)
+            .and_then(Value::as_str)
+            .and_then(|value| value.parse::<u64>().ok())
+    };
+    verdict.get("size").is_some()
+        && safety.get("permanent_pass") == Some(&Value::Bool(true))
+        && safety.get("guards_pass") == Some(&Value::Bool(true))
+        && count("tests")
+            .zip(count("covered"))
+            .is_some_and(|(tests, covered)| EditSafety::coverage_fits(tests, covered))
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Charge {
     resource: ResourceCharge,
+    price: nacre_edit::EditPrice,
     model: Hash,
     forward: u128,
     post_decay: u128,
@@ -590,6 +1141,7 @@ struct Charge {
     workspace_floor: u128,
     overlay_bytes: u128,
     growth: Option<growth::Projection>,
+    evidence: Option<EditEvidence>,
 }
 
 fn assess(
@@ -603,6 +1155,8 @@ fn assess(
 ) -> Assessment<Charge> {
     let len = u64::try_from(bytes.len()).map_err(|_| Code::LimitExceeded)?;
     let frozen = &terms.frozen;
+    payload_size(len, frozen, 0, 0)?;
+    payload_size(len, application.limits(frozen), 0, 0)?;
     allowance.read(len)?;
     let payload = EditPayload::read_sized(bytes, len, frozen)?;
     // The local check consults the review index only. It never follows a
@@ -653,6 +1207,10 @@ fn assess(
     {
         return Err(Refusal::Invalid("Grow definition"));
     }
+    let measure = match &application {
+        Application::Opening { evidence, .. } => *evidence,
+        _ => None,
+    };
     let (parent, live, forward) = match &application {
         Application::Preview { .. } => (anchor, frozen, terms.forward),
         Application::Opening {
@@ -759,8 +1317,12 @@ fn assess(
     } else {
         None
     };
+    let evidence = measure
+        .map(|measure| measure(parent, &candidate, scratch, allowance))
+        .transpose()?;
     Ok(Charge {
         resource,
+        price: candidate.price(),
         model: candidate.manifest().model_hash(),
         forward: forward_work,
         post_decay: price_after
@@ -770,6 +1332,7 @@ fn assess(
         workspace_floor: scratch,
         overlay_bytes: candidate.retained_overlay_bytes(),
         growth,
+        evidence,
     })
 }
 
@@ -864,7 +1427,7 @@ impl Verdict {
         available_bytes: u64,
         growth: Option<Value>,
     ) -> Result<EncodedVerdict> {
-        let (valid, detail) = match self {
+        let (valid, mut detail) = match self {
             Self::Valid(charge) => {
                 let r = charge.resource;
                 (
@@ -894,15 +1457,24 @@ impl Verdict {
             }
             Self::Invalid(detail) => (false, (*detail).into()),
         };
-        let mut fields: std::collections::BTreeMap<_, _> = [
-            ("at".into(), at),
-            ("valid".into(), Value::Bool(valid)),
-            ("detail".into(), Value::String(detail)),
-        ]
-        .into();
+        let mut fields: std::collections::BTreeMap<_, _> =
+            [("at".into(), at), ("valid".into(), Value::Bool(valid))].into();
         if let Some(growth) = growth {
             fields.insert("growth".into(), growth);
         }
+        if let Self::Valid(charge) = self
+            && let Some(evidence) = charge.evidence
+        {
+            use std::fmt::Write as _;
+            write!(
+                detail,
+                " Local panel seed {}.",
+                blake3::Hash::from_bytes(evidence.seed).to_hex()
+            )
+            .map_err(|_| Code::Internal)?;
+            fields.extend(evidence.fields(charge.price));
+        }
+        fields.insert("detail".into(), Value::String(detail));
         let value = Value::Object(fields);
         #[derive(Default)]
         struct Extent(usize);
@@ -941,6 +1513,54 @@ impl Verdict {
 mod verdict_tests {
     use super::*;
     use crate::local::codec::decode_document;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn filing_requires_passing_guards_and_parent_coverage() {
+        use crate::local::daemon::object;
+
+        let price = nacre_edit::EditPrice::new(1, 1, 1, 1, nacre_edit::GrowthRate::NONE).unwrap();
+        let base = EditSafety {
+            child: [1; 32],
+            open_since: None,
+            tests: 5,
+            covered: 1,
+            outstanding: 0,
+            permanent_pass: true,
+            guards_pass: true,
+        };
+        assert!(!filing_evidence(&object([("valid", Value::Bool(true))])));
+        for (safety, allowed) in [
+            (base, true),
+            (EditSafety { covered: 0, ..base }, false),
+            (
+                EditSafety {
+                    guards_pass: false,
+                    ..base
+                },
+                false,
+            ),
+            (
+                EditSafety {
+                    permanent_pass: false,
+                    ..base
+                },
+                false,
+            ),
+        ] {
+            let evidence = EditEvidence {
+                safety,
+                bounty: None,
+                seed: [2; 32],
+                floor: 4295,
+                z_score: 8,
+            };
+            let mut fields = evidence.fields(price).collect::<BTreeMap<_, _>>();
+            fields.insert("valid".into(), Value::Bool(true));
+            assert_eq!(filing_evidence(&Value::Object(fields)), allowed);
+            assert_eq!(safety.allows_filing(), allowed);
+        }
+    }
 
     #[test]
     fn pilot_local_check_verdict_codec() {
@@ -951,6 +1571,7 @@ mod verdict_tests {
         .unwrap();
         let charge = Charge {
             resource: ResourceCharge::default(),
+            price: nacre_edit::EditPrice::new(1, 1, 1, 1, nacre_edit::GrowthRate::NONE).unwrap(),
             model: [0; 32],
             forward: 0,
             post_decay: 0,
@@ -958,6 +1579,7 @@ mod verdict_tests {
             workspace_floor: 0,
             overlay_bytes: 0,
             growth: None,
+            evidence: None,
         };
         for (assessment, valid) in [
             (Ok(charge), true),
@@ -1400,7 +2022,7 @@ pub(in crate::local) mod operation {
                         &self.node,
                         access,
                         objects,
-                        (&mut allowance, plan.proposed_tips),
+                        (&mut allowance, plan.proposed_tips, None),
                         &self.model,
                         |input| self.inputs.approvals.recipe(source.binding(), input),
                     )
@@ -1542,6 +2164,7 @@ mod tests {
             lookups: u64::MAX,
             workspace: 32 << 20,
             verdict_bytes: 4096,
+            shortfall: None,
         }
     }
 
@@ -2771,7 +3394,7 @@ mod tests {
 
         let min = pin.ledger().state().minimum;
         let started = Instant::now();
-        let (assessment, peak) = measured_workspace(budget().workspace as usize, || {
+        let (assessment, peak) = measured_workspace(budget().workspace as usize, |_| {
             assess(
                 &version,
                 &terms,
@@ -2869,7 +3492,7 @@ mod tests {
         values.resize(columns as usize, 1.0_f32.to_bits());
         let larger = larger.encode(&terms.frozen).unwrap();
         let started = Instant::now();
-        let (large_result, large_peak) = measured_workspace((measured / 8) as usize, || {
+        let (large_result, large_peak) = measured_workspace((measured / 8) as usize, |_| {
             assess(
                 &version,
                 &terms,
@@ -2889,7 +3512,7 @@ mod tests {
         assert!(large_peak as u64 <= measured / 8);
         assert!(large_peak > peak);
         for cap in [large_peak - 1, large_peak, large_peak + 1] {
-            let (result, observed) = measured_workspace(cap, || {
+            let (result, observed) = measured_workspace(cap, |_| {
                 assess(
                     &version,
                     &terms,
@@ -2947,7 +3570,7 @@ mod tests {
                     &node,
                     access,
                     objects,
-                    (&mut budget(), 0),
+                    (&mut budget(), 0, None),
                     |_| panic!("unexpected live parent lookup"),
                     no_input,
                 )
@@ -3241,7 +3864,7 @@ mod tests {
                 (&receipt, reference),
                 (&bad_rules, &formats),
             ),
-            Code::Unverified,
+            Code::Unavailable,
         );
 
         let checked = declaration.check(&version, terms.context, &limits).unwrap();

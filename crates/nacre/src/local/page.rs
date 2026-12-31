@@ -1,7 +1,7 @@
 //! Stateless continuations for immediate collections on the checked branch.
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use nacre_codec::{Decode, Encode, Reader};
+use nacre_codec::{Decode, Encode, Hash, Reader};
 use nacre_exam::CatalogSource;
 use nacre_order::node::{At, BranchSnapshot, Coordinator, Failure, ReadPin, Select};
 
@@ -19,6 +19,11 @@ type Result<T> = std::result::Result<T, Code>;
 const BODY_BYTES: usize = 2 * (4 + 4 + 8 + 32) + 32 + 3 * 8;
 const TAG_BYTES: usize = 32;
 const CURSOR_BYTES: usize = BODY_BYTES + TAG_BYTES;
+const BOUND_CURSOR_BYTES: usize = CURSOR_BYTES + 32;
+
+fn point_bound(codec: &OperationCodec) -> bool {
+    codec.operation().name == "exam/inventory"
+}
 
 pub(crate) struct Pager {
     key: [u8; 32],
@@ -31,6 +36,7 @@ struct Cursor {
     at: At,
     offset: u64,
     sequence: u64,
+    binding: Option<Hash>,
 }
 
 struct Request {
@@ -213,6 +219,7 @@ impl Pager {
                 at,
                 offset,
                 sequence: 0,
+                binding: None,
             },
             request.limit,
             items,
@@ -245,6 +252,49 @@ impl Pager {
                         at,
                         offset,
                         sequence,
+                        binding: None,
+                    },
+                )
+            })
+            .transpose()?;
+        Ok(Page { items, next_cursor })
+    }
+
+    /// Page an inventory with its full binding and the original limit
+    /// authenticated by the cursor.
+    pub(super) fn page_bound<T>(
+        &self,
+        principal: &str,
+        codec: &OperationCodec,
+        input: &Value,
+        (snapshot, at, binding): (BranchSnapshot, At, Hash),
+        read: impl FnOnce(u32, u64) -> Result<(Vec<T>, Option<u64>)>,
+    ) -> Result<Page<T>> {
+        let request = self.request(principal, codec, input)?;
+        let offset = match request.cursor {
+            None => 0,
+            Some(cursor)
+                if cursor.binding == Some(binding)
+                    && cursor.snapshot == snapshot
+                    && cursor.at == at =>
+            {
+                cursor.offset
+            }
+            Some(_) => return Err(Code::StaleCursor),
+        };
+        let (items, next) = read(request.limit as u32, offset)?;
+        let next_cursor = next
+            .map(|offset| {
+                self.seal(
+                    principal,
+                    codec,
+                    input,
+                    Cursor {
+                        snapshot,
+                        at,
+                        offset,
+                        sequence: 0,
+                        binding: Some(binding),
                     },
                 )
             })
@@ -337,13 +387,19 @@ impl Pager {
         input: &Value,
         text: &str,
     ) -> Result<Cursor> {
-        let mut bytes = [0; CURSOR_BYTES];
-        if text.len() != (CURSOR_BYTES * 8).div_ceil(6)
-            || URL_SAFE_NO_PAD.decode_slice(text, &mut bytes) != Ok(bytes.len())
+        let mut bytes = [0; BOUND_CURSOR_BYTES];
+        let length = if point_bound(codec) {
+            BOUND_CURSOR_BYTES
+        } else {
+            CURSOR_BYTES
+        };
+        let bytes = &mut bytes[..length];
+        if text.len() != (length * 8).div_ceil(6)
+            || URL_SAFE_NO_PAD.decode_slice(text, bytes) != Ok(length)
         {
             return Err(Code::StaleCursor);
         }
-        let (body, tag) = bytes.split_at(BODY_BYTES);
+        let (body, tag) = bytes.split_at(length - TAG_BYTES);
         let tag = blake3::Hash::from_bytes(tag.try_into().map_err(|_| Code::Internal)?);
         if self.tag(principal, codec, input, body)? != tag {
             return Err(Code::StaleCursor);
@@ -364,6 +420,13 @@ impl Pager {
         for label in [principal, codec.operation().name] {
             mac.update(&(label.len() as u64).to_le_bytes());
             mac.update(label.as_bytes());
+        }
+        if point_bound(codec) {
+            let limit = input
+                .get("limit")
+                .and_then(Value::as_u32)
+                .unwrap_or(PAGE_DEFAULT as u32);
+            mac.update(&limit.to_le_bytes());
         }
         // Decoded strings and sorted object keys give canonical query
         // bytes. The authenticated body stores the resolved source At.
@@ -393,13 +456,16 @@ impl Cursor {
         self.snapshot.revision.encode(&mut bytes);
         self.offset.encode(&mut bytes);
         self.sequence.encode(&mut bytes);
+        if let Some(binding) = self.binding {
+            binding.encode(&mut bytes);
+        }
         bytes
     }
 }
 
 impl Decode for Cursor {
     const MIN_ENCODED_LEN: usize = BODY_BYTES;
-    const MAX_ENCODED_LEN: usize = BODY_BYTES;
+    const MAX_ENCODED_LEN: usize = BODY_BYTES + 32;
 
     fn decode(reader: &mut Reader<'_>) -> std::result::Result<Self, nacre_codec::Error> {
         fn at(reader: &mut Reader<'_>) -> std::result::Result<At, nacre_codec::Error> {
@@ -416,6 +482,9 @@ impl Decode for Cursor {
         let revision = u64::decode(reader)?;
         let offset = u64::decode(reader)?;
         let sequence = u64::decode(reader)?;
+        let binding = (reader.remaining() != 0)
+            .then(|| Hash::decode(reader))
+            .transpose()?;
         Ok(Self {
             snapshot: BranchSnapshot {
                 head,
@@ -425,6 +494,7 @@ impl Decode for Cursor {
             at,
             offset,
             sequence,
+            binding,
         })
     }
 }

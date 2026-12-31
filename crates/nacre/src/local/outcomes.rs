@@ -698,12 +698,14 @@ fn result_metrics<D>(
         .collect();
     // The producer's own decision behind the measurement (spec 05 Private
     // measurements).
-    if let Some(decision) = evidence
-        .measured
-        .as_ref()
-        .and_then(|row| measured::decision(commit, row))
+    if let Some(row) = &evidence.measured
+        && let Some(decision) = measured::decision(commit, row)
     {
-        rows.extend(measured::metrics("measured", &decision));
+        rows.extend(measured::metrics(
+            "measured",
+            &decision,
+            measured::repair_only(row),
+        ));
     }
     Ok(rows)
 }

@@ -2712,6 +2712,38 @@ impl<S: CatalogSource> CatalogArchive<S> {
     }
 }
 
+impl<S: CatalogSource> CatalogArchive<S> {
+    /// Distinguish an unavailable object from a retained copy that fails
+    /// its authenticated length or content address.
+    pub(super) fn contributor_copy(&mut self, key: ObjectKey, max: usize) -> Result<Vec<u8>> {
+        let retained_length = self.disk.as_ref().and_then(|disk| {
+            disk.lock()
+                .expect("catalog archive lock")
+                .objects
+                .get(&key)
+                .map(|&(_, length)| length)
+        });
+        if retained_length.is_some_and(|length| length > key.kind.max_bytes() as u64) {
+            return Err(Failure::Unverified);
+        }
+        if retained_length.is_some_and(|length| length > max as u64) {
+            return Err(Failure::StagingCapacity("catalog Document buffer"));
+        }
+        match self.fetch(key, max) {
+            Ok(Some(raw)) => Ok(raw),
+            Ok(None) if retained_length.is_some() => Err(Failure::Unverified),
+            Ok(None) => Err(Failure::MissingData),
+            Err(nacre_exam::Error::WrongCopy(_)) => Err(Failure::Unverified),
+            Err(nacre_exam::Error::Text(nacre_text::Error::Io(error)))
+                if error.kind() == ErrorKind::NotFound =>
+            {
+                Err(Failure::MissingData)
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+}
+
 impl<S: CatalogSource> CatalogSource for CatalogArchive<S> {
     fn fetch(&mut self, key: ObjectKey, max_bytes: usize) -> nacre_exam::Result<Option<Vec<u8>>> {
         self.fetch_metered(key, max_bytes, &mut upgrade::StagingReads::default())

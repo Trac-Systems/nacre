@@ -11,6 +11,7 @@ const OPERATIONS: &[&str] = &[
     "chain/search",
     "chain/tx",
     "jobs/read",
+    "work/edit-activity",
 ];
 
 fn hash(id: Hash) -> String {
@@ -31,7 +32,8 @@ fn transaction(net: Net, nonce: u64, height: u64) -> (Hash, Vec<u8>) {
     (nonce == 0).then_some(&rule).encode(&mut core);
     1u128.encode(&mut core);
     0u128.encode(&mut core);
-    500_000u64.encode(&mut core);
+    // Cover state writes so the zero transfer reaches action validation.
+    1_600_000u64.encode(&mut core);
     height.encode(&mut core);
     core.extend([0, 1, 1]); // No payer, one batch-transfer action.
     [0u8; 32].encode(&mut core);
@@ -88,7 +90,12 @@ async fn chain_history() {
 
     let data = launcher.root(RootKind::Data).unwrap();
     let config = launcher.config();
-    let grants = [("cli", "operator"), ("mcp", "assistant")].map(|(client, principal)| {
+    let grants = [
+        ("cli", "operator"),
+        ("cli", "observer"),
+        ("mcp", "assistant"),
+    ]
+    .map(|(client, principal)| {
         json!({"client":client,"principal":principal,"network":genesis.network,
             "fork":genesis.fork,"operations":OPERATIONS})
     });
@@ -106,6 +113,14 @@ async fn chain_history() {
             .as_bytes(),
     )
     .unwrap();
+    let select_cli = |principal| {
+        private::replace(
+            config, "cli.json",
+            json!({"version":1,"principal":principal,"network":genesis.network,"fork":genesis.fork})
+                .to_string().as_bytes(),
+        ).unwrap();
+    };
+    select_cli("operator");
     let auth = Auth::start_locked(data, config.clone(), net, lock).unwrap();
     let admission = Admission::new(
         auth,
@@ -141,6 +156,56 @@ async fn chain_history() {
         "block"
     );
 
+    let activity = call(
+        "work/edit-activity",
+        json!({
+            "source": selected, "after":"48", "limit":1,
+        }),
+    )
+    .await;
+    assert_eq!(
+        activity["data"]["items"][0]["header"]["at"]["block_id"],
+        hash(published)
+    );
+    assert_eq!(activity["data"]["items"][0]["header"]["blocks"], "1");
+    assert_eq!(activity["data"]["items"][0]["header"]["accepted"], "0");
+    let activity_next = json!({
+        "source":selected, "after":"48", "limit":1, "cursor":activity["data"]["next_cursor"],
+    });
+    let empty = call("work/edit-activity", activity_next.clone()).await;
+    assert_eq!(empty["data"]["items"][0]["block"]["outcome"], "ordinary");
+    assert_eq!(empty["data"]["items"][0]["block"]["parent"], hash(common));
+    assert!(empty["data"]["next_cursor"].is_null());
+    select_cli("observer");
+    let observer = request(
+        &admission,
+        "/v1/auth/attach",
+        &launcher.bootstrap_token().unwrap(),
+        json!({
+            "principal":"observer","client":"cli","network":genesis.network,"fork":genesis.fork,
+            "operations":["work/edit-activity"],"seconds":60
+        })
+        .to_string()
+        .as_bytes(),
+    )
+    .await;
+    let observer = observer["data"]["handle"].as_str().unwrap();
+    let foreign = request(
+        &admission,
+        "/v1/work/edit-activity",
+        observer,
+        activity_next.to_string().as_bytes(),
+    )
+    .await;
+    assert_eq!(foreign["error"]["code"], "stale-cursor");
+    select_cli("operator");
+    let mut changed_query = activity_next.clone();
+    changed_query["after"] = json!("47");
+    assert_eq!(
+        call("work/edit-activity", changed_query).await["error"]["code"],
+        "stale-cursor",
+    );
+
     let appended = admission
         .update(|_, node| {
             let id = node.0.stage_fixture_payment(published, payout).unwrap();
@@ -148,6 +213,21 @@ async fn chain_history() {
             id
         })
         .unwrap();
+    assert_eq!(
+        call("work/edit-activity", activity_next.clone()).await["error"]["code"],
+        "stale-cursor",
+    );
+    let historical = json!({"source":{"height":"49"}, "after":"48", "limit":1});
+    let historical_page = call("work/edit-activity", historical.clone()).await;
+    let header = &historical_page["data"]["items"][0]["header"];
+    assert_eq!(header["at"]["block_id"], hash(published));
+    assert_eq!(header["next"], serde_json::Value::Null);
+    let mut historical_next = historical;
+    historical_next["cursor"] = historical_page["data"]["next_cursor"].clone();
+    assert_eq!(
+        call("work/edit-activity", historical_next).await["data"]["items"][0]["block"]["parent"],
+        hash(common)
+    );
     let continued = call("chain/blocks", blocks_next.clone()).await;
     assert_eq!(continued["data"]["items"][0]["block_id"], hash(common));
     let other = call("chain/receipts", receipts_next.clone()).await;
@@ -215,22 +295,40 @@ async fn chain_history() {
     // one-use decision (spec 16, Admission and launch).
     #[cfg(unix)]
     {
-        let query = json!({"id":hash(success_id)});
-        let (mcp, served) = super::harness::host_launcher(&admission, &launcher, 2);
-        let (refused, ()) = tokio::join!(
-            crate::local::mcp::call_once(mcp, "nacre_chain_tx", query.clone()),
-            served,
-        );
-        assert_eq!(
-            refused["structuredContent"]["error"]["code"],
-            "human-action-required"
-        );
-        let (mcp, served) = super::harness::host_launcher(&admission, &launcher, 4);
-        let (approved, ()) = tokio::join!(
-            crate::local::mcp::call_approved(mcp, "nacre_chain_tx", query.clone()),
-            served,
-        );
-        assert_eq!(approved["structuredContent"], call("chain/tx", query).await);
+        for (operation, tool, query) in [
+            ("chain/tx", "nacre_chain_tx", json!({"id":hash(success_id)})),
+            (
+                "work/edit-activity",
+                "nacre_work_edit_activity",
+                json!({"source":{"head":true},"after":"0","limit":1}),
+            ),
+        ] {
+            let (mcp, served) = super::harness::host_launcher(&admission, &launcher, 2);
+            let (refused, ()) = tokio::join!(
+                crate::local::mcp::call_once(mcp, tool, query.clone()),
+                served,
+            );
+            assert_eq!(
+                refused["structuredContent"]["error"]["code"],
+                "human-action-required"
+            );
+            let (mcp, served) = super::harness::host_launcher(&admission, &launcher, 4);
+            let (approved, ()) = tokio::join!(
+                crate::local::mcp::call_approved(mcp, tool, query.clone()),
+                served,
+            );
+            let expected = call(operation, query).await;
+            assert_eq!(approved["structuredContent"]["ok"], true);
+            assert_eq!(
+                approved["structuredContent"]["data"]["items"],
+                expected["data"]["items"]
+            );
+            if operation == "chain/tx" {
+                assert_eq!(approved["structuredContent"], expected);
+            } else {
+                assert!(approved["structuredContent"]["data"]["next_cursor"].is_string());
+            }
+        }
     }
 
     admission
@@ -248,6 +346,7 @@ async fn chain_history() {
         ("chain/blocks", blocks_next),
         ("chain/receipts", receipts_next),
         ("chain/search", search_next),
+        ("work/edit-activity", activity_next),
     ] {
         assert_eq!(
             call(operation, input).await["error"]["code"],

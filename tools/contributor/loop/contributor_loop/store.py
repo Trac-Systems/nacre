@@ -7,9 +7,13 @@ the new one, never a mix.
 """
 
 import datetime
+import fcntl
 import json
 import os
+import stat
+import tempfile
 import time
+from contextlib import contextmanager
 
 PRIVATE = 0o600
 
@@ -41,31 +45,86 @@ def write_atomic(path, data, mode=PRIVATE):
         data = data.encode()
     directory = os.path.dirname(os.path.abspath(path))
     os.makedirs(directory, mode=0o700, exist_ok=True)
-    tmp = "%s.tmp-%d" % (path, os.getpid())
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+    fd, tmp = tempfile.mkstemp(prefix=".write-", dir=directory)
     try:
-        view = memoryview(data)
-        while view:
-            written = os.write(fd, view)
-            view = view[written:]
-        os.fsync(fd)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fchmod(handle.fileno(), mode)
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+        _fsync_dir(directory)
     finally:
-        os.close(fd)
-    os.chmod(tmp, mode)
-    os.replace(tmp, path)
-    _fsync_dir(directory)
+        if os.path.lexists(tmp):
+            os.unlink(tmp)
 
 
 def write_json(path, value, mode=PRIVATE):
     write_atomic(path, json.dumps(value, indent=1, sort_keys=True) + "\n", mode)
 
 
+def decode_json(data):
+    def unique(items):
+        result = {}
+        for key, value in items:
+            if key in result:
+                raise ValueError("JSON object repeats a field")
+            result[key] = value
+        return result
+
+    return json.loads(data, object_pairs_hook=unique)
+
+
 def read_json(path, default=None):
     try:
         with open(path, "rb") as handle:
-            return json.loads(handle.read())
+            return decode_json(handle.read())
     except (FileNotFoundError, NotADirectoryError):
         return default
+
+
+def private_read(root, parts, limit):
+    """Read an owner-only file beneath a private root, without following links."""
+    directories = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    directory = os.open(root, directories)
+    try:
+        for part in (*parts[:-1], None):
+            info = os.fstat(directory)
+            if info.st_uid != os.geteuid() or info.st_mode & 0o077:
+                raise PermissionError("private directory required")
+            if part is not None:
+                child = os.open(part, directories, dir_fd=directory)
+                os.close(directory)
+                directory = child
+        fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        with os.fdopen(fd, "rb") as handle:
+            info = os.fstat(fd)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                    or info.st_nlink != 1 or info.st_mode & 0o077 or info.st_size > limit):
+                raise PermissionError("private regular file required")
+            data = handle.read(limit + 1)
+            if len(data) != info.st_size:
+                raise ValueError("private file changed during read")
+            return data
+    finally:
+        os.close(directory)
+
+
+@contextmanager
+def service_lock(path):
+    """Keep the lock inode across restarts. The kernel releases a dead owner's lock."""
+    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    with os.fdopen(fd, "rb") as handle:
+        info = os.fstat(handle.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                or info.st_nlink != 1 or info.st_mode & 0o077):
+            raise PermissionError("unsafe service lock")
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+        else:
+            yield True
 
 
 class BoundedLog:

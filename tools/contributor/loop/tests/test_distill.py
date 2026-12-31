@@ -1,5 +1,6 @@
 """Checked teacher shards by category, against an in-process stand-in for the node."""
 
+import hashlib
 import json
 import os
 import shutil
@@ -11,7 +12,9 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 
-from contributor_loop import chat, daemon as daemons, distill, plan as plans, sources, store  # noqa: E402
+from contributor_loop import chat, daemon as daemons, distill, evidence, plan as plans, sources, store  # noqa: E402
+
+from tests.receipt_fixture import record_receipt
 
 MODEL = "example-model-a"
 OTHER = "example-model-c"
@@ -57,6 +60,7 @@ class Teacher:
         self.configured = configured
         self.calls = []
         self.stop = False
+        self.journal = None
 
     def stopped(self):
         return self.stop
@@ -78,7 +82,19 @@ class Teacher:
             answer = answer(self, user)
         if isinstance(answer, Exception):
             raise answer
-        return {"content": answer, "model": model, "request_id": "req-%d" % len(self.calls)}
+        reply = {"content": answer, "model": model, "request_id": "req-%d" % len(self.calls)}
+        if self.journal:
+            body = {"model": model, "stream": False, "messages": messages}
+            if max_tokens is not None:
+                body["max_tokens"] = max_tokens
+            if reasoning_effort is not None:
+                body["reasoning_effort"] = reasoning_effort
+            job = {"mode": "batch", "public_provenance": True, "timeout_seconds": 600,
+                   "run": run, "step": step, "chat": body}
+            ticket = self.journal.begin(role, job)
+            record_receipt(self.journal.config, role, job, reply)
+            reply["evidence"] = self.journal.close(ticket, reply)
+        return reply
 
 
 class Clock:
@@ -103,8 +119,10 @@ class DistillTest(unittest.TestCase):
         self.out = os.path.join(self.root, "teacher")
         self.clock = Clock()
         self.logged = []
+        self.evidence = evidence.Journal(self.contributor, {"NACRE_NT1_TEST_ACCOUNT_HOME": self.root})
 
     def run_distill(self, teacher, config, **kwargs):
+        teacher.journal = self.evidence
         checked = distill.check_categories(json.loads(json.dumps(config)))
         checked["digest"] = "d" * 64
         return distill.run(teacher, self.contributor, checked, self.out, clock=self.clock, sleep=self.clock.sleep,
@@ -197,7 +215,7 @@ class DistillTest(unittest.TestCase):
         plan = {"data": [{"source": summary["source"], "weight": 1.0}],
                 "assist": [{"model": MODEL, "request_ids": ["steer-1"]}]}
         assist = daemons.Daemon.with_teacher_assist(owner, plan)
-        self.assertEqual(assist, [{"model": MODEL, "request_ids": ["steer-1", "req-1", "req-2"]}])
+        self.assertEqual(assist, [{"model": MODEL, "request_ids": ["req-1", "req-2", "steer-1"]}])
         self.assertLessEqual(len(assist[0]["request_ids"]), plans.MAX_REQUEST_IDS)
 
     def test_earlier_shards_are_never_repeated(self):
@@ -290,16 +308,74 @@ class DistillTest(unittest.TestCase):
         self.assertEqual(runs[2][1], 0)
         self.assertIn("Explain iteration well.", teacher.calls[2]["messages"][-1]["content"])
         self.assertEqual(summary["records"], 1)
-        # A request that failed twice is not sent again as a new one.
+        # A request that failed on every identical retry is not sent again as a new one.
         prompts = json.dumps([{"prompt": "Explain closures well."}, {"prompt": "Explain generators well."}])
-        teacher = Teacher({"PROMPTS:notes": [prompts], "ANSWER:notes": [FAILED, FAILED,
-                                                                         "A generator yields values lazily."]})
+        teacher = Teacher({"PROMPTS:notes": [prompts], "ANSWER:notes": [FAILED] * (chat.RETRIES + 1)
+                           + ["A generator yields values lazily."]})
         self.clock.now += 60
         summary = self.run_distill(teacher, categories(category("notes", "none", records=2)))[0]
         answers = [c for c in teacher.calls if c["messages"][-1]["content"].startswith("ANSWER")]
         self.assertEqual([("closures" in c["messages"][-1]["content"], c["step"]) for c in answers],
-                         [(True, 1), (True, 1), (False, 0)])
+                         [(True, 1)] * (chat.RETRIES + 1) + [(False, 0)])
         self.assertEqual(summary["records"], 1)
+
+    def test_an_unverified_request_is_asked_again_identically_with_bounded_backoff(self):
+        # The field case: one request without a verified result. The node
+        # admits the identical request again at its run and step after an
+        # unknown outcome, so the run goes on instead of being given up.
+        prompts = json.dumps([{"prompt": "Explain recursion well."}])
+        teacher = Teacher({"PROMPTS:notes": [prompts],
+                           "ANSWER:notes": [FAILED] * chat.RETRIES + ["Recursion calls itself."]})
+        summary = self.run_distill(teacher, categories(category("notes", "none", records=1)))[0]
+        self.assertEqual(summary["records"], 1)
+        answers = teacher.calls[1:]
+        self.assertEqual(len(answers), chat.RETRIES + 1)
+        # Same run, step, messages and options every time: never a changed request.
+        self.assertEqual({json.dumps(c, sort_keys=True) for c in answers}, {json.dumps(answers[0], sort_keys=True)})
+        self.assertEqual(answers[0]["step"], 1)
+        self.assertFalse([line for line in self.logged if "cannot continue" in line], self.logged)
+        # Backoff of 5, 10 and 20 s with jitter of up to a quarter, slept in
+        # slices of at most a second so a stop ends it.
+        self.assertTrue(35 <= sum(self.clock.slept) <= 43.75, self.clock.slept)
+        self.assertLessEqual(max(self.clock.slept), 1.0)
+        self.assertEqual(sum("asked again unchanged" in line for line in self.logged), chat.RETRIES, self.logged)
+
+    def test_the_identical_retries_are_bounded_then_the_run_is_replaced(self):
+        prompts = json.dumps([{"prompt": "Explain closures well."}, {"prompt": "Explain generators well."}])
+        teacher = Teacher({"PROMPTS:notes": [prompts],
+                           "ANSWER:notes": [FAILED] * (chat.RETRIES + 1) + ["A generator yields values lazily."]})
+        summary = self.run_distill(teacher, categories(category("notes", "none", records=2)))[0]
+        answers = [c for c in teacher.calls if c["messages"][-1]["content"].startswith("ANSWER")]
+        self.assertEqual([("closures" in c["messages"][-1]["content"], c["step"]) for c in answers],
+                         [(True, 1)] * (chat.RETRIES + 1) + [(False, 0)])
+        self.assertNotEqual(answers[-1]["run"], answers[0]["run"])
+        self.assertEqual(summary["records"], 1)
+        self.assertIn("teacher run 0 gives up a request after %d identical retries; a new run follows"
+                      % chat.RETRIES, self.logged)
+
+    def test_a_stop_or_the_end_time_ends_the_backoff_of_a_retry(self):
+        prompts = json.dumps([{"prompt": "Explain recursion well."}])
+        teacher = Teacher({"PROMPTS:notes": [prompts], "ANSWER:notes": [FAILED, "unused"]})
+        teacher.stop_reason = lambda: "a stop signal was received"
+
+        def sleep(seconds):
+            self.clock.sleep(seconds)
+            teacher.stop = True
+        checked = distill.check_categories(categories(category("notes", "none", records=1)))
+        ended = []
+        self.assertEqual(distill.run(teacher, self.contributor, checked, self.out, clock=self.clock, sleep=sleep,
+                                     log=self.logged.append, ended=ended), [])
+        self.assertEqual(ended, ["a stop signal was received"])
+        self.assertEqual(self.clock.slept, [1.0])
+        self.assertEqual(len(teacher.calls), 2)
+        # No retry is sent when its wait would leave no time for the request.
+        teacher = Teacher({"PROMPTS:later": [FAILED, prompts]})
+        self.clock.slept = []
+        ended = []
+        config = categories(category("later", "none", records=1), request_seconds=60)
+        self.assertEqual(self.run_distill(teacher, config, until=self.clock.now + 64, ended=ended), [])
+        self.assertEqual(ended, ["no request can finish before the end time"])
+        self.assertEqual((self.clock.slept, len(teacher.calls)), ([], 1))
 
     def test_a_refused_first_job_halts_and_the_first_teacher_is_used(self):
         teacher = Teacher({"PROMPTS:notes": [POLICY]}, teachers=(OTHER, MODEL))
@@ -374,9 +450,10 @@ class DistillTest(unittest.TestCase):
 
     def test_an_open_prompt_batch_is_never_sent_again_as_a_new_request(self):
         # The first batch gives a record; the next one ends with an unknown
-        # outcome twice, asked both times as the same request of its run.
+        # outcome every time, asked each time as the same request of its run.
         first = json.dumps([{"prompt": "Explain closures well."}])
-        teacher = Teacher({"PROMPTS:notes": [first, FAILED, FAILED, json.dumps([{"prompt": "Explain loops well."}])],
+        teacher = Teacher({"PROMPTS:notes": [first] + [FAILED] * (chat.RETRIES + 1)
+                           + [json.dumps([{"prompt": "Explain loops well."}])],
                            "ANSWER:notes": ["A closure keeps its scope.", "A loop repeats a block."]})
         config = categories(category("notes", "none", records=2, batch=1, topics=["topic one"]))
         summary = self.run_distill(teacher, config)[0]
@@ -386,7 +463,7 @@ class DistillTest(unittest.TestCase):
         repeats = [(c["run"], c["step"]) for c in batches if c["messages"] == open_batch]
         # The identical batch is asked only at its own run and step, so the
         # node replays it under the same idempotency key, never in a new run.
-        self.assertEqual(repeats, [(batches[1]["run"], 2), (batches[1]["run"], 2)])
+        self.assertEqual(repeats, [(batches[1]["run"], 2)] * (chat.RETRIES + 1))
 
     def test_a_failed_request_counts_toward_max_requests(self):
         prompts = json.dumps([{"prompt": "Explain closures well."}, {"prompt": "Explain generators well."}])
@@ -559,15 +636,15 @@ class DistillTest(unittest.TestCase):
     def test_a_busy_registry_leaves_the_shard_for_the_next_run_to_enter(self):
         teacher = Teacher({"PROMPTS:notes": [json.dumps([{"prompt": "Explain what a hash map is."}])],
                            "ANSWER:notes": ["A hash map stores values by key."]})
-        real = sources.add_pending
+        real = sources.register_teacher
 
         def busy(*args, **kwargs):
             raise sources.LockBusy("sources.json is locked by another writer")
-        distill.registry.add_pending = busy
+        distill.registry.register_teacher = busy
         try:
             summary = self.run_distill(teacher, categories(category("notes", "none", records=1)))[0]
         finally:
-            distill.registry.add_pending = real
+            distill.registry.register_teacher = real
         self.assertEqual(summary["pending"], [])
         self.assertEqual(sources.load(self.contributor), [])
         # The next run enters the finished shard before it asks for anything.
@@ -576,6 +653,154 @@ class DistillTest(unittest.TestCase):
         entries = {e["id"]: e for e in sources.load(self.contributor)}
         self.assertEqual(entries[summary["source"]]["status"], "pending")
         self.assertEqual(entries[summary["source"]]["license"], "teacher-output")
+
+    def notes(self, ident, prompt, answer, records=1):
+        teacher = Teacher({"PROMPTS:%s" % ident: [json.dumps([{"prompt": prompt}])],
+                           "ANSWER:%s" % ident: [answer]})
+        self.clock.now += 60
+        return self.run_distill(teacher, categories(category(ident, "none", records=records)))
+
+    def entries(self):
+        return {e["id"]: e for e in sources.load(self.contributor)}
+
+    def test_a_teacher_shard_is_approved_by_a_policy_only_with_the_opt_in(self):
+        first = self.notes("notes", "Explain what a hash map is.", "A hash map stores values by key.")[0]
+        entry = self.entries()[first["source"]]
+        revision, size = sources.file_pin(os.path.join(first["shard"], "data.jsonl"))
+        with open(os.path.join(first["shard"], "data.jsonl"), "rb") as handle:
+            self.assertEqual(revision, hashlib.sha256(handle.read()).hexdigest())
+        self.assertEqual((entry["origin"], entry["revision"], entry["size_bytes"], entry["url"]),
+                         ("teacher", revision, size, "local:%s" % first["source"]))
+        self.assertEqual((entry["status"], entry["decided_by"], first["pending"], first["approved"]),
+                         ("pending", None, [first["source"]], []))
+        # A policy that names no origins keeps its defaults: teacher text still waits.
+        store.write_json(sources.policy_path(self.contributor), {"version": 1, "licenses": ["teacher-output"]})
+        self.assertEqual(sources.load_policy(self.contributor)["origins"], {"starter", "proposed-by-agent"})
+        second = self.notes("lists", "Explain what a linked list is.", "Each node points to the next.")[0]
+        # The opt-in with another license approves nothing either.
+        store.write_json(sources.policy_path(self.contributor),
+                         {"version": 1, "licenses": ["cc0-1.0"], "origins": ["teacher"]})
+        third = self.notes("trees", "Explain what a binary tree is.", "Each node has two children.")[0]
+        entries = self.entries()
+        self.assertEqual({entries[s["source"]]["status"] for s in (first, second, third)}, {"pending"})
+        # The opt-in: the next shard enters approved by the policy, and so do
+        # the pending ones before it, whose pins still match their bytes.
+        store.write_json(sources.policy_path(self.contributor),
+                         {"version": 1, "licenses": ["teacher-output"], "origins": ["teacher"]})
+        fourth = self.notes("heaps", "Explain what a binary heap is.", "The smallest key sits at the root.")[0]
+        self.assertEqual((fourth["approved"], fourth["pending"]), ([fourth["source"]], []))
+        entries = self.entries()
+        for summary in (first, second, third, fourth):
+            entry = entries[summary["source"]]
+            self.assertEqual((entry["status"], entry["decided_by"], entry["origin"]),
+                             ("approved", "policy", "teacher"))
+            self.assertIsInstance(entry["decided_at"], int)
+        self.assertEqual(entries[first["source"]]["revision"], revision)
+        self.assertTrue(any("approved teacher shard(s)" in line for line in self.logged), self.logged)
+
+    def earlier_entry(self, summary, **fields):
+        """The pending entry an earlier version wrote for SUMMARY's shard."""
+        def change(current):
+            for entry in current:
+                if entry["id"] == summary["source"]:
+                    entry.update({"origin": "added-by-human", "revision": None, "status": "pending",
+                                  "decided_by": None, "decided_at": None}, **fields)
+            return current, None
+        sources.update(self.contributor, change)
+
+    def test_an_earlier_pending_teacher_entry_is_pinned_and_decided_entries_are_untouched(self):
+        shards = [self.notes("n%d" % i, "Explain idea number %d of hashing." % i, "Answer %d about keys." % i)[0]
+                  for i in range(6)]
+        pending, rejected, approved, other_license, other_url, changed = shards
+        self.earlier_entry(pending)
+        self.earlier_entry(rejected, status="rejected", decided_by="human", decided_at=5)
+        self.earlier_entry(approved, status="approved", decided_by="human", decided_at=6)
+        self.earlier_entry(other_license, license="cc0-1.0")
+        self.earlier_entry(other_url, url="https://example.org/notes")
+        # A shard that changed after it was pinned keeps its old pin and waits.
+        with open(os.path.join(changed["shard"], "data.jsonl"), "a") as handle:
+            handle.write("\n")
+        # A shard `loop.py teacher` wrote: its provenance names no license.
+        legacy = os.path.join(self.out, "teacher-legacy")
+        os.makedirs(legacy)
+        with open(os.path.join(legacy, "data.jsonl"), "w") as handle:
+            handle.write(json.dumps({"text": "Old teacher text.", "model": MODEL, "request_ids": ["r1"]}) + "\n")
+        store.write_json(os.path.join(legacy, "provenance.json"),
+                         {"teacher": [{"model": MODEL, "request_ids": ["r1"]}], "records": 1})
+        sources.add_pending(self.contributor, [{
+            "id": "teacher-legacy", "name": "Teacher text teacher-legacy", "url": "local:teacher-legacy",
+            "revision": None, "license": "teacher-output", "license_evidence_url": None, "size_bytes": 1,
+            "origin": "added-by-human", "provenance_note": ""}])
+        before = self.entries()
+        # Without the opt-in an earlier entry gets its pin and still waits.
+        self.assertEqual(distill.reconsider(self.out, self.contributor, self.logged.append, self.evidence),
+                         {pending["source"]: "pending"})
+        entries = self.entries()
+        self.assertEqual((entries["teacher-legacy"]["origin"], entries["teacher-legacy"]["revision"],
+                          entries["teacher-legacy"]["size_bytes"], entries["teacher-legacy"]["status"]),
+                         ("added-by-human", None, 1, "pending"))
+        self.assertEqual(entries[pending["source"]]["revision"],
+                         sources.file_pin(os.path.join(pending["shard"], "data.jsonl"))[0])
+        for summary in (rejected, approved, other_license, other_url, changed):
+            self.assertEqual(entries[summary["source"]], before[summary["source"]])
+        # With the opt-in the policy decides them, and only them.
+        store.write_json(sources.policy_path(self.contributor),
+                         {"version": 1, "licenses": ["teacher-output"], "origins": ["teacher"]})
+        self.assertEqual(distill.reconsider(self.out, self.contributor, self.logged.append, self.evidence),
+                         {pending["source"]: "approved"})
+        entries = self.entries()
+        self.assertEqual({i: (e["status"], e["decided_by"]) for i, e in entries.items()
+                          if i in (pending["source"], "teacher-legacy")},
+                         {pending["source"]: ("approved", "policy"), "teacher-legacy": ("pending", None)})
+        for summary in (rejected, approved, other_license, other_url, changed):
+            self.assertEqual(entries[summary["source"]], before[summary["source"]])
+        # A decision stays: nothing changes on the next run.
+        self.assertEqual(distill.reconsider(self.out, self.contributor, self.logged.append, self.evidence), {})
+
+    def test_verified_pin_refuses_links_and_edited_bytes(self):
+        shard, = self.notes("notes", "Explain the route of a river.", "It flows toward the coast.")
+        ident = shard["source"]
+        policy = {"version": 1, "licenses": ["teacher-output"], "origins": ["teacher"]}
+        store.write_json(sources.policy_path(self.contributor), policy)
+        path = os.path.join(shard["shard"], "data.jsonl")
+        os.rename(path, path + ".saved")
+        os.symlink(path + ".saved", path)
+        self.assertEqual(distill.reconsider(self.out, self.contributor, self.logged.append, self.evidence), {})
+        os.unlink(path)
+        os.rename(path + ".saved", path)
+        with open(path, "rb") as handle:
+            raw = handle.read()
+        store.write_atomic(path, raw.replace(b"coast", b"forest"))
+        self.assertEqual(distill.reconsider(self.out, self.contributor, self.logged.append, self.evidence), {})
+        store.write_atomic(path, raw)
+        self.assertEqual(distill.reconsider(self.out, self.contributor, self.logged.append, self.evidence),
+                         {ident: "approved"})
+        stale = {**self.entries()[ident], "revision": "ff" * 32, "decided_by": "human",
+                 "status": "approved", "decided_at": 1 << 60}
+        self.assertEqual(sources.merge([self.entries()[ident]], [stale]), [self.entries()[ident]])
+        sources.decide(self.contributor, ident, "rejected")
+        stale["revision"] = self.entries()[ident]["revision"]
+        self.assertEqual(sources.merge([self.entries()[ident]], [stale]), [self.entries()[ident]])
+
+    def test_full_registry_preserves_every_entry_and_pauses_dispatch(self):
+        current = [sources.public({"id": "entry-%04d" % index, "status": "rejected", "decided_by": "human"})
+                   for index in range(sources.MAX_ROWS)]
+        sources.save(self.contributor, current)
+        teacher = Teacher({})
+        with self.assertRaisesRegex(distill.Halted, "registry is full"):
+            self.run_distill(teacher, categories(category("notes", "none", records=1)))
+        self.assertEqual(teacher.calls, [])
+        self.assertEqual(sources.load(self.contributor), current)
+
+    def test_a_distill_run_offers_earlier_pending_entries_to_the_policy(self):
+        summary = self.notes("notes", "Explain what a hash map is.", "A hash map stores values by key.")[0]
+        self.earlier_entry(summary)
+        store.write_json(sources.policy_path(self.contributor),
+                         {"version": 1, "licenses": ["teacher-output"], "origins": ["teacher"]})
+        self.notes("lists", "Explain what a linked list is.", "Each node points to the next.")
+        entry = self.entries()[summary["source"]]
+        self.assertEqual((entry["origin"], entry["status"], entry["decided_by"]), ("teacher", "approved", "policy"))
+        self.assertEqual(entry["revision"], sources.file_pin(os.path.join(summary["shard"], "data.jsonl"))[0])
 
     def test_a_near_copy_of_a_prompt_of_another_category_is_dropped(self):
         first = Teacher({"PROMPTS:notes": [json.dumps([{"prompt": "Explain what a hash map is."}])],
@@ -588,7 +813,8 @@ class DistillTest(unittest.TestCase):
 
     def test_a_torn_earlier_manifest_does_not_stop_a_new_category(self):
         torn = os.path.join(self.out, "teacher-old-20260101t000000")
-        os.makedirs(torn)
+        os.makedirs(self.out, mode=0o700, exist_ok=True)
+        os.makedirs(torn, mode=0o700)
         with open(os.path.join(torn, "provenance.json"), "w") as handle:
             handle.write("{")
         teacher = Teacher({"PROMPTS:notes": [json.dumps([{"prompt": "Explain what a hash map is."}])],

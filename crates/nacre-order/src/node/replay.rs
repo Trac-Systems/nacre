@@ -1389,6 +1389,7 @@ impl Environment {
                                 height,
                                 index: i as u32,
                                 tx: tx.core.to_vec(),
+                                tx_version: included.policy().transaction_version(),
                             },
                         );
                     }
@@ -2151,6 +2152,7 @@ pub(super) fn lookup(
         height: v.height,
         index: v.index,
         tx: &v.tx,
+        tx_version: v.tx_version,
     })
 }
 

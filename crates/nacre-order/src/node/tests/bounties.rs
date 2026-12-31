@@ -383,10 +383,14 @@ fn check_bounty_parity(tag_count: usize, reveal_cases: &[usize]) {
             local_failure: None,
         };
         scoring.include_transaction(&tx.request(net, 1)).unwrap();
+        let mut revealed = None;
         scoring
             .execute_actions_with_context(
                 |_, _| unreachable!(),
-                |contract, test| checks.evaluate(contract, test),
+                |contract, test| {
+                    revealed = Some((contract.clone(), test.clone()));
+                    checks.evaluate(contract, test)
+                },
                 rules.limits.score_budget,
             )
             .unwrap();
@@ -410,6 +414,33 @@ fn check_bounty_parity(tag_count: usize, reveal_cases: &[usize]) {
                     .is_err()
             );
             assert!(short.receipts().is_empty());
+        }
+        if case == 0 {
+            // A read reconstructing these gains admits the copied jobs,
+            // retained manifests and serial endpoint before loading weights.
+            let (record, test) = revealed.take().unwrap();
+            let gains = bounty::historical_gains(&node.env, &order, &record, &test).unwrap();
+            assert_eq!(gains.len(), tag_count);
+            let peak = models[..=tag_count]
+                .iter()
+                .map(|manifest| {
+                    let (endpoint, scratch) = scoring::endpoint_memory(manifest, true).unwrap();
+                    endpoint + scratch
+                })
+                .max()
+                .unwrap();
+            let held = std::mem::replace(
+                &mut node.env.capacity_source,
+                Arc::new(CapacityFixture {
+                    disk: Some(u128::MAX),
+                    memory: Some(peak),
+                }),
+            );
+            assert!(matches!(
+                bounty::historical_gains(&node.env, &order, &record, &test),
+                Err(Failure::CapacityPending(_))
+            ));
+            node.env.capacity_source = held;
         }
     }
     assert_eq!(r.remaining(), 0);

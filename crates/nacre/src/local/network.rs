@@ -444,10 +444,11 @@ impl Network {
 
     pub(super) fn logs(
         &self,
+        principal: Option<Hash>,
         limit: u32,
         after: LogPosition,
     ) -> Result<(Vec<Value>, LogPosition), Code> {
-        lock(&self.0.state).logs.page(limit, after)
+        lock(&self.0.state).logs.page(principal, limit, after)
     }
 
     /// Load the saved manual keys. Without a transport they stay listed as

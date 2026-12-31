@@ -29,7 +29,11 @@ class CliTest(unittest.TestCase):
                                          "origin": "starter", "provenance_note": ""}])
 
     def run_loop(self, *args):
-        return subprocess.run([sys.executable, "-I", LOOP, *args], capture_output=True, stdin=subprocess.DEVNULL)
+        env = dict(os.environ)
+        if hasattr(self, "agent"):
+            env["NACRE_NT1_TEST_ACCOUNT_HOME"] = os.path.join(self.agent.root, "account")
+        return subprocess.run([sys.executable, "-I", LOOP, *args], capture_output=True,
+                              stdin=subprocess.DEVNULL, env=env)
 
     def test_list_and_decide_without_a_terminal(self):
         listed = self.run_loop("sources", "list", "--contributor", self.root)
@@ -148,8 +152,10 @@ class CliTest(unittest.TestCase):
         self.assertEqual([(r["text"], r["model"], r["request_ids"]) for r in records],
                          [("one", MODEL_C, ["chatcmpl-1"]), ("two", MODEL_C, ["chatcmpl-2"])])
         provenance = store.read_json(os.path.join(shard, "provenance.json"))
-        self.assertEqual(provenance, {"teacher": [{"model": MODEL_C, "request_ids": ["chatcmpl-1", "chatcmpl-2"]}],
-                                      "records": 2})
+        self.assertEqual((provenance["teacher"], provenance["records"]),
+                         ([{"model": MODEL_C, "request_ids": ["chatcmpl-1", "chatcmpl-2"]}], 2))
+        self.assertEqual(set(provenance["requests"]), {"chatcmpl-1", "chatcmpl-2"})
+        self.assertEqual(json.loads(done.stdout)["pending"], ["teacher-5"])
         entry = next(e for e in sources.load(self.root) if e["id"] == "teacher-5")
         self.assertEqual(entry["status"], "pending")
 
@@ -195,7 +201,8 @@ class DistillCliTest(unittest.TestCase):
     def distill(self, *extra):
         return subprocess.run([sys.executable, "-I", LOOP, "distill", "--config", self.config, "--categories",
                                self.categories, "--out", os.path.join(self.root, "teacher"), *extra],
-                              capture_output=True, stdin=subprocess.DEVNULL)
+                              capture_output=True, stdin=subprocess.DEVNULL,
+                              env=dict(os.environ, NACRE_NT1_TEST_ACCOUNT_HOME=os.path.join(self.agent.root, "account")))
 
     def test_distill_writes_a_pending_shard_through_the_node(self):
         self.agent.update(replies={MODEL_A: [

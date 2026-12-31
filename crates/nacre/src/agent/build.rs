@@ -24,6 +24,7 @@ pub(crate) struct Scope {
     genesis: Hash,
     release: Release,
     snapshot: BranchSnapshot,
+    pub(crate) teacher_review: Option<Hash>,
 }
 
 impl Scope {
@@ -43,6 +44,7 @@ impl Scope {
             genesis: pin.genesis().hash(),
             release: pin.release(),
             snapshot: pin.snapshot(),
+            teacher_review: None,
         })
     }
 
@@ -215,6 +217,22 @@ impl<S: nacre_exam::CatalogSource, D: Clone, T: Inputs<Reader: std::io::Seek>> S
 }
 
 impl VerifiedPayload {
+    /// Publish bytes already verified by the local multi-run review owner.
+    /// The job store independently checks the exact encoded payload on import.
+    pub(crate) fn teacher(scope: Scope, raw: &[u8]) -> Result<Self, Code> {
+        if scope.teacher_review.is_none() {
+            return Err(Code::PermissionDenied);
+        }
+        Ok(Self {
+            scope,
+            reference: model::ObjectRef {
+                id: nacre_codec::h(nacre_codec::HashContext::EditPayload, raw),
+                bytes: raw.len() as u64,
+            },
+            source: Object::Model(model::Object::Payload),
+        })
+    }
+
     pub(crate) fn scope(&self) -> Scope {
         self.scope
     }

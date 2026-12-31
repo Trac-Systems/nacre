@@ -434,6 +434,8 @@ function world(scene, served, message = { role: 'assistant', content: 'Hello.' }
         ...(data.rules && { warning: RULES[data.rules]({ id: hash(changes[2].bytes), at: head + (data.rules === 'stopped' ? 1 : 1132) }) }),
         // The node joins everything it has to say.
         ...(data.said && { warning: data.said }),
+        // A record as another node writes it, with its heights.
+        ...(data.record && { ...data.record, head: at(data.record.head), verified: at(data.record.verified), finalized: at(data.record.verified), lag: String(data.record.lag) }),
         // The recorded pin can lie above the last block that is still good.
         ...(data.conflict && {
           ...(data.conflict === 'proven-error' && { verified: at(head - 27), lag: '27' }),
@@ -465,10 +467,10 @@ function world(scene, served, message = { role: 'assistant', content: 'Hello.' }
       'wallet/recovery': () => (data.recovery ? wire(u8(0), hybrid(5), u64(head + 1)).toString('base64url') : null), 'wallet/watch-add': input => { const added = { ...input, watch_only: true, address: '' }; watched.push(added); return added; }, 'wallet/payment-request': input => input.payment,
       'wallet/send': () => ({ id: hash('tx') }),
       'work/mining-status': input => ({ at: at(head), payout: input.payout, active: true, configured: hash('grant'), grant: hash('grant'), limit: String(20n * COIN), free: String(15n * COIN), locked: String(5n * COIN), lost: '0', remaining_risk: String(20n * COIN), usable_bond: String(COIN), last_closed: null, template: hash('template'), mode: 'backed', required: String(COIN), bond: String(COIN), return_height: String(head + 101), warning: '',
-        hash_rate: String(1180 + (Number.parseInt(hash(`rate ${polls++}`).slice(0, 2), 16))), blocks_won: String(won(input.payout)), stale_work: '3',
+        hash_rate: data.speed === undefined ? String(1180 + (Number.parseInt(hash(`rate ${polls++}`).slice(0, 2), 16))) : data.speed, blocks_won: String(won(input.payout)), stale_work: '3',
         authority: { key_fingerprint: hash('mining key'), storage_deposit: '3910000', setup_fee: '981000', bond_lock_blocks: '101', award_maturity: '100' },
         // Without its key the miner goes on without the stake. An empty node does not mine.
-        ...(data.between && { mode: 'idle', required: '0', bond: '0', return_height: null, warning: 'stale-template' }),
+        ...(data.between && { template: null, mode: 'idle', required: '0', bond: '0', return_height: null, warning: 'stale-template' }),
         // A waiting miner holds all work and reads as not active.
         ...(data.waits && { active: false, hash_rate: null, template: null, mode: 'idle', required: '0', bond: '0', usable_bond: '0', return_height: null, warning: data.waits }),
         ...(trouble && { mode: 'full', required: '0', bond: '0', usable_bond: '0', return_height: null, warning: 'unavailable' }),
@@ -487,7 +489,7 @@ function world(scene, served, message = { role: 'assistant', content: 'Hello.' }
         data.made.push({ account, label, watch_only: false, address: address(account, NET.network) });
         return { account: data.made.at(-1), phrase: first ? Array.from({ length: 24 }, (_, i) => `word${i + 1}`).join(' ') : null };
       },
-      'work/mining-templates': input => ({ at: at(head), payout: input.payout, truncated: true, items: work }),
+      'work/mining-templates': input => ({ at: at(head), payout: input.payout, truncated: !data.attempts, items: data.attempts?.(work) ?? work }),
       'exam/view': input => {
         if (Number(input.draw_height) > head) throw { code: 'not-found', message: 'The requested item was not found.', hint: '' };
         return keep('View', wire(u16(1), hex(hash('pool')), list(Number(input.draw_height) % 2 ? [] : ['stream tx', 'salary tx'].map(name => hex(hash(name))))));
@@ -579,7 +581,7 @@ function world(scene, served, message = { role: 'assistant', content: 'Hello.' }
         const found = every().find(({ row }) => row.id === input.commit);
         if (!found) throw { code: 'not-found', message: 'The requested item was not found.', hint: '' };
         const { row: { kind }, height } = found;
-        return { at: at(head), commit: input.commit, deadline: trials(height + 16)[0], author: me, payer: me, burn: '1100', registered: String(height), expected: hash('model'), due: String(height + 16), observed: null, actual: null, link: kind === 'cancelled' ? 'cancelled' : 'waiting', attempt: kind, occupied: kind === 'live', ...(data.missed && kind === 'live' && { observed: at(height + 16), actual: hash('the other model'), link: 'parent-result', occupied: data.missed === 'busy' }) };
+        return { at: at(head), commit: input.commit, deadline: trials(height + 16 + (data.early ?? 0))[0], author: me, payer: me, burn: '1100', registered: String(height), expected: hash('model'), due: String(height + 16), observed: null, actual: null, link: kind === 'cancelled' ? 'cancelled' : 'waiting', attempt: kind, occupied: kind === 'live', ...(data.missed && kind === 'live' && { observed: at(height + 16), actual: hash('the other model'), link: 'parent-result', occupied: data.missed === 'busy' }) };
       },
       'work/agent-status': input => { if (jobs.get(input.job_id)?.operation !== 'work/agent-start') throw { code: 'not-found', message: 'Not found.', hint: '' }; return jobs.get(input.job_id); },
       'exam/plan': input => {
@@ -718,7 +720,7 @@ export function fake({ served = 'all', scene = 'busy', port = 0, kind = 'full', 
   return new Promise(resolve => server.listen(port, '127.0.0.1', () => {
     origin = `http://127.0.0.1:${server.address().port}`;
     const link = () => { const ticket = token(); tickets.add(ticket); return `${origin}/#ticket=${ticket}`; };
-    resolve({ origin, link, tick: data.tick, leap: data.leap, height: data.height, switchBranch: data.switchBranch, moveName: () => { data.moved = true; }, endVote: () => { data.ended = true; }, halt: kind => { data.conflict = kind; }, rules: state => { data.rules = state; }, idle: reason => { data.idle = reason; }, miss: how => { data.missed = how; }, pause: () => { [...data.jobs()].forEach(item => { if (item.operation === 'work/agent-start') item.state = 'paused'; }); }, undo: () => { data.undone = true; }, scaleOff: () => { data.off = true; }, crowd: (count, lost = false) => Object.assign(data, { crowd: count, lost }), both: () => { data.both = true; }, say: text => { data.said = text; }, erase: id => { data.erased = id; }, fillJobs: data.fillJobs, between: () => { data.between = true; }, wait: reason => { data.waits = reason; }, twin: () => { data.twin = true; }, price: units => { data.price = units; }, settle: name => { data.settled.add(name); }, finish: id => { data.over.add(id); }, finishAgents: () => { [...data.jobs()].forEach(item => { if (item.operation === 'work/agent-start') item.state = 'complete'; }); }, unapprove: () => { data.unapproved = true; }, openai: () => { data.openai = true; }, agree: (price_in, price_out) => Object.assign(data.agreed, { price_in, price_out }), recover: () => { data.recovery = true; }, fail: (name, code) => { if (code) data.failing.set(name, code); else data.failing.delete(name); }, safety: data.safety, training: data.training, close: () => server.close(), terminalMiner: () => { Object.assign(data.mining, { available: false, payout: null, threads: null, start: false }); }, mining: data.mining, account: hash('operator account') });
+    resolve({ origin, link, tick: data.tick, leap: data.leap, height: data.height, switchBranch: data.switchBranch, moveName: () => { data.moved = true; }, endVote: () => { data.ended = true; }, halt: kind => { data.conflict = kind; }, rules: state => { data.rules = state; }, idle: reason => { data.idle = reason; }, miss: how => { data.missed = how; }, pause: () => { [...data.jobs()].forEach(item => { if (item.operation === 'work/agent-start') item.state = 'paused'; }); }, undo: () => { data.undone = true; }, scaleOff: () => { data.off = true; }, crowd: (count, lost = false) => Object.assign(data, { crowd: count, lost }), both: () => { data.both = true; }, say: text => { data.said = text; }, record: fields => { data.record = fields; }, erase: id => { data.erased = id; }, fillJobs: data.fillJobs, early: blocks => { data.early = blocks; }, between: (on = true) => { data.between = on; }, speed: rate => { data.speed = rate; }, attempts: rows => { data.attempts = rows; }, wait: reason => { data.waits = reason; }, twin: () => { data.twin = true; }, price: units => { data.price = units; }, settle: name => { data.settled.add(name); }, finish: id => { data.over.add(id); }, finishAgents: () => { [...data.jobs()].forEach(item => { if (item.operation === 'work/agent-start') item.state = 'complete'; }); }, unapprove: () => { data.unapproved = true; }, openai: () => { data.openai = true; }, agree: (price_in, price_out) => Object.assign(data.agreed, { price_in, price_out }), recover: () => { data.recovery = true; }, fail: (name, code) => { if (code) data.failing.set(name, code); else data.failing.delete(name); }, safety: data.safety, training: data.training, close: () => server.close(), terminalMiner: () => { Object.assign(data.mining, { available: false, payout: null, threads: null, start: false }); }, mining: data.mining, account: hash('operator account') });
   }));
 }
 

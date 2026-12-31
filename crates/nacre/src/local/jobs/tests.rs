@@ -353,6 +353,72 @@ fn startup_preserves_layout_and_session_failures() {
 }
 
 #[test]
+fn reviewed_check_recovers_the_exact_build_binding() {
+    let tree = TestTree::new();
+    let node = open_node(&tree.0.join("chain"));
+    let data_path = tree.0.join("data");
+    DirBuilder::new().mode(0o700).create(&data_path).unwrap();
+    let data = Root::approve_data(data_path.to_str().unwrap()).unwrap();
+    let pin = node.read(Select::Head).unwrap();
+    let net = Net::new(pin.at().network, pin.at().fork).unwrap();
+    let binding = JobBinding {
+        id: JOB,
+        net,
+        grant: Some(GRANT),
+        hosting: Hosting::Standalone,
+    };
+    let mut build = crate::agent::build::Scope::new(
+        JobBinding {
+            id: [4; 32],
+            ..binding
+        },
+        principal_key(ALICE.principal),
+        &pin,
+    )
+    .unwrap();
+    build.teacher_review = Some([5; 32]);
+    let reference = Reference::declared("EditPayload", 20, [6; 32]).unwrap();
+    {
+        let mut jobs = Jobs::open(&data).unwrap();
+        jobs.queue_check_for(
+            (binding, super::super::source::WORK_CHECK_LOCAL),
+            ALICE.principal,
+            &pin,
+            CAPS,
+            CheckInput {
+                payload: reference,
+                proposed_tips: 0,
+            },
+            Some(build),
+        )
+        .unwrap();
+        assert!(jobs.check_build(ALICE.principal, JOB, build).is_ok());
+    }
+    let mut jobs = Jobs::open(&data).unwrap();
+    assert!(jobs.check_build(ALICE.principal, JOB, build).is_ok());
+    let mut other = build;
+    other.job.id = [8; 32];
+    assert_eq!(
+        jobs.check_build(ALICE.principal, JOB, other),
+        Err(Code::StaleReference)
+    );
+    let (_, _, saved, input) = jobs.check_input(ALICE.principal, JOB, &node).unwrap();
+    assert_eq!(saved.at(), pin.at());
+    assert_eq!(input.payload, reference);
+    let reopened = jobs
+        .status_bound(ALICE.principal, net, &node, JOB, |code| code)
+        .unwrap();
+    assert_eq!(
+        reopened.get("state").and_then(Value::as_str),
+        Some("failed")
+    );
+    assert_eq!(
+        reopened.get("error").and_then(Value::as_str),
+        Some("stale-reference")
+    );
+}
+
+#[test]
 fn pilot_handles_job_result_reopen() {
     let tree = TestTree::new();
     let chain = tree.0.join("chain");

@@ -299,6 +299,10 @@ struct Boundary {
 
 impl Boundary {
     fn locked(shared: &Path) -> Self {
+        Self::locked_with_register_blocks(shared, 2)
+    }
+
+    fn locked_with_register_blocks(shared: &Path, register_blocks: u128) -> Self {
         let (tree, launcher) = fixture();
         let path = launcher.data_path().to_owned();
         copy_node_catalog(&path);
@@ -310,7 +314,11 @@ impl Boundary {
             .unwrap();
         let (bundle, table) = super::grant_fixture::short_definition_with(
             &path,
-            &[(6, "InitialTarget", 1), (6, "Floor", 1)],
+            &[
+                (6, "InitialTarget", 1),
+                (6, "Floor", 1),
+                (6, "RegisterBlocks", register_blocks),
+            ],
         );
         let options = Options::from_fields(&object([])).unwrap();
         let (mut node, lock) = open(&launcher, &options, &Headroom(u128::MAX)).unwrap();
@@ -375,6 +383,85 @@ impl Boundary {
         let admission = Admission::new(auth, journal, self.node, Hosting::Standalone);
         (self.launcher, self._tree, Arc::new(admission))
     }
+}
+
+#[test]
+fn a_cancelled_registration_does_not_hide_the_new_queue() {
+    use crate::{
+        local::training_host::{TrainingHost, local_registrations},
+        training::enroll,
+    };
+
+    let shared = TempTree::new();
+    let mut boundary = Boundary::locked_with_register_blocks(&shared.0, 3);
+    let node = &mut boundary.node;
+    let proposal = boundary.proposal.hash();
+    node.0.fixture_compact_upgrade_delay(proposal).unwrap();
+    let start = FIXTURE_ACTIVATION - 1;
+    node.0.fixture_advance(start, PAYOUT).unwrap();
+    let pin = node.0.read(Select::Head).unwrap();
+    let previous = pin.training_trial(start).unwrap();
+    let at = pin.at();
+    let digest = crate::local::upgrades::split_digest(
+        at.network,
+        at.fork,
+        FIXTURE_ACTIVATION,
+        proposal,
+        &std::collections::BTreeSet::from([at.fork]),
+    )
+    .unwrap();
+    node.0
+        .fixture_select_rejection(nacre_order::Rejection {
+            activation: FIXTURE_ACTIVATION,
+            parent: at.block_id,
+            proposal,
+            artifact: boundary.proposal.artifact,
+            digest,
+        })
+        .unwrap();
+    node.0.fixture_activate_rejection(PAYOUT).unwrap();
+    let pin = node.0.read(Select::Head).unwrap();
+    let next = pin.at().height + 1;
+    assert_eq!(previous.heights.c, next);
+    assert!(pin.training_landing(start).is_err());
+    let current = pin.next_registration().unwrap().trial;
+
+    let training = node.2.create_dir("training").unwrap();
+    let queue = |signed: &[u8], author: Hash, trial: nacre_order::Trial| {
+        let id = h(HashContext::Commit, signed);
+        private::replace(&training, &format!("queued-{}.nbe", hex(id)), signed).unwrap();
+        let progress = enroll::Progress {
+            intent: enroll::Intent {
+                attempt: id,
+                grant: [0; 32],
+                job: id,
+                parent: trial.anchor,
+            },
+            delivery: enroll::Delivery::Acknowledged,
+            exposed: true,
+            inclusion: enroll::Inclusion::Unindexed,
+            ever_included: false,
+            resend_started: false,
+        };
+        let terms = json!({"id":id,"core_id":id,"author":author,"payer":author,"fee":0,
+            "start":trial.heights.a,"close":trial.heights.c,"landing":trial.heights.b});
+        (id, json!({"id":id,"terms":terms,"progress":progress}))
+    };
+    let old = b"queued before cancellation";
+    let fresh = b"queued for the next trial";
+    let (old_id, old_row) = queue(old, [81; 32], previous);
+    let (fresh_id, fresh_row) = queue(fresh, [82; 32], current);
+    let rows = serde_json::to_vec(&[old_row, fresh_row]).unwrap();
+    private::replace(&training, "enrollments.json", &rows).unwrap();
+    node.13 = TrainingHost::open(&node.2).unwrap();
+    assert_eq!(
+        local_registrations(node, &pin, next).unwrap(),
+        [(fresh_id, fresh.to_vec())]
+    );
+    assert_eq!(
+        private::read(&training, &format!("queued-{}.nbe", hex(old_id)), 1024).unwrap(),
+        old
+    );
 }
 
 #[test]

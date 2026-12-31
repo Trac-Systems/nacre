@@ -77,7 +77,8 @@ fn without_a_loop_there_is_only_the_default_control() {
     let (tree, root) = data(&[]);
     assert_eq!(
         plain(read_status(&root, None).unwrap()),
-        json!({"loop": null, "control": {"run": true, "max_memory": null, "steering": "auto"}, "models": []})
+        json!({"loop": null, "control": {"run": true, "max_memory": null, "steering": "auto"}, "models": [],
+               "objectives": {"repair": true, "bounties": true, "safety_reports": true}})
     );
     assert!(attempts(&root).unwrap().0.is_empty());
     assert!(Registry::read(&root).unwrap().entries.is_empty());
@@ -213,6 +214,43 @@ fn a_long_history_is_read_from_its_end() {
     let (rows, _) = attempts(&root).unwrap();
     assert_eq!(rows.len(), HISTORY_ROWS);
     assert_eq!(rows[0]["time"], 899);
+}
+
+#[test]
+fn history_exposes_the_last_complete_row_for_each_cycle() {
+    let rows = concat!(
+        "{\"cycle\":1,\"submitted\":true,\"burn\":9,\"why\":\"The edit was registered.\"}\n",
+        "{\"cycle\":2,\"submitted\":false,\"why\":\"provider failed at /private/log\"}\n",
+        "{\"cycle\":1,\"submitted\":false,\"why\":\"Registration was detached. Checking the signed ID again.\"}\n",
+        "{\"cycle\":1,\"submitted\":true,\"burn\":9}"
+    );
+    let (_tree, root) = data(&[(HISTORY_FILE, rows)]);
+    let (rows, _) = attempts(&root).unwrap();
+    assert_eq!(rows.len(), 2);
+    let first = plain(attempt(&rows[0]));
+    assert_eq!(first["submitted"], false);
+    assert_eq!(first["burn"], Json::Null);
+    assert_eq!(
+        first["why"],
+        "Registration was detached. Checking the signed ID again."
+    );
+    assert_eq!(plain(attempt(&rows[1]))["why"], Json::Null);
+}
+
+#[test]
+fn training_status_keeps_the_pending_registration_visible() {
+    let status = json!({
+        "version":1,"state":"training","paused_reason":null,
+        "duty":{"phase":"filed","trial":{"last":12},"next_check":3000,"why":"Bearer private"},
+    });
+    let output = loop_value(&status, 1000);
+    let shown = plain(output);
+    assert_eq!(shown["state"], "training");
+    assert_eq!(shown["trial"]["last"], "12");
+    assert_eq!(
+        shown["paused_reason"],
+        "Registration is unconfirmed. Checking the signed ID again. The next check is in 2 seconds."
+    );
 }
 
 #[test]

@@ -4,12 +4,14 @@ use nacre_codec::{Decode, Hash, HashContext, Reader, h};
 use nacre_crypto::Secret;
 use nacre_order::{
     Trial, TrialProof,
-    node::{At, Select},
+    node::{At, ReadPin, Select},
 };
 use nacre_rules::trials::{TrialHeights, hiding_preimage_for};
 use serde::{Deserialize, Serialize};
 
-use crate::training::{Allowance, enroll, enroll::Journal as _, reveal as release};
+use crate::training::{
+    Allowance, commit as preparation, enroll, enroll::Journal as _, reveal as release,
+};
 
 use super::{
     super::{
@@ -18,17 +20,20 @@ use super::{
             budget::{Cost, MeteredEffect, Resource},
         },
         branch::read_code,
-        codec::Value,
+        capacity::{EditCapacity, payload_error, payload_size},
+        codec::{Value, write_value},
         daemon::Node,
         head::Intent,
         journal::Debit,
+        objects::Reference,
         obligations::{Assignment, Enrollment, Kind, Observation},
         registry::Start,
         spend::Training,
         units::BaseAmount,
     },
-    Code, MAX_INPUT, commit_operation as commit_op, input, name, optional_json, principal, private,
-    producer, reveal_core, reveal_operation as reveal_op, snapshot, trial_version,
+    Code, FilingTerms, Grant, commit_operation as commit_op, name, optional_json, principal,
+    private, producer, reveal_core, reveal_operation as reveal_op, snapshot, teacher,
+    trial_version,
 };
 
 const JOURNAL: &str = "enrollments.json";
@@ -93,11 +98,11 @@ impl Enrollments {
         Ok(store
             .rows
             .values()
-            .any(|row| row.terms.author() == author && row.progress.occupies(row.terms, next)))
+            .any(|row| row.terms.author() == author && row.occupies(next)))
     }
 
     /// Whether this node holds a filing of `id`.
-    fn contains(&self, id: Hash) -> Result<bool, Code> {
+    pub(super) fn contains(&self, id: Hash) -> Result<bool, Code> {
         let store = self.store.borrow();
         store.ready().map_err(commit_op::code)?;
         Ok(store.rows.contains_key(&id))
@@ -165,6 +170,58 @@ impl Enrollments {
             .map(|_| ())
             .map_err(commit_op::code)
     }
+
+    /// Once the close is finalized, a queue with checked non-registration
+    /// has no remaining opening to reserve. Keep its saved bytes and history.
+    pub(super) fn settle_unregistered(
+        &self,
+        pin: &ReadPin<'_>,
+        duties: &mut crate::local::obligations::Obligations,
+        journal: &mut super::Journal,
+        author: Hash,
+    ) -> Result<(), Code> {
+        use super::super::journal::{EffectId, GrantId};
+
+        let finalized = pin.finalized().map_err(|error| read_code(&error))?;
+        let rows = self.rows()?;
+        let usage = journal.metered_mut().map_err(super::journal_error)?;
+        let mut store = self.store.borrow_mut();
+        for row in rows
+            .into_iter()
+            .filter(|row| row.terms.author() == author && row.terms.closes() <= finalized.height)
+        {
+            let grant = GrantId(row.progress.intent.grant);
+            let effect = EffectId(row.id);
+            if !usage.contains(grant)
+                || usage
+                    .opening(grant, row.id, effect)
+                    .map_err(super::journal_error)?
+                    .is_none()
+            {
+                continue;
+            }
+            let mut checked =
+                enroll::Checked::read(pin, row.terms, Some(row.progress.inclusion), &mut 2)
+                    .map_err(commit_op::code)?;
+            checked
+                .complete_carrying(pin, row.terms, &mut history_scan_bytes()?)
+                .map_err(commit_op::code)?;
+            if matches!(checked.inclusion, enroll::Inclusion::Registered { .. }) {
+                continue;
+            }
+            enroll::reconcile(&mut *store, row.terms, checked).map_err(commit_op::code)?;
+            if duties.contains(row.id) && !duties.final_edit_settled(row.id) {
+                let close = pin
+                    .ancestor(row.terms.closes())
+                    .map_err(|error| read_code(&error))?;
+                duties.settle_checked(pin, row.id, close)?;
+            }
+            usage
+                .resolve(grant, row.id, effect)
+                .map_err(super::journal_error)?;
+        }
+        Ok(())
+    }
 }
 
 impl Store {
@@ -194,12 +251,20 @@ impl Store {
             .chain(std::iter::once(row))
             .collect();
         let bytes = serde_json::to_vec(&rows).map_err(|_| enroll::Error::Storage)?;
-        if private::replace(root, JOURNAL, &bytes).is_err() {
+        if private::replace_durable(root, JOURNAL, &bytes).is_err() {
             self.poisoned = true;
             return Err(enroll::Error::Storage);
         }
         self.rows.insert(row.id, row);
         Ok(())
+    }
+}
+
+impl Row {
+    fn occupies(self, next: u64) -> bool {
+        // The checked registration index accounts for live on-chain turns.
+        // A local queue can add a turn only while it can still register.
+        next <= self.terms.closes() && self.progress.occupies(self.terms, next)
     }
 }
 
@@ -211,11 +276,10 @@ impl enroll::Journal for Store {
 
     fn other_turn(&self, author: Hash, except: Hash, next: u64) -> Result<bool, enroll::Error> {
         self.ready()?;
-        Ok(self.rows.values().any(|row| {
-            row.id != except
-                && row.terms.author() == author
-                && row.progress.occupies(row.terms, next)
-        }))
+        Ok(self
+            .rows
+            .values()
+            .any(|row| row.id != except && row.terms.author() == author && row.occupies(next)))
     }
 
     fn begin(
@@ -225,7 +289,7 @@ impl enroll::Journal for Store {
     ) -> Result<(), enroll::Error> {
         if !self.preview {
             let root = self.root.as_ref().ok_or(enroll::Error::Storage)?;
-            private::replace(root, &name("reserved", signed.id(), "nbe"), signed.bytes())
+            private::replace_durable(root, &name("reserved", signed.id(), "nbe"), signed.bytes())
                 .map_err(|_| enroll::Error::Storage)?;
         }
         self.put(Row {
@@ -245,6 +309,18 @@ impl enroll::Journal for Store {
 pub(in crate::local) struct CommitPlan {
     plan: commit_op::Plan,
     review: CommitReview,
+    charge: Option<SendCharge>,
+    retry: bool,
+    gate: Option<teacher::gate::Binding>,
+}
+
+#[derive(Clone, Copy, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct SendCharge {
+    grant: Hash,
+    budget: Hash,
+    attempt: Hash,
+    held: bool,
 }
 
 /// The operator's approval of one signed commitment: `commit-<id>.json`,
@@ -260,6 +336,41 @@ pub(super) struct CommitReview {
     pub(super) payload: Hash,
     pub(super) payload_bytes: u64,
     pub(super) opening_millis: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) session_opening: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) teacher: Option<TeacherFiling>,
+}
+
+#[derive(Clone, Copy, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct TeacherFiling {
+    pub(super) binding: super::teacher::gate::Binding,
+    pub(super) signed: Hash,
+}
+
+impl CommitReview {
+    fn accounting_point(&self, current: At) -> At {
+        self.teacher
+            .map_or(current, |filing| filing.binding.at(current))
+    }
+
+    fn opening_bytes(&self, authority: nacre_ledger::AuthorityPolicy) -> Result<u64, Code> {
+        if self.session_opening || self.teacher.is_some() {
+            super::opening::session_reveal_bytes(authority)
+        } else {
+            Ok(authority.reveal_bytes as u64)
+        }
+    }
+}
+
+fn duty_points<D>(review: &CommitReview, pin: &ReadPin<'_, D>) -> Result<(At, At), Code> {
+    let retry = pin.at();
+    let accounting = review.accounting_point(retry);
+    if pin.ancestor(accounting.height).ok() != Some(accounting) {
+        return Err(Code::WrongBranch);
+    }
+    Ok((accounting, retry))
 }
 
 fn commit_review(node: &Node, id: Hash) -> Result<CommitReview, Code> {
@@ -310,7 +421,7 @@ fn signed_source(
                 return Ok((commit_review(node, id)?, Source::Files));
             }
             let record = super::prepare::reviewed(node, owner, *prepared.as_bytes())?;
-            if record.signed_bytes(&authority) != reference.bytes() {
+            if record.signed_bytes(&authority)? != reference.bytes() {
                 return Err(Code::StaleReference);
             }
             let review = record.review().clone();
@@ -330,7 +441,7 @@ fn signed_source(
 /// core's hiding binding for exactly the reviewed payload. It is checked
 /// before anything is reserved or copied, and again before transmission.
 /// A version 8 record binds them under the version 8 tag.
-fn check_opening(
+pub(super) fn check_opening(
     core: &nacre_rules::admission::CommitmentCore<'_>,
     version: nacre_rules::trials::TrainingVersion,
     pledged: bool,
@@ -341,25 +452,663 @@ fn check_opening(
         .get(..32)
         .and_then(|salt| salt.try_into().ok())
         .ok_or(Code::Unverified)?;
-    let length = opening
-        .get(32..40)
-        .and_then(|length| length.try_into().ok())
-        .map(u64::from_le_bytes)
-        .ok_or(Code::Unverified)?;
-    let payload = h(HashContext::EditPayload, &opening[40..]);
+    protected_payload(opening, review.payload_bytes, review.payload)?;
+    let payload = review.payload;
     let preimage = Secret::from_owned(if pledged {
         nacre_rules::trials::pledged_hiding_preimage(core.context, core.author, salt, payload)
     } else {
         hiding_preimage_for(core.context, core.author, salt, payload, version)
     });
-    if core.hidden != h(HashContext::CommitHide, preimage.expose())
-        || payload != review.payload
-        || length != review.payload_bytes
-        || opening.len() as u64 - 40 != length
-    {
+    if core.hidden != h(HashContext::CommitHide, preimage.expose()) {
         return Err(Code::Unverified);
     }
     Ok(())
+}
+
+pub(super) fn protected_payload(opening: &[u8], declared: u64, id: Hash) -> Result<&[u8], Code> {
+    let expected = preparation::protected_length(declared).map_err(payload_error)?;
+    let length = opening
+        .get(32..40)
+        .and_then(|length| length.try_into().ok())
+        .map(u64::from_le_bytes)
+        .ok_or(Code::Unverified)?;
+    let bytes = opening
+        .get(preparation::PROTECTED_HEADER as usize..)
+        .ok_or(Code::Unverified)?;
+    if length != declared
+        || u64::try_from(opening.len()).ok() != Some(expected)
+        || h(HashContext::EditPayload, bytes) != id
+    {
+        return Err(Code::Unverified);
+    }
+    Ok(bytes)
+}
+
+pub(super) fn read_protected(
+    root: &super::Root,
+    id: Hash,
+    protected_bytes: u64,
+) -> Result<Secret<Vec<u8>>, Code> {
+    private::read_checked(
+        root,
+        &name("protected", id, "nbe"),
+        protected_bytes,
+        protected_bytes,
+        None,
+    )
+    .map(Secret::from_owned)
+    .map_err(private::edit_io_code)
+}
+
+pub(super) fn read_signed(
+    root: &super::Root,
+    prefix: &str,
+    id: Hash,
+    size: u64,
+    max: u128,
+    context: HashContext,
+) -> Result<Vec<u8>, Code> {
+    private::read_checked(
+        root,
+        &name(prefix, id, "nbe"),
+        size,
+        u64::try_from(max).unwrap_or(u64::MAX),
+        Some((context, id)),
+    )
+    .map_err(private::edit_io_code)
+}
+
+/// Carrying history is independent of the detached opening.
+pub(super) fn history_scan_bytes() -> Result<u64, Code> {
+    nacre_host::available_memory().map_err(|_| Code::Unavailable)
+}
+
+fn direct_route(
+    node: &Node,
+    pin: &ReadPin<'_>,
+    review: &CommitReview,
+    wire: &nacre_order::node::TrainingWire,
+    commitment: u64,
+) -> Result<bool, Code> {
+    let reveal = review.opening_bytes(wire.authority)?;
+    Ok(super::super::relay::commitment_bytes(commitment).is_err()
+        || producer::Landing::requires_direct_access(
+            node,
+            pin,
+            review.start,
+            reveal,
+            review.payload_bytes,
+        )?)
+}
+
+pub(in crate::local) fn require_route(
+    node: &Node,
+    pin: &ReadPin<'_>,
+    start: u64,
+    (commitment, payload): (u64, u64),
+    direct: bool,
+    repair_only: bool,
+) -> Result<(), Code> {
+    use super::super::host_state::{self, Activity};
+
+    if !direct && node.16.local_view().running {
+        return Ok(());
+    }
+    let host = host_state::read(&node.2)
+        .map_err(|_| Code::Unavailable)?
+        .filter(|host| !matches!(host.activity, Activity::Stopped));
+    match host {
+        Some(host) => {
+            if matches!(host.activity, Activity::IdleWarning(_)) {
+                return Err(Code::Unavailable);
+            }
+            if let Some(id) = host.configured {
+                if matches!(host.activity, Activity::Candidate(candidate) if candidate.warning.is_some())
+                {
+                    return Err(Code::Unavailable);
+                }
+                let ledger = pin.ledger().ledger();
+                let grant = ledger
+                    .mining_grant(host.payout)
+                    .map_err(|_| Code::Unverified)?;
+                let account = ledger.account(host.payout).map_err(|_| Code::Unverified)?;
+                let reward = if repair_only {
+                    0
+                } else {
+                    pin.ledger()
+                        .next_improvement_subsidy()
+                        .map_err(|_| Code::Unverified)?
+                };
+                let minimum = pin
+                    .mining_grant_parameters()
+                    .required(reward, 0)
+                    .map_err(|_| Code::Unverified)?;
+                return if grant.zip(account).is_some_and(|(grant, account)| {
+                    grant.id == id
+                        && grant.epoch == account.auth_epoch
+                        && !grant.revoked
+                        && grant.free >= minimum
+                }) {
+                    Ok(())
+                } else {
+                    Err(Code::Unavailable)
+                };
+            }
+        }
+        None if node.13.payout.is_none() => return Err(Code::Unavailable),
+        None => {}
+    }
+    let anchor = start.checked_sub(1).ok_or(Code::Unverified)?;
+    let anchor = node
+        .0
+        .read_on(pin.snapshot(), Select::Height(anchor))
+        .map_err(|error| read_code(&error))?;
+    let unit_commitment = |pin: &ReadPin<'_>| {
+        pin.parameters()
+            .value(6, "CommitBytes")
+            .ok_or(Code::Unverified)
+    };
+    if u128::from(commitment) > unit_commitment(&anchor)?.min(unit_commitment(pin)?) {
+        return Err(Code::TooLarge);
+    }
+    payload_size(payload, &anchor.unit_edit_limits(), 0, 0)?;
+    payload_size(payload, &pin.unit_edit_limits(), 0, 0).map(|_| ())
+}
+
+pub(super) fn check_bounty_tag(
+    pin: &ReadPin<'_>,
+    bounty: Option<Hash>,
+    landing: u64,
+) -> Result<(), Code> {
+    let Some(id) = bounty else {
+        return Ok(());
+    };
+    if !pin
+        .ledger()
+        .ledger()
+        .bounty(id)
+        .map_err(|_| Code::Unverified)?
+        .is_some_and(|record| record.accepts_tag(landing))
+    {
+        return Err(Code::StaleReference);
+    }
+    let history = pin
+        .bounty_history(id, &mut 0)
+        .map_err(|error| read_code(&error))?;
+    let earliest = history
+        .opened
+        .height
+        .checked_add(history.trial_blocks)
+        .ok_or(Code::Unverified)?;
+    if landing < earliest {
+        return Err(Code::StaleReference);
+    }
+    Ok(())
+}
+
+fn verified_filing(
+    node: &Node,
+    grant: &Grant,
+    pin: &ReadPin<'_>,
+    review: &CommitReview,
+    core: &nacre_rules::admission::CommitmentCore<'_>,
+    declared: (&nacre_edit::Declaration, FilingTerms),
+    resuming: bool,
+) -> Result<teacher::gate::Binding, Code> {
+    let (declaration, terms) = declared;
+    let filing = review.teacher.ok_or(Code::PermissionDenied)?;
+    if !filing.binding.authority(grant)
+        || terms != filing.binding.terms()
+        || declaration.rebase != filing.binding.rebase()
+    {
+        return Err(Code::PermissionDenied);
+    }
+    let at = pin.at();
+    let origin = filing.binding.at(at);
+    if at != origin && !resuming {
+        return Err(Code::StaleReference);
+    }
+    let payload = Reference::declared("EditPayload", review.payload_bytes, review.payload)?;
+    let (build, _) = if at == origin {
+        node.7.build_receipt_for(
+            &review.principal,
+            &node.0,
+            pin,
+            payload,
+            Some(filing.binding.build_id()),
+        )?
+    } else {
+        teacher::applicable_build(node, &review.principal, grant, pin, payload)?
+    };
+    let current = teacher::gate::verify(node, &review.principal, grant, build, pin, payload)?;
+    if current.terms() != terms || current.rebase() != declaration.rebase {
+        return Err(Code::StaleReference);
+    }
+    let trial = pin
+        .training_trial(review.start)
+        .map_err(|error| read_code(&error))?;
+    if grant.expiry <= trial.heights.b {
+        return Err(Code::Expired);
+    }
+    let wire = pin
+        .training_wire(review.start)
+        .map_err(|error| read_code(&error))?;
+    let mut permissions = vec![48, 49];
+    let pledge = if wire.authority.safety {
+        permissions.push(47);
+        pin.ledger()
+            .ledger()
+            .safety_terms()
+            .ok_or(Code::Unverified)?
+            .author_pledge
+    } else {
+        0
+    };
+    let gross = pledge.checked_add(review.fee).ok_or(Code::LimitExceeded)?;
+    let net = nacre_crypto::Net::new(at.network, at.fork).map_err(|_| Code::WrongBranch)?;
+    crate::local::session::training::installed_through(
+        node,
+        pin,
+        net,
+        grant.account,
+        &permissions,
+        (trial.heights.b, gross),
+    )?;
+    if at == origin {
+        return if current == filing.binding {
+            Ok(current)
+        } else {
+            Err(Code::StaleReference)
+        };
+    }
+
+    let anchor = node
+        .0
+        .read_on(pin.snapshot(), Select::At(origin))
+        .map_err(|error| read_code(&error))?;
+    if current.training_review() != filing.binding.training_review() {
+        return Err(Code::StaleReference);
+    }
+    let mut reads = 16_384;
+    let activity = pin
+        .edit_activity(origin.height, &mut reads)
+        .map_err(|error| read_code(&error))?;
+    if At::from(activity.after) != origin
+        || activity.after_rules != core.rules
+        || activity
+            .blocks
+            .iter()
+            .any(|block| block.scheduled_transition || block.rules != core.rules)
+    {
+        return Err(Code::StaleReference);
+    }
+    let context = nacre_edit::TrialContext {
+        anchor: anchor.release(),
+        rules: core.rules,
+        start: review.start,
+        trial: trial.heights.j,
+        first_inclusion: trial.heights.b,
+        last_inclusion: trial.heights.b,
+    };
+    let manifest = anchor.manifest().map_err(|error| read_code(&error))?;
+    let signed = declaration
+        .check_manifest(&manifest, context, &wire.edit)
+        .map_err(|_| Code::Unverified)?;
+    for target in activity.blocks.into_iter().flat_map(|block| block.targets) {
+        let landed = pin
+            .activity_terms(target.commit, Some(&target), &mut reads)
+            .map_err(|error| read_code(&error))?;
+        if !landed.changes.is_empty() {
+            return Err(Code::StaleReference);
+        }
+        let accesses = pin
+            .activity_accesses(&landed, 0..landed.access_count(), &mut reads)
+            .map_err(|error| read_code(&error))?;
+        for (mode, _, binding) in &accesses {
+            let binding = std::slice::from_ref(binding);
+            let result = match mode {
+                nacre_edit::Mode::Read => signed.check_intervening([], [binding]),
+                nacre_edit::Mode::Write => signed.check_intervening([binding], []),
+            };
+            result.map_err(|_| Code::StaleReference)?;
+        }
+    }
+    Ok(current)
+}
+
+fn queue_exists(root: &super::Root, id: Hash, max: u128) -> Result<bool, Code> {
+    let file = name("queued", id, "nbe");
+    let length = match private::open(root, &file) {
+        Ok(file) => file.metadata().map_err(private::edit_io_code)?.len(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(private::edit_io_code(error)),
+    };
+    read_signed(root, "queued", id, length, max, HashContext::Commit).map(|_| true)
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Retirement {
+    signed: Hash,
+    height: u64,
+    block: Hash,
+}
+
+/// Debits of still registerable local records which the checked ledger
+/// has not yet collected. Existing registrations are already in its balance.
+pub(super) fn pending_debits(
+    node: &Node,
+    pin: &ReadPin<'_>,
+    account: Hash,
+    author_pledge: u128,
+) -> Result<(u128, u128), Code> {
+    let root = node.13.root()?;
+    let mut fees = 0u128;
+    let mut pledges = 0u128;
+    for row in node.13.enrollment.rows()? {
+        if row.terms.closes() <= pin.at().height
+            || (row.terms.author() != account && row.terms.payer() != account)
+            || retired(root, row.id)?
+        {
+            continue;
+        }
+        match pin.registration(row.id, &mut 1) {
+            Ok(_) => continue,
+            Err(nacre_order::node::Failure::NotFound) => {}
+            Err(error) => return Err(read_code(&error)),
+        }
+        if row.terms.payer() == account {
+            fees = fees.saturating_add(row.terms.fee());
+        }
+        if row.terms.author() == account {
+            let wire = pin
+                .training_wire(row.terms.starts())
+                .map_err(|error| read_code(&error))?;
+            if wire.authority.safety {
+                pledges = pledges.saturating_add(author_pledge);
+            }
+        }
+    }
+    Ok((fees, pledges))
+}
+
+pub(super) fn retired(root: &super::Root, id: Hash) -> Result<bool, Code> {
+    let Some(marker) =
+        optional_json::<Retirement>(root, &name("commit-retired", id, "json"), 4096)?
+    else {
+        return Ok(false);
+    };
+    if marker.signed != id {
+        return Err(Code::Unverified);
+    }
+    Ok(true)
+}
+
+/// Check the signed intent before preparing a replacement under the admission lock.
+pub(super) fn can_retire_preparation(
+    node: &Node,
+    pin: &ReadPin<'_>,
+    journal: &super::Journal,
+    saved: &super::prepare::Reviewed,
+    id: Hash,
+    trial: Trial,
+    filing_grant: Hash,
+) -> Result<bool, Code> {
+    use super::super::journal::{EffectId, GrantId};
+    use nacre_order::node::Failure;
+
+    let root = node.13.root()?;
+    if retired(root, id)? {
+        return Ok(true);
+    }
+    if saved.review().grant != filing_grant || saved.review().start != trial.heights.a {
+        return Err(Code::Unverified);
+    }
+    if node.5.reopen_required() {
+        return Err(Code::Unavailable);
+    }
+    let held = journal
+        .metered()
+        .map_err(super::journal_error)?
+        .opening(GrantId(filing_grant), id, EffectId(id))
+        .map_err(super::journal_error)?
+        .is_some();
+    let registered = match pin.registration(id, &mut 1) {
+        Ok(status) => {
+            if status.deadline != trial {
+                return Err(Code::Unverified);
+            }
+            if status.occupied() {
+                return Ok(false);
+            }
+            Some(status)
+        }
+        Err(Failure::NotFound) => None,
+        Err(error) => return Err(read_code(&error)),
+    };
+    let mut bytes = history_scan_bytes()?;
+    let carried = registered.is_some()
+        || pin
+            .carried_training_registration(trial.heights.a, trial.heights.c, id, &mut bytes)
+            .map_err(|error| read_code(&error))?
+            .is_some();
+    let closed = pin.at().height >= trial.heights.c
+        || window_cancelled(pin, trial.heights.a, trial.heights.b);
+    if closed {
+        // Checked carrying history and the registration index decide closure.
+        // Keep the earlier hold and disclosure history for a possible rollback.
+        return Ok(true);
+    }
+    let possible_send = carried
+        || node.13.enrollment.contains(id)?
+        || node.5.contains(id)
+        || send_charge(root, id)?.is_some()
+        || queue_exists(root, id, u128::from(saved.signed_length()?))?
+        || optional_json::<CommitReview>(root, &name("commit", id, "json"), 4096)?.is_some();
+    if held || possible_send {
+        return Ok(false);
+    }
+    Ok(true)
+}
+
+/// Record the retirement durably before reserving a different signature.
+/// The marker also closes every local send path for this ID.
+pub(super) fn mark_retired(root: &super::Root, at: At, id: Hash) -> Result<(), Code> {
+    let marker = Retirement {
+        signed: id,
+        height: at.height,
+        block: at.block_id,
+    };
+    let raw = serde_json::to_vec(&marker).map_err(|_| Code::Internal)?;
+    private::publish_new_durable(root, &name("commit-retired", id, "json"), &raw)
+        .map_err(super::storage)
+}
+
+fn send_charge(root: &super::Root, id: Hash) -> Result<Option<SendCharge>, Code> {
+    optional_json(root, &name("commit-send", id, "json"), 4096)
+}
+
+fn save_charge(root: &super::Root, id: Hash, charge: SendCharge) -> Result<(), Code> {
+    let json = serde_json::to_vec(&charge).map_err(|_| Code::Internal)?;
+    private::replace_durable(root, &name("commit-send", id, "json"), &json).map_err(super::storage)
+}
+
+/// Reuse the initial attempt's durable reservation even if the process
+/// stopped before publishing an enrollment intent.
+pub(in crate::local) fn reconcile_send_hold(
+    node: &Node,
+    check: &Check<'_, (), Intent>,
+    journal: &super::super::journal::Journal,
+) -> Result<(), Code> {
+    use super::super::{
+        journal::{EffectId, GrantId},
+        spend::journal_error,
+    };
+    if check.operation != "work/commit" {
+        return Ok(());
+    }
+    let owner = principal(check)?;
+    let grant = node.13.grant(owner, check.net)?;
+    if grant.teacher_build.is_none() {
+        return Ok(());
+    }
+    let reference = Reference::from_value(
+        check.input.get("commit").ok_or(Code::InvalidArgument)?,
+        "Commitment",
+    )?;
+    let id = reference.id();
+    let root = node.13.root()?;
+    let Some(mut charge) = send_charge(root, id)? else {
+        return Ok(());
+    };
+    if charge.grant != grant.filing {
+        return Err(Code::PermissionDenied);
+    }
+    let usage = journal.metered().map_err(journal_error)?;
+    let held = usage
+        .opening(GrantId(grant.filing), id, EffectId(id))
+        .map_err(journal_error)?
+        .is_some();
+    if charge.held != held {
+        charge.held = held;
+        save_charge(root, id, charge)?;
+    }
+    Ok(())
+}
+
+pub(super) fn recovery_value(
+    at: At,
+    state: &str,
+    carried: Option<At>,
+    absent: bool,
+    retry: bool,
+) -> Value {
+    use super::super::{branch::at_value, daemon::object};
+    object([
+        ("at", at_value(at)),
+        ("state", Value::String(state.into())),
+        ("carried_at", carried.map_or(Value::Null, at_value)),
+        ("queue_absent", Value::Bool(absent)),
+        ("retry_remaining", Value::Bool(retry)),
+    ])
+}
+
+pub(super) fn recovery_status(
+    node: &Node,
+    pin: &ReadPin<'_>,
+    grant: &Grant,
+    owner: &str,
+    id: Hash,
+    trial: Trial,
+    signed_length: u64,
+) -> Result<Value, Code> {
+    use nacre_order::node::Failure;
+    let at = pin.at();
+    match pin.registration(id, &mut 1) {
+        Ok(status) => {
+            if status.deadline != trial || status.registration.author != grant.account {
+                return Err(Code::Unverified);
+            }
+            let disclosed = if at.height >= trial.heights.s {
+                let input = pin
+                    .ancestor(trial.heights.s)
+                    .map_err(|error| read_code(&error))?;
+                node.5.disclosures(owner, id)?.iter().find(|decision| {
+                    decision.attempt.grant == grant.filing
+                        && decision.review.input == input.block_id
+                })
+            } else {
+                None
+            };
+            let state = match (status.attempt, disclosed) {
+                (nacre_order::node::TrainingResult::Forfeited, _) => "forfeited",
+                (nacre_order::node::TrainingResult::Cancelled, _) => "cancelled",
+                (nacre_order::node::TrainingResult::Landed, _) => "landed",
+                (_, Some(decision))
+                    if producer::Landing::requires_direct_access(
+                        node,
+                        pin,
+                        trial.heights.a,
+                        decision.review.signed_length,
+                        decision.review.length,
+                    )? =>
+                {
+                    "disclosed-direct-access"
+                }
+                (_, Some(_)) => "disclosed",
+                (_, None) => "registered",
+            };
+            return Ok(recovery_value(
+                at,
+                state,
+                Some(status.registered_at.into()),
+                false,
+                false,
+            ));
+        }
+        Err(Failure::NotFound) => {}
+        Err(error) => return Err(read_code(&error)),
+    }
+    let mut bytes = history_scan_bytes()?;
+    if let Some(carried) = pin
+        .carried_training_registration(trial.heights.a, trial.heights.c, id, &mut bytes)
+        .map_err(|error| read_code(&error))?
+    {
+        return Ok(recovery_value(at, "skipped", Some(carried), false, false));
+    }
+    let root = node.13.root()?;
+    if retired(root, id)? {
+        return Ok(recovery_value(at, "retired", None, true, false));
+    }
+    let mut store = node.13.enrollment.store.borrow_mut();
+    let Some((terms, progress)) = store.state(id).map_err(commit_op::code)? else {
+        if queue_exists(root, id, signed_length.into())? {
+            return Err(Code::Unverified);
+        }
+        return Ok(recovery_value(at, "signed-unsent", None, true, false));
+    };
+    if terms.author() != grant.account || progress.intent.grant != grant.filing {
+        return Err(Code::PermissionDenied);
+    }
+    if (terms.starts(), terms.closes()) != (trial.heights.a, trial.heights.c) {
+        return Err(Code::Unverified);
+    }
+    if at.height >= terms.closes() || window_cancelled(pin, terms.starts(), trial.heights.b) {
+        let mut checked = enroll::Checked::read(pin, terms, Some(progress.inclusion), &mut 2)
+            .map_err(commit_op::code)?;
+        checked.inclusion = enroll::Inclusion::Absent;
+        enroll::reconcile(&mut *store, terms, checked).map_err(commit_op::code)?;
+        // The closed entry cannot dispatch on this branch. Retain its exact
+        // bytes and exposure record in case a rollback reopens the window.
+        return Ok(recovery_value(at, "retired", None, true, false));
+    }
+    if queue_exists(root, id, signed_length.into())? {
+        let wire = pin
+            .training_wire(trial.heights.a)
+            .map_err(|error| read_code(&error))?;
+        let review = commit_review(node, id)?;
+        let state = if direct_route(node, pin, &review, &wire, signed_length)? {
+            "pending-direct-access"
+        } else {
+            "pending"
+        };
+        return Ok(recovery_value(at, state, None, false, false));
+    }
+    let confirmed_absent = send_charge(root, id)?.is_some()
+        && progress.delivery != enroll::Delivery::Acknowledged
+        && !progress.ever_included;
+    let retry = confirmed_absent
+        && !progress.resend_started
+        && at
+            .height
+            .checked_add(1)
+            .is_some_and(|next| trial.heights.registers(next));
+    let state = if confirmed_absent {
+        "timed-out"
+    } else {
+        "unconfirmed"
+    };
+    Ok(recovery_value(at, state, None, confirmed_absent, retry))
 }
 
 pub(in crate::local) fn authorize_commit(
@@ -368,8 +1117,9 @@ pub(in crate::local) fn authorize_commit(
 ) -> Result<Authorized<Intent, Training>, Code> {
     let owner = principal(check)?;
     let grant = node.13.grant(owner, check.net)?;
+    super::dedicated_cli(check, &grant)?;
     let pin = snapshot(node)?;
-    let payout = node.13.payout.ok_or(Code::Unavailable)?;
+    let payout = producer::preview_payout(node);
     let pinned = check.pinned.and_then(|intent| match intent {
         Intent::Commit(plan) => Some(&plan.plan),
         _ => None,
@@ -378,14 +1128,33 @@ pub(in crate::local) fn authorize_commit(
     let allowed = commit_op::authorize_with(&check.with_pin(pinned), |check, reference| {
         let id = reference.id();
         let root = node.13.root()?;
+        if grant.teacher_build.is_some() && retired(root, id)? {
+            return Err(Code::StaleReference);
+        }
         let (review, source) = signed_source(node, owner, check, reference)?;
         if review.principal != owner
             || review.grant != grant.filing
             || review.opening_millis > grant.device_millis
-            || review.payload_bytes > MAX_INPUT - 40
         {
             return Err(Code::PermissionDenied);
         }
+        let budget = match (grant.teacher_build.is_some(), review.teacher) {
+            (true, Some(teacher)) if teacher.signed == id && teacher.binding.authority(&grant) => {
+                if matches!(source, Source::Files) && check.pinned.is_none() {
+                    return Err(Code::PermissionDenied);
+                }
+                let mut bytes = Vec::new();
+                write_value(
+                    &mut bytes,
+                    check.input.get("budget").ok_or(Code::InvalidArgument)?,
+                    0,
+                )
+                .map_err(|_| Code::InvalidArgument)?;
+                Some(*blake3::hash(&bytes).as_bytes())
+            }
+            (false, None) => None,
+            _ => return Err(Code::PermissionDenied),
+        };
         // A commitment this node is not already filing is refused at once
         // once its registration window has passed (spec 13 §2). The review
         // alone names the trial, so this is decided before the
@@ -407,11 +1176,42 @@ pub(in crate::local) fn authorize_commit(
         {
             return Err(window_passed());
         }
+        let capacity = EditCapacity::read(&pin, review.start)?;
+        payload_size(review.payload_bytes, &capacity.landing, 0, 0)?;
+        let wire = capacity.wire;
+        let protected_bytes = payload_size(review.payload_bytes, &wire.edit, 0, 0)?;
+        if u128::from(reference.bytes()) > wire.commitment_bytes {
+            return Err(Code::TooLarge);
+        }
         let fresh = matches!(source, Source::Prepared { .. });
+        let commitment_buffers = reference
+            .bytes()
+            .checked_mul(2)
+            .ok_or(Code::LimitExceeded)?;
+        let memory = protected_bytes
+            .max(commitment_buffers)
+            .checked_add(protected_bytes)
+            .ok_or(Code::LimitExceeded)?;
+        let configured = if review.teacher.is_some() {
+            super::super::contributor::training_memory(&node.2)?
+        } else {
+            private::duty_memory_limit(&node.2)?
+        };
+        let mut reservation =
+            private::reserve_edit_memory(memory, configured).map_err(private::edit_io_code)?;
+        reservation.reduce(protected_bytes + commitment_buffers);
         let (raw, opening): (Arc<[u8]>, Secret<Vec<u8>>) = match source {
             Source::Files => (
-                input(root, "signed", id, reference.bytes())?.into(),
-                Secret::from_owned(input(root, "protected", id, review.payload_bytes + 40)?),
+                read_signed(
+                    root,
+                    "signed",
+                    id,
+                    reference.bytes(),
+                    wire.commitment_bytes,
+                    HashContext::Commit,
+                )?
+                .into(),
+                read_protected(root, id, protected_bytes)?,
             ),
             Source::Prepared { record, authority } => record.load(&authority)?,
         };
@@ -427,14 +1227,32 @@ pub(in crate::local) fn authorize_commit(
         if context.start != review.start {
             return Err(Code::StaleReference);
         }
-        let wire = pin
-            .training_wire(context.start)
-            .map_err(|error| read_code(&error))?;
-        let (core, _, _) =
-            release::decode_registration(&raw, &wire.edit).map_err(reveal_op::code)?;
+        let (core, declaration, _, repair_only) =
+            release::decode_registration_with_repair(&raw, &wire.edit).map_err(reveal_op::code)?;
+        let filing_terms = FilingTerms::from_core(&core, repair_only);
         if core.author != grant.account || core.payer != grant.account || core.fee != review.fee {
             return Err(Code::PermissionDenied);
         }
+        if review.session_opening && review.teacher.is_none() {
+            use crate::local::session::training::{OPEN, installed_through};
+            installed_through(
+                node,
+                &pin,
+                check.net,
+                grant.account,
+                &[OPEN],
+                (trial.heights.b, 0),
+            )?;
+        }
+        require_route(
+            node,
+            &pin,
+            review.start,
+            (reference.bytes(), review.payload_bytes),
+            direct_route(node, &pin, &review, &wire, reference.bytes())?,
+            repair_only,
+        )?;
+        check_bounty_tag(&pin, filing_terms.bounty, trial.heights.b)?;
         check_opening(
             &core,
             wire.authority.training_version,
@@ -444,26 +1262,34 @@ pub(in crate::local) fn authorize_commit(
         )?;
         let signed = enroll::Signed::selected(Arc::clone(&raw), core, heights(trial))
             .map_err(commit_op::code)?;
-        let mut checked =
-            enroll::Checked::read(&pin, signed.terms(), None, &mut 2).map_err(commit_op::code)?;
-        let still_live = heights(trial).registers(checked.next)
-            || matches!(
-                checked.inclusion,
-                enroll::Inclusion::Registered { occupied: true, .. }
-            );
-        if still_live
-            && let Some((terms, progress)) = node
-                .13
-                .enrollment
-                .store
-                .borrow()
-                .state(id)
-                .map_err(commit_op::code)?
-            && terms == signed.terms()
-            && progress.intent.grant == grant.filing
-            && progress.delivery != enroll::Delivery::TimedOut
-        {
+        let terms = signed.terms();
+        let mut store = node.13.enrollment.store.borrow_mut();
+        let prior = store.state(id).map_err(commit_op::code)?;
+        if prior.is_some_and(|(saved, progress)| {
+            saved != terms || progress.intent.grant != grant.filing
+        }) {
+            return Err(Code::Unverified);
+        }
+        let mut checked = enroll::Checked::read(
+            &pin,
+            terms,
+            prior.map(|(_, progress)| progress.inclusion),
+            &mut 2,
+        )
+        .map_err(commit_op::code)?;
+        let mut body_bytes = history_scan_bytes()?;
+        checked
+            .complete_carrying(&pin, terms, &mut body_bytes)
+            .map_err(commit_op::code)?;
+        let prior = enroll::reconcile(&mut *store, terms, checked).map_err(commit_op::code)?;
+        if matches!(
+            checked.inclusion,
+            enroll::Inclusion::Registered { occupied: true, .. }
+        ) {
             return Err(Code::FilingInProgress);
+        }
+        if matches!(checked.inclusion, enroll::Inclusion::Skipped { .. }) {
+            return Err(Code::PermissionDenied);
         }
         if !heights(trial).registers(checked.next) {
             return Err(if checked.next > heights(trial).close {
@@ -472,29 +1298,66 @@ pub(in crate::local) fn authorize_commit(
                 Code::NotFound
             });
         }
-        if checked.inclusion == enroll::Inclusion::Unindexed {
-            // Absence from the success index alone says nothing about a
-            // skipped registration. Refuse on missing or over-budget blocks,
-            // or if the exact signed bytes appear anywhere in a carrying body.
-            let mut remaining = MAX_INPUT;
-            for height in context.start..checked.next {
-                let block = node
-                    .0
-                    .read_on(pin.snapshot(), Select::Height(height))
-                    .map_err(|error| read_code(&error))?;
-                let carried = &block.inputs().map_err(|error| read_code(&error))?.body;
-                remaining = remaining
-                    .checked_sub(carried.len() as u64)
-                    .ok_or(Code::LimitExceeded)?;
-                if carried
-                    .windows(raw.len())
-                    .any(|bytes| bytes == raw.as_ref())
-                {
-                    return Err(Code::PermissionDenied);
-                }
-            }
-            checked.inclusion = enroll::Inclusion::Absent;
+        let saved_charge = budget.map(|_| send_charge(root, id)).transpose()?.flatten();
+        if saved_charge
+            .is_some_and(|charge| Some(charge.budget) != budget || charge.grant != grant.filing)
+        {
+            return Err(Code::PermissionDenied);
         }
+        if let Some(prior) = prior {
+            if prior.ever_included || (budget.is_some() && prior.resend_started) {
+                return Err(Code::FilingInProgress);
+            }
+            if saved_charge.is_none() {
+                if prior.delivery != enroll::Delivery::TimedOut || budget.is_some() {
+                    return Err(Code::FilingInProgress);
+                }
+            } else if queue_exists(root, id, wire.commitment_bytes)? {
+                if prior.delivery != enroll::Delivery::Intent {
+                    enroll::acknowledge(&mut *store, id, prior.intent).map_err(commit_op::code)?;
+                }
+                return Err(Code::FilingInProgress);
+            } else if prior.delivery == enroll::Delivery::Acknowledged {
+                return Err(Code::FilingUnconfirmed);
+            } else {
+                // This host transmits by publishing the durable queue entry.
+                // Its checked absence, under the lock, proves non-delivery
+                // for this version of the send intent.
+                enroll::timeout(&mut *store, id, prior.intent).map_err(commit_op::code)?;
+            }
+        }
+        drop(store);
+        let Attempt::Work { id: attempt, .. } = check.attempt else {
+            return Err(Code::Internal);
+        };
+        let charge = budget.map(|budget| {
+            saved_charge
+                .filter(|charge| charge.held || charge.attempt == attempt.0)
+                .unwrap_or(SendCharge {
+                    grant: grant.filing,
+                    budget,
+                    attempt: attempt.0,
+                    held: false,
+                })
+        });
+        let retry = charge.is_some_and(|charge| charge.held && charge.attempt != attempt.0);
+        if budget.is_some() && prior.is_some() && !retry {
+            return Err(Code::FilingUnconfirmed);
+        }
+        let gate = if budget.is_some() {
+            crate::local::contributor::training_memory(&node.2)?;
+            Some(verified_filing(
+                node,
+                &grant,
+                &pin,
+                &review,
+                &core,
+                (&declaration, filing_terms),
+                retry,
+            )?)
+        } else {
+            None
+        };
         if checked.author_occupied {
             return Err(Code::Busy);
         }
@@ -514,28 +1377,53 @@ pub(in crate::local) fn authorize_commit(
         if !selected.contains(&id) {
             return Err(Code::Unverified);
         }
-        let Attempt::Work { id: attempt, .. } = check.attempt else {
-            return Err(Code::Internal);
-        };
         let mut cost = Cost::default();
         cost.set(Resource::Requests, 1);
         cost.set(Resource::DeviceMillis, review.opening_millis.into());
         let job = job(check.net, grant.filing, id);
         let mut debit = Debit::default();
         debit.fees = BaseAmount::new(core.fee);
-        if fresh {
+        let review_json = fresh
+            .then(|| serde_json::to_vec(&review).map_err(|_| Code::Internal))
+            .transpose()?;
+        let files = [
+            reference.bytes(),
+            JOURNAL_BYTES,
+            protected_bytes,
+            reference.bytes(),
+            review_json.as_ref().map_or(0, |json| json.len() as u64),
+        ];
+        node.5.check_edit_handoff(
+            root,
+            if fresh { &files } else { &files[..2] },
+            protected_bytes,
+        )?;
+        if let Some(json) = review_json {
             // The checked record becomes the owner-provisioned files the
             // filing, metering and inclusion owners read, with the salt and
             // payload stored together before transmission (13:888-890).
             private::replace_durable(root, &name("protected", id, "nbe"), opening.expose())
-                .map_err(super::storage)?;
+                .map_err(private::edit_io_code)?;
             private::replace_durable(root, &name("signed", id, "nbe"), &raw)
-                .map_err(super::storage)?;
-            let json = serde_json::to_vec(&review).map_err(|_| Code::Internal)?;
+                .map_err(private::edit_io_code)?;
             private::replace_durable(root, &name("commit", id, "json"), &json)
-                .map_err(super::storage)?;
+                .map_err(private::edit_io_code)?;
         }
-        reviewed = Some(review);
+        if let Some(charge) = charge
+            && saved_charge != Some(charge)
+        {
+            save_charge(root, id, charge)?;
+        }
+        reviewed = Some((
+            review,
+            charge.map(|mut charge| {
+                // The reservation becomes held between admission and execution.
+                charge.held = retry;
+                charge
+            }),
+            retry,
+            gate,
+        ));
         Ok(Authorized {
             intent: commit_op::Plan {
                 signed,
@@ -560,13 +1448,26 @@ pub(in crate::local) fn authorize_commit(
             debit,
         })
     })?;
-    let review = reviewed.ok_or(Code::Internal)?;
+    let (review, charge, retry, gate) = reviewed.ok_or(Code::Internal)?;
     if let Some(Intent::Commit(saved)) = check.pinned
         && saved.review != review
     {
         return Err(Code::StaleReference);
     }
-    Ok(allowed.map_intent(|plan| Intent::Commit(Box::new(CommitPlan { plan, review }))))
+    let mut allowed = allowed.map_intent(|plan| {
+        Intent::Commit(Box::new(CommitPlan {
+            plan,
+            review,
+            charge,
+            retry,
+            gate,
+        }))
+    });
+    if retry {
+        // Retain the original fee reservation on an identical send.
+        allowed.debit = Debit::default();
+    }
+    Ok(allowed)
 }
 
 /// A `work/commit` start failed before or after it began. When
@@ -610,7 +1511,7 @@ pub(in crate::local) fn meter_commit(
     if hosting != Hosting::Standalone {
         return Err(Code::PermissionDenied);
     }
-    let CommitPlan { plan, review } = prepared;
+    let CommitPlan { plan, review, .. } = prepared;
     let id = plan.signed.id();
     let file =
         private::open(node.13.root()?, &name("protected", id, "nbe")).map_err(super::storage)?;
@@ -621,31 +1522,76 @@ pub(in crate::local) fn meter_commit(
     // without writing an intent that would occupy that turn on rejection.
     let mut preview = node.13.enrollment.store.borrow().clone();
     preview.preview = true;
-    commit_op::meter(&check.with_pin(None), plan, &mut preview)
+    let mut metered = commit_op::meter(&check.with_pin(None), plan, &mut preview)?;
+    if let Some(effect) = &mut metered {
+        effect.domain = review.accounting_point(plan.domain);
+    }
+    Ok(metered)
 }
 
 pub(in crate::local) fn commit(call: Start<'_>) -> Result<Value, Code> {
-    let (node, intent, _) = call.into_parts::<Node>()?;
+    use super::super::{
+        journal::{AttemptId, EffectId, GrantId},
+        spend::journal_error,
+    };
+    let (node, intent, control) = call.into_control::<Node>()?;
     let Intent::Commit(prepared) = intent else {
         return Err(Code::Internal);
     };
-    let CommitPlan { plan, review } = prepared.as_ref();
+    let CommitPlan {
+        plan,
+        review,
+        charge,
+        retry,
+        gate: _,
+    } = prepared.as_ref();
     let id = plan.signed.id();
     let root = node.13.root()?;
-    let protected = Secret::from_owned(input(root, "protected", id, review.payload_bytes + 40)?);
-    let raw = protected.expose();
     let pin = node
         .0
         .read(Select::Head)
         .map_err(|error| read_code(&error))?;
+    if pin.at() != plan.domain || pin.at().block_id != plan.checked.head {
+        return Err(Code::StaleReference);
+    }
     let trial = pin
         .training_trial(review.start)
         .map_err(|error| read_code(&error))?;
-    let wire = pin
-        .training_wire(review.start)
-        .map_err(|error| read_code(&error))?;
-    let (core, _, _) =
-        release::decode_registration(plan.signed.bytes(), &wire.edit).map_err(reveal_op::code)?;
+    let capacity = EditCapacity::read(&pin, review.start)?;
+    payload_size(review.payload_bytes, &capacity.landing, 0, 0)?;
+    let wire = capacity.wire;
+    let protected_bytes = payload_size(review.payload_bytes, &wire.edit, 0, 0)?;
+    node.5.check_edit_handoff(
+        root,
+        &[plan.signed.bytes().len() as u64, JOURNAL_BYTES],
+        protected_bytes,
+    )?;
+    let configured = private::duty_memory_limit(&node.2)?;
+    let peak = protected_bytes.checked_mul(2).ok_or(Code::LimitExceeded)?;
+    let mut memory =
+        private::reserve_edit_memory(peak, configured).map_err(private::edit_io_code)?;
+    memory.reduce(protected_bytes);
+    let protected = read_protected(root, id, protected_bytes)?;
+    let raw = protected.expose();
+    let (core, declaration, _, repair_only) =
+        release::decode_registration_with_repair(plan.signed.bytes(), &wire.edit)
+            .map_err(reveal_op::code)?;
+    if let Some(teacher) = review.teacher
+        && (retired(root, id)?
+            || teacher.binding.terms() != FilingTerms::from_core(&core, repair_only)
+            || teacher.binding.rebase() != declaration.rebase)
+    {
+        return Err(Code::StaleReference);
+    }
+    require_route(
+        node,
+        &pin,
+        review.start,
+        (plan.signed.bytes().len() as u64, review.payload_bytes),
+        direct_route(node, &pin, review, &wire, plan.signed.bytes().len() as u64)?,
+        repair_only,
+    )?;
+    check_bounty_tag(&pin, core.bounty, trial.heights.b)?;
     check_opening(
         &core,
         wire.authority.training_version,
@@ -654,49 +1600,102 @@ pub(in crate::local) fn commit(call: Start<'_>) -> Result<Value, Code> {
         review,
     )?;
     let principal = &review.principal;
-    node.5.prepare(
-        principal,
-        &pin,
-        Enrollment {
-            id,
-            submission: id,
-            kind: Kind::Edit,
-            at: pin.at(),
-        },
-        Some(Assignment {
-            at: pin.at(),
-            deadline: trial,
-        }),
-        raw,
-    )?;
+    let (domain, assignment) = duty_points(review, &pin)?;
+    if let Some(charge) = charge {
+        let saved = send_charge(root, id)?.ok_or(Code::FilingUnconfirmed)?;
+        if saved.grant != charge.grant
+            || saved.budget != charge.budget
+            || saved.attempt != charge.attempt
+            || !saved.held
+        {
+            return Err(Code::FilingUnconfirmed);
+        }
+        if *retry {
+            let usage = control.journal.metered_mut().map_err(journal_error)?;
+            let grant = GrantId(charge.grant);
+            let attempt = AttemptId(charge.attempt);
+            if usage.receipt(grant, id, attempt, EffectId(id)).is_err() {
+                usage
+                    .start(grant, attempt, super::clock()?)
+                    .map_err(journal_error)?;
+                usage
+                    .receipt(grant, id, attempt, EffectId(id))
+                    .map_err(journal_error)?;
+            }
+        }
+    }
+    if *retry && node.5.contains(id) {
+        let digest = blake3::hash(raw);
+        drop(protected);
+        drop(memory);
+        node.5
+            .review_edit(principal, id, review.payload_bytes, |history, saved| {
+                if blake3::hash(saved) != digest
+                    || history.enrollment.kind != Kind::Edit
+                    || history.assignment.is_none_or(|assignment| {
+                        assignment.deadline != trial
+                            || pin.ancestor(assignment.at.height).ok() != Some(assignment.at)
+                    })
+                {
+                    return Err(Code::Unverified);
+                }
+                Ok(())
+            })?;
+    } else {
+        node.5.prepare(
+            principal,
+            &pin,
+            Enrollment {
+                id,
+                submission: id,
+                kind: Kind::Edit,
+                at: domain,
+            },
+            Some(Assignment {
+                at: assignment,
+                deadline: trial,
+            }),
+            raw,
+        )?;
+        drop(protected);
+        drop(memory);
+    }
     let mut store = node.13.enrollment.store.borrow_mut();
     enroll::begin(&mut *store, &plan.signed, plan.intent, plan.checked).map_err(commit_op::code)?;
     enroll::check_start(&*store, plan.signed.terms(), plan.intent, plan.checked)
         .map_err(commit_op::code)?;
-    let sent = node.5.transmit(
-        principal,
-        &pin,
-        id,
-        |_| Ok(()),
-        |_| {
-            commit_op::send(plan, &mut *store, |id, _, signed| {
-                private::replace(root, &name("queued", id, "nbe"), signed)
-                    .map_err(|_| enroll::Error::Storage)?;
-                Ok(enroll::Acknowledgment::Observed)
-            })
-        },
-    );
+    let queue = |_: &[u8]| {
+        commit_op::send(plan, &mut *store, |id, _, signed| {
+            private::replace_durable(root, &name("queued", id, "nbe"), signed)
+                .map_err(|_| enroll::Error::Storage)?;
+            Ok(enroll::Acknowledgment::Observed)
+        })
+    };
+    let sent = if *retry {
+        node.5.transmit_edit_retry(principal, &pin, id, queue)
+    } else {
+        node.5.transmit(principal, &pin, id, |_| Ok(()), queue)
+    };
     if sent.is_ok() {
         node.13.advance();
     }
     sent
 }
 
-#[derive(Eq, PartialEq)]
 pub(in crate::local) struct RevealPlan {
     plan: reveal_op::Plan,
     principal: String,
+    proof: Hash,
+    _memory: private::EditMemory,
 }
+
+impl PartialEq for RevealPlan {
+    fn eq(&self, other: &Self) -> bool {
+        self.plan == other.plan && self.principal == other.principal && self.proof == other.proof
+    }
+}
+
+impl Eq for RevealPlan {}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -715,6 +1714,7 @@ pub(in crate::local) fn authorize_reveal(
 ) -> Result<Authorized<Intent, Training>, Code> {
     let owner = principal(check)?;
     let grant = node.13.grant(owner, check.net)?;
+    super::dedicated_cli(check, &grant)?;
     let pin = snapshot(node)?;
     let root = node.13.root()?;
     let pinned = check.pinned.and_then(|intent| match intent {
@@ -729,7 +1729,7 @@ pub(in crate::local) fn authorize_reveal(
         request.get("payload"),
         request.get("commit"),
     ) {
-        (Some(_), Some(_), None) => None,
+        (Some(_), Some(_), None) if grant.teacher_build.is_none() => None,
         (None, None, Some(commit)) => {
             let commit = commit
                 .as_str()
@@ -740,13 +1740,17 @@ pub(in crate::local) fn authorize_reveal(
                 owner,
                 &grant,
                 &pin,
-                check.net,
-                *commit.as_bytes(),
+                super::opening::Request {
+                    net: check.net,
+                    commit: *commit.as_bytes(),
+                    budget: request.get("budget").ok_or(Code::InvalidArgument)?,
+                },
             )?)
         }
         _ => return Err(Code::InvalidArgument),
     };
-    reveal_op::authorize_signed(
+    let mut held = None;
+    let allowed = reveal_op::authorize_signed(
         &check.with_pin(pinned),
         pin.snapshot(),
         signed,
@@ -768,16 +1772,28 @@ pub(in crate::local) fn authorize_reveal(
             {
                 return Err(Code::StaleReference);
             }
-            if node.13.payout.is_none() {
-                return Err(Code::Unavailable);
-            }
-            let signed: Arc<[u8]> = input(root, "opening", opening.id(), opening.bytes())?.into();
+            let live = nacre_ledger::AuthorityPolicy::from_table(pin.parameters())
+                .map_err(|_| Code::Unavailable)?;
+            let signed: Arc<[u8]> = read_signed(
+                root,
+                "opening",
+                opening.id(),
+                opening.bytes(),
+                live.reveal_bytes as u128,
+                HashContext::Reveal,
+            )?
+            .into();
             let core = reveal_core(&pin, &signed)?;
             let commit = core.commit;
             if approval.review.commit != commit {
                 return Err(Code::StaleReference);
             }
             let start = core.context.start;
+            let capacity = EditCapacity::read(&pin, start)?;
+            let protected = payload_size(core.length, &capacity.landing, 0, 0)?;
+            if core.length != payload.bytes() || core.payload != payload.id() {
+                return Err(Code::StaleReference);
+            }
             let checked =
                 release::Checked::read(&node.0, start, commit, &mut 2).map_err(reveal_op::code)?;
             if node.5.disclosures(owner, commit)?.iter().any(|decision| {
@@ -793,21 +1809,45 @@ pub(in crate::local) fn authorize_reveal(
                     return Err(Code::FilingInProgress);
                 }
             }
-            let proof = proof(root, opening.id())?;
+            let (proof, proof_digest) = checked_proof(root, opening.id())?;
+            let direct = super::super::relay::opening_bytes(
+                opening.bytes(),
+                proof.delay.ends().len() as u64,
+                core.length,
+            )
+            .is_err();
+            let (registered, registration) = pin
+                .signed_training_registration(start, commit)
+                .map_err(|error| read_code(&error))?;
+            require_route(
+                node,
+                &pin,
+                start,
+                (registered.len() as u64, core.length),
+                direct,
+                registration.repair_only().unwrap_or_default(),
+            )?;
+            node.5
+                .check_edit_handoff(root, &[opening.bytes()], protected)?;
+            let workspace = preparation::payload_workspace(core.length, &capacity.landing)
+                .map_err(payload_error)?
+                .checked_add(opening.bytes())
+                .ok_or(Code::LimitExceeded)?;
+            let configured = private::duty_memory_limit(&node.2)?.unwrap_or(approval.scratch);
+            let mut reservation =
+                private::reserve_edit_memory(workspace, Some(approval.scratch.min(configured)))
+                    .map_err(private::edit_io_code)?;
             let memory = nacre_host::available_memory().map_err(|_| Code::Unavailable)? / 8;
             let mut allowance = Allowance {
                 work: approval.work.min(memory),
                 scratch: approval.scratch.min(memory),
             };
-            let payload = node.5.review(owner, commit, |_, material| {
-                let raw = material.get(40..).ok_or(Code::Unverified)?;
-                if raw.len() as u64 != payload.bytes()
-                    || h(HashContext::EditPayload, raw) != payload.id()
-                {
-                    return Err(Code::StaleReference);
-                }
-                Ok(Arc::from(raw))
-            })?;
+            let payload = node
+                .5
+                .review_edit(owner, commit, core.length, |_, material| {
+                    let raw = protected_payload(material, core.length, core.payload)?;
+                    Ok(Arc::from(raw))
+                })?;
             let preference = node.18.effective(owner, grant.account, &pin)?;
             let prepared = checked
                 .prepare_current_with(&proof, signed, payload, preference, &mut allowance)
@@ -815,6 +1855,12 @@ pub(in crate::local) fn authorize_reveal(
             let approved = prepared
                 .approve(|terms| terms == approval.review)
                 .map_err(reveal_op::code)?;
+            let retained = core
+                .length
+                .checked_add(opening.bytes())
+                .ok_or(Code::LimitExceeded)?;
+            reservation.reduce(retained);
+            held = Some((reservation, proof_digest));
             let Attempt::Work { id, .. } = check.attempt else {
                 return Err(Code::Internal);
             };
@@ -841,15 +1887,16 @@ pub(in crate::local) fn authorize_reveal(
                 debit: Debit::default(),
             })
         },
-    )
-    .map(|allowed| {
-        allowed.map_intent(|plan| {
-            Intent::Reveal(Box::new(RevealPlan {
-                plan,
-                principal: owner.to_owned(),
-            }))
-        })
-    })
+    )?;
+    let (memory, proof) = held.ok_or(Code::Internal)?;
+    Ok(allowed.map_intent(|plan| {
+        Intent::Reveal(Box::new(RevealPlan {
+            plan,
+            principal: owner.to_owned(),
+            proof,
+            _memory: memory,
+        }))
+    }))
 }
 
 pub(in crate::local) fn meter_reveal(
@@ -866,8 +1913,25 @@ pub(in crate::local) fn meter_reveal(
         .5
         .edit_outcome(principal(check)?, commit)?
         .ok_or(Code::MissingData)?;
-    let domain = history.enrollment.at;
-    if pin.ancestor(domain.height).ok() != Some(domain) {
+    let enrolled = history.enrollment.at;
+    let domain = if grant.teacher_build.is_some() {
+        let review = commit_review(node, commit)?;
+        if review.grant != grant.filing
+            || review.teacher.is_none_or(|filing| filing.signed != commit)
+        {
+            return Err(Code::Unverified);
+        }
+        review.accounting_point(enrolled)
+    } else {
+        enrolled
+    };
+    if [domain, enrolled]
+        .into_iter()
+        .any(|at| pin.ancestor(at.height).ok() != Some(at))
+        || history
+            .assignment
+            .is_none_or(|assignment| pin.ancestor(assignment.at.height).ok() != Some(assignment.at))
+    {
         return Err(Code::WrongBranch);
     }
     reveal_op::meter(plan, hosting, grant.ceiling(true), domain)
@@ -878,9 +1942,21 @@ pub(in crate::local) fn reveal(call: Start<'_>) -> Result<Value, Code> {
     let Intent::Reveal(prepared) = intent else {
         return Err(Code::Internal);
     };
-    let RevealPlan { plan, principal } = prepared.as_ref();
+    let RevealPlan {
+        plan,
+        principal,
+        proof,
+        ..
+    } = prepared.as_ref();
     let root = node.13.root()?;
-    let mut journal = node.5.disclosure_journal(principal);
+    let review = plan.opening.review();
+    if checked_proof(root, review.opening)?.1 != *proof {
+        return Err(Code::StaleReference);
+    }
+    let protected = preparation::protected_length(review.length).map_err(payload_error)?;
+    node.5
+        .check_edit_handoff(root, &[review.signed_length], protected)?;
+    let mut journal = node.5.disclosure_journal(principal, Some(*proof));
     // 13:924–929: the signed opening is durable in protected storage before
     // the decision that permits the producer to consume it. A crash or a
     // failed write here records no decision, so a retry is a first attempt.
@@ -894,8 +1970,15 @@ pub(in crate::local) fn reveal(call: Start<'_>) -> Result<Value, Code> {
     released
 }
 
+pub(super) const PROOF_BYTES: u64 = 120 + nacre_order::DelayProof::MAX_ENCODED_LEN as u64;
+
 pub(super) fn proof(root: &super::Root, id: Hash) -> Result<TrialProof, Code> {
-    let raw = private::read(root, &name("proof", id, "nbe"), MAX_INPUT).map_err(super::storage)?;
+    checked_proof(root, id).map(|(proof, _)| proof)
+}
+
+pub(super) fn checked_proof(root: &super::Root, id: Hash) -> Result<(TrialProof, Hash), Code> {
+    let raw = private::read(root, &name("proof", id, "nbe"), PROOF_BYTES)
+        .map_err(private::edit_io_code)?;
     let mut reader = Reader::new(&raw);
     let read = |r: &mut Reader<'_>| -> Result<TrialProof, nacre_codec::Error> {
         Ok(TrialProof {
@@ -912,7 +1995,7 @@ pub(super) fn proof(root: &super::Root, id: Hash) -> Result<TrialProof, Code> {
     if reader.remaining() != 0 {
         return Err(Code::Unverified);
     }
-    Ok(proof)
+    Ok((proof, *blake3::hash(&raw).as_bytes()))
 }
 
 fn job(net: nacre_crypto::Net, grant: Hash, id: Hash) -> JobBinding {
@@ -934,6 +2017,13 @@ fn heights(trial: Trial) -> TrialHeights {
         first_use: h.f,
         landing: h.b,
     }
+}
+
+pub(super) fn window_cancelled<D>(pin: &ReadPin<'_, D>, start: u64, until: u64) -> bool {
+    start
+        .checked_sub(1)
+        .and_then(|anchor| pin.training_cancellation_height(anchor, until))
+        .is_some()
 }
 
 pub(super) fn observe(node: &mut Node, included: &[Hash], at: At) -> Result<(), Code> {
@@ -965,6 +2055,86 @@ mod tests {
         },
         training::reveal::tests::with_registered_edit,
     };
+
+    #[test]
+    fn a_prepared_session_opening_fits_the_relay_boundary() {
+        let mut review = CommitReview {
+            principal: "operator".into(),
+            grant: [1; 32],
+            start: 1,
+            fee: 0,
+            payload: [2; 32],
+            payload_bytes: 4_120_000,
+            opening_millis: 100,
+            session_opening: true,
+            teacher: None,
+        };
+        let authority = nacre_ledger::AuthorityPolicy::default();
+        let size = |review: &CommitReview| {
+            let opening = review.opening_bytes(authority).unwrap();
+            crate::local::relay::opening_bytes(opening, 1024, review.payload_bytes)
+        };
+        assert_eq!(size(&review), Ok(4_156_516));
+        review.session_opening = false;
+        assert!(size(&review).is_err());
+    }
+
+    #[test]
+    fn a_retried_send_retains_its_signing_point_for_the_duty() {
+        use serde_json::json;
+
+        with_registered_edit(|node, path, id| {
+            let data = Root::approve_data(path.to_str().unwrap()).unwrap();
+            let mut duties = Obligations::open(&data).unwrap();
+            let pin = node.read(Select::Head).unwrap();
+            let trial = pin.trial(1).unwrap();
+            let origin = pin.ancestor(0).unwrap();
+            let binding = serde_json::from_value(json!({
+                "method":"gradient","work":vec![2u8;32],"build":vec![3u8;32],
+                "review":vec![4u8;32],"check":vec![5u8;32],"height":origin.height,
+                "block":origin.block_id,"measurements":vec![6u8;32],
+            }))
+            .unwrap();
+            let review = CommitReview {
+                principal: "operator".into(),
+                grant: [1; 32],
+                start: 1,
+                fee: 0,
+                payload: [7; 32],
+                payload_bytes: 10,
+                opening_millis: 100,
+                session_opening: true,
+                teacher: Some(TeacherFiling {
+                    binding,
+                    signed: id,
+                }),
+            };
+            let (at, checked) = duty_points(&review, &pin).unwrap();
+            duties
+                .prepare(
+                    &review.principal,
+                    &pin,
+                    Enrollment {
+                        id,
+                        submission: id,
+                        kind: Kind::Edit,
+                        at,
+                    },
+                    Some(Assignment {
+                        at: checked,
+                        deadline: trial,
+                    }),
+                    b"protected edit",
+                )
+                .unwrap();
+            drop(duties);
+            let duties = Obligations::open(&data).unwrap();
+            let (saved, _) = duties.edit_outcome(&review.principal, id).unwrap().unwrap();
+            assert_eq!(saved.enrollment.at, origin);
+            assert_eq!(saved.assignment.unwrap().at, pin.at());
+            assert_ne!(saved.enrollment.at, saved.assignment.unwrap().at);
+        });
+    }
 
     #[test]
     fn restart_releases_the_original_grants_unused_reveal_hold() {
@@ -1001,6 +2171,7 @@ mod tests {
                         exposed: true,
                         inclusion: enroll::Inclusion::Unindexed,
                         ever_included: false,
+                        resend_started: false,
                     },
                 })
                 .unwrap();
@@ -1206,6 +2377,8 @@ mod tests {
                 payload,
                 payload_bytes: raw_payload.len() as u64,
                 opening_millis: 0,
+                session_opening: false,
+                teacher: None,
             };
             let mut opening = salt.to_vec();
             opening.extend((raw_payload.len() as u64).to_le_bytes());

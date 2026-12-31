@@ -10,12 +10,12 @@ GROWTH_CELLS_PER_TICK = 5124
 MAX_PLANNED_WIDTH = 1 << 16
 
 
-def growth_charge(size, child_size):
+def growth_charge(size, child_size, growth_cells=GROWTH_CELLS, cells_per_tick=GROWTH_CELLS_PER_TICK):
     """The integer charge in ticks for the increase in stored cells."""
     added = child_size - min(size, child_size)
-    reference = max(size, GROWTH_CELLS)
-    scaled = (added * GROWTH_CELLS + reference - 1) // reference
-    radicand = ((1 << 90) * GROWTH_CELLS) // reference
+    reference = max(size, growth_cells)
+    scaled = (added * growth_cells + reference - 1) // reference
+    radicand = ((1 << 90) * growth_cells) // reference
     low, high = 0, (1 << 30) + 1
     while low + 1 < high:
         middle = (low + high) // 2
@@ -23,7 +23,7 @@ def growth_charge(size, child_size):
             low = middle
         else:
             high = middle
-    denominator = (1 << 30) * GROWTH_CELLS_PER_TICK
+    denominator = (1 << 30) * cells_per_tick
     return (scaled * low + denominator - 1) // denominator
 
 

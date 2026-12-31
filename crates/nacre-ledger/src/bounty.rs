@@ -189,3 +189,154 @@ impl BountyTest {
                 <= 4096
     }
 }
+
+impl crate::UnsignedTx<'_> {
+    /// Recover the published reveal for one bounty from an already checked
+    /// transaction. The caller must match the successful receipt separately.
+    pub fn bounty_reveal(&self, id: Hash) -> Option<&BountyTest> {
+        self.frame
+            .actions
+            .bounties
+            .iter()
+            .find_map(|action| match action {
+                crate::auth::BountyAction::Reveal(target, test) if *target == id => Some(test),
+                _ => None,
+            })
+    }
+
+    /// Whether a checked transaction names this bounty in action 24.
+    pub fn settles_bounty(&self, id: Hash) -> bool {
+        self.frame.actions.bounties.iter().any(
+            |action| matches!(action, crate::auth::BountyAction::Settle(target) if *target == id),
+        )
+    }
+}
+
+impl BountyFact {
+    /// Match the space 24 credits to tag order, including zero shares and
+    /// repeated accounts. An excluded tag consumes no payee entry.
+    pub fn tag_credits(&self, record: &BountyRecord) -> Result<Vec<u128>, Error> {
+        let invalid = Error::InvalidValue("bounty settlement projection");
+        if !record.validate() || self.revealed != record.revealed {
+            return Err(invalid);
+        }
+        let weights = record
+            .tags
+            .as_slice()
+            .iter()
+            .enumerate()
+            .map(|(index, _)| {
+                if self.revealed {
+                    let gain = u64::try_from(record.gains.as_slice()[index]).unwrap_or(0);
+                    if gain >= record.terms.min_gain {
+                        gain
+                    } else {
+                        0
+                    }
+                } else {
+                    1
+                }
+            })
+            .collect::<Vec<_>>();
+        let qualifying = weights
+            .iter()
+            .copied()
+            .filter(|&weight| weight > 0)
+            .collect::<Vec<_>>();
+        let refund = if qualifying.is_empty() {
+            record.terms.amount
+        } else {
+            0
+        };
+        let shares = if qualifying.is_empty() {
+            Vec::new()
+        } else {
+            nacre_rewards::split_reward_with_limit(
+                record.terms.amount,
+                &qualifying,
+                qualifying.iter().sum(),
+                2,
+            )
+            .map_err(|_| invalid.clone())?
+        };
+        let mut payees = self.payees.as_slice().iter();
+        let mut shares = shares.into_iter();
+        let mut credits = Vec::new();
+        for (tag, weight) in record.tags.as_slice().iter().zip(weights) {
+            if weight == 0 {
+                credits.push(0);
+                continue;
+            }
+            let share = shares.next().ok_or_else(|| invalid.clone())?;
+            let payee = payees
+                .next()
+                .filter(|payee| payee.account == tag.author && payee.amount == share)
+                .ok_or_else(|| invalid.clone())?;
+            credits.push(payee.amount);
+        }
+        if payees.next().is_some() || self.refund != refund {
+            return Err(invalid);
+        }
+        Ok(credits)
+    }
+}
+
+#[cfg(test)]
+mod history_tests {
+    use super::*;
+
+    #[test]
+    fn tag_credits_preserve_ties_exclusions_and_repeated_authors() {
+        let author = [3; 32];
+        let tag = |position| BountyTag {
+            height: 20,
+            position,
+            author,
+            commit: [position as u8; 32],
+            before: [0; 32],
+            after: [1; 32],
+            rules: [2; 32],
+        };
+        for (amount, gains, shares, credits, refund) in [
+            (5, Some([2, 2]), vec![3, 2], vec![3, 2], 0),
+            (1, Some([2, 2]), vec![1, 0], vec![1, 0], 0),
+            (5, Some([1, 2]), vec![5], vec![0, 5], 0),
+            (5, Some([1, -1]), vec![], vec![0, 0], 5),
+            (5, None, vec![3, 2], vec![3, 2], 0),
+        ] {
+            let record = BountyRecord {
+                depositor: author,
+                rate: 1,
+                deposit: BountyRecord::deposit(1).unwrap(),
+                creator: author,
+                terms: BountyTerms {
+                    amount,
+                    test_commitment: [1; 32],
+                    test_cost_units: 1,
+                    min_gain: 2,
+                    open_until: 20,
+                    reveal_by: 23,
+                },
+                tags: List::new(vec![tag(0), tag(1)]).unwrap(),
+                revealed: gains.is_some(),
+                gains: List::new(gains.map_or_else(Vec::new, Vec::from)).unwrap(),
+            };
+            let fact = BountyFact {
+                settled: 24,
+                revealed: record.revealed,
+                payees: List::new(
+                    shares
+                        .into_iter()
+                        .map(|amount| BountyPayee {
+                            account: author,
+                            amount,
+                        })
+                        .collect(),
+                )
+                .unwrap(),
+                refund,
+            };
+            assert_eq!(fact.tag_credits(&record).unwrap(), credits);
+        }
+    }
+}

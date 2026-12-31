@@ -50,6 +50,19 @@ pub(super) struct Exports {
 }
 
 impl Exports {
+    pub(super) fn output_root(&self) -> Result<&Root, Code> {
+        self.check_output_root()?;
+        self.output
+            .as_ref()
+            .map(|(root, _)| root)
+            .ok_or(Code::PermissionDenied)
+    }
+
+    pub(super) fn check_output_root(&self) -> Result<(), Code> {
+        let (root, path) = self.output.as_ref().ok_or(Code::PermissionDenied)?;
+        root.check_export_parent(path).map_err(path_error)
+    }
+
     pub(super) fn new(
         storage: &Path,
         tokenizer: PathBuf,

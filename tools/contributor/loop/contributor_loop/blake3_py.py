@@ -70,9 +70,13 @@ def _cv(node):
     return _compress(*node)
 
 
+def _root(node):
+    cv, words, counter, length, flags = node
+    return struct.pack("<8I", *_compress(cv, words, counter, length, flags | ROOT))
+
+
 def _hash(data, key, flags):
-    cv, words, counter, length, node_flags = _node(bytes(data), 0, key, flags)
-    return struct.pack("<8I", *_compress(cv, words, counter, length, node_flags | ROOT))
+    return _root(_node(bytes(data), 0, key, flags))
 
 
 def blake3_hex(data, key=None):
@@ -84,3 +88,31 @@ def blake3_hex(data, key=None):
 def derive_key_hex(context, material):
     context_key = _hash(context.encode(), IV, DERIVE_KEY_CONTEXT)
     return _hash(material, struct.unpack("<8I", context_key), DERIVE_KEY_MATERIAL).hex()
+
+
+def derive_key_stream_hex(context, pieces):
+    """Derive a key over an input stream, retaining only the pending chunk and subtree hashes."""
+    key = struct.unpack("<8I", _hash(context.encode(), IV, DERIVE_KEY_CONTEXT))
+    flags = DERIVE_KEY_MATERIAL
+    pending, index, left = b"", 0, []
+
+    def parent(first, second):
+        return key, tuple(first + second), 0, BLOCK, flags | PARENT
+
+    for piece in pieces:
+        data = pending + piece
+        offset = 0
+        while len(data) - offset > CHUNK:
+            node = _chunk_node(data[offset:offset + CHUNK], index, key, flags)
+            offset += CHUNK
+            index += 1
+            width = index
+            while width % 2 == 0:
+                node = parent(left.pop(), _cv(node))
+                width //= 2
+            left.append(_cv(node))
+        pending = data[offset:]
+    node = _chunk_node(pending, index, key, flags)
+    while left:
+        node = parent(left.pop(), _cv(node))
+    return _root(node).hex()

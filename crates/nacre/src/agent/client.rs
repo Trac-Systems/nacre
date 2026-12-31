@@ -22,7 +22,7 @@ use super::{
     Error, MAX_BYTES, Result, identifier,
     models::{Endpoint, Model, Models},
     policy::Job,
-    scheduler::{Outcome, deadline},
+    scheduler::{Holder, Outcome, deadline},
 };
 use crate::local::{private, roots::Root};
 
@@ -125,6 +125,26 @@ pub(super) fn payload(job: &Job) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+pub(super) fn input_digest(payload: &[u8]) -> nacre_codec::Hash {
+    super::digest(payload)
+}
+
+/// Reopen a response captured by this client after successful transport
+/// verification. Run the same content and public ID checks as the first read.
+pub(super) fn checked_saved_reply(job: &Job, text: &str) -> Result<Delivery> {
+    let outcome = if job.chat.stream {
+        stream_reply(text.as_bytes(), &job.chat.model)
+    } else {
+        json_reply(text, &job.chat.model)
+    }
+    .map_err(|_| super::Error::Provenance)?;
+    Ok(Delivery {
+        outcome,
+        response: Some(text.to_owned()),
+        refusal: None,
+    })
+}
+
 pub(super) struct Delivery {
     pub outcome: Outcome,
     pub response: Option<String>,
@@ -137,6 +157,16 @@ impl Delivery {
             outcome,
             response: None,
             refusal: None,
+        }
+    }
+
+    /// A completed request whose reply cannot reach the caller whole: it is
+    /// refused as too large and ends its run, as asking again would return
+    /// the same reply.
+    pub(super) fn too_large(outcome: Outcome) -> Self {
+        Self {
+            refusal: Some(Error::OutputTooLarge),
+            ..Self::failed(outcome)
         }
     }
 }
@@ -156,9 +186,10 @@ impl Client {
         body: &[u8],
         route: &Route<'_>,
         idempotency: &str,
+        holder: &Holder,
         stopped: impl Fn(bool) -> bool,
     ) -> Result<PipeReply> {
-        let mut child = command(route.endpoint, job.timeout_seconds)
+        let mut child = command(route.endpoint, job.timeout_seconds, holder)?
             .spawn()
             .map_err(|_| Error::Capacity)?;
         let input = child.stdin.take().ok_or(Error::Transport)?;
@@ -185,46 +216,64 @@ impl Client {
 }
 
 impl Client {
+    /// Send one request while `holder`, the caller's holder lock, keeps its
+    /// place: the transport child ends before this returns, and on Unix it
+    /// also keeps a duplicate of the lock while it runs.
     pub(super) fn send(
         &self,
         job: &Job,
         body: &[u8],
         route: &Route<'_>,
         idempotency: &str,
+        holder: &Holder,
         stopped: impl Fn(bool) -> bool,
     ) -> Delivery {
         if stopped(true) {
             return Delivery::failed(Outcome::Unsent);
         }
-        match self.exchange(job, body, route, idempotency, stopped) {
-            Ok(reply) if reply.bytes.is_empty() && reply.exit.is_some_and(unsent_exit) => {
-                Delivery {
-                    refusal: reply.refusal,
-                    ..Delivery::failed(Outcome::Unsent)
-                }
-            }
-            Ok(reply) => Delivery {
-                refusal: reply.refusal,
-                ..check_response(
-                    &reply.bytes,
-                    job,
-                    route.key,
-                    SystemTime::now(),
-                    reply.complete,
-                )
-            },
-            Err(error) => {
-                let unsent = error == Error::Capacity;
-                #[cfg(windows)]
-                let unsent = unsent || error == Error::Unavailable;
-                Delivery {
-                    refusal: cfg!(windows).then_some(error),
-                    ..Delivery::failed(if unsent {
-                        Outcome::Unsent
-                    } else {
-                        Outcome::Unknown
-                    })
-                }
+        delivery(
+            self.exchange(job, body, route, idempotency, holder, stopped),
+            job,
+            route.key,
+        )
+    }
+}
+
+/// The outcome of one exchange. A response over the reader's bound, or one
+/// curl refused under `--max-filesize`, is the terminal too-large outcome,
+/// never a transport failure asked again; a changed model it names still
+/// suspends that model.
+fn delivery(exchange: Result<PipeReply>, job: &Job, key: Option<&Credential>) -> Delivery {
+    match exchange {
+        Ok(reply)
+            if reply.refusal == Some(Error::OutputTooLarge)
+                || reply.exit == Some(FILESIZE_EXCEEDED) =>
+        {
+            let checked = check_response(&reply.bytes, job, key, SystemTime::now(), false);
+            Delivery::too_large(match checked.outcome {
+                Outcome::Conflict { .. } => Outcome::Conflict { completed: true },
+                _ => Outcome::Failed,
+            })
+        }
+        Ok(reply) if reply.bytes.is_empty() && reply.exit.is_some_and(unsent_exit) => Delivery {
+            refusal: reply.refusal,
+            ..Delivery::failed(Outcome::Unsent)
+        },
+        Ok(reply) => Delivery {
+            refusal: reply.refusal,
+            ..check_response(&reply.bytes, job, key, SystemTime::now(), reply.complete)
+        },
+        Err(error) => {
+            let unsent = error == Error::Capacity;
+            #[cfg(windows)]
+            let unsent = unsent || error == Error::Unavailable;
+            Delivery {
+                refusal: cfg!(windows).then_some(error),
+                ..Delivery::failed(if unsent {
+                    Outcome::Unsent
+                } else {
+                    Outcome::Unknown
+                })
             }
         }
     }
@@ -248,6 +297,9 @@ fn unsent_exit(code: u32) -> bool {
         1 | 2 | 3 | 6 | 7 | 35 | 51 | 58 | 59 | 60 | 77 | 83 | 90 | 91
     )
 }
+
+/// curl's exit code for a response over `--max-filesize`.
+const FILESIZE_EXCEEDED: u32 = 63;
 
 fn exchange_pipes(
     mut input: impl Write + Send,
@@ -274,9 +326,12 @@ fn exchange_pipes(
             bytes,
             complete: exited == Ok(Some(0)) && configured && read.is_ok(),
             exit: exited.unwrap_or(None),
-            refusal: exited
-                .err()
-                .or_else(|| if cfg!(windows) { read.err() } else { None }),
+            // The reader's size refusal on every platform; on Windows any
+            // read failure as well.
+            refusal: exited.err().or_else(|| {
+                read.err()
+                    .filter(|error| cfg!(windows) || *error == Error::OutputTooLarge)
+            }),
         })
     })
 }
@@ -334,8 +389,13 @@ fn curl_args<'a>(endpoint: &'a Endpoint, timeout: &'a str, size: &'a str) -> [&'
     ]
 }
 
+/// The curl command for one request. Its standard error, where `--silent`
+/// writes nothing, is a duplicate of the caller's locked holder descriptor:
+/// the place stays held until both curl and the caller have ended, even when
+/// only the caller dies with the transfer still running.
 #[cfg(unix)]
-fn command(endpoint: &Endpoint, timeout_seconds: u64) -> Command {
+fn command(endpoint: &Endpoint, timeout_seconds: u64, holder: &Holder) -> Result<Command> {
+    let lock = holder.lock().try_clone().map_err(|_| Error::Capacity)?;
     let mut command = Command::new("/usr/bin/curl");
     command
         .env_clear()
@@ -346,8 +406,8 @@ fn command(endpoint: &Endpoint, timeout_seconds: u64) -> Command {
         ))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    command
+        .stderr(Stdio::from(lock));
+    Ok(command)
 }
 
 /// The node's own headers, then the model's configured ones, which may not
@@ -938,17 +998,24 @@ fn stream_reply(body: &[u8], model: &str) -> std::result::Result<Outcome, Outcom
     )
 }
 
+/// The step a complete reply finishes: a finish reason of "stop" with text.
+/// Another finish reason, or no text, leaves it unfinished, and the
+/// identical request may be asked again. A tool call is final.
 fn finish(
     id: &str,
     reason: Option<&str>,
     text: Option<&str>,
 ) -> std::result::Result<Outcome, Outcome> {
-    if reason != Some("stop") {
-        return Err(Outcome::Failed);
+    match reason {
+        Some("stop") => {}
+        // A text-only client never takes a tool call.
+        Some("tool_calls" | "function_call") => return Err(Outcome::Failed),
+        // Such as "length" at max_tokens: another sample may finish.
+        _ => return Err(Outcome::Unfinished),
     }
     let text = text
         .filter(|text| !text.is_empty())
-        .ok_or(Outcome::Failed)?;
+        .ok_or(Outcome::Unfinished)?;
     Ok(Outcome::Completed {
         id: id.into(),
         output: Some(super::blob_id(text.as_bytes())),

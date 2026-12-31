@@ -125,6 +125,8 @@ fn blob(data: Vec<u8>) -> Blob {
 struct Tx {
     bytes: Vec<u8>,
     action: std::ops::Range<usize>,
+    /// The Tx version of the rules that included the opening.
+    version: u16,
 }
 
 impl Tx {
@@ -179,7 +181,18 @@ impl Tx {
         deposit.encode(&mut bytes);
         let action = start..bytes.len();
         bytes.push(0); // empty memo
-        Self { bytes, action }
+        Self {
+            bytes,
+            action,
+            version: 1,
+        }
+    }
+
+    /// The same opening inside a Tx of another version, with its own ID.
+    fn with_version(mut self, version: u16) -> Self {
+        self.bytes[..2].copy_from_slice(&version.to_le_bytes());
+        self.version = version;
+        self
     }
 
     fn id(&self) -> Hash {
@@ -191,6 +204,7 @@ impl Tx {
             height,
             index,
             tx: &self.bytes,
+            tx_version: self.version,
         }
     }
 }
@@ -747,6 +761,7 @@ fn opening_framing_follows_variable_authorities_and_rejects_bad_copies() {
         height: 503,
         index: 0,
         tx: &raw,
+        tx_version: 1,
     };
     let derived = opening.derive(h(HashContext::Tx, &raw), Z).unwrap();
     assert_eq!(expected.indexed, derived.indexed);
@@ -758,6 +773,7 @@ fn opening_framing_follows_variable_authorities_and_rejects_bad_copies() {
             height: 503,
             index: 0,
             tx: raw,
+            tx_version: 1,
         };
         assert!(open.derive(h(HashContext::Tx, raw), Z).is_err());
     };
@@ -779,4 +795,137 @@ fn opening_framing_follows_variable_authorities_and_rejects_bad_copies() {
     reject(&bad);
     reject(&tx.bytes[..tx.action.end]);
     reject(&[tx.bytes, vec![0]].concat());
+}
+
+#[test]
+fn contributor_documents_follow_the_posting_transaction_version() {
+    let tx = Tx::open(Z, 0, b'Q', 0, 4096);
+    let expected = tx.at(503, 0).derive(tx.id(), Z).unwrap().document;
+    // The same agreed 57 inside a version 3 Tx of the founding profile.
+    let mut raw = tx.bytes.clone();
+    raw[..2].copy_from_slice(&3u16.to_le_bytes());
+    let id = h(HashContext::Tx, &raw);
+    let opening = Opening {
+        height: 503,
+        index: 0,
+        tx: &raw,
+        tx_version: 3,
+    };
+    let (document_id, document) = opening.contributor_document(id, Z, 3).unwrap();
+    assert_eq!(document, expected);
+    assert_eq!(
+        document_id,
+        hash_object(HashContext::ExamDocument, &expected)
+    );
+    for version in [1, 2] {
+        assert!(matches!(
+            opening.contributor_document(id, Z, version),
+            Err(Error::Codec(nacre_codec::Error::UnsupportedVersion {
+                expected,
+                actual: 3,
+            })) if expected == version
+        ));
+    }
+}
+
+#[test]
+fn views_decode_openings_under_the_posting_transaction_version() {
+    let (base, _) = staged();
+    let pool = base.pins().pool;
+    let bucket = base.bucket(0).unwrap().len() as u32;
+    let history = ExamHistory::new(base);
+    let t = trial(500, 501);
+    let after = trial(504, 505);
+    let mut entries = Vec::new();
+    // 1 and 2 are the prepared and active answer profiles, 3 the founding
+    // profile. Each decodes only under the version that included it.
+    for version in [1u16, 2, 3] {
+        let tx = Tx::open(pool, 0, b'Q', 0, 167).with_version(version);
+        let ids = [tx.id()];
+        let mut branch = history.clone();
+        let view = branch
+            .record_view(t, &ids, |_| Ok(Some(tx.at(503, 0))))
+            .unwrap();
+        assert_eq!(view.view().posts(), &ids);
+        assert_eq!(view.view().hash(), View::new(pool, &ids).unwrap().hash());
+        assert_eq!(view.count(0), Some(bucket + 1));
+        entries.push(view.openings()[0].indexed);
+
+        for other in [1u16, 2, 3].into_iter().filter(|&v| v != version) {
+            let mut claimed = tx.at(503, 0);
+            claimed.tx_version = other;
+            let wrong = |error: Error| {
+                matches!(
+                    error,
+                    Error::Codec(nacre_codec::Error::UnsupportedVersion { expected, actual })
+                        if expected == other && actual == version
+                )
+            };
+            let mut branch = history.clone();
+            let recorded = branch.record_view(t, &ids, |_| Ok(Some(claimed.clone())));
+            assert!(wrong(recorded.map(|_| ()).unwrap_err()));
+            assert!(branch.view(t).is_none());
+            let retired = branch.retire_interrupted(t, 504, &ids, |_| Ok(Some(claimed.clone())));
+            assert!(wrong(retired.unwrap_err()));
+        }
+
+        // An interrupted trial retires the same entry under the same version.
+        let mut interrupted = history.clone();
+        interrupted
+            .retire_interrupted(t, 504, &ids, |_| Ok(Some(tx.at(503, 0))))
+            .unwrap();
+        let again = Tx::open(pool, 1, b'Q', 1, 167).with_version(version);
+        assert!(matches!(
+            interrupted.record_view(after, &[again.id()], |_| Ok(Some(again.at(507, 0)))),
+            Err(Error::Invalid("duplicate opening"))
+        ));
+    }
+    // The derived entry depends on the post, not on the Tx version.
+    assert!(entries.windows(2).all(|pair| pair[0] == pair[1]));
+}
+
+#[test]
+fn text_policy_views_record_an_agreed_quota_zero_opening() {
+    use nacre_codec::exam::{TEXT_POLICY, TEXT_QUOTAS};
+    let base = Catalog::<Fixture>::indexed_fixture(TEXT_POLICY, 7);
+    let pool = base.pins().pool;
+    assert_eq!(base.quotas()[5], 0);
+    assert_eq!(base.bucket(5).map(<[_]>::len), Some(0));
+    let mut history = ExamHistory::new(base);
+    let t = trial(500, 501);
+    let text = Tx::open(pool, 0, b'Q', 0, 167).with_version(3);
+    let unpaid = Tx::open(pool, 1, b'W', 5, 160).with_version(3);
+    let ids = [text.id(), unpaid.id()];
+    let view = history
+        .record_view(t, &ids, |id| {
+            Ok(Some(if id == ids[0] {
+                text.at(503, 0)
+            } else {
+                unpaid.at(503, 1)
+            }))
+        })
+        .unwrap();
+    // Every outcome-0 ID enters the View, merged into its base loss bucket.
+    assert_eq!(view.view().posts(), &ids);
+    assert_eq!(view.view().hash(), View::new(pool, &ids).unwrap().hash());
+    assert_eq!(view.count(0), Some(TEXT_QUOTAS[0] + 7 + 1));
+    assert_eq!(view.count(5), Some(1));
+    let kinds: Vec<u8> = view
+        .openings()
+        .iter()
+        .map(|post| post.problem.kind)
+        .collect();
+    assert_eq!(kinds, [0, 5]);
+    // A quota-0 kind still adds no draw item.
+    let draw = view.draw([5; 32]).unwrap();
+    assert_eq!(draw.items().len(), 1000);
+    assert!(draw.items().iter().all(|item| item.row.kind != 5));
+    // The unsampled addition stays in the novelty history.
+    let again = Tx::open(pool, 2, b'W', 5, 160).with_version(3);
+    assert!(matches!(
+        history.record_view(trial(504, 505), &[again.id()], |_| Ok(Some(
+            again.at(507, 0)
+        ))),
+        Err(Error::Invalid("duplicate opening"))
+    ));
 }

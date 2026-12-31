@@ -7,7 +7,7 @@ import { h } from '/dom.js';
 import { BLOCKS_PER_DAY, NACRE, ago, blocks, compact, count, money, until, words } from '/format.js';
 import { big } from '/plan.js';
 import { canReadHeaders, follows, headers, miner, minerSays, node, sample, startFollowing, stopNode } from '/state.js';
-import { account, button, confirm, dialog, empty, explain, facts, form, id, kindName, kv, lead, paged, pages, pill, sections, stats, table, toast } from '/ui.js';
+import { account, button, confirm, dialog, empty, explain, facts, form, id, kindName, kv, lead, notice, paged, pages, pill, sections, stats, table, toast } from '/ui.js';
 import { makeAccount } from '/views/wallet.js';
 
 const MODES = { idle: 'Idle', rowless: 'Plain block', full: 'With improvements', backed: 'With improvements, on stake' };
@@ -24,6 +24,12 @@ export function choosePayout({ label = 'Account', hint = 'Rewards go here.', yes
 }
 const redraw = () => dispatchEvent(new HashChangeEvent('hashchange'));
 
+/** What the miner reports. It can write its state anew during the read, and then the node asks for one more. */
+const minerStatus = payout => {
+  const read = () => call('work/mining-status', { payout });
+  return read().catch(error => { if (error.code !== 'missing-data') throw error; return read(); });
+};
+
 /** After every block the miner needs a moment for the next one. Only a long wait is a problem. */
 let waiting = null;
 function settled(status) {
@@ -32,20 +38,28 @@ function settled(status) {
   return status;
 }
 
-/** Speeds this page saw, by payout address. */
+/** Speeds this page saw, by payout address, and whether the block being searched now had one. */
 const speeds = new Map();
 function speed(payout, status) {
   const { state } = miner(status);
-  if (state === 'off' || !speeds.has(payout)) speeds.set(payout, []);
+  if (state === 'off' || !speeds.has(payout)) speeds.set(payout, { points: [], block: null, measured: false });
   const seen = speeds.get(payout);
-  // A waiting miner searches nothing.
-  const now = state === 'waiting' ? 0 : status.hash_rate;
-  if (state !== 'off' && now !== null && now !== undefined) sample(seen, { y: Number(now) });
-  return seen;
+  if (seen.block !== status.at.block_id) Object.assign(seen, { block: status.at.block_id, measured: false });
+  // A waiting miner searches nothing, and that is a real zero. Without a
+  // reading nobody knows the speed, so the chart keeps a gap for it.
+  const now = state === 'waiting' ? 0 : status.hash_rate ?? null;
+  // Between two searches the speed is that of the one before, not of this block.
+  if (state === 'on' && now !== null && status.template !== null) seen.measured = true;
+  if (state !== 'off') sample(seen.points, { y: now === null ? null : Number(now) });
+  return { points: seen.points, measured: seen.measured };
 }
 
-/** Hashes per second, as people write them. */
-export const rate = value => (value === null || value === undefined ? 'Measuring' : `${compact(value)} H/s`);
+/** The speed now and what it means. The node gives none while it sets up a search and none once the last reading is old. */
+function pace({ hash_rate: now, speeds: { measured } }) {
+  if (now !== null && now !== undefined) return [`${compact(now)} H/s`, 'How many hashes your computer tries each second.'];
+  return measured ? ['No reading', 'The last reading is too old. A new one shows up here by itself.']
+    : ['Getting ready', 'Your computer prepares the search for this block. The speed shows once it has measured one.'];
+}
 
 // The page starts and stops the miner of a running node. The node keeps the
 // choice in its protected mining file, so its next start mines the same way.
@@ -99,6 +113,9 @@ function power(cores, now, usual) {
   return list.sort((a, b) => a[1] - b[1]).map(([name, threads]) => [String(threads), `${name}, ${count(threads)} of ${count(cores)} cores`]);
 }
 
+/** The count follows the chain, not this run of the miner. */
+const WON = 'Blocks in the chain that paid this account. A restart keeps the count. If the network replaces one of these blocks, it no longer counts.';
+
 const RESTART = 'Mining starts again by itself after a restart, until you stop it here.';
 
 /** The form that starts the miner. */
@@ -137,7 +154,7 @@ function machine(scope) {
       // Stop needs no chain state. Only the start form lists the accounts, all of them.
       const accounts = setup?.available && !setup.running && !setup.start && !setup.blocked ? await everything('wallet/accounts') : [];
       const payout = (setup?.running || setup?.start) && setup.payout ? setup.payout : node.miningPayout;
-      const status = payout ? settled(await call('work/mining-status', { payout })) : null;
+      const status = payout ? settled(await minerStatus(payout)) : null;
       return { setup, accounts, status: status && { ...status, paged: setup?.available === true, speeds: speed(payout, status), resync: follows(node.status).start && served('node/sync') } };
     },
     render: ({ setup, accounts, status }, reload) => {
@@ -160,10 +177,10 @@ function machine(scope) {
           seen.more && h('div', { class: 'row' }, status.warning === 'not-following' && status.resync ? startFollowing(reload) : h('a', { class: 'btn sec small', href: seen.more[0] }, seen.more[1])))),
         on && status && [
           stats(
-            state === 'on' && lead(rate(status.hash_rate), 'Speed', undefined, 'How many tries your computer makes each second.'),
-            lead(count(status.blocks_won ?? 0), 'Blocks found', undefined, 'All blocks in the chain that paid this account, also those from before a restart.'),
-            lead(count(status.stale_work ?? 0), 'Too late', undefined, 'Someone else found the same block a moment earlier. Counted since mining was last started.')),
-          state === 'on' && status.speeds.length > 2 && trace({ label: 'Mining speed', unit: 'tries per second', points: status.speeds, show: count })],
+            state === 'on' && lead(pace(status)[0], 'Speed', undefined, pace(status)[1]),
+            lead(count(status.blocks_won ?? 0), 'Blocks found', undefined, WON),
+            lead(count(status.stale_work ?? 0), 'Interrupted searches', undefined, 'A search stops early when a new block comes in, when there is something new to include, or when mining stops. Counted since mining was last started.')),
+          state === 'on' && status.speeds.points.filter(point => point.y !== null).length > 2 && trace({ label: 'Mining speed', unit: 'hashes per second', points: status.speeds.points, show: count })],
         setup?.available ? on ? h('div', { class: 'row' }, button('Stop mining', stop, { glyph: 'stop' })) : !blocked && starter({ setup, accounts }, reload)
           // A miner that is one program with the node ends with it.
           : on && !status.paged && served('node/stop') ? h('div', { class: 'row' }, button('Stop mining and the node', stopNode, { glyph: 'stop' }))
@@ -254,40 +271,51 @@ const found = (scope, owner) => canReadHeaders() && scope.panel({
 
 // ---- what the miner tried
 
+/**
+ * How an attempt ended: its label and tone, what that means, and what its
+ * reward is. Only a block in the chain pays. Someone else's block and another
+ * attempt of this miner end an attempt the same way, so neither is named.
+ */
 const JOB = {
-  selected: ['Found', 'ok'], reversed: ['Undone', 'bad'], unmined: ['Not found yet', 'off'], superseded: ['Someone else was faster', 'off'], abandoned: ['Dropped', 'off'],
+  selected: ['Found', 'ok', 'Its block is in the chain.', 'Paid'],
+  reversed: ['Undone', 'bad', 'The network replaced its block with another one, so the reward is gone.', 'Lost'],
+  unmined: ['Still open', 'off', 'Nobody has found this block yet.', 'Would pay'],
+  superseded: ['No block', 'off', 'Another block took this place in the chain.', 'Would have paid'],
+  abandoned: ['Dropped', 'off', 'The block it built on is no longer in the chain.', 'Would have paid'],
 };
+const job = item => JOB[item.state] ?? [words(item.state), 'off', '', 'Estimated reward'];
 
-/** What the miner worked on lately and what came of it. */
+/** Every search of the miner lately and what came of it. */
 function history(scope) {
   const payout = node.miningPayout;
   if (!payout) return none();
   return scope.panel({
-    title: 'Latest tries',
-    why: 'Each block your miner worked on, and whether it found it.',
+    title: 'Latest attempts',
+    why: 'One block can take several attempts. The miner starts a new one whenever there is something new to include.',
     needs: ['work/mining-templates'],
     wide: true,
     live: true,
     every: 15,
     load: () => call('work/mining-templates', { payout }),
     render: ({ items, truncated, at }) => {
-      if (!items.length) return empty('No tries yet', 'Start mining to see them here.');
+      if (!items.length) return empty('No attempts yet', 'Start mining to see them here.');
       const won = items.filter(item => item.state === 'selected');
       const undone = items.filter(item => item.state === 'reversed');
       const share = (item, state) => (state.includes(item.state) ? Number(item.producer_award) / 1e8 : 0);
       return [
         stats(
-          lead(`${count(won.length)} of ${count(items.length)}`, 'Found', truncated && 'Newest tries only'),
-          lead(coin(won.reduce((sum, item) => sum + big(item.producer_award), 0n)), 'Earned'),
-          undone.length > 0 && lead(coin(undone.reduce((sum, item) => sum + big(item.forfeited_producer_award), 0n)), 'Undone', undefined, 'Another version of the newest blocks won, so these no longer count.')),
+          lead(count(items.length), items.length === 1 ? 'Attempt' : 'Attempts', truncated && 'Newest ones only'),
+          lead(count(won.length), 'Found a block'),
+          lead(coin(won.reduce((sum, item) => sum + big(item.producer_award), 0n)), 'Paid', undefined, 'Only an attempt whose block is in the chain pays.'),
+          undone.length > 0 && lead(coin(undone.reduce((sum, item) => sum + big(item.forfeited_producer_award), 0n)), 'Undone', undefined, 'The network replaced these blocks with others, so they pay nothing.')),
         columns({
-          label: 'Reward each block would pay', unit: 'NACRE', foot: 'Try', series: ['Found', 'Undone', 'Not found'], colors: ['var(--c3)', 'var(--c1)', 'var(--quiet)'],
-          rows: items.map(item => ({ from: Number(item.job), to: Number(item.job), parts: [share(item, ['selected']), share(item, ['reversed']), share(item, ['unmined', 'superseded', 'abandoned'])], notes: [[`Block ${count(big(item.parent.height) + 1n)}`, '']] })),
+          label: 'Reward of each attempt', unit: 'NACRE', foot: 'Attempt', series: ['Paid', 'Undone', 'Not paid, estimate'], colors: ['var(--c3)', 'var(--c1)', 'var(--quiet)'],
+          rows: items.map(item => ({ from: Number(item.job), to: Number(item.job), parts: [share(item, ['selected']), share(item, ['reversed']), share(item, ['unmined', 'superseded', 'abandoned'])], notes: [[`For block ${count(big(item.parent.height) + 1n)}`, '']] })),
           show: n => compact(+n.toFixed(4)),
         }),
         pages(items.toReversed(), item => h('div', { class: 'line' },
-          h('div', null, h('b', null, `Block ${count(big(item.parent.height) + 1n)}`), h('small', null, `${MODES[item.mode] ?? words(item.mode)}, `, coin(item.producer_award))),
-          pill(...(JOB[item.state] ?? [words(item.state), 'off'])),
+          h('div', null, h('b', null, `Attempt for block ${count(big(item.parent.height) + 1n)}`), h('small', null, `${MODES[item.mode] ?? words(item.mode)}. ${job(item)[3]} `, coin(item.producer_award))),
+          pill(...job(item).slice(0, 2)),
           button('Details', () => openWork(item, at.height), { small: true, tone: 'ghost' }))),
       ];
     },
@@ -296,29 +324,33 @@ function history(scope) {
 
 function openWork(item, head) {
   const reward = big(item.producer_award);
-  const [text, tone] = JOB[item.state] ?? [words(item.state), 'off'];
+  const [text, tone, why, pays] = job(item);
+  const paid = item.state === 'selected';
+  const undone = item.state === 'reversed';
   dialog({
-    title: `Try for block ${count(big(item.parent.height) + 1n)}`,
+    title: `Attempt for block ${count(big(item.parent.height) + 1n)}`,
     className: 'big',
     body: [
-      h('div', { class: 'line' }, h('div', null, h('b', { class: 'big' }, money(reward)), h('small', null, 'Paid to ', account(item.payout, node.network))), pill(text, tone)),
-      segments({ label: 'Reward', parts: [
+      // Only a block in the chain has a payout and a day it can be spent.
+      h('div', { class: 'line' }, h('div', null, h('b', { class: 'big' }, money(reward)), h('small', null, paid ? ['Paid to ', account(item.payout, node.network)] : `${pays}${undone ? '' : ', an estimate'}`)), pill(text, tone)),
+      undone ? notice(text, `${why} It will not be paid.`, 'bad') : !paid && why && h('p', { class: 'say' }, why),
+      segments({ label: paid || undone ? 'Reward' : 'Estimated reward', parts: [
         { name: 'Block reward', value: big(item.block_pay), color: 'var(--c1)', text: money(item.block_pay) },
         { name: 'Improvement share', value: big(item.cut), color: 'var(--c3)', text: money(item.cut) },
         { name: 'Tips', value: big(item.tips), color: 'var(--c2)', text: money(item.tips) },
       ] }),
       facts(
         kv('Kind', MODES[item.mode] ?? words(item.mode), item.warning && minerSays(item.warning)),
-        item.mined && kv('Block', id(item.mined, 'Block ID')),
-        kv('Ready to spend', `Block ${count(item.award_unlock)}`, until(item.award_unlock, head)),
-        item.gross !== '0' && kv('Improvement reward', money(item.gross), `${money(item.authors)} of it to whoever trained it`),
-        item.state === 'reversed' && kv('Lost', money(item.forfeited_producer_award), item.forfeited_author_pool !== '0' && `Trainers lost ${money(item.forfeited_author_pool)}`),
-        item.required !== '0' && kv('Stake used', money(item.bond), `${money(item.required)} needed`),
+        item.mined && kv(undone ? 'Replaced block' : 'Block', id(item.mined, 'Block ID')),
+        paid && kv('Ready to spend', `Block ${count(item.award_unlock)}`, until(item.award_unlock, head)),
+        item.gross !== '0' && kv(paid ? 'Improvement reward' : 'Improvement in it', money(item.gross), `${money(item.authors)} of it ${paid ? 'to' : 'for'} whoever trained it`),
+        undone && item.forfeited_author_pool !== '0' && kv('Trainers lost', money(item.forfeited_author_pool)),
+        item.required !== '0' && kv(paid ? 'Stake used' : 'Stake for it', money(item.bond), `${money(item.required)} needed`),
         item.parent_free !== null && kv('Free stake', money(item.parent_free), item.post_tx_free !== null && `${money(item.post_tx_free)} after its transactions`),
-        item.bond_return !== null && kv('Stake returns', `Block ${count(item.bond_return)}`, until(item.bond_return, head)),
+        paid && item.bond_return !== null && kv('Stake returns', `Block ${count(item.bond_return)}`, until(item.bond_return, head)),
         kv('Block before', id(item.parent.block_id, 'Block ID'), `Block ${count(item.parent.height)}`),
         item.grant && kv('Stake key', id(item.grant)),
-        kv('Try', id(item.template))),
+        kv('Attempt', id(item.template))),
     ],
   });
 }

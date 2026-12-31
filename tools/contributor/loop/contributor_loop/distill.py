@@ -48,9 +48,13 @@ Each category run writes one shard <TEACHER_DIR>/<source id>/ with
 data.jsonl ({"text", "model", "request_ids", "category", "prompt"} per
 line) and provenance.json ({"teacher": [{"model", "request_ids"}],
 "records", "category", "license", "license_note", "generator", ...}), and
-enters it in the registry as pending for the person's decision. A shard the
-registry could not take then (another writer held it) is entered at the
-start of the next run.
+enters it in the registry with origin "teacher", pinned by the SHA-256 of
+its data.jsonl: approved when the person's source policy lists its license
+and the "teacher" origin, pending for the person's decision otherwise. A
+shard the registry could not take then (another writer held it) is entered
+at the start of the next run, which also offers every pending teacher entry
+nobody decided to the policy again, one an earlier version wrote without
+its pin included.
 """
 
 import datetime
@@ -61,6 +65,7 @@ import os
 import random
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -68,7 +73,7 @@ import time
 import unicodedata
 from fractions import Fraction
 
-from . import chat, plan as plans, sources as registry, steer, store
+from . import chat, evidence, plan as plans, sources as registry, steer, store
 
 VERSION = 1
 CHECKS = ("conversation", "rust", "math", "none")
@@ -667,6 +672,8 @@ class Session:
         self.failures = 0
         self.refused = None
         self.broken_runs = 0
+        self.evidence = {}
+        self.prompt_values = {}
         self.open = open_requests if open_requests is not None else set()
 
     def run(self):
@@ -719,13 +726,22 @@ class Session:
         self.sleep(seconds)
 
     def ask(self, messages, max_tokens, effort):
-        """The reply to MESSAGES, or None when this request is given up."""
+        """The reply to MESSAGES, or None when this request is given up.
+
+        A request that failed is asked again unchanged, at its run and step,
+        up to chat.RETRIES times with backoff (chat.retry_seconds), unless a
+        stop or the end time comes first; only then is its run given up."""
         ident = request_key(messages, max_tokens, effort)
         if ident in self.open:
             self.log("an identical teacher request is still open at the node; it is not sent as a new one")
             return None
+        options = {"max_tokens": max_tokens}
+        if effort is not None:
+            options["reasoning_effort"] = effort
+        # One request, as sent every time: a retry never changes it.
+        run, step = self.run(), self.step
         busy = 0
-        retried = False
+        retries = 0
         while True:
             if self.requests >= self.config["max_requests"]:
                 raise Ended("the shard reached max_requests")
@@ -733,11 +749,8 @@ class Session:
             self.yield_to_steering()
             # Waiting for steering may have used up the time left.
             self.check_time()
-            options = {"max_tokens": max_tokens}
-            if effort is not None:
-                options["reasoning_effort"] = effort
             try:
-                reply = self.client.complete("teacher", self.model, self.run(), self.step, messages, **options)
+                reply = self.client.complete("teacher", self.model, run, step, messages, **options)
             except chat.Stopped:
                 raise Halted(self.stop_reason()) from None
             except chat.Unsendable as error:
@@ -758,13 +771,12 @@ class Session:
                         raise Halted("the node refused the first teacher job: %s" % str(error)[:300]) from None
                     self.log("teacher run %d cannot continue at step %d; a new run follows" % (self.index,
                                                                                               self.step))
-                    if retried:
+                    if retries:
                         self.open.add(ident)
                     self.new_run()
                     return None
                 # It may have reached the model, so it counts as a request.
                 self.requests += 1
-                self.failures += 1
                 refusal = str(error)[:300]
                 large = chat.too_large(error)
                 if large:
@@ -772,24 +784,42 @@ class Session:
                              "counts as a request, and it is not asked again" % refusal)
                 else:
                     self.log("teacher request failed: %s" % refusal)
-                # A request asked again repeats its own refusal; a new request
-                # with the same refusal as the one before it ends the shard.
-                repeated = not retried and refusal == self.refused
-                self.refused = refusal
-                if repeated or self.failures >= 3:
-                    self.open.add(ident)
-                    raise Ended("two requests in a row were refused the same way: %s" % refusal if repeated
-                                else "three requests failed") from None
-                if retried or large:
+                if not retries:
+                    # A new request with the same refusal as the one before
+                    # it ends the shard; its own retries do not count.
+                    self.failures += 1
+                    repeated = refusal == self.refused
+                    self.refused = refusal
+                    if repeated or self.failures >= 3:
+                        self.open.add(ident)
+                        raise Ended("two requests in a row were refused the same way: %s" % refusal if repeated
+                                    else "three requests failed") from None
+                if large or retries >= chat.RETRIES:
                     # Its outcome is open, or it is too large: never asked
                     # again as a new request. Its step may be recorded, so
                     # the next request opens a new run.
                     self.open.add(ident)
+                    if not large:
+                        self.log("teacher run %d gives up a request after %d identical retries; a new run follows"
+                                 % (self.index, retries))
                     self.new_run()
                     return None
-                retried = True
-                self.wait(5.0 * self.failures, "a failed request")
+                seconds = chat.retry_seconds(retries, self.rng)
+                if self.until is not None and self.clock() + seconds + self.config["request_seconds"] > self.until:
+                    self.open.add(ident)
+                    raise Halted("no request can finish before the end time") from None
+                retries += 1
+                self.log("the same teacher request is asked again unchanged in %d s (retry %d of %d)" % (
+                    round(seconds), retries, chat.RETRIES))
+                if not chat.pause(seconds, self.sleep, self.client.stopped):
+                    self.open.add(ident)
+                    raise Halted(self.stop_reason()) from None
                 continue
+            if reply.get("evidence"):
+                ident = reply["request_id"]
+                if ident in self.evidence:
+                    raise Ended("duplicate teacher request ID")
+                self.evidence[ident] = reply["evidence"]
             self.step += 1
             self.requests += 1
             self.failures = 0
@@ -827,6 +857,7 @@ def make_shard(session, category, config, known, records_wanted, rng, log):
 def fill_shard(session, category, config, known, records_wanted, rng, log, records, rejected):
     accepted, tried = [], set()
     total_bytes = 0
+    byte_cap = config.get("shard_bytes", MAX_SHARD_BYTES)
     topics = list(category["topics"])
     offset = rng.randrange(len(topics))
     batch_number = 0
@@ -843,12 +874,13 @@ def fill_shard(session, category, config, known, records_wanted, rng, log, recor
         topic = topics[(offset + batch_number) % len(topics)]
         batch_number += 1
         count = min(category["batch"], records_wanted - len(records))
+        values = {"count": str(count), "topic": topic, "avoid": avoid_list(accepted)}
         messages = [{"role": "system", "content": prompt_template["system"]},
-                    {"role": "user", "content": fill(prompt_template["user"], {
-                        "count": str(count), "topic": topic, "avoid": avoid_list(accepted)})}]
+                    {"role": "user", "content": fill(prompt_template["user"], values)}]
         reply = session.ask(messages, category["max_tokens"]["prompts"], category["reasoning_effort"]["prompts"])
         if reply is None:
             continue
+        session.prompt_values[reply["request_id"]] = values
         try:
             # Usable prompts beyond the count asked for are kept too, up to a batch.
             items = check_items(extract_list(reply["content"]), category["check"], category["batch"])
@@ -882,8 +914,8 @@ def fill_shard(session, category, config, known, records_wanted, rng, log, recor
             if "answer" in item:
                 record["answer"] = item["answer"]
             size = len((json.dumps(record, sort_keys=True) + "\n").encode())
-            if total_bytes + size > MAX_SHARD_BYTES:
-                log("the shard reached %d bytes" % MAX_SHARD_BYTES)
+            if total_bytes + size > byte_cap:
+                log("the shard reached %d bytes" % byte_cap)
                 return
             total_bytes += size
             known.add(item["prompt"], text)
@@ -897,74 +929,255 @@ def shard_id(prefix, category, now):
     return "%s-%s-%s" % (prefix, category, stamp)
 
 
-def write_shard(out, ident, model, category, config, records, rejected, contributor, now):
+def write_shard(out, ident, model, records, contributor, journal, *, category=None, config=None,
+                replies=None, rejected=None, now=None, prompt_values=None):
+    if not registry.SOURCE_ID.fullmatch(ident) or not valid_root(out):
+        raise registry.SourceError("invalid private teacher root or shard ID")
     shard = os.path.join(out, ident)
-    os.makedirs(shard, mode=0o700)
+    os.mkdir(shard, 0o700)
     request_ids = list(dict.fromkeys(i for record in records for i in record["request_ids"]))
-    store.write_atomic(os.path.join(shard, "data.jsonl"),
-                       "".join(json.dumps(r, sort_keys=True) + "\n" for r in records))
-    store.write_json(os.path.join(shard, "provenance.json"), {
-        "teacher": [{"model": model, "request_ids": request_ids}], "records": len(records),
-        "category": category["id"], "check": category["check"], "license": config["license"],
-        "license_note": config["license_note"], "rejected": rejected,
-        "created": datetime.datetime.fromtimestamp(now, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "generator": {"kind": "distill", "version": VERSION, "categories_sha256": config.get("digest"),
-                      "prompts_sha256": hashlib.sha256(json.dumps(category["prompts"], sort_keys=True)
-                                                       .encode()).hexdigest(),
-                      "answer_sha256": hashlib.sha256(json.dumps(category["answer"], sort_keys=True)
-                                                      .encode()).hexdigest()},
-    })
-    try:
-        added = registry.add_pending(contributor, [pending_entry(shard, ident, model, category["id"],
-                                                                 category["check"], config["license"])])
-    except registry.LockBusy:
-        # The shard is complete; the next run enters it before anything else.
-        added = []
-    return {"shard": shard, "source": ident, "category": category["id"], "records": len(records),
-            "requests": len(request_ids), "rejected": rejected, "pending": added}
-
-
-def pending_entry(shard, ident, model, category, check, license_id):
-    return {
-        "id": ident, "name": "Teacher text %s (%s)" % (ident, category), "url": "local:%s" % ident,
-        "revision": None, "license": license_id, "license_evidence_url": None,
-        "size_bytes": os.path.getsize(os.path.join(shard, "data.jsonl")), "origin": "added-by-human",
-        "provenance_note": "Generated by %s (%s, checked: %s); request IDs in provenance.json." % (
-            model, category, check),
+    raw = "".join(json.dumps(r, sort_keys=True) + "\n" for r in records).encode()
+    if not 0 < len(raw) <= MAX_SHARD_BYTES:
+        raise registry.SourceError("teacher shard byte limit exceeded")
+    provenance = {
+        "source": ident, "teacher": [{"model": model, "request_ids": request_ids}],
+        "records": len(records), "license": (config or {}).get("license", "teacher-output"),
+        "revision": evidence.sha(raw),
+        "requests": {key: replies[key] for key in request_ids if key in (replies or {})},
+        "attempts": replies or {},
+        "generator": {"kind": "distill" if category else "teacher", "version": VERSION},
     }
+    if category:
+        provenance.update(category=category["id"], check=category["check"], template=category,
+                          prompt_values=prompt_values,
+                          license_note=config["license_note"], rejected=rejected,
+                          created=store.iso(now))
+        provenance["generator"].update(categories_sha256=config.get("digest"))
+    encoded = (json.dumps(provenance, indent=1, sort_keys=True) + "\n").encode()
+    store.write_atomic(os.path.join(shard, "data.jsonl"), raw)
+    store.write_atomic(os.path.join(shard, "provenance.sha256"), evidence.sha(encoded))
+    store.write_atomic(os.path.join(shard, "provenance.json"), encoded)
+    statuses = register_shards(out, contributor, journal, names=[ident])
+    return {"shard": shard, "source": ident, "category": category["id"] if category else None,
+            "records": len(records), "requests": len(request_ids), "rejected": rejected or {},
+            "pending": [i for i in statuses if statuses[i] == "pending"],
+            "approved": [i for i in statuses if statuses[i] == "approved"]}
 
 
-def enter_finished(out, contributor, log):
-    """Enter as pending every finished shard in OUT the registry does not
-    have yet: one whose registration found the registry busy."""
-    known = {e["id"] for e in registry.load(contributor)}
-    entries = []
-    for name in sorted(os.listdir(out)):
-        shard = os.path.join(out, name)
-        if name in known or not registry.SOURCE_ID.fullmatch(name) or not os.path.isfile(
-                os.path.join(shard, "data.jsonl")):
+def valid_root(root):
+    # The host may name an approved root through a system path alias, but the
+    # configured teacher directory itself must be a private real directory.
+    try:
+        info = os.lstat(root)
+        return stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid() and not info.st_mode & 0o077
+    except OSError:
+        return False
+
+
+def shard_stamp(root, ident):
+    paths = (root, os.path.join(root, ident), *(os.path.join(root, ident, name) for name in
+             ("data.jsonl", "provenance.json", "provenance.sha256")))
+    return tuple((st.st_dev, st.st_ino, st.st_mode, st.st_uid, st.st_nlink, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+                 for st in map(os.lstat, paths))
+
+
+def replay_record(record, requests, template, prompt_values, kind):
+    ids = record["request_ids"]
+    answer_job, answer = requests[ids[-1]]
+    content = answer["content"]
+    if kind == "teacher":
+        messages = answer_job["chat"]["messages"]
+        return (len(ids) == 1 and isinstance(messages, list) and len(messages) == 1
+                and messages[0]["role"] == "user" and content == record["text"])
+    if len(ids) != 2 or ids[0] == ids[1] or record.get("category") != template["id"]:
+        return False
+    prompt_job, prompt = requests[ids[0]]
+    if record.get("prompt") is None:
+        return False
+    if (answer_job["run"] == prompt_job["run"] and answer_job["step"] <= prompt_job["step"]):
+        return False
+    item = {key: record[key] for key in ("prompt", "answer") if key in record}
+    answer_template = template["answer"]
+    if answer_job["chat"]["messages"] != [
+        {"role": "system", "content": answer_template["system"]},
+        {"role": "user", "content": fill(answer_template["user"], {"prompt": item["prompt"]})},
+    ]:
+        return False
+    values = prompt_values[ids[0]]
+    if (set(values) != {"topic", "count", "avoid"} or values["topic"] not in template["topics"]
+            or not isinstance(values["avoid"], str) or not values["count"].isascii()
+            or not values["count"].isdigit() or not 1 <= int(values["count"]) <= template["batch"]):
+        return False
+    if prompt_job["chat"]["messages"] != [
+        {"role": "system", "content": template["prompts"]["system"]},
+        {"role": "user", "content": fill(template["prompts"]["user"], values)},
+    ]:
+        return False
+    for step, job in (("prompts", prompt_job), ("answer", answer_job)):
+        if (job["chat"].get("max_tokens") != template["max_tokens"][step]
+                or job["chat"].get("reasoning_effort") != template["reasoning_effort"][step]):
+            return False
+    items = check_items(extract_list(prompt["content"]), template["check"], template["batch"])
+    if item not in items:
+        return False
+    if template["check"] == "rust":
+        # The original approved isolated check happened before publication.
+        rust_code(content)
+        text = "Task: %s\n\n%s" % (item["prompt"], content.strip())
+        return len(text) <= template["max_record_chars"] and text == record["text"]
+    return record_text(template, item, content) == record["text"]
+
+
+def verified_shard(root, ident, journal):
+    """Check exact bytes and retained transformations against node receipts."""
+    if not root or not registry.SOURCE_ID.fullmatch(ident) or not valid_root(root) or journal is None:
+        return None
+    try:
+        stamp = shard_stamp(root, ident)
+        raw = store.private_read(root, (ident, "data.jsonl"), MAX_SHARD_BYTES)
+        provenance = store.private_read(root, (ident, "provenance.json"), 1 << 20)
+        pin = evidence.sha(provenance)
+        if store.private_read(root, (ident, "provenance.sha256"), 64) != pin.encode():
+            return None
+        meta = store.decode_json(provenance)
+        revision = evidence.sha(raw)
+        teacher, = meta["teacher"]
+        model, ids = teacher["model"], teacher["request_ids"]
+        license_id = meta["license"]
+        kind = meta["generator"]["kind"]
+        refs = meta["requests"]
+        if (meta["source"] != ident or meta["revision"] != revision or not plans.model_id_ok(model)
+                or not isinstance(license_id, str) or not LICENSE.fullmatch(license_id)
+                or kind not in ("teacher", "distill") or meta["generator"]["version"] != VERSION
+                or not isinstance(ids, list) or not 1 <= len(ids) <= MAX_REQUESTS
+                or not all(isinstance(i, str) and plans.REQUEST_ID.fullmatch(i) for i in ids)
+                or len(set(ids)) != len(ids) or set(ids) != set(refs)):
+            return None
+        records = [store.decode_json(line) for line in raw.split(b"\n")[:-1]]
+        if (not raw.endswith(b"\n") or type(meta["records"]) is not int
+                or not 1 <= len(records) == meta["records"] <= MAX_RECORDS):
+            return None
+        runs, requests, positions = {}, {}, set()
+        for rid in ids:
+            job, reply = journal.verify(refs[rid], "teacher", model, runs)
+            run, step = job["run"], job["step"]
+            if kind == "teacher":
+                matches = run == chat.run_id("teacher", ident, model)
+            else:
+                matches = any(run == chat.run_id("teacher", "%s.%d" % (ident, idx), model) for idx in range(3))
+            if not matches or (run, step) in positions or reply["request_id"] != rid:
+                return None
+            positions.add((run, step))
+            requests[rid] = (job, reply)
+        observed, answers = {}, set()
+        for record in records:
+            dependencies = record["request_ids"]
+            if (not isinstance(dependencies, list) or not dependencies
+                    or any(rid not in requests for rid in dependencies)
+                    or dependencies[-1] in answers or record["model"] != model
+                    or not isinstance(record["text"], str) or not record["text"].strip() or not valid_text(record["text"])
+                    or not replay_record(record, requests, meta.get("template"), meta.get("prompt_values"), kind)):
+                return None
+            answers.add(dependencies[-1])
+            observed.update(dict.fromkeys(dependencies))
+        if list(observed) != ids:
+            return None
+        ordered = []
+        for run in runs:
+            ordered.extend(sorted((rid for rid, (job, _) in requests.items() if job["run"] == run),
+                                  key=lambda rid: requests[rid][0]["step"]))
+        entry = {
+            "id": ident, "name": "Teacher text %s" % ident, "url": "local:%s" % ident,
+            "revision": revision, "license": license_id, "size_bytes": len(raw), "origin": "teacher",
+            "provenance_note": "Teacher provenance SHA-256: " + pin,
+        }
+
+        def still_current():
+            try:
+                return stamp == shard_stamp(root, ident)
+            except OSError:
+                return False
+
+        if still_current():
+            return {"entry": entry, "current": still_current, "model": model, "request_ids": ordered,
+                    "provenance_sha256": pin,
+                    "positions": {rid: (requests[rid][0]["run"], requests[rid][0]["step"]) for rid in ordered},
+                    "provenance": meta, "records": records}
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError):
+        return None
+    return None
+
+
+def write_pin(contributor, ident, verified):
+    """Record the receipt-verified registration of shard IDENT for the preparer.
+
+    `contributor/teacher-pins/<id>.json` holds the exact data pin and the
+    provenance digest. Only a shard whose bytes and transformations matched
+    the node's receipts gets one; an existing different pin is never replaced."""
+    entry = verified["entry"]
+    pin = {"version": 1, "source": ident, "revision": entry["revision"], "size_bytes": entry["size_bytes"],
+           "license": entry["license"], "provenance_sha256": verified["provenance_sha256"]}
+    directory = os.path.join(contributor, "teacher-pins")
+    os.makedirs(directory, mode=0o700, exist_ok=True)
+    if not valid_root(directory):
+        raise ValueError("the teacher pin directory is not private")
+    path = os.path.join(directory, ident + ".json")
+    raw = json.dumps(pin, sort_keys=True, separators=(",", ":")).encode()
+    if os.path.lexists(path):
+        if store.private_read(directory, (ident + ".json",), 16384) != raw:
+            raise ValueError("a different verified pin exists for teacher shard %s" % ident)
+        return path
+    store.write_atomic(path, raw)
+    return path
+
+
+def register_shards(out, contributor, journal, names=None, *, insert=True, wait=True):
+    if not valid_root(out):
+        return {}
+    if names is None:
+        names = sorted(os.listdir(out))
+    known = {item["id"]: item for item in registry.load(contributor)}
+    shards = {}
+    for name in names:
+        prior = known.get(name)
+        if prior is not None and (not registry.undecided(prior)
+                                  or prior.get("url") != "local:%s" % name):
             continue
-        try:
-            provenance = store.read_json(os.path.join(shard, "provenance.json"), None)
-        except (OSError, ValueError):
+        if prior is None and not insert:
             continue
-        teacher = provenance.get("teacher") if isinstance(provenance, dict) else None
-        generator = provenance.get("generator") if isinstance(provenance, dict) else None
-        if (not isinstance(generator, dict) or generator.get("kind") != "distill" or not isinstance(teacher, list)
-                or len(teacher) != 1 or not isinstance(teacher[0], dict)
-                or not plans.model_id_ok(teacher[0].get("model"))
-                or not all(isinstance(provenance.get(k), str) for k in ("category", "check", "license"))):
-            continue
-        entries.append(pending_entry(shard, name, teacher[0]["model"], provenance["category"],
-                                     provenance["check"], provenance["license"]))
-    if entries:
-        try:
-            added = registry.add_pending(contributor, entries)
-        except registry.LockBusy:
-            log("the registry is busy; %d finished shard(s) wait to be entered" % len(entries))
-            return
-        if added:
-            log("entered finished shard(s) as pending: %s" % ", ".join(added))
+        verified = verified_shard(out, name, journal)
+        if verified:
+            try:
+                write_pin(contributor, name, verified)
+            except (OSError, ValueError):
+                continue
+            shards[name] = (verified["entry"], verified["current"])
+    return registry.register_teacher(contributor, shards, insert=insert, wait=wait) if shards else {}
+
+
+def reconsider(out, contributor, log, journal=None, *, wait=True):
+    return enter_finished(out, contributor, log, journal, insert=False, wait=wait)
+
+
+def enter_finished(out, contributor, log, journal=None, *, insert=True, wait=True):
+    try:
+        changed = register_shards(out, contributor, journal or evidence.Journal(contributor), insert=insert, wait=wait)
+        approved = [ident for ident, status in changed.items() if status == "approved"]
+        if approved:
+            log("the source policy approved teacher shard(s): %s" % ", ".join(approved))
+        return changed
+    except registry.LockBusy:
+        log("the source registry is busy; completed teacher shards will be checked again")
+        return {}
+
+
+def check_registry_capacity(contributor):
+    sample = registry.public({"id": "x" * 96, "name": "Teacher text " + "x" * 96, "url": "local:" + "x" * 96,
+                              "revision": "0" * 64, "license": "x" * 64, "size_bytes": MAX_SHARD_BYTES,
+                              "origin": "teacher", "provenance_note": "Teacher provenance SHA-256: " + "0" * 64,
+                              "status": "approved", "decided_by": "policy", "decided_at": 9999999999999})
+    if not registry.room(contributor, sample):
+        raise Halted("the source registry is full")
 
 
 def teacher_model(selection, config):
@@ -973,11 +1186,17 @@ def teacher_model(selection, config):
 
 
 def run(client, contributor, config, out, only=None, until=None, records=None, clock=time.time,
-        sleep=time.sleep, log=None, rng=None, ended=None):
+        sleep=time.sleep, log=None, rng=None, ended=None, on_shard=None, before_shard=None):
     """Every selected category once. Returns the shard summaries; ENDED, a
     list, receives the reason when the run ends before its last category."""
     log = log or (lambda text: print(text, file=sys.stderr))
     rng = rng or random.Random()
+    journal = getattr(client, "journal", None)
+    os.makedirs(out, mode=0o700, exist_ok=True)
+    if not valid_root(out):
+        raise Halted("a private teacher root is required")
+    enter_finished(out, contributor, log, journal)
+    check_registry_capacity(contributor)
     if client.stopped():
         reason = getattr(client, "stop_reason", None)
         raise Halted("%s; no teacher request is sent" % (reason() if reason else "the STOP file is present"))
@@ -995,7 +1214,6 @@ def run(client, contributor, config, out, only=None, until=None, records=None, c
         if name.startswith(RUST_CHECK):
             # A check folder left by a run that was ended during a compile.
             shutil.rmtree(os.path.join(out, name), ignore_errors=True)
-    enter_finished(out, contributor, log)
     config = dict(config, check_dir=out)
     summaries = []
     open_requests = set()
@@ -1005,6 +1223,9 @@ def run(client, contributor, config, out, only=None, until=None, records=None, c
         if category["check"] == "rust" and not rust_ready(config["rustc"]):
             log("%s is skipped: the Rust compiler %s does not start" % (category["id"], config["rustc"][0]))
             continue
+        check_registry_capacity(contributor)
+        if before_shard:
+            before_shard()
         now = clock()
         ident = shard_id(config["prefix"], category["id"], now)
         if os.path.exists(os.path.join(out, ident)) or any(
@@ -1024,7 +1245,19 @@ def run(client, contributor, config, out, only=None, until=None, records=None, c
             log("%s ends: %s" % (category["id"], error))
             got, rejected = session_records(error)
         if got:
-            summaries.append(write_shard(out, ident, model, category, config, got, rejected, contributor, now))
+            try:
+                summary = write_shard(out, ident, model, got, contributor, journal,
+                                      category=category, config=config, replies=session.evidence,
+                                      rejected=rejected, now=now, prompt_values=session.prompt_values)
+            except registry.LockBusy:
+                summary = {"source": ident, "shard": os.path.join(out, ident), "category": category["id"],
+                           "records": len(got), "pending": [], "approved": []}
+            summaries.append(summary)
+            recovered = enter_finished(out, contributor, log, journal)
+            if ident in recovered:
+                summary[recovered[ident]] = [ident]
+            if on_shard:
+                on_shard(summary)
         if halted is not None:
             log("distill ends: %s" % halted)
             if ended is not None:

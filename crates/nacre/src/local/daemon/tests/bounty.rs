@@ -430,3 +430,104 @@ async fn bounty_500_foreground_bindings() {
         })
         .unwrap();
 }
+
+#[cfg(unix)]
+#[test]
+fn bounty_history_reopens_a_same_block_reveal_and_settlement() {
+    let Funded {
+        _tree,
+        mut node,
+        net,
+        sender,
+        ..
+    } = funded_with_price(true);
+    let payout = sender.1.account;
+    let test = BountyTest(
+        List::new(vec![BountySequence {
+            ids: List::new(vec![0; 129]).unwrap(),
+            first: 1,
+        }])
+        .unwrap(),
+    );
+    let opened = node.checked_head().unwrap().height + 1;
+    let terms = BountyTerms {
+        amount: 10,
+        test_commitment: test.hash(),
+        test_cost_units: 1,
+        min_gain: 1,
+        open_until: opened + 18,
+        reveal_by: opened + 34,
+    };
+    let sign = |action: &[u8], nonce| {
+        let mut participant = sender.1.clone();
+        participant.nonce = nonce;
+        if nonce > 0 {
+            participant.initial = None;
+        }
+        let core = core_with_limit(net, participant, None, action, 1_000_000);
+        let mut signed = 1u16.encode_to_vec();
+        signed.extend_from_slice(&core);
+        signed.extend_from_slice(&proof(&sender.0, net, &core));
+        signed.push(0);
+        (signed, h(HashContext::Tx, &core))
+    };
+
+    let mut action = vec![22];
+    terms.encode(&mut action);
+    let (signed, tx) = sign(&action, 0);
+    publish(&mut node, payout, &[signed]);
+    let id = nacre_state::object_id(&tx, 0, 0, 7);
+    let opening = node.checked_head().unwrap();
+    let pending = node
+        .0
+        .read(Select::Head)
+        .unwrap()
+        .bounty_history(id, &mut 0)
+        .unwrap();
+    assert_eq!(pending.opened, opening);
+    assert_eq!(pending.terms, terms);
+    assert_eq!((pending.trial_blocks, pending.window), (18, 16));
+    assert_eq!(
+        (pending.revealed_at, pending.settled, pending.refund),
+        (None, None, None)
+    );
+
+    while node.checked_head().unwrap().height < terms.open_until {
+        publish(&mut node, payout, &[]);
+    }
+    let before = node.checked_head().unwrap();
+    let mut reveal = vec![23];
+    id.encode(&mut reveal);
+    test.encode(&mut reveal);
+    let mut settle = vec![24];
+    id.encode(&mut settle);
+    publish(&mut node, payout, &[sign(&reveal, 1).0, sign(&settle, 2).0]);
+
+    let pin = node.0.read(Select::Head).unwrap();
+    assert_eq!(
+        pin.receipts()
+            .iter()
+            .map(|row| row.outcome)
+            .collect::<Vec<_>>(),
+        vec![Outcome::Success; 2]
+    );
+    assert!(matches!(
+        pin.bounty_history(id, &mut 0),
+        Err(nacre_order::node::Failure::RateLimited)
+    ));
+    let settled = pin.bounty_history(id, &mut 1_048_576).unwrap();
+    assert_eq!(settled.revealed_at, Some(pin.at()));
+    assert_eq!(settled.settled, Some(pin.at()));
+    assert_eq!(settled.refund, Some(terms.amount));
+    assert!(settled.tags.is_empty());
+    let earlier = node
+        .0
+        .read(Select::At(before))
+        .unwrap()
+        .bounty_history(id, &mut 0)
+        .unwrap();
+    assert_eq!(
+        (earlier.revealed_at, earlier.settled, earlier.refund),
+        (None, None, None)
+    );
+}

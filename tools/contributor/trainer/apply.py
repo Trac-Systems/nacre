@@ -235,9 +235,10 @@ def region_slices(region):
     return tuple(slice(lo, hi) for lo, hi in region.axes)
 
 
-def resolve(model, region):
+def resolve(model, region, *, table=None):
     """Logical tensor name for a Region in the current layout, checking slot and rank."""
-    table = layout.tensor_table(model.config)
+    if table is None:
+        table = layout.tensor_table(model.config)
     name, shape = table[region.tensor_id]
     if len(region.axes) != len(shape) or any(hi > d for (_, hi), d in zip(region.axes, shape)):
         raise ValueError(f"region shape for {name}")
@@ -255,17 +256,33 @@ def resolve(model, region):
     return name
 
 
+REPLAY_CELLS = 65536
+
+
+def apply_low_rank(base, left, right, scale, check):
+    """Spec 04 binary64 products and sums in increasing k, then one RN32."""
+    rows, cols = base.shape
+    rank = left.size // rows
+    left = np.asarray(left, dtype=np.float32).reshape(rows, rank)
+    right = np.asarray(right, dtype=np.float32).reshape(rank, cols)
+    step = max(1, REPLAY_CELLS // cols)
+    scale = np.float64(np.float32(scale))
+    for i in range(0, rows, step):
+        for j in range(0, cols, REPLAY_CELLS):
+            check()
+            view = base[i:i + step, j:j + REPLAY_CELLS]
+            a = left[i:i + step].astype(np.float64)
+            b = right[:, j:j + REPLAY_CELLS].astype(np.float64)
+            total = np.zeros(view.shape, dtype=np.float64)
+            for k in range(rank):
+                total += a[:, k:k + 1] * b[k:k + 1, :]
+            view[:] = view.astype(np.float64) + scale * total
+
+
 def low_rank_result(base, left, right, scale):
-    """Spec 04 LowRankAdd: binary64 products and sums in increasing k, one RN32 at the end."""
-    m, n = base.shape
-    rank = left.size // m
-    L = np.asarray(left, dtype=np.float32).astype(np.float64).reshape(m, rank)
-    R = np.asarray(right, dtype=np.float32).astype(np.float64).reshape(rank, n)
-    s = np.zeros((m, n), dtype=np.float64)
-    for k in range(rank):
-        s = s + L[:, k:k + 1] * R[k:k + 1, :]
-    t = base.astype(np.float64) + np.float64(np.float32(scale)) * s
-    return t.astype(np.float32)
+    result = base.copy()
+    apply_low_rank(result, left, right, scale, lambda: None)
+    return result
 
 
 STRUCTURE = {
@@ -278,10 +295,11 @@ STRUCTURE = {
 }
 
 
-def apply(model, ops):
+def apply(model, ops, *, check=lambda: None):
     """Apply operations in order; returns the child. Tensors are copied only when written."""
     child = layout.Model(model.config.clone(), dict(model.tensors))
     written = set()
+    table = None
 
     def writable(name):
         if name not in written and child.tensors[name] is model.tensors.get(name):
@@ -290,28 +308,32 @@ def apply(model, ops):
         return name
 
     for op in ops:
+        check()
         kind = op["op"]
         if kind in STRUCTURE:
             STRUCTURE[kind](child, op)
+            table = None
             continue
         if kind == "grow":
             grow(child, op["axis"], op.get("layer"), op["to"])
+            table = None
             continue
+        if table is None:
+            table = child.table()
         if kind == "copy":
-            src = child.tensors[resolve(child, op["src"])][region_slices(op["src"])].clone()
-            dst = writable(resolve(child, op["dst"]))
+            src = child.tensors[resolve(child, op["src"], table=table)][region_slices(op["src"])].clone()
+            dst = writable(resolve(child, op["dst"], table=table))
             child.tensors[dst][region_slices(op["dst"])] = src
             continue
-        name = writable(resolve(child, op["region"]))
+        name = writable(resolve(child, op["region"], table=table))
         view = child.tensors[name][region_slices(op["region"])]
         if kind == "replace":
-            values = torch.from_numpy(np.asarray(op["values"], dtype=np.float32).copy()).reshape(view.shape)
-            child.tensors[name][region_slices(op["region"])] = values
+            values = np.asarray(op["values"], dtype=np.float32).reshape(view.shape)
+            np.copyto(view.numpy(), values)
         elif kind == "zero":
             child.tensors[name][region_slices(op["region"])] = 0.0
         elif kind == "low_rank_add":
-            out = low_rank_result(view.numpy(), np.asarray(op["left"]), np.asarray(op["right"]), op["scale"])
-            child.tensors[name][region_slices(op["region"])] = torch.from_numpy(out)
+            apply_low_rank(view.numpy(), np.asarray(op["left"]), np.asarray(op["right"]), op["scale"], check)
         else:
             raise ValueError(f"unknown op {kind}")
     return child

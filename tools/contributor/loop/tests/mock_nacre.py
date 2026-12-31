@@ -4,9 +4,12 @@ MOCK_NACRE_STATE names the file. Every call is appended to its "calls" list.
 State fields: height, model, trials, release (by commit), results, fail (by
 operation: error code), jobs (by id: state).
 """
+import base64
 import fcntl
+import hashlib
 import json
 import os
+import struct
 import sys
 
 path = os.environ["MOCK_NACRE_STATE"]
@@ -33,12 +36,24 @@ with open(path + ".lock", "a+") as lock:
         error(state["fail"][operation])
     height = state["height"]
     at = {"network": 1, "fork": 0, "height": str(height), "block_id": "%064x" % height}
+    manifest = hashlib.sha256(state["model"].encode()).digest()
+    release = struct.pack("<HII", 1, 1, 0) + bytes.fromhex(at["block_id"]) + struct.pack("<Q", height) + manifest
+    rules = "ad" * 32
     if operation == "chain/head":
         reply(at)
     if operation == "node/sync":
         reply({"job_id": "ab" * 32})
     if operation == "model/info":
-        reply({"model": state["model"]})
+        reply(base64.urlsafe_b64encode(release).decode().rstrip("="))
+    if operation == "work/edit-activity":
+        reply({"items": [{"header": {"at": at, "rules": rules, "model": manifest.hex(),
+                                      "next": {"start": str(height + 1), "trial": "0"}}}],
+               "next_cursor": None})
+    if operation == "work/edit-capacity":
+        reply({"version": 1, "phase": "next", "point": at, "rules": rules, "release": release.hex(),
+               "scales": {str(i): 1 for i in range(4)}, "limits": {str(i): "1" for i in range(21)},
+               "prices": {"start": str(height + 1), "trial": "0"} | {str(i): "1" for i in range(48)},
+               "one_unit_limits": None})
     if operation == "chain/trials":
         start = height + 1
         reply({"items": [{"anchor": "cd" * 32, "start": str(start), "trial": "0", "seal": str(start + 1),
@@ -87,5 +102,6 @@ with open(path + ".lock", "a+") as lock:
         state["revealed"] = argv
         reply({"id": "0f" * 32})
     if operation == "work/results":
+        assert argv[2] == "--commit" and len(argv[3]) == 64, argv
         reply({"items": state.get("results", []), "next_cursor": None})
     error("unsupported")

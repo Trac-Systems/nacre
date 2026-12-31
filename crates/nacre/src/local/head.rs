@@ -196,6 +196,7 @@ fn read_source(check: &Check<'_, (), Intent>, node: &Node) -> Result<Select, Cod
         | "node/relay-status"
         | super::contributor::STATUS
         | super::contributor::HISTORY
+        | "work/training-reports"
         | super::contributor::SOURCES
         | "wallet/accounts"
         | "wallet/receive" => Select::Head,
@@ -230,7 +231,18 @@ fn read_source(check: &Check<'_, (), Intent>, node: &Node) -> Result<Select, Cod
         | MODEL_INFO
         | release::VERSIONS => select(check.input.get("source").ok_or(Code::InvalidArgument)?)?,
         "wallet/resolve" => select(check.input.get("source").ok_or(Code::InvalidArgument)?)?,
-        "bounty/list" => select(check.input.get("source").ok_or(Code::InvalidArgument)?)?,
+        "bounty/list" | "bounty/status" => {
+            select(check.input.get("source").ok_or(Code::InvalidArgument)?)?
+        }
+        "exam/inventory" => {
+            if !matches!(check.identity, Identity::Scoped { invoking, .. }
+                if invoking.client == super::auth::Client::Cli)
+            {
+                return Err(Code::PermissionDenied);
+            }
+            Select::Head
+        }
+        "work/edit-activity" => select(check.input.get("source").ok_or(Code::InvalidArgument)?)?,
         "verify/state" | "verify/transaction" | "verify/receipt" | "verify/ancestry" => Select::At(
             super::branch::at(check.input.get("at").ok_or(Code::InvalidArgument)?)?,
         ),
@@ -283,11 +295,13 @@ fn paged(operation: &str) -> bool {
             | "work/my-edits"
             | "work/results"
             | "chain/trials"
+            | "work/edit-activity"
             | "chain/blocks"
             | "chain/receipts"
             | "chain/search"
             | "chain/pending"
             | "compute/budget"
+            | "exam/inventory"
             | "exam/plan-view"
             | "work/mining-exposure"
             | "wallet/history"
@@ -303,6 +317,7 @@ fn paged(operation: &str) -> bool {
             | "node/logs"
             | "node/relay-status"
             | super::contributor::HISTORY
+            | "work/training-reports"
             | super::contributor::SOURCES
             | "wallet/accounts"
     )
@@ -356,6 +371,16 @@ impl Policy for Node {
         !self.19.profile_open()
     }
 
+    fn effect_preflight(
+        &self,
+        check: &Check<'_, (), Intent>,
+        hosting: Hosting,
+        journal: &super::journal::Journal,
+    ) -> Result<(), Code> {
+        super::training_host::dedicated_filing(self, check, hosting, journal)?;
+        enrollment::reconcile_send_hold(self, check, journal)
+    }
+
     fn local_control(&self, check: &Check<'_, (), Intent>) -> Result<Option<Intent>, Code> {
         let scoped = matches!(check.identity, Identity::Scoped { .. });
         if scoped && check.operation == "node/stop" {
@@ -374,7 +399,10 @@ impl Policy for Node {
         if let Some(intent) = super::contributor::admit(check, self.13.models())? {
             return Ok(Some(intent));
         }
-        if check.operation != super::page_actions::MINING_STOP {
+        if check.operation != super::page_actions::MINING_STOP
+            && !(check.operation == super::training_host::prepare::OPERATION
+                && check.input.get("recover").and_then(Value::as_bool) == Some(true))
+        {
             self.check_writable()?;
         }
         if let Some(intent) = super::page_actions::admit(self, check)? {
@@ -452,8 +480,14 @@ impl Policy for Node {
         if check.operation == release::DIFF {
             return release::DiffIntent::read(self, check, principal).map(Intent::Diff);
         }
-        let source = read_source(check, self)?;
-        if suspended_while_stopped(check.operation) && self.finality_stopped() {
+        let edit_capacity = check.operation == training_host::edit_capacity::OPERATION;
+        let source = if edit_capacity {
+            training_host::edit_capacity::admit(self, check)?;
+            Select::Head
+        } else {
+            read_source(check, self)?
+        };
+        if (edit_capacity || suspended_while_stopped(check.operation)) && self.finality_stopped() {
             return Err(Code::Unverified);
         }
         let continuation = if paged(check.operation) {
@@ -462,6 +496,24 @@ impl Policy for Node {
         } else {
             None
         };
+        if check.operation == "exam/inventory" {
+            let at = super::branch::at(check.input.get("at").ok_or(Code::InvalidArgument)?)?;
+            let pin = self
+                .0
+                .read(Select::Head)
+                .map_err(|error| read_code(&error))?;
+            let code = if continuation.is_some() {
+                Code::StaleCursor
+            } else {
+                Code::StaleReference
+            };
+            if pin.at() != at
+                || continuation
+                    .is_some_and(|(branch, point)| branch != pin.snapshot() || point != at)
+            {
+                return Err(code);
+            }
+        }
         let status_read = status::is_read(check.operation) || check.operation == "node/principal";
         let selection_stopped = check.operation == "model/selection" && self.finality_stopped();
         let pin = match continuation {
@@ -470,6 +522,9 @@ impl Policy for Node {
             None => self.0.read(source),
         }
         .map_err(|error| checked_read_code(&error, continuation.is_some()))?;
+        if edit_capacity {
+            training_host::edit_capacity::check_head(&pin, check.input)?;
+        }
         Ok(Intent::Read(ReadIntent {
             branch: pin.snapshot(),
             at: pin.at(),
@@ -506,6 +561,20 @@ impl Policy for Node {
             _ => {}
         }
         let intent = intent.read()?;
+        if check.operation == "exam/inventory" {
+            let head = self
+                .0
+                .read(Select::Head)
+                .map_err(|error| read_code(&error))?;
+            return if head.snapshot() == intent.branch {
+                Ok(())
+            } else {
+                Err(intent.stale())
+            };
+        }
+        if check.operation == training_host::edit_capacity::OPERATION {
+            return training_host::edit_capacity::admit(self, check);
+        }
         if intent.status.is_some() {
             return status::read_at(self, intent).map(|_| ());
         }
@@ -611,6 +680,9 @@ impl Policy for Node {
     fn dispatch_usage(&self, _: &str, intent: &Intent, _: &Result<Value, Code>) -> Option<Cost> {
         match intent {
             Intent::Bounty(plan) => Some(plan.liability()),
+            Intent::Agent(crate::agent::jobs::operation::Intent::Start(launch)) => {
+                agents::dispatch_usage(self, launch)
+            }
             _ => None,
         }
     }
@@ -767,6 +839,14 @@ impl crate::agent::jobs::operation::LaunchIntent for Intent {
 }
 
 impl ReadIntent {
+    pub(super) fn stale(&self) -> Code {
+        if self.continuation {
+            Code::StaleCursor
+        } else {
+            Code::StaleReference
+        }
+    }
+
     pub(super) fn execution_error(&self, error: &Failure) -> Code {
         checked_read_code(error, self.continuation)
     }
@@ -945,6 +1025,87 @@ mod tests {
         daemon::tests::descriptor_budget_fixture,
         journal::{AttemptId, EffectId},
     };
+
+    #[tokio::test]
+    async fn scoped_activity_selects_history_and_admits_mcp() {
+        let (_tree, admission, _) = descriptor_budget_fixture().await;
+        admission
+            .update(|_, node| {
+                let at = node.checked_head().unwrap();
+                for (client, source, expected) in [
+                    (Client::Cli, json!({"height":"0"}), Select::Height(0)),
+                    (Client::Mcp, json!({"head":true}), Select::Head),
+                ] {
+                    let identity = Identity::Scoped {
+                        invoking: Invoker {
+                            principal: "reader",
+                            client,
+                        },
+                        handle: super::super::auth::GrantId::from_wire("test"),
+                    };
+                    let input = OperationCodec::new("work/edit-activity")
+                        .unwrap()
+                        .decode_request(json!({"source":source,"after":"0"}).to_string().as_bytes())
+                        .unwrap();
+                    let check = Check {
+                        identity: &identity,
+                        operation: "work/edit-activity",
+                        action_tag: None,
+                        training_tag: None,
+                        net: nacre_crypto::Net::new(at.network, at.fork).unwrap(),
+                        input: &input,
+                        attempt: Attempt::Read,
+                        budget: None,
+                        pinned: None,
+                    };
+                    assert_eq!(read_source(&check, node), Ok(expected));
+                }
+            })
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn tagged_preparation_reaches_the_training_grant_check() {
+        let (_tree, admission, _) = descriptor_budget_fixture().await;
+        admission
+            .update(|_, node| {
+                let at = node.checked_head().unwrap();
+                let identity = Identity::Scoped {
+                    invoking: Invoker {
+                        principal: "reader",
+                        client: Client::Cli,
+                    },
+                    handle: super::super::auth::GrantId::from_wire("test"),
+                };
+                let input = OperationCodec::new("work/commit-prepare")
+                    .unwrap()
+                    .decode_request(
+                        json!({
+                            "payload": {"type":"EditPayload", "id":"11".repeat(32), "bytes":"1"},
+                            "bounty": "22".repeat(32),
+                        })
+                        .to_string()
+                        .as_bytes(),
+                    )
+                    .unwrap();
+                let check = Check {
+                    identity: &identity,
+                    operation: "work/commit-prepare",
+                    action_tag: None,
+                    training_tag: None,
+                    net: nacre_crypto::Net::new(at.network, at.fork).unwrap(),
+                    input: &input,
+                    attempt: Attempt::Read,
+                    budget: None,
+                    pinned: None,
+                };
+                assert!(matches!(
+                    node.local_control(&check),
+                    Err(Code::HumanActionRequired)
+                ));
+            })
+            .unwrap();
+    }
 
     fn files(path: &Path) -> BTreeMap<std::path::PathBuf, Option<Vec<u8>>> {
         let mut contents = BTreeMap::new();

@@ -484,11 +484,15 @@ impl CatalogSource for Source<'_> {
     }
 }
 
+/// A published rate and the number of activities published before it.
+type Rate = (usize, Option<u64>);
+
 /// The in-process host: the checked node under one lock and a stop flag.
 struct Local<'a> {
     node: Arc<Mutex<Coordinator<Source<'a>>>>,
     stop: Arc<AtomicBool>,
     published: Arc<Mutex<Vec<&'static str>>>,
+    rates: Arc<Mutex<Vec<Rate>>>,
     generation: AtomicU64,
     advance_on_stage: bool,
 }
@@ -499,6 +503,7 @@ impl<'a> Local<'a> {
             node: Arc::new(Mutex::new(node)),
             stop: Arc::default(),
             published: Arc::default(),
+            rates: Arc::default(),
             generation: AtomicU64::default(),
             advance_on_stage: false,
         }
@@ -549,6 +554,11 @@ impl<'a> Host for Local<'a> {
             Activity::Candidate(_) => "checked",
         });
         Ok(())
+    }
+
+    fn hash_rate(&self, rate: Option<u64>) {
+        let before = self.published.lock().unwrap().len();
+        self.rates.lock().unwrap().push((before, rate));
     }
 
     fn transient(error: &WorkFailure) -> bool {
@@ -611,6 +621,7 @@ fn empty_hit_yields_to_input_released_at_admission() {
     let nonce = solve_fixture_work(&mut input, key);
     let mut local = Local::new(node);
     local.advance_on_stage = true;
+    let (published, rates) = (Arc::clone(&local.published), Arc::clone(&local.rates));
     let mut runner = Runner::start(local, PAYOUT, workers()).unwrap();
     let mut seen = None;
     let mut first_round = Some(time);
@@ -639,6 +650,20 @@ fn empty_hit_yields_to_input_released_at_admission() {
         Mined::Staged(_)
     ));
     runner.drain().unwrap();
+
+    // Neither search goes on with a range of the other, so each drops the
+    // last rate right before its template shows. No rate is a zero.
+    let (published, rates) = (published.lock().unwrap(), rates.lock().unwrap());
+    let templates: Vec<_> = (0..published.len())
+        .filter(|&at| published[at] == "rowless")
+        .collect();
+    let dropped: Vec<_> = rates
+        .iter()
+        .filter_map(|&(at, rate)| rate.is_none().then_some(at))
+        .collect();
+    assert_eq!(templates.len(), 2, "{published:?}");
+    assert_eq!(dropped, templates, "{rates:?}");
+    assert!(!rates.iter().any(|&(_, rate)| rate == Some(0)), "{rates:?}");
 }
 
 fn scored_pool_template() {

@@ -1,10 +1,13 @@
 //! Indexed dashboard reads over the checked publication and its ancestry.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use nacre_codec::{Decode, Hash};
-use nacre_ledger::{Behavior, Ledger, LedgerKey, Queue, WalletKind, evidence::SafetyProof};
-use nacre_order::node::{At, BranchSnapshot, Coordinator, ReadPin, Select};
+use nacre_ledger::{
+    Behavior, Ledger, LedgerKey, Queue, WalletKind,
+    evidence::{SafetyOutcome, SafetyProof},
+};
+use nacre_order::node::{At, BranchSnapshot, Coordinator, Failure, ReadPin, Select};
 
 use crate::status::Objects;
 
@@ -18,6 +21,60 @@ use super::{
 };
 
 type Result<T> = std::result::Result<T, Code>;
+const HISTORY_BYTES: u64 = 128 * 1024 * 1024;
+
+struct FilingBatch {
+    remaining: u64,
+}
+
+impl FilingBatch {
+    fn read<T>(
+        &mut self,
+        mut read: impl FnMut(&mut u64) -> nacre_order::node::Result<T>,
+    ) -> Result<T> {
+        let start = self.remaining;
+        let result = read(&mut self.remaining);
+        let result = match result {
+            Err(Failure::RateLimited) if start < HISTORY_BYTES => {
+                self.remaining = HISTORY_BYTES;
+                read(&mut self.remaining)
+            }
+            result => result,
+        };
+        result.map_err(|error| branch::read_code(&error))
+    }
+}
+
+#[derive(Default)]
+struct VerifiedFilings(BTreeMap<u64, (At, BTreeSet<Hash>)>);
+
+impl VerifiedFilings {
+    fn retain_ancestry(&mut self, mut ancestor: impl FnMut(u64) -> Option<At>) {
+        // Verifying one matching block also verifies the ancestry of all
+        // earlier blocks in the cache.
+        while let Some((&height, (at, _))) = self.0.last_key_value() {
+            if ancestor(height) == Some(*at) {
+                break;
+            }
+            self.0.pop_last();
+        }
+    }
+
+    fn verify(&mut self, at: At, filing: Hash, verify: impl FnOnce() -> Result<()>) -> Result<()> {
+        let (block, filings) = self
+            .0
+            .entry(at.height)
+            .or_insert_with(|| (at, BTreeSet::new()));
+        if *block != at {
+            return Err(Code::Unverified);
+        }
+        if !filings.contains(&filing) {
+            verify()?;
+            filings.insert(filing);
+        }
+        Ok(())
+    }
+}
 
 /// Rebuilt at publication, outside the read handlers. An ordinary extension
 /// with no safety change reuses the rows. Permanent facts use their settled
@@ -26,6 +83,7 @@ type Result<T> = std::result::Result<T, Code>;
 pub(super) struct SafetyReads {
     through: Option<At>,
     index: Option<Index>,
+    verified: VerifiedFilings,
     #[cfg(all(test, unix))]
     fixture: Option<(At, nacre_ledger::SettledLedger)>,
 }
@@ -160,6 +218,8 @@ impl SafetyReads {
         if self.through == Some(at) && self.index.is_some() {
             return;
         }
+        self.verified
+            .retain_ancestry(|height| head.ancestor(height).ok());
         let ledger = head.ledger().ledger();
         if ledger.safety_terms().is_none() {
             self.index = Some(Index::default());
@@ -168,9 +228,47 @@ impl SafetyReads {
                 .through
                 .is_some_and(|previous| unchanged(chain, &head, previous))
         {
-            self.index = Index::build(chain, &head).ok();
+            self.index = Index::build(chain, &head, &mut self.verified).ok();
         }
         self.through = self.index.as_ref().map(|_| at);
+    }
+
+    pub(super) fn report_topup_funded(
+        &self,
+        pin: &ReadPin<'_>,
+        commit: Hash,
+        fact: nacre_ledger::CollectionFact,
+    ) -> Result<Option<u128>> {
+        let Some(index) = self.index(pin)? else {
+            return Ok(None);
+        };
+        let row = index
+            .payments
+            .newest(
+                Some(commit),
+                |row| row.origin <= pin.at().height,
+                0,
+                usize::MAX,
+            )
+            .find(|row| {
+                row.kind == "finder-top-up"
+                    && row.origin == fact.filed
+                    && row.recipient == fact.reporter
+            })
+            .ok_or(Code::Unverified)?;
+        if row.amount != fact.topup {
+            return Err(Code::Unverified);
+        }
+        Ok(Some(
+            if row
+                .ending
+                .is_some_and(|(height, funded)| funded && height <= pin.at().height)
+            {
+                row.amount
+            } else {
+                0
+            },
+        ))
     }
 
     fn ledger<'a>(&'a self, pin: &'a ReadPin<'_>) -> &'a Ledger {
@@ -189,7 +287,8 @@ impl SafetyReads {
         }
         let through = self.through.ok_or(Code::MissingData)?;
         // A preceding page can still read its own endpoint after an append.
-        if pin.at().height > through.height
+        if pin.published_head() != through
+            || pin.at().height > through.height
             || (pin.at().height == through.height && pin.at() != through)
         {
             return Err(Code::MissingData);
@@ -222,12 +321,111 @@ fn unchanged(chain: &Coordinator<Objects>, head: &ReadPin<'_>, previous: At) -> 
 }
 
 impl Index {
-    fn build(chain: &Coordinator<Objects>, head: &ReadPin<'_>) -> Result<Self> {
-        Self::from_holdings(head.ledger().ledger(), head.at(), |height| {
+    fn build(
+        chain: &Coordinator<Objects>,
+        head: &ReadPin<'_>,
+        verified: &mut VerifiedFilings,
+    ) -> Result<Self> {
+        let index = Self::from_holdings(head.ledger().ledger(), head.at(), |height| {
             let pin = at_height(chain, head.snapshot(), height)?;
             let ledger = pin.ledger().ledger();
             Ok((pin.at(), checked(ledger.behavior())?, queue(ledger)?))
-        })
+        })?;
+        index.check_filings(head, verified)?;
+        Ok(index)
+    }
+
+    /// Join the entire roster, including previously cleared tests, to the
+    /// accepted filings. Aliases retain their own association and Tx ID.
+    fn check_filings(&self, head: &ReadPin<'_>, verified: &mut VerifiedFilings) -> Result<()> {
+        let ledger = head.ledger().ledger();
+        let behavior = checked(ledger.behavior())?;
+        let mut batch = FilingBatch {
+            remaining: HISTORY_BYTES,
+        };
+        let mut roster = BTreeMap::new();
+        let mut first_filings = BTreeSet::new();
+        let mut outstanding = BTreeSet::new();
+        for ordinal in 0..behavior.count {
+            let row = checked(ledger.roster_test(ordinal))?.ok_or(Code::MissingData)?;
+            if checked(ledger.test_ordinal(row.test))? != Some(ordinal) {
+                return Err(Code::Unverified);
+            }
+            if !first_filings.insert(row.filing) {
+                return Err(Code::Unverified);
+            }
+            if row.unsafe_on_arrival && ordinal >= behavior.cleared_through {
+                outstanding.insert(ordinal);
+            }
+            if roster
+                .insert(row.test, (ordinal, row.filing, row.filed))
+                .is_some()
+            {
+                return Err(Code::Unverified);
+            }
+        }
+        let episode = behavior
+            .open_since
+            .map(|height| {
+                head.ancestor(height)
+                    .map_err(|error| branch::read_code(&error))
+            })
+            .transpose()?;
+        let mut open = BTreeSet::new();
+        for row in &self.findings.all {
+            let &(ordinal, first_filing, filed) = roster.get(&row.test).ok_or(Code::Unverified)?;
+            let roster_first = row.filing == first_filing;
+            if row.ordinal != ordinal || (roster_first && row.at.height != filed) {
+                return Err(Code::Unverified);
+            }
+            verified.verify(row.at, row.filing, || {
+                let association =
+                    checked(ledger.association(row.commit, row.test))?.ok_or(Code::Unverified)?;
+                let stored = checked(ledger.roster_test(ordinal))?.ok_or(Code::MissingData)?;
+                let canonical = checked(SafetyProof::decode_exact(stored.proof.as_slice()))?;
+                let outcome = if row.first {
+                    SafetyOutcome::FirstWin
+                } else {
+                    SafetyOutcome::Additional
+                };
+                let filing =
+                    batch.read(|remaining| head.checked_safety_filing(row.filing, remaining))?;
+                let same_test = if roster_first {
+                    filing.proof == canonical
+                } else {
+                    let test = head
+                        .safety_test(&canonical)
+                        .map_err(|error| branch::read_code(&error))?;
+                    filing.test == test
+                };
+                if !same_test
+                    || filing.test.id != row.test
+                    || filing.at != row.at
+                    || filing.reporter != row.reporter
+                    || filing.receipt.safety != Some(outcome)
+                    || filing.pair.target.commit != row.commit
+                    || filing.pair.target.height != row.landing
+                    || filing.proof.before_ids != association.before_ids
+                    || filing.proof.after_ids != association.after_ids
+                {
+                    return Err(Code::Unverified);
+                }
+                Ok(())
+            })?;
+            if roster_first {
+                first_filings.remove(&row.filing);
+            }
+            if episode.is_some_and(|point| row.episode == Some(point.height))
+                && row.ordinal >= behavior.cleared_through
+            {
+                open.insert(row.ordinal);
+            }
+        }
+        if !first_filings.is_empty() || open != outstanding || episode.is_some() == open.is_empty()
+        {
+            return Err(Code::Unverified);
+        }
+        Ok(())
     }
 
     fn from_holdings(
@@ -304,6 +502,12 @@ impl Index {
             });
         }
         findings.sort_unstable_by_key(|row| (row.at.height, row.filing));
+        if findings
+            .windows(2)
+            .any(|rows| (rows[0].at, rows[0].filing) == (rows[1].at, rows[1].filing))
+        {
+            return Err(Code::Unverified);
+        }
 
         let mut payments = Vec::new();
         let mut topups = BTreeMap::new();

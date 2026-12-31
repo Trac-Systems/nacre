@@ -32,6 +32,7 @@ fn record() -> Record {
         },
         attempted: false,
         disclosures: Vec::new(),
+        disclosure_proofs: Vec::new(),
         edit_outcome: None,
         exam_expires: None,
         safety: None,

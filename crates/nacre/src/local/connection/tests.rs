@@ -1714,13 +1714,13 @@ async fn stale_socket_requires_a_refused_connection() {
         Errno::IO,
     ] {
         assert_eq!(
-            check_stale_socket(Some(Err(errno.into())))
+            check_stale_socket::<UnixStream>(Some(Err(errno.into())))
                 .unwrap_err()
                 .raw_os_error(),
             Some(errno.raw_os_error())
         );
     }
-    check_stale_socket(Some(Err(Errno::CONNREFUSED.into()))).unwrap();
+    check_stale_socket::<UnixStream>(Some(Err(Errno::CONNREFUSED.into()))).unwrap();
 }
 
 #[test]

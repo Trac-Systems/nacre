@@ -69,6 +69,33 @@ once. A separate useful write in the same edit can pay for new capacity
 that is still inactive. Only releasing a routed expert removes storage.
 Changing the vocabulary, context limit or decoder class requires an upgrade.
 
+\subsection{A first weight-space program}
+
+One local construction uses only next-token counts from a contributor's
+teacher. Reserve validation text and a separate held-out set. From the
+training pairs assign the seven most frequent input tokens their own
+classes, breaking ties by token identifier. Pool the rest in class zero.
+Write a one-hot class indicator into eight embedding columns and set the
+corresponding final gains to one. The unchanged blocks carry the same
+coordinate in all four streams. For target \(y\) and class \(j\), let
+\(n_y\) count that target and \(n_{j,y}\) count it after an input in
+class \(j\). With \(b(t)=\lfloor\log_2(1+t)\rfloor\), set the aligned
+output entries on the founding model to
+\[
+  W_{y,j}=\frac{s}{64}\bigl(b(n_y)+\min(4,b(n_{j,y}))\bigr).
+\]
+The shared term favors frequent targets. The other term changes the
+prediction with the input class. This construction needs no dense table
+of all token pairs and no gradient step. The three writes together
+supply \(2{,}478{,}088\) values and add no cells.
+
+The local procedure compares a bounded list of scales \(s\) against
+the unchanged parent using integer validation loss on the exported
+writes. Once features exist, it can also fit output coefficients by
+regularized least squares on the frozen hidden states. Either procedure
+can return no improvement. Separating logits at genesis establishes
+neither generalization nor a gain on a trial draw.
+
 \subsection{A manifest specifies the model}
 
 Some changes within an accepted edit may be too small to affect an integer

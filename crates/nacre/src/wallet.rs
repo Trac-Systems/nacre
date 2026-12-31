@@ -64,6 +64,8 @@ pub(super) type CustodyDir = Directory;
 
 const VERSION: u16 = 1;
 const KDF_MEMORY: usize = 262_144 * 1024;
+/// The bytes a plain `yes` confirmation reads, as `approve` bounds it.
+const CONFIRMATION_BYTES: usize = b"yes".len() * 3;
 const ARGON2_WORK: u64 = 262_144 * 3;
 const HYBRID_KEY_WORK: u64 = 4096;
 const HYBRID_BYTES: usize = 1 + 1952 + 32;
@@ -306,6 +308,12 @@ impl ConsoleTerminal {
     pub(super) fn reserve_input_memory(&mut self, memory_bytes: usize) -> usize {
         self.input_bytes = memory_bytes.saturating_sub(KDF_MEMORY) / 2;
         memory_bytes - self.input_bytes
+    }
+
+    /// Allow the typed `yes` of a plain confirmation that derives no key, so
+    /// it needs no memory reserved for password derivation.
+    pub(super) fn reserve_confirmation(&mut self) {
+        self.input_bytes = self.input_bytes.max(CONFIRMATION_BYTES);
     }
 
     pub(super) fn approve(&mut self, text: &str) -> Result<()> {
@@ -665,6 +673,12 @@ impl ConsoleTerminal {
     pub(super) fn reserve_input_memory(&mut self, memory_bytes: usize) -> usize {
         self.max_input_bytes = memory_bytes.saturating_sub(KDF_MEMORY) / 2;
         memory_bytes - self.max_input_bytes
+    }
+
+    /// Allow the typed `yes` of a plain confirmation that derives no key, so
+    /// it needs no memory reserved for password derivation.
+    pub(super) fn reserve_confirmation(&mut self) {
+        self.max_input_bytes = self.max_input_bytes.max(CONFIRMATION_BYTES);
     }
 
     pub(super) fn approve(&mut self, text: &str) -> Result<()> {

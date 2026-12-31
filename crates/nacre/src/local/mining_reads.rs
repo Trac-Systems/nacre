@@ -1,5 +1,7 @@
 //! Grant and candidate display at a checked parent.
 
+use std::time::Instant;
+
 use nacre_codec::{Encode, Hash};
 use nacre_order::node::{
     At, BranchSnapshot, HistoryKind, MiningActivity, MiningObservation, ReadPin, Select,
@@ -27,9 +29,15 @@ pub(super) fn status(call: Start<'_>) -> Result<Value, Code> {
 }
 
 /// The dashboard can follow a foreground miner even when its key is elsewhere.
-/// A stopped runner leaves a snapshot on disk, including its old payout.
+/// A stopped runner leaves a snapshot on disk, including its old payout. A
+/// miner that finds blocks quickly can replace it during a read, which one
+/// more read settles.
 pub(super) fn live_payout(node: &Node) -> Result<Option<Hash>, Code> {
-    Ok(host_state::read(&node.2)
+    let host = match host_state::read(&node.2) {
+        Err(host_state::ReadFailure::Replaced) => host_state::read(&node.2),
+        read => read,
+    };
+    Ok(host
         .map_err(host_read_code)?
         .filter(|host| !matches!(host.activity, Activity::Stopped))
         .map(|host| host.payout))
@@ -88,10 +96,13 @@ pub(super) fn status_at(
     let authority = authority(&pin, payout, grant.configured)?;
     let mode = candidate.map_or("idle", |candidate| candidate.mode.label());
     let (rate, stale) = if host.is_some() {
-        node.22.values()
+        node.22.values(Instant::now())
     } else {
         (None, 0)
     };
+    // The last search still ends after its parent was replaced. Its rate
+    // says nothing about work on this block.
+    let replaced = matches!(activity, Activity::Candidate(_)) && candidate.is_none();
     // The chain keeps this count, so it outlives a restart and a stopped
     // miner. The rate and the stale work are for the current run only.
     let won = pin.paid_blocks(payout).map_err(|error| read_code(&error))?;
@@ -140,7 +151,7 @@ pub(super) fn status_at(
         ("warning", Value::String(warning.unwrap_or_default().into())),
         (
             "hash_rate",
-            if matches!(activity, Activity::Stopped) || waiting.is_some() {
+            if matches!(activity, Activity::Stopped) || waiting.is_some() || replaced {
                 Value::Null
             } else {
                 rate.map_or(Value::Null, number)

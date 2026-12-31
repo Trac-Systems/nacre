@@ -31,6 +31,7 @@ import torch
 from common import TRAINER, random_tiny
 
 import forward
+import exact
 import layout
 
 REPO = os.path.realpath(os.path.join(TRAINER, "..", "..", ".."))
@@ -45,10 +46,12 @@ MODULES = {
 }
 
 
-def oracle(profile, directory, weights=None, seed=7, tokens=20, sequences=2):
+def oracle(profile, directory, weights=None, seed=7, tokens=20, sequences=2, hidden=False):
     args = [ORACLE, profile, directory, "--seed", str(seed), "--tokens", str(tokens), "--sequences", str(sequences)]
     if weights:
         args += ["--weights", weights]
+    if hidden:
+        args += ["--hidden", "1"]
     subprocess.run(args, check=True)
     with open(os.path.join(directory, "losses.json")) as f:
         return json.load(f)["sequences"]
@@ -108,6 +111,19 @@ class Parity(unittest.TestCase):
     def test_tiny_moderate_model(self):
         self.check_model("tiny", random_tiny(8, scale=0.3), "moderate", 0.002, 0.01)
 
+    def test_exact_tiny_hidden_and_target_losses(self):
+        sequences = oracle("tiny", self.dir, seed=8, tokens=12, hidden=True)
+        model = layout.Model.load_dir(self.dir, "tiny")
+        scorer = exact.Scorer(model, layout.tensor_state(model))
+        for sequence in sequences:
+            cache, hidden, losses = {}, [], []
+            for x, y in zip(sequence["ids"][:-1], sequence["ids"][1:], strict=True):
+                row = scorer.hidden(x, cache)
+                hidden.append(row)
+                losses.append(exact.Distribution(scorer.logits(row)).loss(y))
+            self.assertEqual(hidden, sequence["hidden"])
+            self.assertEqual(losses, sequence["losses"])
+
     @unittest.skipUnless(os.environ.get("NACRE_TRAINER_PRODUCTION_PARITY") == "1", "production-shape parity")
     def test_production_random(self):
         sequences = oracle("nacre", self.dir, seed=11, tokens=16)
@@ -121,6 +137,19 @@ class Parity(unittest.TestCase):
         for label in ("head", "dense", "kda", "mla"):
             self.check_model("nacre", only(model, MODULES[label]), label, 0.006, 0.03, seed=7, tokens=16)
             os.remove(os.path.join(self.dir, f"{label}.safetensors"))
+
+
+class BlockInput(unittest.TestCase):
+    def test_a_narrow_block_normalizes_over_every_residual_channel(self):
+        # Width grew from 512 to 768; this block still reads 512 channels.
+        channels = [(0, 0, 0, 0)] * 768
+        channels[0] = channels[512] = (131072, 0, 0, 0)
+        pre = [exact.P, 0, 0, 0]
+        gains = [65536] + [0] * 511
+        normalized = exact.block_input(channels, pre, gains, 512)
+        self.assertEqual(len(normalized), 512)
+        self.assertEqual(normalized[0], 1048192)
+        self.assertEqual(normalized[1:], [0] * 511)
 
 
 if __name__ == "__main__":

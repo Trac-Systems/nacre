@@ -1000,9 +1000,20 @@ const INDEPENDENT_ROWS: usize = 16;
 /// Resident weights or distributions and the transient loader/session peak.
 /// A pair retains both endpoints while processing one session at a time.
 pub(super) fn endpoint_memory(model: &Manifest, independent: bool) -> Result<(u128, u128)> {
+    endpoint_memory_for_context(model, independent, model.config().t as u128)
+}
+
+/// Bound the loader and a single session for work whose maximum history is
+/// already known.
+pub(super) fn endpoint_memory_for_context(
+    model: &Manifest,
+    independent: bool,
+    positions: u128,
+) -> Result<(u128, u128)> {
     use nacre_model::AttentionShape;
 
     let config = model.config();
+    let positions = positions.min(config.t as u128);
     let weights = nacre_scorer::cost::packed_bytes(config)? + model.stats().encoded_bytes * 4;
     let logits = config.v as u128 * 12;
     let context = config
@@ -1014,9 +1025,7 @@ pub(super) fn endpoint_memory(model: &Manifest, independent: bool) -> Result<(u1
                 let (b, c) = (b as u128, c as u128);
                 b * c * (4 * c + 48)
             }
-            AttentionShape::Sparse { k, i, .. } => {
-                config.t as u128 * (4 * (k as u128 + i as u128) + 64)
-            }
+            AttentionShape::Sparse { k, i, .. } => positions * (4 * (k as u128 + i as u128) + 64),
         })
         .sum::<u128>();
     let distributions = if independent && config == &nacre_model::Config::nacre_tiny() {
@@ -1027,7 +1036,7 @@ pub(super) fn endpoint_memory(model: &Manifest, independent: bool) -> Result<(u1
     let field = model.fields().values().copied().max().unwrap_or(0) as u128 * 4;
     let prefill = cpu::forward::prefill_memory(config);
     let causal =
-        prefill.per_context_id * config.t as u128 + prefill.per_sequence + prefill.per_forward_row;
+        prefill.per_context_id * positions + prefill.per_sequence + prefill.per_forward_row;
     // The tiny endpoint constructs the distributions while it still owns the
     // scorer. A general session keeps the causal cache and a forward row
     // live together, including on the serial active-history path.

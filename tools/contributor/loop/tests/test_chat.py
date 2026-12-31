@@ -2,6 +2,7 @@
 
 import json
 import os
+import random
 import re
 import shutil
 import signal
@@ -14,7 +15,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 
-from contributor_loop import chat  # noqa: E402
+from contributor_loop import chat, distill, evidence  # noqa: E402
 
 MODEL_A = "example-model-a"
 MODEL_B = "example-org/example-model-b"
@@ -43,6 +44,7 @@ class Agent:
                          % (self.state_file, sys.executable, os.path.join(HERE, "mock_agent.py")))
         os.chmod(self.binary, 0o700)
         self.data = os.path.join(self.root, "data")
+        os.makedirs(self.data, mode=0o700)
         self.state_dir = os.path.join(self.root, "state")
         os.makedirs(self.state_dir)
 
@@ -109,6 +111,47 @@ class SelectionTest(unittest.TestCase):
 
 
 class CompleteTest(unittest.TestCase):
+    def test_confirmed_capacity_refusal_releases_the_prompt_for_a_new_run(self):
+        agent = Agent(self, replies={MODEL_A: [
+            {"error": "limit-exceeded"}, {"content": "kept", "id": "chatcmpl-1"}]})
+        client = agent.client(journal=evidence.Journal(agent.root, {"HOME": agent.root}, agent.data))
+        messages = [{"role": "user", "content": "retry"}]
+        with self.assertRaisesRegex(chat.AccessError, "limit-exceeded"):
+            client.complete("teacher", MODEL_A, "teacher-full", 0, messages)
+        self.assertEqual(client.complete("teacher", MODEL_A, "teacher-ready", 0, messages)["content"], "kept")
+
+    def test_capacity_on_retry_preserves_an_earlier_uncertain_outcome(self):
+        agent = Agent(self, replies={MODEL_A: [
+            {"error": "unverified", "outcome": "open"}, {"error": "limit-exceeded"},
+            {"content": "kept", "id": "chatcmpl-1"}]})
+        client = agent.client(journal=evidence.Journal(agent.root, {"HOME": agent.root}, agent.data))
+        messages = [{"role": "user", "content": "retry"}]
+        for error in ("unverified", "limit-exceeded"):
+            with self.assertRaisesRegex(chat.AccessError, error):
+                client.complete("teacher", MODEL_A, "teacher-original", 0, messages)
+        with self.assertRaisesRegex(chat.Unsendable, "unresolved outcome"):
+            client.complete("teacher", MODEL_A, "teacher-new", 0, messages)
+        reply = client.complete("teacher", MODEL_A, "teacher-original", 0, messages)
+        self.assertEqual(reply["content"], "kept")
+        self.assertEqual([call["job"]["run"] for call in agent.calls()], ["teacher-original"] * 3)
+
+    def test_reply_limits_cover_both_streams_and_the_entire_envelope(self):
+        agent = Agent(self)
+        prefix = b'{"ok":true,"data":{}}'
+        for stream in ("stdout", "stderr"):
+            with self.subTest(stream=stream):
+                padding = chat.MAX_REPLY_BYTES - (len(prefix) if stream == "stdout" else 0)
+                for extra in (b"", b"x"):
+                    with open(agent.binary, "w") as handle:
+                        handle.write(f"#!{sys.executable}\nimport sys\n"
+                                     f"sys.stdout.buffer.write({prefix!r})\n"
+                                     f"sys.{stream}.buffer.write(b' ' * {padding} + {extra!r})\n")
+                    if extra:
+                        with self.assertRaisesRegex(chat.AccessError, "exceeded its byte limit"):
+                            agent.client().selection()
+                    else:
+                        self.assertFalse(agent.client().selection().configured)
+
     @unittest.skipUnless(hasattr(os, "killpg"), "process groups")
     def test_a_signal_to_the_loops_process_group_lets_the_request_in_flight_finish(self):
         # A stop at the terminal or by the scheduler signals the loop's whole
@@ -185,6 +228,47 @@ class CompleteTest(unittest.TestCase):
                 client.complete("teacher", MODEL_A, "teacher-k-1", 0, [{"role": "user", "content": "t"}])
             kinds.append((chat.capacity(caught.exception), chat.policy(caught.exception)))
         self.assertEqual(kinds, [(True, False), (True, False), (False, True), (False, False)])
+
+    def test_a_retry_after_an_unverified_result_is_the_identical_job(self):
+        # Against the node's replay rule: after an unknown outcome the
+        # identical job is admitted again; after a reply the node refused as
+        # final, the retry is refused by a job rule and a new run follows.
+        unverified = {"error": "unverified", "message": "The development request did not produce a verified result."}
+        agent = Agent(self, replies={MODEL_A: [dict(unverified, outcome="open"), {"content": "kept", "id": "chatcmpl-1"},
+                                               dict(unverified, outcome="failed"),
+                                               {"content": "next run", "id": "chatcmpl-2"}]})
+        logged, slept = [], []
+        config = {"max_requests": 10, "request_seconds": 60, "max_wait_seconds": 60, "pause_seconds": 0}
+        session = distill.Session(agent.client(timeout=60), MODEL_A, "teacher-chat-1", config, sleep=slept.append,
+                                  log=logged.append, rng=random.Random(1))
+        messages = [{"role": "user", "content": "t"}]
+        self.assertEqual(session.ask(messages, 64, "low")["content"], "kept")
+        first, second = [c["job"] for c in agent.calls()]
+        self.assertEqual(first, second)
+        self.assertEqual((first["run"], first["step"]), (session.run(), 0))
+        self.assertTrue(5 <= sum(slept) <= 6.25 and max(slept) <= chat.PAUSE_SECONDS, slept)
+        # A failed attempt: the node refuses its retry before sending it.
+        self.assertIsNone(session.ask([{"role": "user", "content": "u"}], 64, "low"))
+        third, fourth = [c["job"] for c in agent.calls()[2:]]
+        self.assertEqual(third, fourth)
+        self.assertIn("teacher run 0 cannot continue at step 1; a new run follows", logged)
+        self.assertEqual(session.ask([{"role": "user", "content": "v"}], 64, "low")["content"], "next run")
+        self.assertEqual((agent.calls()[-1]["job"]["run"], agent.calls()[-1]["job"]["step"]), (session.run(), 0))
+        self.assertNotEqual(session.run(), first["run"])
+
+    def test_retry_waits_are_bounded_and_end_at_a_stop(self):
+        rng = random.Random(7)
+        waits = [chat.retry_seconds(retry, rng) for retry in range(8)]
+        for retry, seconds in enumerate(waits[:3]):
+            base = chat.RETRY_SECONDS * (1 << retry)
+            self.assertTrue(base <= seconds <= base * 1.25, waits)
+        self.assertLessEqual(max(waits), chat.MAX_RETRY_SECONDS)
+        slept = []
+        self.assertTrue(chat.pause(2.5, slept.append, lambda: False))
+        self.assertEqual(slept, [1.0, 1.0, 0.5])
+        slept = []
+        self.assertFalse(chat.pause(20, slept.append, lambda: len(slept) >= 2))
+        self.assertEqual(slept, [1.0, 1.0])
 
     def test_run_ids_fit_the_node_and_bind_one_model(self):
         for model in (MODEL_A, MODEL_B, "m" * 128):

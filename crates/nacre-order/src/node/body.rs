@@ -16,7 +16,7 @@ use nacre_rules::{
 };
 use std::{cell::Cell, io::Write};
 
-const PAIR_BYTES: u128 = 70_984;
+pub(super) const PAIR_BYTES: u128 = 70_984;
 pub(super) const PACKAGE_PART_BYTES: usize = 1_048_576;
 // Fixed core, empty declaration, minimum counted authority and sponsor tag.
 const MIN_REGISTRATION_BYTES: usize = 244 + 13 + 6 + 1;

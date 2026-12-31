@@ -1,4 +1,5 @@
 use super::*;
+use crate::node::ActivityOutcome;
 use nacre_codec::{BoundedString, ListProof, SortedSet, merkle_root};
 use nacre_rules::{
     DEFINITION_PATHS, GenesisDocuments, Migration, PROPOSAL_PRINCIPAL, Proposal, ProposalKind,
@@ -393,6 +394,19 @@ fn upgrade_producer_reopens_checked_rule_documents() {
         let pin = alternate.read(Select::Head).unwrap();
         assert_eq!(pin.at().height, 5);
         assert!(pin.upgrade_proposal(pid).unwrap().is_none());
+        // The checked outcome, not the retained rules, labels the block.
+        let activity = pin.activity_block(5, &mut u64::MAX.clone()).unwrap();
+        assert!(activity.scheduled_transition && activity.targets.is_empty());
+        assert_eq!(
+            activity.outcome,
+            if expected == TransitionOutcome::Failed {
+                ActivityOutcome::Failed
+            } else {
+                ActivityOutcome::Rejected
+            }
+        );
+        let payment = pin.activity_block(4, &mut u64::MAX.clone()).unwrap();
+        assert_eq!(payment.outcome, ActivityOutcome::Ordinary);
         let receipt = pin.upgrade_signal_window(pid).unwrap().receipt.unwrap();
         assert_eq!(
             receipt.outcome,
@@ -408,6 +422,12 @@ fn upgrade_producer_reopens_checked_rule_documents() {
     let check = |node: &Node| {
         let pin = node.read(Select::Head).unwrap();
         assert_eq!(pin.at().block_id, applied);
+        assert_eq!(
+            pin.activity_block(5, &mut u64::MAX.clone())
+                .unwrap()
+                .outcome,
+            ActivityOutcome::Active
+        );
         let (rules, formats) = pin.upgraded_rule_documents().unwrap();
         assert_eq!(rules.hash(), pin.header().unwrap().rules);
         assert_eq!(rules.formats, formats.hash());

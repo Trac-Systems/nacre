@@ -502,3 +502,57 @@ fn plan_owner_reads_the_actual_rules_encoding() {
         Ok(())
     );
 }
+
+#[test]
+fn contributor_read_shapes_and_optional_tag_are_closed() {
+    let payload = format!(r#"{{"id":"{DRAW}","bytes":"12","type":"EditPayload"}}"#);
+    for optional in ["".into(), format!(r#","bounty":"{POOL}""#)] {
+        assert_eq!(
+            request(
+                "work/commit-prepare",
+                &format!(r#"{{"payload":{payload}{optional}}}"#)
+            ),
+            Ok(()),
+        );
+    }
+    for bad in ["null", "true", r#""0""#] {
+        assert_eq!(
+            request(
+                "work/commit-prepare",
+                &format!(r#"{{"payload":{payload},"bounty":{bad}}}"#)
+            ),
+            Err(Code::InvalidArgument),
+        );
+    }
+    assert_eq!(
+        request(
+            "bounty/status",
+            &format!(r#"{{"id":"{POOL}","source":{{"head":true}}}}"#)
+        ),
+        Ok(())
+    );
+    assert_eq!(request("work/training-reports", r#"{"limit":1}"#), Ok(()));
+    assert_eq!(
+        request("work/training-reports", r#"{"limit":101}"#),
+        Err(Code::InvalidArgument)
+    );
+
+    let row = format!(
+        r#"{{"header":{{"from":{AT},"at":{AT},"from_rules":"{RULES}","rules":"{RULES}","from_model":"{POOL}","model":"{POOL}","next":null,"live":"0","blocks":"0","accepted":"0"}}}}"#
+    );
+    assert_eq!(
+        result(
+            "work/edit-activity",
+            &format!(r#"{{"items":[{row}],"next_cursor":null}}"#)
+        ),
+        Ok(())
+    );
+    let row = row.replace(r#""next":null"#, r#""proof":"hidden""#);
+    assert_eq!(
+        result(
+            "work/edit-activity",
+            &format!(r#"{{"items":[{row}],"next_cursor":null}}"#)
+        ),
+        Err(Code::InvalidArgument)
+    );
+}

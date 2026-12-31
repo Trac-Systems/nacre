@@ -381,6 +381,7 @@ fn view_rejects_counterpart_posts_and_checks_active_opening_version() {
         height: 3,
         index: 0,
         tx: &tx,
+        tx_version: 2,
     };
     assert!(matches!(
         history.record_view(trial, &[id], |_| Ok(Some(record.clone()))),

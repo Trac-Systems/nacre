@@ -13,8 +13,11 @@ use policy1::usage::Use;
 mod read;
 use read::index::{CheckedRegistrations, RegistrationIndex};
 pub use read::{
-    At, BranchSnapshot, Comparison, ExamPlan, FinalityConflict, ItemCheck, ItemProof, LiveProposal,
-    NextRegistration, ReadPin, ScoreCheckCoverage, Select, TrainingWire,
+    ActivityBlock, ActivityDeclaration, ActivityOutcome, At, BountyHistory, BountyTagHistory,
+    BountyTagPlan, BranchSnapshot, CheckedSafetyFiling, CheckedSafetyTransaction, Comparison,
+    EditActivity, EditCapacityProjection, EditSafety, EditSafetyPin, ExamPlan, FinalityConflict,
+    ItemCheck, ItemProof, LiveProposal, NextRegistration, ReadPin, ScoreCheckCoverage, Select,
+    TrainingWire,
 };
 #[path = "capacity_node.rs"]
 mod capacity_node;
@@ -4447,6 +4450,16 @@ mod snapshot;
 pub use snapshot::SnapshotIndex;
 
 impl<S: CatalogSource, D: Clone> Coordinator<S, D> {
+    /// Fetch one checked catalog Document by its typed content ID. Callers
+    /// establish membership using the selected publication's loss edges.
+    pub fn contributor_document(&self, id: Hash, max: usize) -> Result<Vec<u8>> {
+        let kind = nacre_exam::ObjectKind::Document;
+        self.source.reader()?.contributor_copy(
+            nacre_exam::ObjectKey::new(kind, id),
+            max.min(kind.max_bytes()),
+        )
+    }
+
     /// Check exact candidate bytes against the checked archive before local review.
     pub fn verify_exam_candidate(
         &self,

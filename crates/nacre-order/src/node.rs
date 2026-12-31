@@ -46,6 +46,7 @@ pub use archive::{
     InspectionExtent, InspectionReadBudget, journal_identity, journal_recovery_slot,
     restore_journal_copy,
 };
+pub use bounty::BountyTagCheck;
 pub use candidate_status::{
     CandidateObservation, MiningActivity, MiningCandidateStatus, MiningMode, MiningObservation,
 };
@@ -54,14 +55,16 @@ pub use chain_history::{HistoryKind, HistoryMatch, HistoryTransaction};
 #[cfg(feature = "fixture-replay")]
 pub use coordinator::fixture_funds;
 pub use coordinator::{
-    At, BranchSnapshot, BudgetChecks, BudgetReport, BudgetStatus, CheckedRows, Comparison,
-    Coordinator, DeliveryPoints, FilingReview, FinalityChoice, FinalityConflict, FinalityHistory,
-    GuardResult, History, ItemCheck, ItemProof, LandingDecision, LandingPin, LandingRefusal,
-    LiveProposal, MiningStatus, MiningSummary, NextRegistration, Omission, ParentStatus,
-    PrivateCheck, ProposalStaging, Publication, ReadPin, RowTally, ScoreCheckCoverage,
-    ScoredBudget, ScoredTransactionTemplate, Select, SnapshotIndex, Staging, TrainingResult,
-    TrainingWire, TransactionBudget, TransactionOutcome, TransactionTemplate, TrialCheck,
-    UpgradeStatus, Verdict,
+    ActivityBlock, ActivityDeclaration, ActivityOutcome, At, BountyHistory, BountyTagHistory,
+    BountyTagPlan, BranchSnapshot, BudgetChecks, BudgetReport, BudgetStatus, CheckedRows,
+    CheckedSafetyFiling, CheckedSafetyTransaction, Comparison, Coordinator, DeliveryPoints,
+    EditActivity, EditCapacityProjection, EditSafety, EditSafetyPin, FilingReview, FinalityChoice,
+    FinalityConflict, FinalityHistory, GuardResult, History, ItemCheck, ItemProof, LandingDecision,
+    LandingPin, LandingRefusal, LiveProposal, MiningStatus, MiningSummary, NextRegistration,
+    Omission, ParentStatus, PrivateCheck, ProposalStaging, Publication, ReadPin, RowTally,
+    ScoreCheckCoverage, ScoredBudget, ScoredTransactionTemplate, Select, SnapshotIndex, Staging,
+    TrainingResult, TrainingWire, TransactionBudget, TransactionOutcome, TransactionTemplate,
+    TrialCheck, UpgradeStatus, Verdict,
 };
 pub use delivery::OperationDelivery;
 pub use grant_history::{GrantHistoryCursor, GrantHistoryPage};
@@ -567,11 +570,14 @@ impl Environment {
     }
 }
 
+/// An agreed opening core with the Tx version of the rules that included
+/// it. The View and interrupted retirement decode it under that version.
 #[derive(Clone)]
 struct Opened {
     height: u64,
     index: u32,
     tx: Vec<u8>,
+    tx_version: u16,
 }
 
 /// Immutable reader pin, including the actual trial state of this branch.

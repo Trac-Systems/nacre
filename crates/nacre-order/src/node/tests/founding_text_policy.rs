@@ -33,7 +33,7 @@ fn stage_both<D: Clone>(a: &mut FoundingNode<D>, b: &mut FoundingNode<D>, input:
 }
 
 /// The production founding of a private network on the policy 3 catalog.
-fn text_bundle(table: &ParameterTable) -> (FoundingBundle, FoundingSource) {
+pub(super) fn text_bundle(table: &ParameterTable) -> (FoundingBundle, FoundingSource) {
     let catalog = text_catalog::text_catalog();
     let spec = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec");
     let document = std::fs::read(spec.join("16-safety.md")).unwrap();

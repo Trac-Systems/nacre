@@ -286,10 +286,33 @@ fn record_for(target: &Target, replaced: Vec<nacre_codec::Hash>) -> Record {
     }
 }
 
+/// A private tree short enough that the endpoint sockets of its data root
+/// fit the native address width, as a node's must for it to bind them and
+/// for the switch to probe them: under `/tmp`, not the longer per-user
+/// temporary directory.
+struct ShortTree(PathBuf);
+
+impl ShortTree {
+    fn new() -> Self {
+        let path = Path::new("/tmp").join(format!("nacre-sw-{:016x}", getrandom::u64().unwrap()));
+        fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+        Self(path.canonicalize().unwrap())
+    }
+}
+
+impl Drop for ShortTree {
+    fn drop(&mut self) {
+        let removed = fs::remove_dir_all(&self.0);
+        if !std::thread::panicking() {
+            removed.unwrap();
+        }
+    }
+}
+
 /// An approved data root holding an earlier installation, its network
 /// state and the keys and settings that stay.
 struct Home {
-    tree: TestTree,
+    tree: ShortTree,
     config: Root,
 }
 
@@ -333,7 +356,7 @@ const RETIRED_FILES: &[&str] = &[
 
 impl Home {
     fn new(flat: bool, genesis: &nacre_rules::Genesis) -> Self {
-        let tree = TestTree::new();
+        let tree = ShortTree::new();
         let config_path = tree.0.join("config");
         private_dir(&config_path);
         let config = Root::test_approved(&config_path);
@@ -1001,6 +1024,116 @@ fn an_unexpected_socket_refuses_before_the_plan() {
             .unwrap_or_else(|failure| panic!("{path}: {:?}", failure.details()));
         assert_moved(&home, &before, false);
     }
+}
+
+/// An endpoint socket that a process of this account still listens on,
+/// without the writer lock, and one with a second link both stay where
+/// they are and refuse as any unexpected socket does. Once the listener is
+/// gone or the other link removed, the same socket is stale and the root
+/// moves over.
+#[test]
+fn a_listening_or_linked_endpoint_socket_stays_and_refuses() {
+    use std::os::unix::{
+        fs::FileTypeExt,
+        net::{UnixListener, UnixStream},
+    };
+    let target = target();
+    let old = old_genesis(7);
+    let record = record_for(target, vec![old.hash()]);
+    for path in ENDPOINTS {
+        let listening = path == "api.sock";
+        let home = Home::new(false, &old);
+        home.stage_pair(target);
+        let placed = home.data().join(path);
+        let linked = home.tree.0.join("linked.sock");
+        let listener = if listening {
+            let listener = UnixListener::bind(&placed).unwrap();
+            chmod(&placed, 0o600);
+            Some(listener)
+        } else {
+            leave_socket(&home, path);
+            fs::hard_link(&placed, &linked).unwrap();
+            None
+        };
+        leave_endpoints(&home);
+        let inode = fs::symlink_metadata(&placed).unwrap().ino();
+        let before = home.snapshot();
+        let refused = transaction::switch(&home.launcher(), &record, &NoFetch);
+        assert_eq!(code(refused), Code::PermissionDenied, "{path}");
+        assert_intact(&home, &before);
+        let meta = fs::symlink_metadata(&placed).unwrap();
+        assert!(meta.file_type().is_socket(), "{path}");
+        assert_eq!(meta.ino(), inode, "{path}");
+        assert!(home.siblings().is_empty(), "{path}");
+        assert!(!home.data().join(SWITCH_DIR).exists(), "{path}");
+        if let Some(listener) = listener {
+            // The listener still answers at its address.
+            let _client = UnixStream::connect(&placed).unwrap();
+            listener.accept().unwrap();
+        } else {
+            assert_eq!(meta.nlink(), 2, "{path}");
+            fs::remove_file(&linked).unwrap();
+        }
+
+        leave_endpoints(&home);
+        transaction::reset_steps();
+        transaction::switch(&home.launcher(), &record, &NoFetch)
+            .unwrap_or_else(|failure| panic!("{path}: {:?}", failure.details()));
+        assert_moved(&home, &before, false);
+    }
+}
+
+/// A plan the previous release saved names its own tag. The pins bind it:
+/// a record with every pin equal finishes it under another tag, and a
+/// record with any pin different refuses with nothing moved.
+#[test]
+fn a_plan_of_another_release_finishes_when_every_pin_matches() {
+    let target = target();
+    let old = old_genesis(7);
+    let saved = record_for(target, vec![old.hash()]);
+    let mut current = saved.clone();
+    current.tag = "v0.0.12".into();
+    let home = Home::new(false, &old);
+    home.stage_pair(target);
+    leave_endpoints(&home);
+    let before = home.snapshot();
+    let plan = home.data().join(SWITCH_DIR).join("plan.json");
+    // The earlier release stops just after its plan became durable.
+    for stop in 1.. {
+        transaction::reset_steps();
+        transaction::STOP_AT.set(stop);
+        let interrupted = transaction::switch(&home.launcher(), &saved, &NoFetch);
+        transaction::STOP_AT.set(0);
+        assert!(interrupted.is_err(), "boundary {stop}");
+        if plan.exists() {
+            break;
+        }
+    }
+    let written: serde_json::Value = serde_json::from_slice(&fs::read(&plan).unwrap()).unwrap();
+    assert_eq!(written["tag"], "v0.0.11");
+
+    let changed: [&dyn Fn(&mut Record); 4] = [
+        &|record| record.genesis[0] ^= 1,
+        &|record| record.bundle_sha256[0] ^= 1,
+        &|record| record.inventory_sha256[0] ^= 1,
+        &|record| record.replaced = vec![old_genesis(8).hash()],
+    ];
+    let paused = home.snapshot();
+    for (index, change) in changed.iter().enumerate() {
+        let mut record = current.clone();
+        change(&mut record);
+        transaction::reset_steps();
+        let refused = transaction::switch(&home.launcher(), &record, &NoFetch);
+        assert_eq!(code(refused), Code::Unverified, "pin {index}");
+        assert_eq!(home.snapshot(), paused, "pin {index}");
+        assert!(plan.exists(), "pin {index}");
+    }
+
+    transaction::reset_steps();
+    transaction::switch(&home.launcher(), &current, &NoFetch)
+        .unwrap()
+        .expect("the switch writer");
+    assert_moved(&home, &before, false);
 }
 
 /// The status files an earlier contributor loop wrote readable by group

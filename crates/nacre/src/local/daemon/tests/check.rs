@@ -391,6 +391,15 @@ fn private_text(value: &serde_json::Value) {
 
 #[tokio::test]
 async fn cancelled_local_check_exits_before_reading_model() {
+    cancelled_local_check(false).await;
+}
+
+#[tokio::test]
+async fn paused_local_check_persists_cancellation() {
+    cancelled_local_check(true).await;
+}
+
+async fn cancelled_local_check(pause_training: bool) {
     let reads = serve(
         2,
         &[
@@ -428,10 +437,20 @@ async fn cancelled_local_check_exits_before_reading_model() {
         )
         .await;
     let id = &queued["job_id"];
-    assert_eq!(
-        reads.data("jobs/cancel", json!({"job_id":id})).await["accepted"],
-        true
-    );
+    if pause_training {
+        reads
+            .admission
+            .update(|_, node| {
+                let contributor = node.2.create_dir("contributor").unwrap();
+                private::replace(&contributor, "control.json", br#"{"run":false}"#).unwrap();
+            })
+            .unwrap();
+    } else {
+        assert_eq!(
+            reads.data("jobs/cancel", json!({"job_id":id})).await["accepted"],
+            true
+        );
+    }
     let store = nacre_store::Store::open(reads.data.join("model")).unwrap();
     fs::remove_file(store.manifest_path(release.point.model)).unwrap();
 
@@ -441,6 +460,18 @@ async fn cancelled_local_check_exits_before_reading_model() {
     );
     let status = reads.data("jobs/status", json!({"job_id":id})).await;
     assert_eq!(status["state"], "cancelled");
+    if pause_training {
+        reads
+            .admission
+            .update(|_, node| {
+                let contributor = node.2.open_dir("contributor").unwrap();
+                private::replace(&contributor, "control.json", br#"{"run":true}"#).unwrap();
+            })
+            .unwrap();
+        assert!(Checks::run_next(&reads.admission).is_none());
+        let status = reads.data("jobs/status", json!({"job_id":id})).await;
+        assert_eq!(status["state"], "cancelled");
+    }
 }
 
 #[tokio::test]
@@ -479,6 +510,47 @@ async fn node_checks_its_own_build_result() {
     // The verified build result goes straight to the check on this node.
     let edit = replace(tensor, row(0), recipe());
     let payload = build(&reads, "operator", run(1, &edit)).unwrap();
+    reads
+        .admission
+        .update(|_, node| {
+            let contributor = node.2.create_dir("contributor").unwrap();
+            private::replace(
+                &contributor,
+                "control.json",
+                br#"{"max_memory_gb":0.000001}"#,
+            )
+            .unwrap();
+        })
+        .unwrap();
+    let short = check(&reads, alice, &payload).await;
+    assert_eq!(short["status"]["state"], "failed", "{short}");
+    assert_eq!(short["status"]["error"], "limit-exceeded", "{short}");
+    assert!(short["status"]["result"].is_null(), "{short}");
+    let bytes = payload["bytes"].as_str().unwrap().parse::<u64>().unwrap();
+    let decode = crate::local::jobs::resources::edit_decode_memory(bytes, &limits).unwrap();
+    reads
+        .admission
+        .update(|_, node| {
+            let expected = format!("requires {} bytes of workspace", bytes + decode);
+            let sees_shortfall = |principal| {
+                let (logs, _) = node.16.logs(Some(principal), 32, None).unwrap();
+                logs.iter().any(|entry| {
+                    entry
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .is_some_and(|text| text.contains(&expected))
+                })
+            };
+            assert!(sees_shortfall(crate::local::jobs::principal_key(
+                "operator"
+            )));
+            assert!(!sees_shortfall(crate::local::jobs::principal_key(
+                "reviewer"
+            )));
+            let contributor = node.2.open_dir("contributor").unwrap();
+            private::replace(&contributor, "control.json", b"{}").unwrap();
+        })
+        .unwrap();
     let ran = check(&reads, alice, &payload).await;
     assert_eq!(ran["status"]["state"], "complete", "{ran}");
     assert_eq!(ran["status"]["result"]["type"], "Artifact");

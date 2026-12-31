@@ -32,7 +32,10 @@ try {
   await see('Mining is ', 'the miner', 60);
   // It ends with its node, so there is one button for both.
   await see('Stop mining and the node');
-  // The speed is measured while the miner searches, not while it prepares the next block.
+  // The speed is measured while the miner searches, not while it prepares the next block. Until then the page says so, and never zero.
+  const speed = "[...document.querySelectorAll('main .stat')].find(node => node.querySelector('span')?.textContent.startsWith('Speed'))?.querySelector('b').textContent";
+  assert.match(await page.run(`${speed} ?? 'Getting ready'`), /^(Getting ready|No reading|[1-9][\d.,]*[KM]? H\/s)$/);
+  await page.wait(`/^[1-9].* H\\/s$/.test(${speed})`, 'the first speed', 600);
   await page.wait("document.querySelector('svg[aria-label=\"Mining speed\"]')", 'the speed over time', 600);
   await page.shot(join(out, 'mining-speed.png'), false);
   // The miner found its first block once it shows up as won.
@@ -44,6 +47,9 @@ try {
   await see('Found', 'the history');
   await click('Details');
   await see('Block before');
+  // Only an attempt whose block is in the chain has a payout.
+  const work = await page.run("({ state: document.querySelector('dialog[open] .pill').textContent, text: document.querySelector('dialog[open]').textContent })");
+  for (const part of ['Paid to', 'Ready to spend']) assert.equal(work.text.includes(part), work.state === 'Found', `${work.state}: ${work.text}`);
   await page.shot(join(out, 'mining-work.png'), false);
   await page.run("document.querySelector('dialog[open]').close()");
   console.log(`Blocks this miner made: ${await page.run("[...document.querySelectorAll('.stat')].find(node => node.textContent.includes('Found')).querySelector('b').textContent")}`);
@@ -51,7 +57,8 @@ try {
   await open('blocks');
   await page.wait("document.querySelectorAll('.cube.own').length > 0", 'the own blocks', 60);
   await page.shot(join(out, 'mining-blocks.png'));
-  const errors = page.problems.filter(line => !/status of 404/.test(line));
+  // The miner can replace its state during a status read. The node then refuses that read once, and the page repeats it.
+  const errors = page.problems.filter(line => !/status of 404/.test(line) && !/status of 409\b.*\/v1\/work\/mining-status$/.test(line));
   assert.equal(errors.length, 1, `Expected only the private improvements refusal.\n${errors.join('\n')}`);
   assert.match(errors[0], /status of 403\b.*\/v1\/work\/my-edits$/);
 } finally {

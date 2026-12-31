@@ -66,6 +66,14 @@ impl Terms {
         self.author
     }
 
+    pub(crate) fn payer(self) -> Hash {
+        self.payer
+    }
+
+    pub(crate) fn fee(self) -> u128 {
+        self.fee
+    }
+
     fn registers(self, height: u64) -> bool {
         (self.start..=self.close).contains(&height)
     }
@@ -283,6 +291,29 @@ impl Checked {
             author_occupied: pin.training_turn_occupied(&terms.author),
         })
     }
+
+    /// An exact carrying record can be skipped without appearing in the
+    /// registration index. Read the selected bodies before treating it as absent.
+    pub(crate) fn complete_carrying<D>(
+        &mut self,
+        pin: &ReadPin<'_, D>,
+        terms: Terms,
+        bytes: &mut u64,
+    ) -> Result<(), Error> {
+        if self.head != pin.at().block_id || self.signed_id != terms.id {
+            return Err(Error::Mismatch);
+        }
+        if self.inclusion == Inclusion::Unindexed {
+            self.inclusion = pin
+                .carried_training_registration(terms.start, terms.close, terms.id, bytes)
+                .map_err(Error::History)?
+                .map_or(Inclusion::Absent, |at| Inclusion::Skipped {
+                    block: at.block_id,
+                    height: at.height,
+                });
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
@@ -308,6 +339,8 @@ pub(crate) struct Progress {
     pub(crate) exposed: bool,
     pub(crate) inclusion: Inclusion,
     pub(crate) ever_included: bool,
+    #[serde(default)]
+    pub(crate) resend_started: bool,
 }
 
 impl Progress {
@@ -444,6 +477,7 @@ pub(crate) fn begin(
         exposed: prior.is_some_and(|prior| prior.exposed),
         inclusion: Inclusion::Unindexed,
         ever_included: prior.is_some_and(|prior| prior.ever_included),
+        resend_started: prior.is_some_and(|prior| prior.resend_started || prior.exposed),
     };
     observed(signed.terms(), checked, &mut progress)?;
     if progress.ever_included {
@@ -921,6 +955,7 @@ pub(crate) mod tests {
             let mut allowance = commit::Allowance {
                 input: 20_000,
                 stamps: 1,
+                deadline: None,
             };
             let ready = commit::prepare(
                 &checked,
@@ -1585,6 +1620,7 @@ pub(crate) mod tests {
         let progress = disk.progress(signed.id()).unwrap().unwrap();
         assert_eq!(progress.delivery, Delivery::Uncertain);
         assert!(progress.exposed);
+        assert!(!progress.resend_started);
         assert!(matches!(
             send(&mut disk, &signed, second, |_, _, _| panic!("blind resend")),
             Err(Error::Duplicate)
@@ -1620,6 +1656,7 @@ pub(crate) mod tests {
             let progress = disk.progress(signed.id()).unwrap().unwrap();
             assert_eq!(progress.delivery, Delivery::Acknowledged);
             assert_eq!(progress.inclusion, Inclusion::Absent);
+            assert!(progress.resend_started);
         }
         assert_eq!(
             disk.read(signed.id())

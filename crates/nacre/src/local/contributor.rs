@@ -168,7 +168,10 @@ impl Lock {
     /// Create the lock file. A stale one is removed once. [`settle`] did the
     /// waiting, so a live one is refused here at once.
     fn take(data: &Root) -> Result<Self> {
-        let directory = writable(data)?;
+        Self::take_at(writable(data)?)
+    }
+
+    fn take_at(directory: Root) -> Result<Self> {
         for last in [false, true] {
             let now = now()?;
             let raw = json!({"pid": std::process::id(), "at": now, "by": "node"})
@@ -197,6 +200,19 @@ impl Drop for Lock {
         // One that stays behind is stale after a while.
         let _ = remove(&self.directory, &self.raw);
     }
+}
+
+/// Read approvals and any standing policy in one registry snapshot.
+pub(super) fn with_source_registry<T>(
+    data: &Root,
+    check: impl FnOnce(&Root, &[Json]) -> Result<T>,
+) -> Result<T> {
+    let lock = Lock::take_at(directory(data)?.ok_or(Code::MissingData)?)?;
+    let raw = private::read(&lock.directory, SOURCES_FILE, SOURCES_BYTES).map_err(storage)?;
+    super::training_host::teacher::validate_unique_json(&raw)?;
+    let registry: Json = serde_json::from_slice(&raw).map_err(|_| Code::Unverified)?;
+    let entries = Registry::entries(&registry)?;
+    check(&lock.directory, entries)
 }
 
 /// Delete the lock with these bytes. Another owner's lock stays.
@@ -245,6 +261,9 @@ fn read_json(directory: &Root, name: &str, max: u64) -> Result<Option<(Json, u64
         .map_err(storage)?;
     if raw.len() as u64 > max {
         return Err(Code::TooLarge);
+    }
+    if name == SOURCES_FILE {
+        super::training_host::teacher::validate_unique_json(&raw)?;
     }
     let value = serde_json::from_slice(&raw).map_err(|_| Code::Unverified)?;
     Ok(Some((value, written(&file)?)))
@@ -318,6 +337,26 @@ fn text(value: &Json, max: usize) -> Value {
     value
         .as_str()
         .map_or(Value::Null, |text| Value::String(short(text, max)))
+}
+
+fn reason(value: &Json) -> Value {
+    let Some(value) = value.as_str() else {
+        return Value::Null;
+    };
+    let lower = value.to_ascii_lowercase();
+    if lower.contains("authorization:")
+        || lower.contains("bearer ")
+        || lower.contains("traceback")
+        || lower.contains("api_key")
+        || lower.contains("password=")
+        || value.split_whitespace().any(|word| {
+            let word = word.trim_start_matches(['\'', '"', '(', '[']);
+            word.starts_with('/') || word.starts_with("~/") || word.contains(":\\")
+        })
+    {
+        return Value::Null;
+    }
+    Value::String(short(value, TEXT_BYTES))
 }
 
 fn label(value: &Json) -> Value {
@@ -395,13 +434,28 @@ fn plan(value: &Json) -> Value {
 fn loop_value(status: &Json, written: u64) -> Value {
     let local = &status["local"];
     let resources = &status["resources"];
+    let duty = &status["duty"];
+    let paused = reason(&status["paused_reason"]);
+    let paused = duty_status(duty, written).map_or(paused.clone(), |duty| {
+        let text = paused
+            .as_str()
+            .map_or_else(|| duty.clone(), |paused| format!("{duty} {paused}"));
+        Value::String(short(&text, TEXT_BYTES))
+    });
     object([
         ("state", label(&status["state"])),
         ("since", small(whole(&status["since"]))),
         ("written", small(Some(written.into()))),
-        ("paused_reason", text(&status["paused_reason"], TEXT_BYTES)),
+        ("paused_reason", paused),
         ("machine", label(&status["machine"])),
-        ("trial", trial(&status["trial"])),
+        (
+            "trial",
+            trial(
+                duty.get("trial")
+                    .filter(|trial| trial.is_object())
+                    .unwrap_or(&status["trial"]),
+            ),
+        ),
         ("plan", plan(&status["plan"])),
         (
             "local",
@@ -430,6 +484,26 @@ fn loop_value(status: &Json, written: u64) -> Value {
             ]),
         ),
     ])
+}
+
+fn duty_status(duty: &Json, written: u64) -> Option<String> {
+    let message = match duty["phase"].as_str()? {
+        "signed" | "filed" => "Registration is unconfirmed. Checking the signed ID again.",
+        "registered" if duty["blocked"] == true => {
+            "The registered edit has a blocked opening. Checking its deadline."
+        }
+        "registered" | "opened" => "The edit is registered. Checking the opening window.",
+        "revealed" => "Checking the registered edit for a network verdict.",
+        _ => return None,
+    };
+    let next = duty["next_check"]
+        .as_u64()
+        .map(|next| next.saturating_sub(written).div_ceil(1000));
+    Some(match next {
+        Some(0) => format!("{message} The next check is due."),
+        Some(seconds) => format!("{message} The next check is in {seconds} seconds."),
+        None => message.into(),
+    })
 }
 
 /// The controls in force. The loop runs without a file, so its absence says so.
@@ -463,8 +537,83 @@ pub(in crate::local) fn steering_in_force(data: &Root, models: Option<&Models>) 
     Ok(steering(choice, models).into())
 }
 
+pub(super) fn training_memory(data: &Root) -> Result<Option<u64>> {
+    memory_limit(data, true)
+}
+
+pub(super) fn memory_limit(data: &Root, require_running: bool) -> Result<Option<u64>> {
+    let Some(directory) = directory(data)? else {
+        return Ok(None);
+    };
+    let Some((control, _)) = read_json(&directory, CONTROL_FILE, CONTROL_BYTES)? else {
+        return Ok(None);
+    };
+    if require_running && control["run"] == false {
+        return Err(Code::Cancelled);
+    }
+    if let Some(value) = control
+        .get("max_memory_gb")
+        .filter(|value| !value.is_null())
+    {
+        let bytes = scaled(value, GIGABYTE)
+            .filter(|bytes| *bytes > 0)
+            .ok_or(Code::Unverified)?;
+        return u64::try_from(bytes)
+            .map(Some)
+            .map_err(|_| Code::LimitExceeded);
+    }
+    Ok(None)
+}
+
+/// Available edit workspace after the operator cap, job cap and memory
+/// already held for this edit. Callers hold the node admission lock.
+pub(super) fn edit_memory(
+    data: &Root,
+    measured: u64,
+    job_cap: Option<u64>,
+    reserved: u64,
+) -> Result<u64> {
+    measured
+        .min(training_memory(data)?.unwrap_or(u64::MAX))
+        .min(job_cap.unwrap_or(u64::MAX))
+        .checked_sub(reserved)
+        .ok_or(Code::LimitExceeded)
+}
+
+const OBJECTIVE_SWITCHES: [&str; 3] = ["repair", "bounties", "safety_reports"];
+
+fn objective_switches(status: &Json) -> Result<Value> {
+    let switches = status.get("objectives");
+    if let Some(switches) = switches {
+        let map = switches.as_object().ok_or(Code::Unverified)?;
+        if map.iter().any(|(name, value)| {
+            !OBJECTIVE_SWITCHES.contains(&name.as_str()) || !value.is_boolean()
+        }) {
+            return Err(Code::Unverified);
+        }
+    }
+    Ok(object(OBJECTIVE_SWITCHES.map(|name| {
+        let enabled = switches
+            .and_then(|switches| switches[name].as_bool())
+            .unwrap_or(true);
+        (name, Value::Bool(enabled))
+    })))
+}
+
+fn objective_fields(projection: Value, row: &Json) -> Value {
+    let Value::Object(mut fields) = projection else {
+        unreachable!("training projection");
+    };
+    if let Some(objective @ ("improvement" | "repair" | "bounty")) = row["objective"].as_str() {
+        fields.insert("objective".into(), Value::String(objective.into()));
+        fields.insert("episode".into(), small(whole(&row["episode"])));
+        fields.insert("bounty".into(), hash(&row["bounty"]));
+    }
+    Value::Object(fields)
+}
+
 fn attempt(line: &Json) -> Value {
-    object([
+    let projection = object([
         ("time", small(whole(&line["time"]))),
         ("trial", trial(&line["trial"])),
         ("commit", hash(&line["commit"])),
@@ -479,14 +628,16 @@ fn attempt(line: &Json) -> Value {
             decimal(scaled(&line["heldout_change"], MILLION)),
         ),
         ("submitted", Value::Bool(line["submitted"] == true)),
-        ("why", text(&line["why"], TEXT_BYTES)),
+        ("why", reason(&line["why"])),
+        ("next", reason(&line["next"])),
         ("outcome", label(&line["outcome"])),
         ("verdict", label(&line["verdict"])),
         ("gain", decimal(whole(&line["gain"]))),
         ("award", unsigned(whole(&line["award"]))),
         ("burn", unsigned(whole(&line["burn"]))),
         ("fees", unsigned(whole(&line["fees"]))),
-    ])
+    ]);
+    objective_fields(projection, line)
 }
 
 // ---- reads
@@ -517,19 +668,21 @@ fn read_status(data: &Root, models: Option<&Models>) -> Result<Value> {
         ),
         None => (None, None),
     };
-    Ok(object([
+    let status = status.as_ref().map(|(status, written)| (status, *written));
+    let observed = status.map_or(&Json::Null, |(status, _)| status);
+    let projection = object([
         (
             "loop",
-            status.map_or(Value::Null, |(status, written)| {
-                loop_value(&status, written)
-            }),
+            status.map_or(Value::Null, |(status, written)| loop_value(status, written)),
         ),
         (
             "control",
             control_value(control.as_ref().map(|(control, _)| control), models),
         ),
         ("models", model_ids(models)),
-    ]))
+        ("objectives", objective_switches(observed)?),
+    ]);
+    Ok(objective_fields(projection, observed))
 }
 
 pub(super) fn history(call: Start<'_>) -> Result<Value> {
@@ -561,19 +714,25 @@ fn attempts(data: &Root) -> Result<(Vec<Json>, blake3::Hash)> {
     let start = size.saturating_sub(HISTORY_BYTES);
     file.seek(SeekFrom::Start(start)).map_err(storage)?;
     let mut raw = Vec::new();
-    file.take(HISTORY_BYTES)
+    file.take(size - start)
         .read_to_end(&mut raw)
         .map_err(storage)?;
-    let mut lines: Vec<_> = raw.split(|byte| *byte == b'\n').collect();
+    // Neither end can supply a row until its line boundary is known.
+    let mut lines = raw.split(|byte| *byte == b'\n');
     if start > 0 {
-        // The first piece can be the end of a longer line.
-        lines.remove(0);
+        lines.next();
     }
+    lines.next_back();
+    let mut cycles = std::collections::BTreeSet::new();
     let rows: Vec<Json> = lines
-        .into_iter()
         .rev()
         .filter_map(|line| serde_json::from_slice::<Json>(line).ok())
         .filter(Json::is_object)
+        .filter(|row| {
+            row["cycle"]
+                .as_u64()
+                .is_none_or(|cycle| cycles.insert(cycle))
+        })
         .take(HISTORY_ROWS)
         .collect();
     let mut digest = blake3::Hasher::new();
@@ -663,23 +822,28 @@ impl Registry {
         .map(|(raw, _)| raw);
         let entries = match &raw {
             None => Vec::new(),
-            Some(file) => file["sources"]
-                .as_array()
-                .filter(|_| file["version"] == 1)
-                .ok_or(Code::Unverified)?
-                .clone(),
+            Some(file) => Self::entries(file)?.to_vec(),
         };
+        Ok(Self { raw, entries })
+    }
+
+    fn entries(file: &Json) -> Result<&[Json]> {
+        let entries = file["sources"]
+            .as_array()
+            .filter(|_| file["version"] == 1)
+            .ok_or(Code::Unverified)?;
         if entries.len() > SOURCE_ROWS {
             return Err(Code::TooLarge);
         }
         let mut seen = std::collections::BTreeSet::new();
-        for entry in &entries {
+        for entry in entries {
             let id = entry["id"].as_str().ok_or(Code::Unverified)?;
             if id.is_empty() || id.len() > LABEL_BYTES || !seen.insert(id) {
                 return Err(Code::Unverified);
             }
+            super::training_host::teacher::validate_fetch_pin(entry)?;
         }
-        Ok(Self { raw, entries })
+        Ok(entries)
     }
 
     /// Replace the file in one rename under the lock. A writer that takes no
@@ -930,3 +1094,60 @@ fn now() -> Result<u64> {
 
 #[cfg(all(test, unix))]
 mod tests;
+
+#[cfg(test)]
+#[test]
+fn training_reads_project_the_objective_and_switches() {
+    let source = serde_json::json!({
+        "objective": "repair", "episode": "42", "bounty": null, "cycle": 1,
+        "submitted": false, "why": "Registration is unconfirmed.",
+        "next": "Check the signed ID again."
+    });
+    let row = attempt(&source);
+    assert_eq!(row.get("objective").and_then(Value::as_str), Some("repair"));
+    assert_eq!(row.get("episode").and_then(Value::as_str), Some("42"));
+    assert_eq!(row.get("bounty"), Some(&Value::Null));
+    let tree = crate::training::enroll::tests::Scratch::new();
+    let root = Root::test_approved(&tree.0);
+    let directory = root.create_dir("contributor").unwrap();
+    std::io::Write::write_all(
+        &mut directory.create_private(STATUS_FILE).unwrap(),
+        source.to_string().as_bytes(),
+    )
+    .unwrap();
+    let status = read_status(&root, None).unwrap();
+    assert_eq!(
+        status.get("objective").and_then(Value::as_str),
+        Some("repair")
+    );
+    assert_eq!(status.get("episode").and_then(Value::as_str), Some("42"));
+    assert_eq!(status.get("bounty"), Some(&Value::Null));
+    for name in ["repair", "bounties", "safety_reports"] {
+        assert_eq!(
+            status.get("objectives").unwrap().get(name),
+            Some(&Value::Bool(true))
+        );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn training_attempt_keeps_reason_and_recovery_step_separate() {
+    let source = serde_json::json!({
+        "cycle": 1, "submitted": false, "why": "Registration is unconfirmed.",
+        "next": "Check the signed ID again."
+    });
+    let row = attempt(&source);
+    assert_eq!(
+        row.get("why").and_then(Value::as_str),
+        Some("Registration is unconfirmed.")
+    );
+    assert_eq!(
+        row.get("next").and_then(Value::as_str),
+        Some("Check the signed ID again.")
+    );
+    assert_eq!(
+        attempt(&serde_json::json!({})).get("next"),
+        Some(&Value::Null)
+    );
+}

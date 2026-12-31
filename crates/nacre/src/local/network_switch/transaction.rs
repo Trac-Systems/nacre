@@ -13,7 +13,9 @@
 use std::{
     fs::File,
     io::{self, Write},
+    os::unix::net::UnixStream,
     path::Path,
+    time::Duration,
 };
 
 use rustix::{
@@ -27,6 +29,7 @@ use crate::{failure::Failure, status::INITIAL_INPUTS};
 use super::{
     super::{
         auth::{Auth, DataLock},
+        connection,
         launcher::{Launcher, RootKind},
         manifest::schema::Code,
         obligations::Obligations,
@@ -110,6 +113,9 @@ const FLAT_INPUTS: &[&str] = &[
 /// The local endpoint sockets a stopped node leaves behind, by directory
 /// (empty for the data root) and name: its API socket and the sidecar's.
 const ENDPOINTS: &[(&str, &str)] = &[("", "api.sock"), ("sidecar", "sidecar.sock")];
+/// How long a connect to an endpoint may wait, as long as the node's own
+/// check before it rebinds.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -126,6 +132,7 @@ struct Plan {
     version: u8,
     old: String,
     target: String,
+    /// The release that wrote the plan. Only a label: the pins bind it.
     tag: String,
     bundle_sha256: String,
     inventory_sha256: String,
@@ -206,34 +213,64 @@ fn open_dir_at(parent: &File, name: &str) -> io::Result<File> {
     Ok(dir)
 }
 
-/// Remove the stale sockets at this node's own endpoints. Under the writer
-/// lock nothing of this folder listens on them, and a start removes them
-/// before it binds as well. They never move into the sibling. Anything
-/// else at those names, or a socket of another owner, stays for the walk
-/// to refuse.
-fn clear_endpoints(data: &File) -> io::Result<()> {
-    let owner = nix::unistd::Uid::effective().as_raw();
+/// A single-link socket owned by this account: the only endpoint entry
+/// the switch may remove.
+fn endpoint_socket(stat: &Stat) -> bool {
+    FileType::from_raw_mode(stat.st_mode) == FileType::Socket
+        && stat.st_nlink == 1
+        && stat.st_uid == nix::unistd::Uid::effective().as_raw()
+}
+
+/// Whether nothing listens at `address`: a connect attempt to it is
+/// refused, the check the node makes before it rebinds. A connection, a
+/// timeout, an address over the native width or any other error is doubt.
+fn refused(address: &Path) -> bool {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let target = address.to_owned();
+    let spawned = std::thread::Builder::new()
+        .name("nacre-switch-probe".into())
+        .spawn(move || {
+            let _ = sender.send(UnixStream::connect(&target));
+        });
+    spawned.is_ok()
+        && connection::check_stale_socket(receiver.recv_timeout(PROBE_TIMEOUT).ok()).is_ok()
+}
+
+/// Remove the stale sockets at this node's own endpoints below the data
+/// root at `path`. They never move into the sibling. The writer lock alone
+/// proves nothing: an independent process of this account can listen
+/// without it. So a socket goes only while it has one link, its address
+/// names the same entry, a connect to it is refused, and its identity is
+/// unchanged right before the unlink. Anything else at those names, and
+/// any doubt, stays for the walk to refuse.
+fn clear_endpoints(data: &File, path: &Path) -> io::Result<()> {
     for &(dir, name) in ENDPOINTS {
-        let parent = if dir.is_empty() {
-            data.try_clone()?
+        let (parent, address) = if dir.is_empty() {
+            (data.try_clone()?, path.join(name))
         } else {
             match probe(data, dir)? {
                 Some(stat) if FileType::from_raw_mode(stat.st_mode) == FileType::Directory => {
-                    open_dir_at(data, dir)?
+                    (open_dir_at(data, dir)?, path.join(dir).join(name))
                 }
                 _ => continue,
             }
         };
-        match probe(&parent, name)? {
-            Some(stat)
-                if FileType::from_raw_mode(stat.st_mode) == FileType::Socket
-                    && stat.st_uid == owner =>
-            {
-                fs::unlinkat(&parent, name, AtFlags::empty())?;
-                parent.sync_all()?;
-            }
-            _ => {}
+        let Some(stat) = probe(&parent, name)? else {
+            continue;
+        };
+        let same = |current: Option<Stat>| {
+            current
+                .is_some_and(|current| endpoint_socket(&current) && ident(&current) == ident(&stat))
+        };
+        let at_address = || fs::lstat(&address).ok();
+        if !same(Some(stat)) || !same(at_address()) || !refused(&address) {
+            continue;
         }
+        if !same(at_address()) || !same(probe(&parent, name)?) {
+            continue;
+        }
+        fs::unlinkat(&parent, name, AtFlags::empty())?;
+        parent.sync_all()?;
     }
     Ok(())
 }
@@ -550,10 +587,10 @@ fn prepare(
 ) -> Result<Plan, Failure> {
     let path = launcher.data_path();
     boundary()?;
-    // The stopped node's endpoint sockets go first. Links, shared modes,
-    // other sockets and substitutions refuse before anything is fetched or
-    // written.
-    clear_endpoints(data.launcher_dir()).map_err(io_failure)?;
+    // The stopped node's stale endpoint sockets go first. Links, shared
+    // modes, other sockets, a live or linked endpoint and substitutions
+    // refuse before anything is fetched or written.
+    clear_endpoints(data.launcher_dir(), path).map_err(io_failure)?;
     let moves = plan_moves(data.launcher_dir(), flat).map_err(io_failure)?;
     match Obligations::open_existing(data) {
         Ok(Some(obligations)) if obligations.has_pending() => return Err(busy()),
@@ -884,10 +921,11 @@ fn move_entry(data: &File, sibling: &File, entry: &Move, staged: [u64; 2]) -> io
 /// reverify the installed target and commit.
 fn finish(launcher: &Launcher, data: &Root, record: &Record, plan: &Plan) -> Result<(), Failure> {
     let unverified = || Failure::Interface(Code::Unverified);
-    // The plan must be this executable's own.
+    // The plan must bind this executable's own pins. Its tag is only a
+    // label: a plan the previous release wrote for the same target, asset
+    // pair and old network finishes here.
     if plan.version != 1
         || parse_hex(&plan.target) != Some(record.genesis)
-        || plan.tag != record.tag
         || parse_hex(&plan.bundle_sha256) != Some(record.bundle_sha256)
         || parse_hex(&plan.inventory_sha256) != Some(record.inventory_sha256)
         || !parse_hex(&plan.old).is_some_and(|old| record.replaced.contains(&old))

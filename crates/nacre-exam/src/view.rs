@@ -109,8 +109,9 @@ impl Overlay {
         };
         for (i, post) in overlay.posts.iter().enumerate() {
             let kind = post.problem.kind;
-            // A quota-0 kind is unpaid and never drawn, so it takes no post.
-            crate::require(base.quotas()[usize::from(kind)] > 0, "opening bucket")?;
+            // Every agreed opening merges into its base loss bucket (05 One
+            // View per trial). A quota-0 kind keeps the entry for this View
+            // and the novelty history, but the draw never reads its bucket.
             let bucket = base.bucket(kind).ok_or(Error::Invalid("opening bucket"))?;
             let position = bucket.partition_point(|entry| entry.entry.family < post.problem.family);
             overlay.additions[usize::from(kind)].push((position as u32, i));
@@ -521,8 +522,9 @@ impl<D> ExamHistory<D> {
             let count = &mut per_block[(open.height - first) as usize];
             *count += 1;
             require(*count <= PER_BLOCK, "openings per block")?;
-            let post =
-                Arc::new(open.derive_for_version(id, view.base, 1 + u16::from(outcome_enabled))?);
+            // The core decodes under the authenticated rules of its inclusion
+            // block (08 §5), with the strict version and Tx ID checks.
+            let post = Arc::new(open.derive_for_version(id, view.base, open.tx_version)?);
             let family = post.problem.family;
             require(
                 base.policy1().is_none_or(|policy| {

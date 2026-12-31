@@ -329,6 +329,59 @@ mod tests {
     }
 
     #[test]
+    fn activity_covers_empty_blocks_and_refuses_a_short_read_budget() {
+        let _work = crate::work::test_work();
+        let dir = Temp::new();
+        let mut node = fixture(&dir.0);
+        let genesis = node.tip().release.block_id;
+        let first = node
+            .stage(payment(&node, genesis, [1; 32], &[]).unwrap())
+            .unwrap();
+        let second = node
+            .stage(payment(&node, first, [1; 32], &[]).unwrap())
+            .unwrap();
+        node.follow([]).unwrap();
+        let pin = node.read(Select::Head).unwrap();
+        assert!(matches!(
+            pin.edit_activity(0, &mut 1),
+            Err(Failure::RateLimited)
+        ));
+        let page = pin.edit_activity(0, &mut 16).unwrap();
+        assert_eq!(page.after.block_id, genesis);
+        assert_eq!(page.head.block_id, second);
+        assert_eq!(page.accepted, 0);
+        assert!(page.live.is_empty());
+        assert_eq!(
+            page.blocks
+                .iter()
+                .map(|block| (block.parent, block.at.block_id))
+                .collect::<Vec<_>>(),
+            [(genesis, first), (first, second)]
+        );
+        assert!(page.blocks.iter().all(|block| block.edits.is_empty()));
+        assert_eq!(
+            pin.carried_training_registration(1, 2, [42; 32], &mut 4096)
+                .unwrap(),
+            None
+        );
+        assert!(matches!(
+            pin.carried_training_registration(1, 2, [42; 32], &mut 0),
+            Err(Failure::RateLimited)
+        ));
+        assert!(matches!(
+            pin.edit_activity(3, &mut 16),
+            Err(Failure::NotFound)
+        ));
+        drop(node);
+        let node = fixture(&dir.0);
+        let pin = node.read(Select::Head).unwrap();
+        assert_eq!(
+            pin.edit_activity(1, &mut 16).unwrap().blocks[0].at.block_id,
+            second
+        );
+    }
+
+    #[test]
     fn parent_status_reads_no_blocks_in_registration_history() {
         let _work = crate::work::test_work();
         let dir = Temp::new();

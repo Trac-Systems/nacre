@@ -291,8 +291,8 @@ fn nonstream_model_conflict_and_length_do_not_produce_evidence() {
         );
         assert!(reply.response.is_none());
         assert!(matches!(
-            reply.outcome,
-            Outcome::Conflict { completed: true } | Outcome::Failed
+            (reason, reply.outcome),
+            ("stop", Outcome::Conflict { completed: true }) | ("length", Outcome::Unfinished)
         ));
     }
 }
@@ -505,6 +505,81 @@ fn a_reply_holding_the_key_in_any_decoded_form_is_refused() {
     }
 }
 
+/// A complete reply without a finished answer is unfinished, in JSON and
+/// in streams: a finish reason other than stop, or no text. A client error
+/// status is final.
+#[test]
+fn replies_without_a_finished_answer_are_unfinished() {
+    let key = Credential("dummy".into());
+    for stream in [false, true] {
+        let task = job("unfinished", MODEL_A, "interactive", stream);
+        for (reason, text) in [("length", "partial"), ("content_filter", ""), ("stop", "")] {
+            let content = serde_json::json!({ "content": text });
+            let choice = if stream {
+                serde_json::json!({"index": 0, "finish_reason": reason, "delta": content})
+            } else {
+                serde_json::json!({"index": 0, "finish_reason": reason, "message": content})
+            };
+            let packet = serde_json::json!({"model": MODEL_A, "id": "r1", "choices": [choice]});
+            let (media, body) = if stream {
+                (
+                    "text/event-stream",
+                    format!("data: {packet}\n\ndata: [DONE]\n\n"),
+                )
+            } else {
+                ("application/json", packet.to_string())
+            };
+            let reply = check_response(
+                response(200, media, "", &body).as_bytes(),
+                &task,
+                &key,
+                at(1),
+            );
+            assert!(reply.response.is_none());
+            assert!(
+                matches!(reply.outcome, Outcome::Unfinished),
+                "{reason} stream={stream}"
+            );
+        }
+        let refused = check_response(
+            response(400, "application/json", "", "{}").as_bytes(),
+            &task,
+            &key,
+            at(1),
+        );
+        assert!(matches!(refused.outcome, Outcome::Failed));
+    }
+}
+
+/// A reply cut at max_tokens records nothing at its step: the identical
+/// request is admitted again, under a new idempotency key.
+#[test]
+fn a_length_reply_admits_the_identical_request_again() {
+    let tree = TestTree::new();
+    let config = tree.root();
+    let task = job("length", MODEL_A, "interactive", false);
+    let admit =
+        || Scheduler(&config).update(|s| reserve(s, &task, Role::Contributor, 100, [1; 32]));
+    let first = admit().unwrap();
+    let body = serde_json::json!({"model": MODEL_A, "id": "r1", "choices": [
+        {"index": 0, "message": {"content": "partial"}, "finish_reason": "length"}]});
+    let reply = check_response(
+        response(200, "application/json", "", &body.to_string()).as_bytes(),
+        &task,
+        &Credential("dummy".into()),
+        at(100),
+    );
+    assert!(reply.response.is_none());
+    Scheduler(&config)
+        .settle(|s| s.finish(&task, &first, reply.outcome, at(100), 0, [0; 32]))
+        .unwrap();
+    let again = admit();
+    assert!(
+        again.as_ref().is_ok_and(|key| *key != first),
+        "the identical request after a length reply: {again:?}"
+    );
+}
+
 #[test]
 fn text_only_client_refuses_tool_call_finish_in_json_and_streams() {
     for stream in [false, true] {
@@ -609,6 +684,7 @@ fn rev_c97c_response(body: &str, stream: bool, code: u16) -> (String, bool, bool
         Outcome::Completed { .. } => "Completed",
         Outcome::Unknown => "Unknown",
         Outcome::Failed => "Failed",
+        Outcome::Unfinished => "Unfinished",
         Outcome::Conflict { .. } => "Conflict",
         Outcome::AmbiguousOverload { conflict: true, .. } => "AmbiguousConflict",
         Outcome::AmbiguousOverload { .. } => "Ambiguous",
@@ -837,25 +913,29 @@ fn a_refused_connection_is_unsent_and_frees_the_list_wide_place() {
     let tree = TestTree::new();
     let data = tree.root();
     let config = data.create_dir("config").unwrap();
+    let holders = crate::local::agent::tests::Holders::default();
     let first = job("first", MODEL_A, "batch", false);
     let second = job("second", MODEL_B, "batch", false);
     let admit = |task: &Job| {
-        crate::local::agent::reserve_dispatch(
-            &data,
-            &Scheduler(&config),
-            task,
-            Role::Contributor,
-            models.model(&task.chat.model).unwrap(),
-            models.max_in_flight(),
-            [7; 32],
-            crate::local::agent::tests::held(&config),
-            || Ok(100),
-        )
+        holders.keep(&config, |holder| {
+            crate::local::agent::reserve_dispatch(
+                &data,
+                &Scheduler(&config),
+                task,
+                Role::Contributor,
+                models.model(&task.chat.model).unwrap(),
+                models.max_in_flight(),
+                [7; 32],
+                holder,
+                || Ok(100),
+            )
+        })
     };
     let key = admit(&first).unwrap();
     let body = payload(&first).unwrap();
     let route = Route::new(&models, models.model(MODEL_A).unwrap(), None);
-    let delivery = Client.send(&first, &body, &route, &key, |_| false);
+    let sender = Scheduler(&config).hold().unwrap();
+    let delivery = Client.send(&first, &body, &route, &key, &sender, |_| false);
     assert!(matches!(delivery.outcome, Outcome::Unsent));
     assert!(delivery.response.is_none());
     Scheduler(&config)
@@ -867,6 +947,138 @@ fn a_refused_connection_is_unsent_and_frees_the_list_wide_place() {
         .unwrap();
     // The unsent request is asked again with its own key.
     assert_eq!(admit(&first).unwrap(), key);
+}
+
+/// The transport child keeps a duplicate of its caller's locked holder
+/// descriptor: when only the `nacre agent` process ends with the transfer
+/// still running, its place stays held until curl has ended too.
+#[cfg(unix)]
+#[test]
+fn the_transport_child_keeps_the_place_after_its_caller_ends() {
+    let mut value = list();
+    // curl waits here for its configuration and never connects; nothing
+    // listens on this loopback port anyway.
+    value["endpoint"] = "http://127.0.0.1:1/v1/chat/completions".into();
+    value["max_in_flight"] = 1.into();
+    let models = models(&value);
+    let tree = TestTree::new();
+    let data = tree.root();
+    let config = data.create_dir("config").unwrap();
+    let first = job("first", MODEL_A, "batch", false);
+    let second = job("second", MODEL_B, "batch", false);
+    let admit = |task: &Job, holder: &Holder| {
+        crate::local::agent::reserve_dispatch(
+            &data,
+            &Scheduler(&config),
+            task,
+            Role::Contributor,
+            models.model(&task.chat.model).unwrap(),
+            models.max_in_flight(),
+            [8; 32],
+            holder,
+            || Ok(100),
+        )
+    };
+    let caller = Scheduler(&config).hold().unwrap();
+    let key = admit(&first, &caller).unwrap();
+    let mut curl = command(models.endpoint(), 30, &caller)
+        .unwrap()
+        .spawn()
+        .unwrap();
+    drop(caller);
+    let next = Scheduler(&config).hold().unwrap();
+    assert_eq!(admit(&second, &next), Err(Error::Capacity));
+    curl.kill().unwrap();
+    curl.wait().unwrap();
+    let other = admit(&second, &next).unwrap();
+    Scheduler(&config)
+        .settle(|state| state.finish(&second, &other, Outcome::Unsent, at(100), 0, [0; 32]))
+        .unwrap();
+    // The request curl may have carried continues only under its key.
+    assert_eq!(admit(&first, &next).unwrap(), key);
+}
+
+/// A response over the reader's bound, which counts the HTTP head as well
+/// as the body, or one curl refused under `--max-filesize`, is refused as
+/// too large and ends its run: the same request is not asked again. A
+/// changed model it names still suspends that model.
+#[test]
+fn an_oversized_response_is_refused_as_too_large_and_never_retried() {
+    use crate::local::agent::{Failure, refusal, tests::every_role};
+
+    let task = job("oversized", MODEL_A, "batch", false);
+    let body = payload(&task).unwrap();
+    let route = route(None, &[]);
+    let exchange = |raw: &[u8], exit: u32| {
+        delivery(
+            exchange_pipes(std::io::sink(), raw, &task, &body, &route, "key", |_| {
+                Ok(Some(exit))
+            }),
+            &task,
+            None,
+        )
+    };
+    let head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n";
+    let mut over = head.as_bytes().to_vec();
+    // The body alone is under the bound; with its head it is not. Reading
+    // stops there, and curl then fails to write the rest.
+    over.resize(head.len() + MAX_BYTES as usize - 16, b' ');
+    let stream_head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n";
+    let mut changed = stream_head.as_bytes().to_vec();
+    changed.extend_from_slice(
+        br#"data: {"id":"r","model":"changed-model","choices":[{"index":0,"delta":{"content":"x"}}]}"#,
+    );
+    changed.extend_from_slice(b"\n\n");
+    changed.resize(MAX_BYTES as usize + 64, b'x');
+    for (name, delivered, conflict) in [
+        ("over the reader's bound", exchange(&over, 23), false),
+        (
+            "refused by curl",
+            exchange(head.as_bytes(), FILESIZE_EXCEEDED),
+            false,
+        ),
+        ("naming another model", exchange(&changed, 23), true),
+    ] {
+        assert!(delivered.response.is_none(), "{name}");
+        assert_eq!(delivered.refusal, Some(Error::OutputTooLarge), "{name}");
+        assert!(matches!(
+            Failure::from(refusal(&delivered.outcome, delivered.refusal)),
+            Failure::OutputTooLarge
+        ));
+        let models = every_role(&[(MODEL_A, 8)]);
+        let model = models.model(MODEL_A).unwrap();
+        let mut state = crate::local::agent::scheduler::State::default();
+        let key = reserve(&mut state, &task, Role::Teacher, 100, [1; 32]).unwrap();
+        if conflict {
+            assert!(
+                matches!(delivered.outcome, Outcome::Conflict { completed: true }),
+                "{name}"
+            );
+        } else {
+            assert!(matches!(delivered.outcome, Outcome::Failed), "{name}");
+        }
+        state
+            .finish(&task, &key, delivered.outcome, at(100), 0, [0; 32])
+            .unwrap();
+        // A suspended model refuses before the ended run would.
+        assert_eq!(
+            reserve(&mut state, &task, Role::Teacher, 100, [1; 32]),
+            Err(if conflict {
+                Error::Capacity
+            } else {
+                Error::Policy
+            }),
+            "{name}"
+        );
+        let other = job("other", MODEL_A, "batch", false);
+        assert_eq!(
+            state
+                .reserve(&other, Role::Teacher, model, 100, [2; 32])
+                .is_ok(),
+            !conflict,
+            "{name}"
+        );
+    }
 }
 
 /// Replies shaped like a teacher run: batches of six prompts at 2048 tokens,

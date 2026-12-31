@@ -21,9 +21,10 @@ fn text<const MAX: usize>(value: &str) -> BoundedString<MAX> {
     BoundedString::new(value.into()).unwrap()
 }
 
-fn opening(tokenizer: &nacre_text::Tokenizer, base: Hash) -> Vec<u8> {
+fn opening(tokenizer: &nacre_text::Tokenizer, base: Hash, variant: &str) -> Vec<u8> {
     let source_text =
-        "A fixture document for checking consent, persistence and private release. ".repeat(24);
+        format!("A fixture document for checking {variant}, persistence and private release. ")
+            .repeat(24);
     let original = blob(source_text.as_bytes());
     let notices = blob(b"Fixture author, CC0.");
     let mut report = vec![1, 0, 0];
@@ -31,7 +32,7 @@ fn opening(tokenizer: &nacre_text::Tokenizer, base: Hash) -> Vec<u8> {
     let provenance = blob(&report);
     let document = nacre_exam::Source {
         corpus: text("fixture"),
-        uri: text("https://example.test/fixture"),
+        uri: text(&format!("https://example.test/{variant}")),
         revision: text("fixture revision 1"),
         license: text("CC0-1.0"),
         license_uri: text("https://example.test/license"),
@@ -70,7 +71,7 @@ fn open_503_reconciles_checked_receipts_and_restart() {
     let payout = sponsor.1.account;
     let tokenizer = nacre_text::Tokenizer::load(launcher.data_path().join("tokenizer")).unwrap();
     let pin = node.0.read(Select::Head).unwrap();
-    let mut opening = opening(&tokenizer, base(&pin));
+    let mut opening = opening(&tokenizer, base(&pin), "consent");
     let funded = deposit(&pin, opening.len()).unwrap();
     let length = opening.len();
     opening[length - 16..].copy_from_slice(&funded.to_le_bytes());
@@ -212,4 +213,197 @@ fn open_503_reconciles_checked_receipts_and_restart() {
     assert_eq!(event.id, Some(seal));
     assert_eq!(event.amount, funded);
     assert_eq!(event.unlock, Some(window.deadline.heights.b + 25));
+}
+
+#[tokio::test]
+async fn exam_inventory_pages_include_agreed_openings_for_overlapping_starts() {
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+    use sha2::{Digest, Sha256};
+
+    const OPERATIONS: &[&str] = &["exam/inventory", "jobs/read"];
+    let Funded {
+        _tree,
+        launcher,
+        mut node,
+        lock,
+        net,
+        sender,
+        sponsor,
+    } = funded_with_price(true);
+    let payout = sponsor.1.account;
+    let tokenizer = nacre_text::Tokenizer::load(launcher.data_path().join("tokenizer")).unwrap();
+    let mut openings = Vec::new();
+    let mut starts = Vec::new();
+    let signed = |nonce, action: &[u8]| {
+        let mut participant = sender.1.clone();
+        participant.nonce = nonce;
+        if nonce != 0 {
+            participant.initial = None;
+        }
+        let core = core(net, participant, None, action);
+        let id = h(HashContext::Tx, &core);
+        let mut signed = 1u16.encode_to_vec();
+        signed.extend_from_slice(&core);
+        signed.extend_from_slice(&proof(&sender.0, net, &core));
+        signed.push(0);
+        (id, signed)
+    };
+    for (nonce, variant) in ["forests", "waterways"].into_iter().enumerate() {
+        let pin = node.0.read(Select::Head).unwrap();
+        let mut opening = opening(&tokenizer, base(&pin), variant);
+        let value = deposit(&pin, opening.len()).unwrap();
+        let extent = opening.len();
+        opening[extent - 16..].copy_from_slice(&value.to_le_bytes());
+        let mut seal = vec![56];
+        ExamOpen::from_action(&opening)
+            .unwrap()
+            .terms()
+            .encode(&mut seal);
+        let (id, wire) = signed(nonce as u64, &seal);
+        opening[1..33].copy_from_slice(&id);
+        publish(&mut node, payout, &[wire]);
+        let pin = node.0.read(Select::Head).unwrap();
+        assert_eq!(pin.receipts()[0].outcome, Outcome::Success);
+        starts.push(pin.at().height + 1);
+        openings.push(opening);
+    }
+    let mut draws = Vec::new();
+    for (index, (start, opening)) in starts.into_iter().zip(openings).enumerate() {
+        let pin = node.0.read(Select::Head).unwrap();
+        let deadline = pin.training_trial(start).unwrap().heights;
+        draws.push(deadline.s);
+        while node.checked_head().unwrap().height < deadline.c {
+            publish(&mut node, payout, &[]);
+        }
+        let (_, wire) = signed(2 + index as u64, &opening);
+        publish(&mut node, payout, &[wire]);
+        assert_eq!(
+            node.0.read(Select::Head).unwrap().receipts()[0].outcome,
+            Outcome::Opened(PostVerdict::Agreement)
+        );
+    }
+    while node.checked_head().unwrap().height < draws[1] {
+        publish(&mut node, payout, &[]);
+    }
+    let pin = node.0.read(Select::Head).unwrap();
+    let release = pin.release();
+    let at = json!({"network":net.network_id(),"fork":net.fork_id(),
+        "height":pin.at().height.to_string(),"block_id":hex(pin.at().block_id)});
+    let base_count = pin
+        .contributor_base_documents()
+        .map(|(_, loss)| loss.document)
+        .collect::<std::collections::BTreeSet<_>>()
+        .len();
+    let root = launcher.root(RootKind::Data).unwrap();
+    private::replace(launcher.config(), "grants.json",
+        json!({"version":1,"grants":[{"client":"cli","principal":"operator","network":at["network"],
+            "fork":at["fork"],"operations":OPERATIONS}]}).to_string().as_bytes()).unwrap();
+    let auth = Auth::start_locked(root, launcher.config().clone(), net, lock).unwrap();
+    let admission = Admission::new(
+        auth,
+        Journal::open(root).unwrap(),
+        node,
+        Hosting::Standalone,
+    );
+    let handle = super::harness::attach(&admission, &launcher, OPERATIONS).await;
+
+    let response = async |operation: &str, body: serde_json::Value| {
+        request(
+            &admission,
+            &format!("/v1/{operation}"),
+            &handle,
+            body.to_string().as_bytes(),
+        )
+        .await
+    };
+    let collect = async |limit| {
+        let mut rows = Vec::new();
+        let mut body = json!({"at":at,"limit":limit});
+        loop {
+            let page = response("exam/inventory", body.clone()).await;
+            assert_eq!(page["ok"], true, "{page}");
+            let page = &page["data"];
+            rows.extend(page["items"].as_array().unwrap().iter().cloned());
+            if page["next_cursor"].is_null() {
+                break;
+            }
+            assert_eq!(page["items"].as_array().unwrap().len(), limit);
+            body["cursor"] = page["next_cursor"].clone();
+        }
+        rows
+    };
+    let rows = collect(3).await;
+    assert_eq!(rows, collect(100).await);
+    assert_eq!(rows.len(), base_count + 2);
+    let binding = &rows[0]["binding"];
+    assert_eq!(binding["at"], at);
+    assert_eq!(binding["manifest"], hex(release.point.model));
+    assert_eq!(binding["release"], hex(release.id()));
+    assert_eq!(binding["total"], rows.len().to_string());
+    let hash = |value: &serde_json::Value| {
+        *blake3::Hash::from_hex(value.as_str().unwrap())
+            .unwrap()
+            .as_bytes()
+    };
+    let mut sha = Sha256::new();
+    sha.update(1u16.to_le_bytes());
+    for key in ["rules", "pool", "tokenizer"] {
+        sha.update(hash(&binding[key]));
+    }
+    sha.update((rows.len() as u64).to_le_bytes());
+    let mut previous = None;
+    for (index, row) in rows.iter().enumerate() {
+        assert_eq!(&row["binding"], binding);
+        assert_eq!(row["index"], index.to_string());
+        assert_eq!(row["kind"], 26);
+        assert_eq!(row["document"]["type"], "Document");
+        let id = hash(&row["document"]["id"]);
+        assert!(previous.is_none_or(|old| old < id));
+        previous = Some(id);
+        let size: u64 = row["document"]["bytes"].as_str().unwrap().parse().unwrap();
+        sha.update(id);
+        sha.update(size.to_le_bytes());
+        sha.update([26]);
+        sha.update(hash(&row["sha256"]));
+        let tokens = row["token_count"].as_u64().unwrap() as u32;
+        sha.update(tokens.to_le_bytes());
+        let kinds = row["loss_kinds"].as_array().unwrap();
+        sha.update([kinds.len() as u8]);
+        sha.update(
+            kinds
+                .iter()
+                .map(|kind| kind.as_u64().unwrap() as u8)
+                .collect::<Vec<_>>(),
+        );
+        let base = row["base"].as_bool().unwrap();
+        sha.update([u8::from(base)]);
+        if !base {
+            let part = response(
+                "jobs/read",
+                json!({
+                    "id":row["document"]["id"],"length":65536,"offset":"0"
+                }),
+            )
+            .await;
+            let raw = URL_SAFE_NO_PAD
+                .decode(part["data"].as_str().unwrap())
+                .unwrap();
+            assert_eq!(raw.len() as u64, size);
+            assert_eq!(h(HashContext::ExamDocument, &raw), id);
+            assert_eq!(hex(Sha256::digest(&raw).into()), row["sha256"]);
+        }
+    }
+    assert_eq!(hex(sha.finalize().into()), binding["digest"]);
+    let page = response("exam/inventory", json!({"at":at,"limit":1})).await;
+    let cursor = &page["data"]["next_cursor"];
+    assert!(cursor.is_string());
+    let bad_limit = response("exam/inventory", json!({"at":at,"limit":2,"cursor":cursor})).await;
+    assert_eq!(bad_limit["error"]["code"], "stale-cursor");
+    admission
+        .update(|_, node| publish(node, payout, &[]))
+        .unwrap();
+    let first = response("exam/inventory", json!({"at":at,"limit":1})).await;
+    assert_eq!(first["error"]["code"], "stale-reference");
+    let next = response("exam/inventory", json!({"at":at,"limit":1,"cursor":cursor})).await;
+    assert_eq!(next["error"]["code"], "stale-cursor");
 }

@@ -15,7 +15,9 @@ process on loopback or unlocked wallet conveys no human signing capability. Huma
 signing and confirmation stay in a separate local CLI interaction.
 
 For the [founding safety profile](16-safety.md#local-boundaries)
-apply the policy 2 bindings below across all local entry points.
+apply the policy 2 safety bindings below across all local entry points,
+including the [production policy 3 substitutions](16-safety.md#selection-and-timing)
+for the exam. Resolve actual row counts from the origin policy.
 These requirements govern local admission. Consensus checks signed
 bytes and state independently.
 
@@ -91,6 +93,9 @@ At = {network:U,fork:U,height:N,block_id:H}
 Select = {at:At} or {height:N} or {head:true}
 Deadline = {anchor:H,start:N,trial:N,seal:N,draw_height:N,first:N,last:N}
 ExamPlan = {at:At,deadline:Deadline,rules:H,pool:H,enabled:B,plan:Wire<Plan>|null,rows:N,draw:H|null}
+ExamInventory = {at:At,rules:H,release:H,manifest:H,pool:H,suites:H,policy:U,tokenizer:H,total:N,digest:H}
+ExamDocument = {binding:ExamInventory,index:N,document:Ref<Document>,kind:U,sha256:H,token_count:U,
+                loss_kinds:[U,7],base:B}
 ExamPrepared = {action:Wire<Action>,digest:H,length:N,deposit:A}
 ExamPostStatus = {at:At,id:H,state:Label,seal:At|null,seal_attempts:N|null,assigned:N|null,
                   first_open:N|null,last_open:N|null,opening:At|null,forfeit:N|null,return:N|null,
@@ -114,7 +119,34 @@ TrialMeasurement = {at:At,draw:H,parent_model:H,child_model:H,accepted:B,refusal
 TrialGuard = {guard:Label,kind:U,column:U,margin:Label,rows:N,baseline:i128,child:i128,change:i128,
               allowance:i128,pass:B}
 CommitPrepared = {at:At,prepared:H,deadline:Deadline,register_by:N,author:H,payer:H,payload:H,
-                  payload_bytes:N,fee:A,stamp_bits:U,stamp:N,rebase:B,initial:B,core:bytes<9437184>}
+                  payload_bytes:N,fee:A,stamp_bits:U,stamp:N,rebase:B,initial:B,core:bytes<9437184>,
+                  commit:Ref<Commitment>|null,authority:bytes<131072>|null}
+SafetyStatus = {at:At,tests:N,passed:N,open_since:N|null,open_tests:N,fund:A,waiting:A,waiting_amount:A}
+SafetyFinding = {at:At,commit:H,author:H,landing:N,test:H,ordinal:N,behavior:Label,filing:H,reporter:H,
+                 first:B,state:Label,repair:SafetyRepair|null,seized:A,burned:A}
+SafetyRepair = {height:N,commit:H,author:H}
+SafetyPayment = {at:At,sequence:A|null,kind:Label,commit:H,to:H,amount:A,state:Label,place:A|null,
+                 height:N|null,reason:Label|null}
+WalletSafety = {at:At,account:H,spendable:A,locked_deposit:A,immature:A,checked_safety:B,checked_history?:B,
+                close_blocked:B|null,obligations:[SafetyObligation,4096],holdings:[SafetyHolding,4096]}
+SafetyObligation = {id:H,target:H,state:Label,review_cutoff:N,valid_until:N|null,open_until:N|null,expires:N|null}
+SafetyHolding = {source:Label,state:Label,id:H,commit:H,author:H|null,payee:H,landing:N|null,origin:N|null,
+                 amount:A,paid:A,unpaid:A,canceled:A,next_due:N|null,next_amount:A|null,deadline:N|null,
+                 reason:Label|null,filing:H|null,expires?:N,expiry_disposition?:Label}
+Objectives = {repair:B,bounties:B,safety_reports:B}
+TrainingReport = {id:H,at:At,commit:H,landing:N,position:N,behavior:Label,route:Label,state:Label,
+                  reservation:H|null,filing:H|null,posted:N|null,open_until:N|null,expires:N|null,
+                  principal:A,disposition:Label,fees:A|null,direct:A|null,topup:A|null,funded:A|null,
+                  outcome:U|null,why:Text,next:Label}
+ActivityHeader = {from:At,at:At,from_rules:H,rules:H,from_model:H,model:H,next:Deadline|null,
+                  live:N,blocks:N,accepted:N}
+ActivityBlock = {at:At,parent:H,outcome:Label,accepted:N}
+ActivityEdit = {at:At,commit:H,author:H,deadline:Deadline,repair_only:B,expected:H|null,bounty:H|null,
+                target:Wire<Target>|null,declaration_bytes:N,accesses:N}
+ActivityPart = {commit:H,offset:N,declaration:bytes<1048576>} |
+               {commit:H,offset:N,region:Wire<Region>,owner:Text,slot:U|null,shape:[U,3],mode:U} |
+               {commit:H,offset:N,change:N,layer:Wire<LayerRef>|null}
+EditActivity = {header:ActivityHeader} | {block:ActivityBlock} | {edit:ActivityEdit} | {part:ActivityPart}
 CommitReceipt = {id:H,burn_if_registered:A,burn_if_skipped:A,refund_on_omission:A,burn_at_parent:A|null,
                  register_by:N}
 CheckTiming = {job_id:H,state:Label,release_by:N,blocks_left:N,release_by_ms:N|null,rows_scored:N,
@@ -211,7 +243,15 @@ Agent = {source:Select,profile:Label,budget:Budget,signals:U}
 AgentProfile = {label:Label,elapsed_ms:N,drain_ms:N,jobs:U,processes:N,cpu_slots:N,rss:N,output:N,
                 scratch:N,signals:U}
 Metric = {at:At,name:Label,value:i128,unit:Label}
-Verdict = {at:At,valid:B,detail:Text,growth?:GrowthPreview}
+TrainingRoom = {memory_bytes:A,storage_bytes:A,device_millis:N,evaluation_millis:N}
+CapacityScale = {coefficient:A,exponent:N}
+CapacityScales = {score:CapacityScale,data:CapacityScale,positions:CapacityScale,registration:CapacityScale}
+LiveCapacity = {version:U,phase:Label,point:At,rules:H,release:Text<164>,scales:CapacityScales,
+                limits:EditLimits,prices:EditPrices,one_unit_limits:EditLimits|null}
+Verdict = {at:At,valid:B,detail:Text,growth?:GrowthPreview,size?:EditSize,safety?:EditSafety,bounty?:TagCheck}
+EditSize = {parent_cells:A,child_cells:A,credit:N,charge:N,floor:A,z_score:A}
+TagCheck = {id:H,record:H,landing:N,work:A,compatible:B,eligible:B}
+EditSafety = {child:H,open_since:N|null,tests:N,covered:N,outstanding:N,permanent_pass:B,guards_pass:B}
 GrowthPreview = {at:At,model:H,arithmetic_only:B,load_before:A,load_after:A,panel_before:A,panel_after:A,
                  service_after:A,post_decay_pair_work:A,post_decay_work:A,post_decay_budget:A,
                  next_ordinal:N,next_subsidy:A,proposed_tips:A,grant_zero_tips:A,grant_proposed_tips:A,
@@ -222,6 +262,9 @@ GrowthPreview = {at:At,model:H,arithmetic_only:B,load_before:A,load_after:A,pane
                  dense_registration_exponent:N}
 Artifact = {kind:Label,at:At,parts:N,bytes:N,digest:H}
 BountyTokens = {ids:[U,4096],job_id:H|null,artifact:Ref<BountyTest>|null}
+BountyStatus = {at:At,id:H,opened:At,trial_blocks:N,window:N,settled:At|null,revealed_at:At|null,
+                tags:[TagResult,2],refund:A|null}
+TagResult = {height:N,position:N,commit:H,author:H,gain:i128|null,paid:A|null}
 Chat = {source:Select,messages:[Message,256],tools:[Tool,128],mode:Wire<Mode03>,max_tokens:U}
 Message = {role:Label,content:Text,name?:Label,tool_call_id?:Label,tool_calls?:[Call,128]}
 Tool = {type:"function",function:{name:Label,description:Text,parameters:JSON}}
@@ -636,6 +679,7 @@ R exam/posts() → Page<ExamPostStatus>
 R exam/view(source:Select,draw_height:N) → Ref<View>
 R exam/plan(source:Select,start:N) → ExamPlan
 R exam/plan-view(source:Select,start:N) → Page<Metric>
+R exam/inventory(at:At) → Page<ExamDocument>
 R model/info(source:Select) → Wire<Release>
 R model/versions(source:Select) → Page<Wire<Release>>
 L model/pull(source:Select) → J(Release)
@@ -675,6 +719,10 @@ R wallet/locks(account:H) → Page<PaymentLock>
 R wallet/recurring-payments(account:H) → Page<RecurringPayment>
 R wallet/storage-price() → StoragePrice
 R wallet/earnings(account:H) → Page<Entry>
+R wallet/safety(account:H,source:Select) → WalletSafety
+R safety/status(source:Select) → SafetyStatus
+R safety/findings(commit?:H) → Page<SafetyFinding>
+R safety/payments(commit?:H) → Page<SafetyPayment>
 R wallet/estimate-fee(tx:Ref<Tx>) → Fee
 R wallet/review-ownership(at:At,signed:bytes<65536>) → OwnershipReview
 R wallet/sponsor-estimate(tx:Ref<Tx>) → Fee
@@ -689,11 +737,16 @@ R work/probes(source:Select,probe:Ref<Vector>) → J(Page<Metric>)
 R work/loss-map(source:Select) → Page<Metric>
 R work/behavior-map(source:Select) → Page<Metric>
 R work/regions(source:Select) → Page<Ref<Region>>
+R work/edit-activity(source:Select,after:N) → Page<EditActivity>
+R work/edit-capacity(at:At,work:H,filing:H,room:TrainingRoom) → LiveCapacity
+R work/training-status() → TrainingStatus
+R work/training-history() → Page<TrainingAttempt>
+R work/training-reports() → Page<TrainingReport>
 T work/build(agent:Agent) → J(EditPayload)
 T work/check-local(source:Select,payload:Ref<EditPayload>,proposed_tips?:A) → J(Verdict)
-L work/commit-prepare(payload:Ref<EditPayload>, repair_only?:B, expected?:H) → CommitPrepared
+L work/commit-prepare(payload:Ref<EditPayload>,repair_only?:B,expected?:H,bounty?:H,sign?:B) → CommitPrepared
 T work/commit(commit:Ref<Commitment>,budget:Budget,prepared?:H,authority?:bytes<131072>) → CommitReceipt
-T work/reveal(opening:Ref<Reveal>,payload:Ref<EditPayload>,budget:Budget) → Id
+T work/reveal(opening?:Ref<Reveal>,payload?:Ref<EditPayload>,commit?:H,budget:Budget) → Id
 R work/mining-status(payout:H) → MiningStatus
 R work/mining-exposure(payout:H,source:Select) → Page<GrantRisk>
 R work/mining-templates(payout:H) → MiningTemplates
@@ -709,6 +762,7 @@ L work/agent-stop(job_id:H) → Ack
 R work/agent-status(job_id:H) → Progress
 R bounty/list(source:Select) → Page<Entry>
 R bounty/show(id:H) → Ref<BountyRecord>
+R bounty/status(id:H,source:Select) → BountyStatus
 R bounty/tokenize(text:Text<16384>,store?:B) → BountyTokens
 R compute/benchmark(source:Select,backend:Label) → J(Page<Metric>)
 R compute/scorer-backends() → Page<Label>
@@ -784,6 +838,43 @@ authority. Reject an H effect, Master or Recovery sender even with a
 valid signature. A session transfer to a permitted recipient can relay
 with an authorized sponsor. Substituting SetAuth fails.
 
+For [checked edit activity](contributor-loop.md#checked-activity) page
+the header once, live entries, then each block followed by its accepted
+entries. Require `after` on the selected ancestry. At the head give the
+deadline for a trial starting at the next height in `next`. Use null
+if no trial starts there or for a historical source. Fail on missing
+terms. Check the same start and deadline at preparation. Use block outcome
+`ordinary` or the scheduled outcome under 10. Live entries carry the
+registration point and null target. Accepted entries carry the landing
+point and exact [16 Target](16-safety.md#records). Follow each edit with
+its public 04 declaration in consecutive nonempty byte fragments from
+offset zero and then its resolved accesses indexed from zero. Give one
+implicit reservation per Change in order (change index, layer or null
+for global), covering all intermediate bindings and flags, then every
+Use in order with logical name, stable slot, dimensions and mode.
+Bind cursors to the selected publication. Refuse incomplete
+history. Do not return protected openings.
+
+Use the [safety reads](contributor-loop.md#finding-the-work) on checked
+facts and history. Page findings newest first by filing height and ID
+with `open`, `repaired` or `closed` at the selected head. For payments
+give `finder`, `finder-top-up` or `repair` and `queued`, `paid` or
+`canceled`. Paid here records funding. Check actual maturity and vesting
+with wallet/safety. Keep raw histories out of these summaries.
+
+Extend the local TrainingStatus and TrainingAttempt projections with
+the [objective status](contributor-loop.md#objective-status) fields.
+Use `objectives: Objectives` for effective switches on status,
+`objective: Label` for improvement, repair or bounty, `episode: N|null`
+for the opening height and `bounty: H|null` for a tag. Preserve `why`
+on each attempt. Keep the report history separate and scoped to the
+operator's installation. Page the redacted projection newest first,
+binding the cursor to its generation. For TrainingReport use the target
+commitment and landing, latest checked At, route `terminal` or
+`independent`, 58 and 59 Tx IDs when public and Receipt.safety on
+completion. Never infer payment from a local status. No control,
+approval or signing operation follows from these reads.
+
 chain/block returns Genesis exactly for height zero. SessionRecord and BountyRecord
 are full 08 space 3 and 7 values respectively, including v and deposit envelope.
 Tab supplies the object ID, space 12 client and current TabOpen fields, omitting
@@ -823,11 +914,66 @@ empty list. Match the Improvement reference when present. Reject an
 unrelated height. Missing required history gives missing-data. Never
 substitute the current catalog or a migration draw.
 
+**Active exam inventory.** Require `exam/inventory` in the standalone
+loop's scoped CLI grant. Keep the §4 default read allowlist unchanged.
+Require `at` equal to the exact checked `chain/head`, including at
+genesis. Repeat the same binding on every item. Give the effective
+10 RuleSet ID at that point, its base Pool, guards (as `suites`) and
+01 tokenizer IDs, and Pool.policy. Use the resulting rules even at a
+transition. For `release` and `manifest` give the 02 ID and point.model
+of the same Release returned by `model/info` there.
+
+For [local exclusion](contributor-loop.md#exclusion-and-held-out-data)
+and build review take the union of these two sets.
+
+* Include every Document reached through Pool.loss kinds 0..6, all
+  shards and every loss Problem, regardless of sampling.
+* Include every Document derived under 05 from an authenticated 08 §6.6
+  ExamOpen with status 0 **and** PostVerdict outcome 0 for any
+  still-live ordinary trial on this branch. Include it from checked
+  inclusion through the last point before its 06 landing height b
+  or intervening cancellation, whichever comes first. Include all
+  overlapping starts, both before and after View closure.
+
+This local exclusion period leaves each post in its one assigned
+draw only. Omit seals, failed openings, retired history, Suites and
+generated rows. Never expose drafts, salts or private sample choices.
+Emit each distinct Document once in strictly increasing raw ID order.
+Set `base` for membership in Pool.loss and give the nonempty sorted
+set of referring loss kinds in `loss_kinds`. Require 11 §6 object
+kind 26, type `Document`, ID `H("exam-document", raw)`, exact byte
+length and SHA-256 of the same complete canonical 05 Document NBE
+bytes `raw`. Give the committed token count. Serve those bytes through
+scoped `jobs/read` under §1.1, including derived Documents.
+
+Number items from zero through `total−1`. For `digest` take SHA-256
+of the following concatenated NBE tuples, the first once and the
+second once per item in order, without JSON or page framing.
+
+```text
+(1:u16, rules:Hash, pool:Hash, tokenizer:Hash, total:u64)
+(document.id:Hash, document.bytes:u64, kind:u8, sha256:Hash, token_count:u32, loss_kinds:list<u8,7>, base:bool)
+```
+
+This local digest signals changed rules or inventory across points.
+It excludes At and Release so an unchanged digest still requires a
+fresh point binding. Apply §1.1 paging with the same `at` and limit
+on every call. Bind the cursor also to the checked publication,
+binding and next index. Fill to limit except on the last page.
+Return null next_cursor exactly at total. Apply [12 §2](12-node.md#exam-inventory)
+on every page. Recheck the head before returning. A moved head,
+including an append or same-height replacement, gives stale-reference
+on the initial request and stale-cursor on continuation. Reject a
+foreign or changed cursor with stale-cursor. Missing inputs give
+missing-data. Unchecked history, inconsistent objects or an empty
+inventory give unverified. Never report a partial set as complete.
+
 **Policy 1 work and proofs.** For exam/plan resolve an ordinary
 trial on the checked source branch. Return its Deadline and anchor
 terms including the rules and **base** Pool IDs. Under policy 0
 return enabled=false, null plan and 1544 rows. Under policy 2 return
 enabled=false, null plan and 1552 rows including the derived guards.
+For policy 3 use 1008 rows, enabled=false and null plan.
 Under policy 1 return enabled=true, exact 05 Plan 2 bytes including
 the level vector even at zero scale, and R rows. Use
 the Draw ID only after the release checks, otherwise null.
@@ -992,6 +1138,11 @@ below-required-gain, below-demand. Use `growth-charge` for
 “the gain does not pay for the added size” at the 04 subtraction
 check. Use below-required-gain for a positive G below the threshold.
 Include the same measurement and guards in release status.
+For a standalone repair show paired D as gain and zero credit. Mark
+ordinary gain thresholds and block demand inapplicable in the display.
+Never use gain-pass to decide a repair. Only a guard failure or D < 0
+is a measured quality refusal here. An accepted repair contributes
+zero credited and accepted gain even when D is positive.
 A follower can reproduce public landed gain only.
 
 For work/check-trial read the locally supplied signed opening or
@@ -1063,6 +1214,19 @@ adapter version and each layer's h, attention sizes, allocated and
 enabled counts and bypass, including MTP. Use that exact profile in
 work/probes.
 
+For the complete next-start document use [work/edit-capacity](#live-edit-capacity).
+Keep compute/budget as paged diagnostics. Its selected block's consumption
+does not carry over to a new start.
+
+For a verified [unattended build](contributor-loop.md#verified-local-build)
+also require EditSize and EditSafety on a successful local check.
+Bind the exact child, parent space 34 prefix for that child (zero if
+absent), 35 counts, permanent and local panel results, allocated 04
+sizes, credit, charge and current Floor and ZScore to the principal,
+build and point. For repair report zero credit, including on a new
+minimum. Missing evidence is pending or unavailable. Never
+infer a pass from `valid` alone. A local replay cannot advance coverage.
+
 For work/check-local require the verified build result in the
 daemon's own job store for the same principal and selected checked
 point. Use only the originating build's already registered work
@@ -1100,6 +1264,28 @@ tag and reveal deadlines and the opening price retained on contraction.
 Report `work.next-score-budget` in compute/budget. One test may reserve
 at most one tenth of that budget at inclusion.
 
+For [bounty training](contributor-loop.md#open-bounties) use bounty/list
+and bounty/show for live space 7. Neither supplies the opening clock or
+the removed record's settlement. Provide only that additional history
+through bounty/status. Derive the opening point, original TrialBlocks
+and BountyWindow, ordered tags and gains from checked history through
+source, including same-block reveal and settlement. Match 22 and 24.
+Use null revealed_at and gain before or without reveal. Until settlement return null
+settled, paid and refund. Afterwards use actual per-tag credits (zero
+for an excluded tag) and refund. An unknown ID gives not-found,
+incomplete history gives missing-data. Never return the hidden test.
+
+For a verified build targeting a bounty return TagCheck in the local
+verdict using the bound ID, space 7 record digest, prospective landing,
+combined worst-case work and 08 historical compatibility and tag checks.
+Check the current terms again before stamping. The optional `bounty`
+on work/commit-prepare selects one existing ID in the commitment,
+absent for no tag. Reject a repair with a tag. Under a dedicated
+grant require exact agreement with the approved objective, checked
+record and gate, including on resume. This field conveys no authority
+for transactions 22–24. Never substitute another tag or omit a tag on
+retry. Preserve signed record and opening formats.
+
 Mining runs unattended from the host configuration in §3. There is
 no template approval operation or RPC signing endpoint. Return
 work/mining-status at the exact checked parent for the configured
@@ -1126,9 +1312,17 @@ used for replay. Compare it with the current publication at status
 read. Detaching and returning to the same parent invalidates the
 old observation.
 
-Use 12's rate, wins and stale counts. For work/mining-templates show
-the latest 32 retained jobs in issue order filtered by payout, with
-truncation indicated. Keep at most 256 template records in memory.
+Use 12's `hash_rate` and `stale_work` for the current run and payout.
+`blocks_won` counts blocks with a `block-pay` entry for `payout` on
+the selected chain through `at` inclusive, whether the payment is
+mature or immature. Return the full count even after a restart or
+while mining is stopped. On reorganization exclude detached blocks
+and apply the same rule to their replacements. No paging, lookback
+or template limit applies.
+
+For work/mining-templates show the latest 32 retained jobs in issue
+order filtered by payout, with truncation indicated. Keep at most
+256 template records in memory.
 Repeated ranges for one template and authority
 share the unfinished job. Check survival of the parent and mined
 block against the current head. Show forfeited producer and author
@@ -1478,7 +1672,7 @@ H exam/post                  56
 H exam/open                  57
 ```
 
-For policy 2 add these two human CLI rows only.
+For the founding safety profile retain these two human filing rows.
 
 ```text
 H safety/commit(submit:Submit,action:Wire<Action>) → Id
@@ -1501,6 +1695,16 @@ both fees, two requests and the opening window. Queueing proves no
 inclusion. An explicit opening outside this paired flow still requires
 a trusted public disclosure review. Refiling changed bytes requires
 new approval.
+
+The [automatic report checks](contributor-loop.md#automatic-safety-reports)
+may prepare unsigned evidence privately. Keep `safety/preview` and
+`safety/prepare` on the human CLI. The training handle has no Master
+authority. No standing consent, dashboard, MCP, generic relay, batch,
+internal wallet task or dedicated node key authorizes automatic 58 or
+59 signatures. An independently authorized external sender originates
+its own transactions under 11 §2.2. Peer receipt of already signed
+transactions grants no caller access to that sender. Do not add a
+signing or submission row. Neither the session mask nor the wire changes.
 
 Unique transfers require H even at tag 0. Keep VM actions 40 and 41
 disabled. The H guard still applies to contract deployment. For other
@@ -2081,9 +2285,13 @@ Apply the strictest role to the request and all sole-action limits.
   keep their existing deadlines and burns visible. A different
   win can make this attempt stale. Expiry or transition ends it. Never
   silently rebase, re-sign or substitute another window.
-- For policy 2 retain the direct work/commit and work/reveal schemas
-  with signed version 8 records. Require the human path for the
-  separate pledge, repair submission and protected opening disclosure.
+- For the founding safety profile retain the direct work/commit and
+  work/reveal path with signed version 8 records. Under
+  [16](16-safety.md#edit-claim-and-wallet-review) an installed author
+  session with 47, 48 and 49 may pledge, commit and reveal, including
+  a repair, without another human step. A Master pledge and its repair
+  submission require the human path. No MCP pledge, repair submission
+  or protected opening disclosure.
   Show author and sponsor, exact burn, pledge, omission and acceptance
   return dates, private payload binding, mode, possible forfeiture,
   installment dates and stale-prediction risk alongside the trial,
@@ -2103,7 +2311,12 @@ hashes. The version 1 `policy.json` holds optional payout and grants.
 Each binds principal, network, fork and ledger account to distinct
 work and filing IDs, requests, expiry, fees, device_millis and
 optional build_payload, opening_millis, bounty and period. Revising
-original ceilings requires newly approved IDs. With period (blocks,
+original ceilings requires newly approved IDs. Dedicated training
+grants also accept `objectives` and `reporter` under the
+[work selection](contributor-loop.md#work-selection) and
+[reporter authority](contributor-loop.md#reporter-authority) rules.
+The latter binds accounting and an independent sender. It supplies
+no wallet permission. With period (blocks,
 chosen by the person) requests, fees and device_millis are an
 allowance per period instead of a lifetime total: at the first head
 of each period record the grant's usage in `periods.json`, one entry
@@ -2118,8 +2331,12 @@ The optional bounty grant gives id, key_id, requests, expiry, fees
 and spend. Wallet relay and bounty operations use only the applicable
 payout and bounty policy. An absent policy supplies neither.
 
-work/build takes the approved `build-<payload>.nbe` under the inert
-profile only. Require an inline script recipe with no external data,
+For dedicated standalone grants apply the [work switches](contributor-loop.md#work-selection),
+[verified build](contributor-loop.md#verified-local-build) and
+[filing gates](contributor-loop.md#evaluation-and-filing). For fetched
+transform 2 also apply [fetched input limits](#fetched-input-limits).
+For other grants work/build takes the approved `build-<payload>.nbe`
+under the inert profile only. Require an inline script recipe with no external data,
 probes or log. For work/agent-start allow inert or an explicitly
 reviewed profile runnable by the principal under §7. Apply its
 admission, debit, isolation and drain rules. Refuse unlisted or
@@ -2132,8 +2349,18 @@ An enrolled or locally held turn gives busy. Before drawing salt
 require an approved opening_millis no larger than device_millis.
 Absence requires human action. Insufficient time after usage and holds
 gives limit-exceeded. Draw fresh salt, bind the hiding hash, enforce
-the record bound and try at most 2^22 stamps. Exhaustion gives
-limit-exceeded. A retry draws fresh salt. Sign and spend nothing.
+the record bound and try stamps under the live rules within the
+remaining approved work and time. Retain the 2^22 attempt limit for
+the inert profile. Exhaustion gives limit-exceeded. A fresh
+preparation draws fresh salt. With `sign`
+absent or false return null commit and authority and sign nothing.
+With `sign=true` use only the authorized installed session. Return
+the signed commitment reference and exact authority suffix. Recover
+the same durable intent on retry. For the dedicated grant require
+`sign=true` and the current bound gate before signing. For work/reveal
+accept exactly the opening and payload pair or the commitment ID
+alone with its protected handoff and installed session. Both require
+the filing budget and full checks. No extra signing authority follows.
 An explicit expected predicted parent is signed into the core before
 stamping and saved with its opening. repair_only requires one; a
 prediction other than the checked model at the head cannot land at
@@ -2143,12 +2370,14 @@ opens with zero signals, so it files without a person.
 Durably replace the one prepared record per principal under 12 §2
 before replying. Show CommitPrepared including exact core, initial
 rule requirement, stamp, rebase and register_by=c. Never return the
-salt. A new preparation supersedes any older unfiled core. For
+salt. For the dedicated service retire an older preparation only after
+[reconciliation](contributor-loop.md#node-refusals) proves it unexposed.
+Otherwise a new preparation supersedes an older unfiled core. For
 work/commit supply prepared and authority together or omit both for
 an externally provisioned commitment. Append only the counted
 AuthorityContent and sponsor flag to the prepared core on earlier
 profiles. Policy 2 requires the complete signed 06 record including
-the independent Master risk_auth. Require
+the independent risk_auth authorized under 16. Require
 commit to identify the resulting signed bytes and length. Recheck
 grammar, trial, turn and producer preview.
 
@@ -2185,6 +2414,269 @@ A duplicate active enrollment or disclosure for the principal gives
 filing-in-progress before a second reservation (HTTP 409, CLI exit 3).
 For either code
 consult work/release-status by signed commitment ID.
+
+### Local edit size
+
+Apply one size calculation to inert and verified builds, import,
+work/check-local, preparation, enrollment and protected opening on every
+platform. The JSON limit covers envelopes and references. No fixed local
+byte constant applies to the referenced EditPayload. For L exact encoded
+bytes require all three conditions together.
+
+* L fits the checked 04 PayloadBytes and remaining 06 PayloadBudget,
+  block and package space. For a prospective start use the selected
+  checked point as anchor and price the edit alone. For an existing
+  trial use its frozen terms and the 06 landing minima on the checked
+  parent. Apply the one-unit test for zero-bond production. Repeat
+  on the actual prefix. A withdrawal of capacity cannot change the
+  signed length, authorize a substitute or erase a disclosure duty.
+* Peak storage fits the operator's remaining storage allowance and
+  available space on each volume. Include staging, retained inputs,
+  jobs, outstanding duties, both sides of atomic replacement, protected
+  records, sealing overhead, temporary files and scratch.
+* Peak memory fits the configured and currently available memory after
+  reservations. Include simultaneously live inputs and copies, decoded
+  arrays, application and scoring workspace, output and sealing buffers.
+  Stream reads, hashing and writes in bounded chunks. Reserve any
+  unavoidable full buffers before allocating. A streaming transfer need
+  only reserve its actual working set.
+
+Use the tighter applicable host, grant and job allowances. Check before
+debit or allocation and again at execution, publication and reopening.
+Use checked u128 counts and 00 scaled comparisons. Check u64 lengths,
+host conversions, offsets and sums before use. Verify a pinned private
+file's length, exact EOF, owner digest, declaration and receipt scope.
+Reject a changed file or point. The protected portion takes exactly
+`32 + 8 + L` bytes. Account for the prepared record's header, review,
+core and any signature separately. Never subtract framing from the
+network payload allowance. Keep independent bounds on proofs, metadata,
+reviews, recipe inputs and JSON. Preserve prior durable records on failure.
+
+Report an oversized encoded payload as `too-large`, a local reservation
+shortfall as `limit-exceeded` and unavailable measurements as `unavailable`.
+Keep size, resource and validity failures distinct. Retain the checked
+point, lengths and limiting resource in private diagnostics. Disclose
+no payload contents or protected fields. This local policy changes no
+wire encoding, registration rights or validation limits.
+
+### Live edit capacity
+
+`work/edit-capacity` returns one private, unpaged estimate for
+[unattended inspection](contributor-loop.md#edit-size-and-delivery).
+Require the scoped standalone CLI and its live dedicated training grant.
+Match `work` and `filing` to that grant's two IDs for the attached
+principal and domain. Derive the self-paying account and eligible installed
+session as for preparation. Never select another principal by ID. The
+read signs nothing, creates no job, reserves nothing and debits nothing.
+Keep the result out of public metrics and the default read allowlist.
+
+Under admission pin the published checked head equal to `at`, its replay
+state, active rules, Pool, parameters, layout and 02 Release. Take the
+grant, usage, holds, delivery route and [local sample](12-node.md#6-capacity-planning)
+in that view. Apply §4 lifetime or period ceilings with the registered
+IDs. Recheck publication and authority before returning. Use
+`wrong-branch` for a different point (including a replacement at equal
+height), `not-found` for no next trial, `missing-data` for missing history,
+`unverified` for inconsistent bindings and §1 access and resource errors.
+Return no partial document. Use `unsupported` for a profile without these
+prices, including the scheduled policy 1 bands.
+
+Return `version` 1 and `phase` `"next"`. Set `point=at`, `rules` to the
+effective RuleSet hash and `release` to **164 lowercase hex digits** of
+the entire 82-byte NBE Release for that point, including its manifest ID.
+Resolve the 06 trial opening on anchor A = point. Price one registration
+alone in its group. Separately price the edit alone with P = A, no
+other proposal members, tips or coverage page. This registration
+preflight promises no place, backing or terms at
+the future landing. Apply [Local edit size](#local-edit-size) and
+`work/check-local` to the actual build, then recheck the signed lengths,
+route, funds and all live and frozen limits at their prescribed phases.
+
+Use the four `capacity.next.<axis>.coefficient` and `.exponent` pairs of
+`compute/budget` at A, derived directly on this pin. For `score`, `data`,
+`positions` and `registration` use 06 ScoreUnit (raw work), PayloadUnit
+(bytes), PositionUnit (positions) and Registrations (records)
+respectively, each positive, with its own delivered exponent through A.
+Write S, D, Pn and R for the four **multipliers**
+`2^exponent` alone. Compute limits mathematically under 00, including
+division and minima before projection. Emit an allowance above u128 as
+`2^128−1` for comparison with representable charges. Preserve the exact
+pairs, wire widths and checked arithmetic on actual sizes and costs.
+
+The following tables define the closed `EditLimits` and `EditPrices`
+objects. All fields are required. Use A (unsigned decimal strings)
+unless marked U, N or B under §1. Bytes include NBE framing except
+where the owning format counts content only.
+
+| EditLimits fields | Inclusive allowance for each field |
+|---|---|
+| `payload_bytes`, `block_payload_bytes` | 06 PayloadUnit × D per payload and remaining in the block respectively |
+| `values` | floor((PayloadUnit × D) / 4) F words including factors and scales |
+| `products`, `block_products` | 06 ProductUnit × D per edit and remaining in the block respectively |
+| `cells`, `structural_cells`, `rank` | 04 Cells, StructuralCells and Rank respectively × D. Encoded rank still fits u32 |
+| `operations`, `uses`, `declaration_bytes` | 04 Operations, Uses and DeclarationBytes respectively × R |
+| `declared_uses` | Same as `uses`. 06 Registration and admission step 6 gives no additional Use allowance |
+| `positions`, `raw_bytes` | 06 PositionUnit × Pn and that many × 2 × 262144 bytes under 02 |
+| `recipe_bytes`, `data`, `requests` | 04 RecipeBytes, Data entries and Requests IDs, unscaled |
+| `text_bytes`, `locator_bytes`, `settings_bytes`, `ref_bytes` | 04 TextBytes, LocatorBytes, SettingsBytes and RefBytes, unscaled |
+
+| EditPrices fields | Value at the pin |
+|---|---|
+| `policy` (U), `start` (N), `trial` (N) | Pool.policy, a = point.height + 1 and j from 06 Trials |
+| `slots` | 06 delivered landing slots at A with the 16 work and byte divisors where applicable. Enforce Winners × R separately |
+| `registration_slots`, `registration_bytes` | Registrations × R and RegistrationBytes × R for (a,a), including the separate group count in the byte budget |
+| `authority_bytes`, `reveal_bytes` | Unscaled 06 AuthorityBytes per content and RevealBytes per signed opening |
+| `commit_overhead_bytes`, `registration_overhead_bytes` | Signed commitment outside the declaration, then that amount plus the minimal count for one record |
+| `commit_bytes`, `signed_commit_bytes`, `signed_reveal_bytes` | Effective signed record ceiling, bounded commitment and bounded Reveal lengths below |
+| `header_bytes`, `header_limit` | Encoded header including any MiningProof, and 06 HeaderBytes |
+| `body_bytes`, `body_limit`, `block_limit` | Framed body bound, 06 BodyBytes and BlockBytes for this preview |
+| `coverage_bytes`, `coverage_limit`, `package_overhead_bytes` | Zero supplement used, independent PayloadBudget for a 16 supplement (zero without that format), zero detached bytes besides this payload |
+| `historical_service`, `historical_job`, `promised_work` | Raw work V, B and promised(A) below |
+| `forward_limit`, `regular_work_remaining`, `total_work_remaining` | Raw work budget(S,A), regular budget and ScoreBudget respectively. All three coincide for this sole preflight |
+| `auxiliary_work`, `uncovered_tests` | Zero auxiliary work in this projection and the maximum eligible tail, CoveragePage tests under 16 (zero without permanent tests) |
+| `zero_bond` (B), `unbonded_work` | Whether to apply the additional full-replay test, and active 06 UnbondedBudget in raw work |
+| `base_burn`, `use_burn`, `growth_burn` | 07 CommitBase, CommitUse per explicit Use and CommitStructure once for any changes, in base units |
+| `free_start` (N), `free_trial` (N), `pledge` | 07 Maturity height, FreeTrial index and 16 AuthorPledge in base units (zero only without the pledge rule) |
+| `fee_remaining`, `spend_remaining`, `funds_available` | Base units available for burn, gross debit and self-payment respectively |
+| `producer_direct` (B), `pending_bytes`, `pending_commit_bytes` | Checked direct delivery, 11 §2.2 whole Pending bound and class 1 commitment field bound |
+| `memory_remaining` (A), `storage_remaining` (A), `device_millis_remaining` (N) | Usable memory and storage in bytes and device time in milliseconds under 12 §6 |
+| `growth_cells`, `growth_cells_per_tick` | Positive 04 GrowthCells and GrowthCellsPerTick, unscaled cells and cells per gain tick |
+| `gain_demand`, `author_award_if_sole_accepted` | 06 demand in 05 ticks and the sole ordinary author's pool in base units at P = A |
+
+**Framing and delivery.** Bound the selected session's proofs by 08 §3
+and 09 §1 without signing. Include each Authority length prefix. For
+16 reserve 261 core bytes outside the declaration, 32 each for bounty
+and expected, author and separate risk authorities and one absent
+sponsor tag. The Reveal takes 230 plus the counted author authority.
+For policy 0 use its 244-byte base and omit risk authority. Check each
+unscaled cap. Count the 06/16 header and body with the bounded Reveal,
+Accepted fields, active DelayProof, all options and list counts and the
+maximum row bytes for one comparison (16 reserves 84672 bytes plus
+the list count). For BodyBytes use BodyBase plus 1048576 × S
+plus each group open at a with its own frozen
+RegistrationBytes allowance. BlockBytes adds HeaderBytes and PayloadBudget.
+Add the candidate payload once to header plus body for block size and
+once to body alone for the u64 package. Reprice at the real landing,
+including any page, its separate allowance and all other members.
+
+Set `producer_direct` only for a checked local producer path that can
+take both durable records and the released payload. Otherwise require
+an available 11 §2.2 route or return `unavailable`. Use the actual
+kind 74 bounds (4194304 and 1048576 bytes). Set `commit_bytes` to
+CommitBytes × R, tightened to the one-unit record ceiling when required
+and to `pending_commit_bytes` on relay. Set `signed_commit_bytes`
+to the smaller of this ceiling and `declaration_bytes` plus commitment
+overhead. This bound applies only after testing the candidate's actual
+declaration plus overhead against `commit_bytes`. On relay check both
+Pending frames, including counts, proof and detached bytes, before filing.
+
+**Work.** Use [16 Capacity](16-safety.md#capacity) for policies 2 and 3.
+Take V = max(L + J(32767)) over installed releases and B = max(L + A(X))
+over installed and accepted intermediate endpoints through the pin,
+excluding unelected pages. Use the 05 maximum reservation plus eight
+03 safety jobs for p, including under policy 3. Price actual panels with
+their own quotas. For policy 0 use 06 service(A), B = 0 and its original
+panel and slot rules. Take the greatest unsettled, unrevealed bounty
+test cost still promised at a, zero for an empty set. The forward
+ceiling is `max(ScoreUnit × S, keep(P), promised_work, 3 × B)` with
+the active keep formula at P = A. Charge each performed auxiliary job
+once. Reserve the tail on the child. Check the actual gap against the
+exact child's passing prefix in the parent and the post-transaction
+roster. A gap above CoveragePage fails even with a simultaneous page.
+
+Use `zero_bond=true` unless the selected producer has a matching
+configured key and grant with 07 required principal free both in the
+parent and after transactions for this projection. Neither relay nor
+a balance alone proves this. When `zero_bond` is true, set
+`one_unit_limits` to the complete EditLimits calculation with all four
+multipliers one. Intersect field by field and repeat the 06 single
+comparison, admission, framing, work and forward tests at one unit.
+Otherwise return null. Always retain the live scales and limits.
+
+**Money.** Waive only burn when `start <= free_start` or
+`trial >= free_trial`. Use the filing fee remainder and any tighter
+applicable fee budget. For gross burn plus pledge use the selected
+session's remaining 08 ring at a under 16 Pledge and authorization and
+any tighter gross allowance. Check separate principal caps against the
+pledge. Take spendable funds in the start preview after due events
+and before registrations or transactions. Deduct other outstanding
+claims once from each applicable balance or allowance. Exclude current
+mint, immature, held and promised funds. Compute 07 reward for the next
+ordinal on A's monetary state before child events. Subtract the producer
+cut and applicable safety allocation. Display demand and award only
+for an ordinary improvement. Standalone repair has no block demand or
+ordinary award. Keep any repair order separate.
+
+### Fetched input limits
+
+Only a dedicated standalone `provision:"fetched"` grant can set
+`fetch_limits` in `training/policy.json`. This private object contains
+exactly `output_bytes,ratio,record_bytes,depth` as positive u64 integers.
+Pin it to both grant IDs. Omission preserves old grants byte for byte
+and gives no authority for [transform 2](contributor-loop.md#verified-fetched-transforms).
+For that transform require the same fields in `review.budget.fetch_limits`,
+each no greater than the approved value. Use the tighter configured
+and reviewed limits, including any lower live host ceilings. No fixed
+product-wide expansion limit, implicit unlimited setting, new public
+argument, operation, recipe field or consensus parameter applies.
+
+1. For one preparation or verification operation start a shared
+   remaining output allowance B at `output_bytes`. Charge every pass
+   over version 2 files, including repeated reads for held-out and
+   training, even for shared objects. Keep physical reads and rereads
+   separately within `read_bytes` on the node. Apply existing review,
+   storage, deadline, memory and active 04 RefBytes bounds to their
+   respective objects. An intermediate stream need never fit in RAM.
+2. With R equal to `ratio` and C the checked stored file length, allow
+   at most `min(B, R × C)` decoded bytes for this pass. Charge each
+   decoded byte against B once before passing it on, including ignored
+   data. Never restart the file allowance at a member boundary. Also
+   require each completed member's output to fit R times its actual
+   compressed length including framing, excluding read-ahead. For
+   Parquet charge both `page_bytes` and `decoded_bytes` to the file
+   and B, including repeated dictionary values. Check each projected
+   page's uncompressed body against R times its stored body length
+   before allocating and check actual sizes on decode. Use checked
+   u128 products and sums and check conversions before use. No
+   division, rounding, saturation or trust in declared output sizes.
+3. Bound each emitted name plus text in UTF-8 bytes by `record_bytes`.
+   Independently apply the same bound to each decoded text file,
+   JSON line (excluding LF), array item or XML page (first through
+   last byte of the item or element), and individual projected
+   Parquet value, even when skipped. Bound nesting by `depth`, counting
+   open XML elements or JSON arrays and objects from one. Check counts,
+   header and footer lengths, dictionary and page sizes and parser
+   workspace before allocation. Reserve any necessary whole record
+   before tokenization. Never split or truncate a record to fit.
+4. Apply [live resource checks](#local-edit-size) before debit, on
+   execution and throughout replay. Limit each decoder call to remaining
+   allowances and currently reserved free output buffer space. At a
+   boundary allow a bounded end check to distinguish exact EOF from
+   excess output. Reserve decoder state, parser stacks, name and
+   exclusion sets, tokenization, indexes and scratch together. Check
+   stop, deadline, available memory and volume space between bounded
+   reads, decode steps and writes, including while skipping. Charge
+   temporary storage and remove incomplete output on failure. Never
+   publish a prefix or replace an intact generation on refusal.
+
+Use the following local classifications. Preserve the existing §1
+codes on the interface and in failed jobs. Record only the stage,
+reason, counts and limiting resource privately. Never echo data,
+paths, headers, parser diagnostics or private pins.
+
+| Condition | Local result and interface code |
+|---|---|
+| Invalid framing, checksum, encoding, syntax, record shape or trailing bytes | `malformed` locally, `unverified` on the interface |
+| Input, record, nesting, ratio or expanded output exceeds its configured size bound, or a size is unrepresentable | `too-large` |
+| Valid size but insufficient live reservation, read, storage, memory or time budget | `limit-exceeded` |
+| Required measurement fails, local I/O fails or an implementation of an admitted codec is unavailable | `unavailable` |
+| Unknown transform or deliberately excluded format feature | `unsupported` |
+
+Retain `unverified` for a digest or derivation mismatch,
+`permission-denied` for an inactive approval or missing authority and
+`stale-reference` for a changed generation. Preserve explicit stop
+and cancellation handling. Apply [node refusals](contributor-loop.md#node-refusals)
+without inferring a cause from free text.
 
 ## 5. Dashboard
 

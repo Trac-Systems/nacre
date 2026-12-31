@@ -39,7 +39,7 @@ use super::{
     human_tx::{Pending, TxClass, openings, relayable, safety, tx_facts},
     manifest::schema::Code,
     network::Network,
-    training_host::{Landing, local_landings, local_registrations, opening_fields, preview_payout},
+    training_host::{Landing, local_registrations, opening_fields, preview_payout},
 };
 
 /// The Hello kind of a pending signed item.
@@ -48,7 +48,7 @@ const VERSION: u16 = 1;
 /// Signed transaction bytes, as the 13 SignedTx owner bounds them.
 const TX_BYTES: usize = 196_608;
 /// Signed commitment bytes.
-const COMMITMENT_BYTES: usize = 1_048_576;
+pub(super) const COMMITMENT_BYTES: usize = 1_048_576;
 /// Signed opening bytes, as the 9 Reveal owner bounds them.
 const REVEAL_BYTES: usize = 262_144;
 const OBJECT_BYTES: usize = PENDING_BYTES as usize;
@@ -75,6 +75,44 @@ const PART_TIMEOUT: Duration = Duration::from_secs(5);
 const BACKOFF: Duration = Duration::from_secs(30);
 const BACKOFF_PEERS: usize = 1024;
 
+fn count_bytes(length: u64) -> u64 {
+    u64::from((u64::BITS - length.leading_zeros()).div_ceil(7).max(1))
+}
+
+fn pending_bytes(fields: &[u64]) -> Result<u64, Code> {
+    let length = fields
+        .iter()
+        .try_fold(3u64, |total, length| total.checked_add(*length));
+    length
+        .filter(|&length| length <= PENDING_BYTES)
+        .ok_or(Code::TooLarge)
+}
+
+pub(super) fn commitment_bytes(signed: u64) -> Result<u64, Code> {
+    if signed > COMMITMENT_BYTES as u64 {
+        return Err(Code::TooLarge);
+    }
+    pending_bytes(&[count_bytes(signed), signed])
+}
+
+/// Count the complete pending opening without allocating its detached bytes.
+pub(super) fn opening_bytes(reveal: u64, segments: u64, payload: u64) -> Result<u64, Code> {
+    if reveal > REVEAL_BYTES as u64 || payload > PENDING_BYTES {
+        return Err(Code::TooLarge);
+    }
+    let hashes = segments.checked_mul(32).ok_or(Code::TooLarge)?;
+    pending_bytes(&[
+        count_bytes(reveal),
+        reveal,
+        3 * 32 + 3 * 8,
+        2,
+        count_bytes(segments),
+        hashes,
+        count_bytes(payload),
+        payload,
+    ])
+}
+
 /// One pending signed item: `Pending = v, class:u8, fields` (11 §2.2).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum Item {
@@ -100,6 +138,7 @@ impl Item {
                 bounded::<TX_BYTES>(raw)?.encode(&mut out);
             }
             Self::Commitment(raw) => {
+                commitment_bytes(raw.len() as u64)?;
                 1u8.encode(&mut out);
                 bounded::<COMMITMENT_BYTES>(raw)?.encode(&mut out);
             }
@@ -108,6 +147,11 @@ impl Item {
                 proof,
                 payload,
             } => {
+                opening_bytes(
+                    reveal.len() as u64,
+                    proof.delay.ends().len() as u64,
+                    payload.len() as u64,
+                )?;
                 2u8.encode(&mut out);
                 bounded::<REVEAL_BYTES>(reveal)?.encode(&mut out);
                 proof.anchor.encode(&mut out);
@@ -287,6 +331,10 @@ pub(super) struct Pool {
     checked: Option<Hash>,
     /// The transport child generation the announcement sets belong to.
     generation: u64,
+    /// Encoded class 0 items this process originates for its own external
+    /// sender, as the sender last published them. They travel as local
+    /// items: checked on every head and announced to every relay peer.
+    origin: Vec<Vec<u8>>,
 }
 
 impl Pool {
@@ -519,6 +567,7 @@ impl Pool {
                 proof,
                 signed: reveal,
                 payloads: BTreeMap::from([(h(HashContext::EditPayload, &payload), payload)]),
+                memory: None,
             });
         }
         landings
@@ -569,6 +618,11 @@ pub(super) fn check(node: &Node, pin: &ReadPin<'_>, item: &Item, others: &[&[u8]
             let Ok(facts) = tx_facts(raw, pin) else {
                 return Verdict::Invalid;
             };
+            // Node-local upgrade policy: a paused node neither stages nor
+            // forwards exam posts. Blocks carrying them still validate.
+            if !super::exam_pause::carries(super::exam_pause::paused(), facts.class) {
+                return Verdict::Drop;
+            }
             if facts.domain != (at.network, at.fork)
                 || facts.valid_until < next
                 || !pin.history_matches(facts.id).is_empty()
@@ -759,7 +813,7 @@ fn local_items(node: &Node, pin: &ReadPin<'_>) -> Vec<Item> {
         .into_iter()
         .chain(safety::training::pending(&node.2, pin).unwrap_or_default());
     items.extend(registrations.map(|(_, signed)| Item::Commitment(signed)));
-    for landing in local_landings(node, next).unwrap_or_default() {
+    for landing in Landing::local(node, next, true).unwrap_or_default() {
         let Some(payload) = landing.payloads.into_values().next() else {
             continue;
         };
@@ -787,8 +841,13 @@ pub(super) fn refresh(node: &Node, network: &Network, local: bool) -> bool {
     if pool.checked != Some(head) || !(local || moved) {
         return moved;
     }
+    let originated = pool
+        .origin
+        .iter()
+        .filter_map(|bytes| Item::decode(bytes).ok());
     let items: Vec<(Hash, Item)> = local_items(node, &pin)
         .into_iter()
+        .chain(originated.collect::<Vec<_>>())
         .filter_map(|item| Some((item.owner(&pin)?, item)))
         .collect();
     let current: HashSet<Hash> = items.iter().map(|(owner, _)| *owner).collect();
@@ -816,6 +875,22 @@ pub(super) fn refresh(node: &Node, network: &Network, local: bool) -> bool {
         }
     }
     moved
+}
+
+/// Replace the items this process originates for its own external sender
+/// with `items`, the encoded pending items it published on the current
+/// head. Only class 0 signed transactions are accepted; they enter the
+/// pool on the next refresh under the same checks as every local item,
+/// and an item the sender no longer publishes leaves it then.
+pub(super) fn originate(network: &Network, items: Vec<Vec<u8>>) -> Result<(), Code> {
+    if items
+        .iter()
+        .any(|bytes| !matches!(Item::decode(bytes), Ok(Item::Tx(_))))
+    {
+        return Err(Code::InvalidArgument);
+    }
+    network.relay_pool().origin = items;
+    Ok(())
 }
 
 fn staged_txs(pool: &Pool) -> Vec<Vec<u8>> {

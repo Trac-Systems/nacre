@@ -21,6 +21,19 @@ pub(super) fn price(manifest: &Manifest, items: &[WorkItem]) -> Result<u128> {
     Ok(WorkCost::new(manifest.config())?.cost(items, manifest.stats().encoded_bytes)?)
 }
 
+/// Checked terms for one prospective tag on the selected publication.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BountyTagCheck {
+    pub id: Hash,
+    pub record: Hash,
+    pub landing: u64,
+    pub work: u128,
+    pub compatible: bool,
+    pub eligible: bool,
+}
+
+pub(super) const WORST_TEST: [WorkItem; 1] = [WorkItem::Loss { length: 4096 }];
+
 pub(super) fn post_tags(
     env: &Environment,
     order: &BlockHistory,
@@ -29,7 +42,6 @@ pub(super) fn post_tags(
     models: &[Manifest],
     journal: &mut HeightJournal<'_>,
 ) -> Result<()> {
-    let worst = [WorkItem::Loss { length: 4096 }];
     let mut reserved_by_bounty = BTreeMap::new();
     for (i, award) in awards.iter().enumerate() {
         let Some(id) = award.bounty else { continue };
@@ -54,15 +66,15 @@ pub(super) fn post_tags(
                         historical_rules(order, tag)?;
                         for id in [tag.before, tag.after] {
                             total = total
-                                .checked_add(price(&load(env, id)?, &worst)?)
+                                .checked_add(price(&load(env, id)?, &WORST_TEST)?)
                                 .ok_or(Failure::Invalid("bounty reserve overflow"))?;
                         }
                         Ok(total)
                     },
                 )?,
             };
-        let before_work = price(before, &worst)?;
-        let after_work = price(after, &worst)?;
+        let before_work = price(before, &WORST_TEST)?;
+        let after_work = price(after, &WORST_TEST)?;
         let reserved = prior
             .checked_add(before_work)
             .and_then(|total| total.checked_add(after_work))
@@ -158,7 +170,7 @@ fn live_bytes(test: &BountyTest, tags: usize) -> u128 {
 }
 
 /// Read a manifest within the replay allowance and keep its resident charge.
-fn load_live(
+pub(super) fn load_live(
     env: &Environment,
     id: Hash,
     memory: &mut Option<capacity::MemoryAllowance>,
@@ -182,13 +194,15 @@ impl Checks<'_> {
         &mut self,
         bounty: &BountyRecord,
         test: &BountyTest,
-        replay: Option<(&mut BlockBill, capacity::MemoryAllowance)>,
+        bill: Option<&mut BlockBill>,
+        memory: Option<capacity::MemoryAllowance>,
     ) -> Result<Option<Vec<i64>>> {
-        // 12 §6: in replay, admit the copied jobs, work items, pairs
-        // and gains before they are allocated and each manifest before it is
-        // read. The serial endpoint peak is checked against what remains.
+        // 12 §6: in replay and historical reads, admit the copied jobs, work
+        // items, pairs and gains before they are allocated and each manifest
+        // before it is read. The serial endpoint peak is checked against what
+        // remains before any endpoint is loaded.
         let tags = bounty.tags.as_slice();
-        let mut live = replay.as_ref().map(|(_, memory)| *memory);
+        let mut live = memory;
         if let Some(memory) = &mut live {
             *memory = memory.reserve(live_bytes(test, tags.len()))?;
         }
@@ -247,10 +261,15 @@ impl Checks<'_> {
         if work > bounty.terms.test_cost_units {
             return Ok(None);
         }
-        if let Some((bill, _)) = replay {
-            let memory = live.expect("replay allowance");
-            let mut reserved = *bill;
-            reserved.charge(Auxiliary::Bounty, Evaluation { work, check: local })?;
+        let reserved = bill
+            .as_deref()
+            .map(|bill| {
+                let mut reserved = *bill;
+                reserved.charge(Auxiliary::Bounty, Evaluation { work, check: local })?;
+                Ok::<_, Failure>(reserved)
+            })
+            .transpose()?;
+        if let Some(memory) = live {
             // Endpoints are opened serially beside the charged manifests,
             // jobs and results reserved above.
             let peak = manifests.iter().flatten().try_fold(0, |peak, manifest| {
@@ -258,6 +277,8 @@ impl Checks<'_> {
                 Ok::<_, Failure>(peak.max(bill::add(endpoint, scratch)?))
             })?;
             memory.check(peak)?;
+        }
+        if let (Some(bill), Some(reserved)) = (bill, reserved) {
             *bill = reserved;
         } else {
             let work = bill::add(self.work, work)?;
@@ -310,7 +331,7 @@ impl Checks<'_> {
         bounty: &BountyRecord,
         test: &BountyTest,
     ) -> std::result::Result<Option<Vec<i64>>, Error> {
-        let result = self.run(bounty, test, None);
+        let result = self.run(bounty, test, None, None);
         self.finish(result)
     }
 
@@ -321,7 +342,7 @@ impl Checks<'_> {
         bill: &mut BlockBill,
         memory: capacity::MemoryAllowance,
     ) -> std::result::Result<Option<Vec<i64>>, Error> {
-        let result = self.run(bounty, test, Some((bill, memory)));
+        let result = self.run(bounty, test, Some(bill), Some(memory));
         self.finish(result)
     }
 
@@ -345,4 +366,32 @@ fn historical_rules<'a>(order: &'a BlockHistory, tag: &BountyTag) -> Result<&'a 
     let block = order.block(tag.height).ok_or(Failure::Pending)?;
     require(block.header().rules == tag.rules, "bounty tag rules")?;
     Ok(block.parameters())
+}
+
+/// Reproduce gains when both the reveal and removal happened between
+/// consecutive settled snapshots. Use the same evaluator as transaction
+/// replay, with the original record's work ceiling and replay's memory
+/// admission against the capacity available to this read.
+pub(super) fn historical_gains(
+    env: &Environment,
+    order: &BlockHistory,
+    record: &BountyRecord,
+    test: &BountyTest,
+) -> Result<Vec<i64>> {
+    require(
+        test.valid_lengths() && record.terms.test_commitment == test.hash(),
+        "historical bounty test",
+    )?;
+    let mut checks = Checks {
+        env,
+        order,
+        budget: record.terms.test_cost_units,
+        work: 0,
+        local: 0,
+        local_failure: None,
+    };
+    let memory = capacity::MemoryAllowance::sample(env.capacity_source.as_ref())?;
+    checks
+        .run(record, test, None, Some(memory))?
+        .ok_or(Failure::Unverified)
 }

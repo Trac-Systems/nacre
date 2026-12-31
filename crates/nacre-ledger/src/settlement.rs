@@ -234,6 +234,20 @@ impl SettledLedger {
         self.issuance(true).map(|(_, subsidy, _, _)| subsidy)
     }
 
+    /// Reward pool for a sole ordinary author before the child's events.
+    pub fn next_author_award(&self) -> Result<u128, SettlementError> {
+        let reward = self.next_improvement_subsidy()?;
+        let pool = rewards::block_awards(reward, 0)?.authors;
+        let fund = self
+            .ledger
+            .safety_terms()
+            .map(|terms| rewards::bp(reward, terms.fund_bps))
+            .transpose()?
+            .unwrap_or(0);
+        pool.checked_sub(fund)
+            .ok_or(rewards::Error::Arithmetic.into())
+    }
+
     fn issuance(&self, carrying: bool) -> Result<(u64, u128, u128, bool), SettlementError> {
         if !carrying {
             return Ok((

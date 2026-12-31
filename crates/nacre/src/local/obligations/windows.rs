@@ -1,7 +1,5 @@
 //! One redo workspace per obligation, keyed by its canonical target name.
 
-use std::fs::File;
-
 use nacre_host::{
     publish::StorageAllowance,
     windows::{
@@ -172,38 +170,6 @@ fn check_length(key: bool, length: u64) -> io::Result<()> {
     }
     if length < (MAGIC.len() + 4 + 24 + 16) as u64 {
         return Err(invalid());
-    }
-    Ok(())
-}
-
-pub(super) fn read_buffers(file: &File, header: usize) -> io::Result<Vec<u8>> {
-    let overhead = (MAGIC.len() + 4 + 24 + header) as u64;
-    let length = file
-        .metadata()?
-        .len()
-        .checked_sub(overhead)
-        .ok_or_else(invalid)?;
-    let ciphertext = usize::try_from(length).map_err(|_| io::ErrorKind::OutOfMemory)?;
-    if ciphertext < 16 {
-        return Err(invalid());
-    }
-    check_buffers(header, ciphertext)?;
-    let mut bytes = Vec::new();
-    bytes
-        .try_reserve_exact(ciphertext)
-        .map_err(|_| io::ErrorKind::OutOfMemory)?;
-    bytes.resize(ciphertext, 0);
-    Ok(bytes)
-}
-
-pub(super) fn check_buffers(header: usize, ciphertext: usize) -> io::Result<()> {
-    let available = nacre_host::available_memory()?;
-    let bytes = (ciphertext as u64)
-        .checked_mul(2)
-        .and_then(|bytes| bytes.checked_add(header as u64))
-        .ok_or(io::ErrorKind::OutOfMemory)?;
-    if bytes > available / 8 {
-        return Err(io::ErrorKind::OutOfMemory.into());
     }
     Ok(())
 }

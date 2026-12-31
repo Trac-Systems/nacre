@@ -664,6 +664,14 @@ impl Window {
         Ok((Arc::clone(&row.raw), Arc::new(row.signed.clone())))
     }
 
+    pub(super) fn activity_registration(
+        &self,
+        id: Hash,
+    ) -> Result<(&[u8], &VerifiedCommitment, &CheckedDeclaration)> {
+        let row = self.entries.get(&id).ok_or(Failure::NotFound)?;
+        Ok((&row.raw, &row.signed, &row.checked))
+    }
+
     pub fn exam_trial(&self) -> ExamTrial {
         ExamTrial {
             anchor: self.attempt.anchor,

@@ -5,12 +5,14 @@ from pathlib import Path
 import sys
 import time
 import unittest
+from unittest.mock import patch
 
 LOOP = Path(__file__).resolve().parents[1]
 CONTRIBUTOR = LOOP.parent
 sys.path.insert(0, str(LOOP))
 
 from contributor_loop import daemon, sources, store
+from tests import node_net
 
 REQUIRED = ("NACRE_BIN", "NACRE_TEXT_TOKENIZER_DIR", "NACRE_TEST_SIDECAR_DEPS")
 
@@ -23,14 +25,21 @@ class RealTrainerTest(unittest.TestCase):
         sys.path.insert(0, str(CONTRIBUTOR / "trainer" / "tests"))
         sys.path.insert(0, str(CONTRIBUTOR / "data"))
         from common import markov_tokens
-        from devnet import Devnet, PRINCIPAL
+        from devnet import OPERATIONS, PRINCIPAL
         from prepare import Shard
 
-        net = Devnet()
+        net = node_net.Net(PRINCIPAL, OPERATIONS)
         self.addCleanup(net.close)
-        net.prepare()
+        info = net.prepare()
+        payout = list(bytes.fromhex(node_net.PAYOUT))
+        grant = {"principal": PRINCIPAL, "network": info["network"], "fork": 0, "account": payout,
+                 "work": [0x81] * 32, "filing": [0x82] * 32, "requests": 200, "expiry": 1000, "fees": 1000000,
+                 "device_millis": 600000, "opening_millis": 1000}
+        store.write_json(Path(net.data) / "training" / "policy.json",
+                         {"version": 1, "payout": payout, "grants": [grant]})
+        net.provision_training_session()
         net.seed()
-        net.start()
+        net.start(mining=False)
 
         root = Path(net.root)
         train = root / "prepared" / "train"
@@ -51,6 +60,7 @@ class RealTrainerTest(unittest.TestCase):
             "principal": PRINCIPAL, "provision": "builtin", "search": False,
             "signer": {"commit": ["/usr/bin/false"], "opening": ["/usr/bin/false"]},
             "env": env, "trainer_env": dict(env, OMP_NUM_THREADS="2", MKL_NUM_THREADS="2"),
+            "methods": ["gradient"],
             "caps": {"seconds": 45, "steps": 16, "memory_gb": 4},
             "min_attempt_seconds": 1, "plan_wait_seconds": 30, "evaluate_reserve_seconds": 40,
             "evaluate_seq_len": 16, "evaluate_windows": 4,
@@ -62,19 +72,17 @@ class RealTrainerTest(unittest.TestCase):
         ])
         sources.decide(loop.contributor, "markov", "approved")
 
-        loop.step()
+        hyper = {"lr": 0.01, "batch": 4, "seq_len": 16, "device": "cpu",
+                 "warmup": 0, "validation_windows": 4, "export": "replace"}
+        with patch.dict(daemon.plans.DEFAULT_HYPER, {"gradient": hyper}):
+            loop.step()
         training = loop.state["training"]
         self.assertIsNotNone(training, loop.paused_reason)
         attempt = Path(training["dir"])
         inspection = store.read_json(attempt / "inspection.json")
         self.assertEqual(inspection.get("profile"), "tiny", (attempt / "inspect.err").read_text())
         self.assertTrue(inspection["zero_model"])
-        request = training["request"]
-        plan = {"method": "gradient", "regions": ["embed_tokens.weight", "norm.weight", "lm_head.weight"],
-                "data": [{"source": "markov", "weight": 2.5}], "seed": 3,
-                "hyper": {"lr": 0.01, "batch": 4, "seq_len": 16, "device": "cpu",
-                          "warmup": 0, "validation_windows": 4, "export": "replace"}}
-        store.write_json(Path(config["steer"]["inbox"]) / f"plan-{request}.json", {"request": request, "plan": plan})
+        self.assertEqual(inspection["binding"]["rules"], store.read_json(attempt / "capacity.json")["rules"])
 
         deadline = time.monotonic() + 180
         while loop.state["training"] is not None and time.monotonic() < deadline:
@@ -86,7 +94,7 @@ class RealTrainerTest(unittest.TestCase):
         self.assertIsNone(loop.state["training"], logs)
         self.assertIsNone(loop.state["submission"], list(loop.journal.lines()))
         self.assertEqual(len(history), 1, logs)
-        self.assertEqual(history[0]["plan_source"], "steering", logs)
+        self.assertEqual(history[0]["plan_source"], "default", logs)
         self.assertEqual(history[0]["outcome"], "gate-failed", (history[0], logs))
         self.assertFalse(history[0]["submitted"])
         reply = store.read_json(attempt / "evaluate.out")
@@ -98,6 +106,6 @@ class RealTrainerTest(unittest.TestCase):
         self.assertEqual(bytes(policy["grants"][0]["build_payload"]).hex(), reply["payload"])
         recipe = store.read_json(attempt / "out" / "recipe.json")
         self.assertEqual(recipe["hyper"]["device"], "cpu")
-        self.assertEqual(recipe["data"][0]["weight"], 2.5)
+        self.assertEqual(recipe["source_model"]["binding"], inspection["binding"])
         self.assertEqual(history[0]["why"], "held-out set has 64 targets, needs 100000")
         print("Tiny CPU cycle: exact local check valid; held-out set has 64 targets, needs 100000; refused.", flush=True)

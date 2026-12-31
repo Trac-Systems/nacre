@@ -526,6 +526,18 @@ impl Auth {
         Ok(grant.expires_ms)
     }
 
+    /// Check a live handle, then the standing grants.json row of its
+    /// subject, for every named operation.
+    pub(super) fn authorize_standing(
+        &self,
+        id: &GrantId,
+        invoking: Invoker<'_>,
+        operations: &[&str],
+    ) -> Result<(), Code> {
+        let grant = self.live(id, invoking)?;
+        grants::check_standing(&self.config, &grant.subject, operations)
+    }
+
     pub(super) fn grant_status(&self, id: &GrantId) -> Result<Value, Code> {
         let grant = self.grants.get(id).ok_or(Code::Unauthenticated)?;
         Ok(super::daemon::object([

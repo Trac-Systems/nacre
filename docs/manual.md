@@ -378,7 +378,7 @@ by name. This grant covers everything the page can use in this build:
   "work/mining-status","work/mining-stop","work/mining-templates","work/my-edits",
   "work/parent-status","work/predicted-risk","work/release-status","work/results",
   "work/source-add","work/source-decide","work/training-control","work/training-history",
-  "work/training-status"]}
+  "work/training-reports","work/training-status"]}
 ```
 
 Leave out what the page should not do. Without the `wallet/send` line it shows balances
@@ -483,6 +483,17 @@ separate program. It and the node share the files `status.json`, `history.jsonl`
 and `control.json` in the `contributor` folder of the data directory. The folder and the files
 have to belong to your account, and nobody else may be able to write them.
 
+The trial the page shows comes from the loop, which names it when it signs an edit. That does
+not mean the edit arrived. The page shows a sending block, and Home an open submission, only
+once `work/my-edits` and `work/parent-status` have that edit in the checked chain.
+
+Results also shows **Safety reports**, the faults found in accepted edits, from
+`work/training-reports`. Each report has its state, the deposit at stake, the fees, what it
+earned and the block its proof is due by. A report that waits for approval appears here before
+any attempt exists. The deposit comes back unless the network finds no fault or the report runs
+out. The node reads these rows from `reports.jsonl` in the same folder and takes the
+fees, the outcome and the credits from its own checked chain.
+
 An agent may propose a data source, and you decide on it. A new entry waits as `pending`, also
 one you add yourself, and the loop trains only on entries you approved. The page asks before
 each decision and before it starts, stops or limits the training. The node takes a decision only
@@ -501,6 +512,22 @@ in `training/profiles.json`, both for the dashboard's principal. The page shows 
 profiles those are, what one run may use and what is left. The page lists the exam posts of
 its principal with their dates under Advanced, Test questions. A post is opened in the
 terminal with `nacre exam open-seal`.
+
+### Exam posting pause
+
+Exam posting is paused by default on this release until the network has upgraded. Earlier
+releases reject every block at the draw of a trial that holds an agreed exam opening, so a
+post can split nodes that have not upgraded. While the pause holds, this node's producer omits
+exam seals and openings (actions 56 and 57) from its own blocks, whether queued here,
+released on schedule or received from a peer, and its relay neither keeps nor forwards them.
+`nacre exam post`, `nacre exam prepare`, `nacre exam open` and `nacre exam open-seal` refuse
+with "Exam posting is paused on this node until the network has upgraded." Blocks from other
+producers that contain exam posts are still checked normally.
+
+Seals made before the pause stay pending. A deposit whose opening does not complete burns at
+its trial's landing height. `nacre exam posts` lists this wallet's posts. Once the network
+has upgraded, set `NACRE_EXAM_POSTING=resume` in the environment of both the node and the
+CLI to post again. Any other value, or none, keeps the pause.
 
 Advanced, Model files shows the address of the local Chat Completions endpoint when the node
 runs with `--openai-port`. Its key stays in the terminal: `nacre chat key`.
@@ -582,6 +609,27 @@ mining screens. The account selected for training and voting stays selected.
 block rate. The dashboard reads up to 400 earnings entries. If older entries
 remain, **Latest 400 entries** shows only the rewards in those entries. A
 total that cannot be determined from them is shown as **Not known**.
+
+**Blocks found** (`blocks_won` in `work mining-status`) counts the blocks in the
+selected chain that paid this account. It belongs to the chain and not to one run
+of the miner: a restart keeps it, and it reads the same with the miner stopped.
+If the network replaces one of these blocks, the count goes down. It goes up again
+if that block returns. **Interrupted searches** (`stale_work`) counts searches that
+ended early since mining was last started, because a new block came in, the work
+changed or mining stopped. It says nothing about who found the block.
+
+The speed (`hash_rate`) covers only time spent hashing. Its clock starts at the
+first completed hash of a search. Between two searches it is the speed of the one
+that just ended, and the next template starts without one. It is null while a search
+is set up and when the last reading is five seconds old. The page then says **Getting ready** or **No reading**, and the speed
+chart keeps a gap. A null is not a speed of zero. A miner that waits
+hashes nothing, and the chart shows that as zero.
+
+History lists attempts (`work mining-templates`). One block can have several, because
+the miner starts another one when there is something new to include. Only an attempt
+whose block is in the chain (`selected`) shows a payout and the block it can be spent
+from. The amounts of all other attempts are estimates. A `reversed` attempt had
+a block that the network replaced, and its reward is gone.
 
 `nacre mining run` runs the node and miner together. Stop a running node first, and save
 `{"version":1,"payout":"..."}` as `mining.json` in the `.nacre` folder of your home

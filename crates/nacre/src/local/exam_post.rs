@@ -22,6 +22,7 @@ use super::{
 };
 
 pub(super) fn prepare(data: Option<&Path>, input: &Value, json: bool) -> Result<ExitCode, Failure> {
+    super::exam_pause::check(super::exam_pause::paused(), None)?;
     let candidate = hash(input, "candidate")?;
     let launcher = approved(data)?;
     let result = with_wallet_archive(&launcher, |node, same_archive| {

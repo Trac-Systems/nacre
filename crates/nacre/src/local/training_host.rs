@@ -1,16 +1,19 @@
 //! Foreground training owners on the checked daemon publication.
 
 use std::{
+    fs::File,
     io,
+    io::Read,
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
     },
+    time::Instant,
 };
 
-use nacre_codec::Hash;
+use nacre_codec::{Hash, HashContext};
 use nacre_crypto::Net;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::{
     admit::{
@@ -29,6 +32,7 @@ use super::{
 
 pub(super) mod agents;
 pub(super) mod commit_operation;
+pub(super) mod edit_capacity;
 pub(super) mod enrollment;
 mod fixture;
 pub(super) mod opening;
@@ -36,23 +40,23 @@ mod period;
 pub(super) mod prepare;
 mod producer;
 pub(super) mod reveal_operation;
+pub(super) mod teacher;
 mod turn;
 pub(super) use turn::{Hold, Turn};
 
 pub(super) use enrollment::{commit, reveal};
-#[cfg(all(test, unix))]
-pub(super) use producer::produce_here;
 #[cfg(all(test, unix))]
 pub(super) use producer::produce_once;
 pub(super) use producer::{
     Decided, Landing, Request, first, local_landings, local_registrations, pin_trial,
     preview_payout, record_decisions, trial_rows, trial_target,
 };
+#[cfg(all(test, unix))]
+pub(super) use producer::{produce_empty_here, produce_here};
 #[cfg(test)]
 pub(super) use producer::{publish, trial_hold};
 
 const POLICY_BYTES: u64 = 256 * 1024;
-const MAX_INPUT: u64 = 16 * 1024 * 1024;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -62,7 +66,7 @@ struct PolicyFile {
     grants: Vec<Grant>,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Grant {
     principal: String,
@@ -81,6 +85,30 @@ struct Grant {
     #[serde(default)]
     opening_millis: Option<u64>,
     build_payload: Option<Hash>,
+    #[serde(default, deserialize_with = "present_teacher_methods")]
+    teacher_build: Option<Vec<teacher::Method>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_provision"
+    )]
+    provision: Option<teacher::Provision>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_fetch_limits"
+    )]
+    fetch_limits: Option<FetchLimits>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    rebase: bool,
+    #[serde(default, skip_serializing_if = "Objectives::all_enabled")]
+    objectives: Objectives,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_reporter"
+    )]
+    reporter: Option<Reporter>,
     bounty: Option<BountyGrant>,
     /// Blocks per allowance period, chosen by the person. With a period,
     /// `requests`, `fees` and `device_millis` apply to each period instead of
@@ -92,7 +120,130 @@ struct Grant {
     starts: [period::Start; 2],
 }
 
-#[derive(Clone, Deserialize)]
+fn present_teacher_methods<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Option<Vec<teacher::Method>>, D::Error> {
+    Vec::deserialize(input).map(Some)
+}
+
+fn present_provision<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Option<teacher::Provision>, D::Error> {
+    teacher::Provision::deserialize(input).map(Some)
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct FetchLimits {
+    output_bytes: u64,
+    ratio: u64,
+    record_bytes: u64,
+    depth: u64,
+}
+
+impl FetchLimits {
+    fn within(self, ceiling: Self) -> bool {
+        self.output_bytes <= ceiling.output_bytes
+            && self.ratio <= ceiling.ratio
+            && self.record_bytes <= ceiling.record_bytes
+            && self.depth <= ceiling.depth
+    }
+}
+
+fn present_fetch_limits<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Option<FetchLimits>, D::Error> {
+    use serde::de::Error as _;
+
+    let limits = FetchLimits::deserialize(input)?;
+    if [
+        limits.output_bytes,
+        limits.ratio,
+        limits.record_bytes,
+        limits.depth,
+    ]
+    .contains(&0)
+    {
+        return Err(D::Error::custom("fetch limits must be positive"));
+    }
+    Ok(Some(limits))
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+struct Objectives {
+    repair: bool,
+    bounties: bool,
+    safety_reports: bool,
+}
+
+impl Default for Objectives {
+    fn default() -> Self {
+        Self {
+            repair: true,
+            bounties: true,
+            safety_reports: true,
+        }
+    }
+}
+
+impl Objectives {
+    fn all_enabled(&self) -> bool {
+        self.repair && self.bounties && self.safety_reports
+    }
+}
+
+#[derive(Clone, Copy, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default, deny_unknown_fields)]
+struct FilingTerms {
+    repair_only: bool,
+    expected: Option<Hash>,
+    bounty: Option<Hash>,
+}
+
+impl FilingTerms {
+    fn is_ordinary(&self) -> bool {
+        *self == Self::default()
+    }
+
+    fn from_core(core: &nacre_rules::admission::CommitmentCore<'_>, repair_only: bool) -> Self {
+        Self {
+            repair_only,
+            expected: core.expected,
+            bounty: core.bounty,
+        }
+    }
+
+    fn validate(self) -> Result<(), Code> {
+        if self.repair_only && self.expected.is_none()
+            || self.bounty.is_some() && (self.repair_only || self.expected.is_some())
+        {
+            return Err(Code::InvalidArgument);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Reporter {
+    id: Hash,
+    account: Hash,
+    executable: Hash,
+    lane: u16,
+    expiry: u64,
+    requests: u32,
+    fees: u128,
+    principal_limit: u128,
+}
+
+fn present_reporter<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Option<Reporter>, D::Error> {
+    Reporter::deserialize(input).map(Some)
+}
+
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct BountyGrant {
     id: Hash,
@@ -189,6 +340,7 @@ pub(super) struct TrainingHost {
     inputs: Arc<AtomicU64>,
     /// The person's `models.json` as the node read it at start.
     models: Option<super::agent::Models>,
+    model_config: Option<Root>,
     /// Where each periodic grant's current period began.
     periods: period::Periods,
     /// Whether the training producer or a host miner makes blocks.
@@ -246,13 +398,19 @@ impl TrainingHost {
             agents: agents::Agents::new(),
             inputs: Arc::default(),
             models: None,
+            model_config: None,
             turn: Arc::default(),
         })
     }
 
     /// The model list the node read at start. Changing it takes a restart.
-    pub(super) fn with_models(mut self, models: Option<super::agent::Models>) -> Self {
+    pub(super) fn with_models(
+        mut self,
+        config: &Root,
+        models: Option<super::agent::Models>,
+    ) -> Self {
         self.models = models;
+        self.model_config = Some(config.clone());
         self
     }
 
@@ -313,9 +471,8 @@ impl TrainingHost {
     }
 
     /// Register every grant the policy holds for `net` and begin the period
-    /// of each periodic grant at the child of `head`. A grant whose terms
-    /// conflict with its registered ones does not stop the others; the first
-    /// such error is returned after all are tried. The node calls this at
+    /// of each periodic grant at the child of `head`. A conflicting revision
+    /// leaves its registered terms in place. The node calls this at
     /// start and at each published head, so a new grant needs no restart.
     pub(super) fn provision_at(
         &self,
@@ -325,7 +482,21 @@ impl TrainingHost {
     ) -> Result<(), Code> {
         let mut first = Ok(());
         if let Some(policy) = policy(self.root.as_ref())? {
+            let mut periodic = Vec::new();
             for grant in policy.grants.iter().filter(|grant| grant.matches(net)) {
+                match grant.bind_teacher(self.root()?, Some(journal)) {
+                    Ok(true) => {}
+                    Ok(false) => continue,
+                    Err(code) => {
+                        first = first.and(Err(code));
+                        continue;
+                    }
+                }
+                if let Some(blocks) = grant.period
+                    && grant.teacher_build.is_none()
+                {
+                    periodic.extend([(grant.work, blocks), (grant.filing, blocks)]);
+                }
                 let owner = Owner {
                     principal: grant.principal.clone(),
                     account: grant.account,
@@ -354,16 +525,22 @@ impl TrainingHost {
                             grant.original(filing),
                         )
                         .map_err(journal_error);
+                    let provisioned = provisioned.and_then(|()| {
+                        if let Some(blocks) = grant.period
+                            && grant.teacher_build.is_some()
+                        {
+                            period::advance_dedicated(
+                                self.root()?,
+                                journal,
+                                grant.limits(filing).grant.0,
+                                period::window(head, blocks),
+                            )?;
+                        }
+                        Ok(())
+                    });
                     first = first.and(provisioned);
                 }
             }
-            let periodic: Vec<_> = policy
-                .grants
-                .iter()
-                .filter(|grant| grant.matches(net))
-                .filter_map(|grant| grant.period.map(|period| (grant, period)))
-                .flat_map(|(grant, period)| [(grant.work, period), (grant.filing, period)])
-                .collect();
             self.periods
                 .advance(self.root.as_ref(), journal, head, &periodic)?;
         }
@@ -412,11 +589,18 @@ impl TrainingHost {
                     .find(|grant| grant.matches(net) && grant.principal == principal)
             })
             .ok_or(Code::HumanActionRequired)?;
+        if !grant.bind_teacher(self.root()?, None)? {
+            return Err(Code::PermissionDenied);
+        }
         if grant.period.is_some() {
-            grant.starts = [
-                self.periods.start(grant.work),
-                self.periods.start(grant.filing),
-            ];
+            let start = |id| {
+                if grant.teacher_build.is_some() {
+                    period::dedicated_start(self.root()?, id)?.ok_or(Code::HumanActionRequired)
+                } else {
+                    Ok(self.periods.start(id))
+                }
+            };
+            grant.starts = [start(grant.work)?, start(grant.filing)?];
         }
         Ok(grant)
     }
@@ -495,6 +679,102 @@ impl Grant {
     fn matches(&self, net: Net) -> bool {
         (self.network, self.fork) == (net.network_id(), net.fork_id())
     }
+
+    fn allows_teacher(&self, method: teacher::Method) -> bool {
+        self.teacher_build
+            .as_ref()
+            .is_some_and(|methods| methods.contains(&method))
+    }
+
+    fn provision_mode(&self) -> teacher::Provision {
+        self.provision.unwrap_or_default()
+    }
+
+    fn valid_teacher(&self) -> bool {
+        match &self.teacher_build {
+            None => {
+                self.provision.is_none()
+                    && self.fetch_limits.is_none()
+                    && !self.rebase
+                    && self.objectives.all_enabled()
+                    && self.reporter.is_none()
+            }
+            Some(methods) => {
+                !methods.is_empty()
+                    && methods
+                        .iter()
+                        .copied()
+                        .collect::<std::collections::BTreeSet<_>>()
+                        .len()
+                        == methods.len()
+                    && self.build_payload.is_none()
+                    && self.bounty.is_none()
+                    && (self.fetch_limits.is_none()
+                        || self.provision_mode() == teacher::Provision::Fetched)
+                    && self.opening_millis.is_some_and(|opening| opening > 0)
+            }
+        }
+    }
+
+    /// Keep the approved methods and ceilings attached to the same two IDs
+    /// across restarts and periods. Both IDs are claimed before provisioning.
+    fn bind_teacher(&self, root: &Root, provision: Option<&Journal>) -> Result<bool, Code> {
+        let expected = self
+            .teacher_build
+            .as_ref()
+            .map(|_| {
+                // Preserve the existing pin for the default and explicit teacher mode.
+                let mut canonical = self.clone();
+                if canonical.provision_mode() == teacher::Provision::Teacher {
+                    canonical.provision = None;
+                }
+                serde_json::to_vec(&canonical)
+                    .map(|raw| blake3::derive_key("nacre/local/teacher-grant/v1", &raw))
+                    .map_err(|_| Code::Internal)
+            })
+            .transpose()?;
+        let mut missing = Vec::new();
+        for id in [self.work, self.filing] {
+            let file = name("teacher-grant", id, "pin");
+            match (read_grant_pin(root, &file)?.as_deref(), expected.as_ref()) {
+                (Some(pinned), Some(expected)) if pinned == expected => {}
+                (None, None) => {}
+                (None, Some(expected)) => {
+                    let journal = provision.ok_or(Code::HumanActionRequired)?;
+                    if journal
+                        .metered()
+                        .map_err(journal_error)?
+                        .contains(GrantId(id))
+                    {
+                        return Ok(false);
+                    }
+                    missing.push((file, expected));
+                }
+                _ => return Ok(false),
+            }
+        }
+        for (file, expected) in missing {
+            match private::publish_new_durable(root, &file, expected) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    if read_grant_pin(root, &file)?.as_deref() != Some(expected) {
+                        return Ok(false);
+                    }
+                }
+                Err(error) => return Err(storage(error)),
+            }
+        }
+        Ok(true)
+    }
+}
+
+fn read_grant_pin(root: &Root, name: &str) -> Result<Option<Vec<u8>>, Code> {
+    match private::read(root, name, 32) {
+        Ok(bytes) if bytes.len() == 32 => Ok(Some(bytes)),
+        Ok(_) => Err(Code::Unverified),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(storage(error)),
+    }
 }
 
 fn policy(root: Option<&Root>) -> Result<Option<PolicyFile>, Code> {
@@ -504,12 +784,16 @@ fn policy(root: Option<&Root>) -> Result<Option<PolicyFile>, Code> {
     };
     let mut ids = std::collections::BTreeSet::new();
     let mut owners = std::collections::BTreeSet::new();
+    let mut authors = std::collections::BTreeSet::new();
     if policy.version != 1
         || policy.grants.iter().any(|grant| {
             grant.principal.is_empty()
                 || grant.requests == 0
                 || grant.expiry == 0
                 || grant.period == Some(0)
+                || !grant.valid_teacher()
+                || grant.teacher_build.is_some()
+                    && !authors.insert((grant.account, grant.network, grant.fork))
                 || grant
                     .opening_millis
                     .is_some_and(|opening| opening > grant.device_millis)
@@ -519,6 +803,12 @@ fn policy(root: Option<&Root>) -> Result<Option<PolicyFile>, Code> {
                 || !ids.insert(grant.filing)
                 || grant.bounty.as_ref().is_some_and(|bounty| {
                     bounty.requests == 0 || bounty.expiry == 0 || !ids.insert(bounty.id)
+                })
+                || grant.reporter.as_ref().is_some_and(|reporter| {
+                    reporter.account == grant.account
+                        || reporter.requests == 0
+                        || reporter.expiry == 0
+                        || !ids.insert(reporter.id)
                 })
         })
     {
@@ -541,34 +831,190 @@ fn optional_json<T: serde::de::DeserializeOwned>(
     }
 }
 
-fn input(root: &Root, prefix: &str, id: Hash, size: u64) -> Result<Vec<u8>, Code> {
-    if size > MAX_INPUT {
-        return Err(Code::TooLarge);
-    }
-    let bytes = private::read(root, &name(prefix, id, "nbe"), size).map_err(storage)?;
-    if bytes.len() as u64 != size {
-        return Err(Code::StaleReference);
-    }
-    Ok(bytes)
-}
-
 /// Whether the staged opening that a recorded decision permits the producer
 /// to consume is gone (13:924–929). Such a decision keeps its attempt
 /// consumed and is shown for operator review. Nothing restages it.
-pub(super) fn released_missing(
+pub(super) fn released_missing<D>(
     node: &Node,
+    pin: &nacre_order::node::ReadPin<'_, D>,
     review: &crate::training::reveal::Review,
 ) -> Result<bool, Code> {
-    match input(
-        node.13.root()?,
+    use nacre_order::{DrawInput, OrderParameters, node::Select};
+
+    let root = node.13.root()?;
+    let authority = nacre_ledger::AuthorityPolicy::from_table(pin.parameters())
+        .map_err(|_| Code::Unavailable)?;
+    let signed = match enrollment::read_signed(
+        root,
         "released",
         review.opening,
         review.signed_length,
+        authority.reveal_bytes as u128,
+        HashContext::Reveal,
     ) {
-        Ok(_) => Ok(false),
-        Err(Code::MissingData | Code::StaleReference) => Ok(true),
-        Err(code) => Err(code),
+        Err(Code::MissingData | Code::StaleReference) => return Ok(true),
+        result => result?,
+    };
+    let core = reveal_core(pin, &signed)?;
+    if (
+        core.commit,
+        core.author,
+        core.draw,
+        core.payload,
+        core.length,
+        core.signals,
+    ) != (
+        review.commit,
+        review.author,
+        review.draw,
+        review.payload,
+        review.length,
+        review.signals,
+    ) {
+        return Err(Code::Unverified);
     }
+    let (proof, digest) = match enrollment::checked_proof(root, review.opening) {
+        Err(Code::MissingData) => return Ok(true),
+        result => result?,
+    };
+    let start = core.context.start;
+    let trial = pin
+        .training_trial(start)
+        .map_err(|error| read_code(&error))?;
+    let input = pin
+        .ancestor(trial.heights.s)
+        .map_err(|error| read_code(&error))?;
+    if (
+        proof.anchor,
+        proof.start,
+        proof.trial,
+        proof.draw_height,
+        proof.draw_block,
+        proof.seed,
+    ) != (
+        trial.anchor,
+        start,
+        trial.heights.j,
+        input.height,
+        review.input,
+        review.seed,
+    ) || input.block_id != review.input
+        || trial.heights.b != review.landing
+    {
+        return Err(Code::Unverified);
+    }
+    if let Some(expected) = node.5.disclosure_proof(review.commit, review.opening) {
+        return if digest == expected {
+            Ok(false)
+        } else {
+            Err(Code::Unverified)
+        };
+    }
+    // Older disclosures have no stored digest of the checked proof.
+    let anchor = start.checked_sub(1).ok_or(Code::Unverified)?;
+    let anchor = node
+        .0
+        .read_on(pin.snapshot(), Select::Height(anchor))
+        .map_err(|error| read_code(&error))?;
+    let parameters =
+        OrderParameters::from_checked(anchor.parameters()).map_err(|_| Code::Unverified)?;
+    let draw = DrawInput {
+        network: input.network,
+        fork: input.fork,
+        s: input.height,
+        block_id: input.block_id,
+    };
+    if proof
+        .delay
+        .verify(&draw, &parameters)
+        .map_err(|_| Code::Unverified)?
+        .hash()
+        != review.seed
+    {
+        return Err(Code::Unverified);
+    }
+    Ok(false)
+}
+
+pub(super) fn check_payload_bytes(bytes: u64, bound: u128) -> Result<(), Code> {
+    if u128::from(bytes) > bound {
+        return Err(Code::TooLarge);
+    }
+    Ok(())
+}
+
+pub(super) fn payload_bound(frozen: &nacre_edit::Limits, landing: &nacre_edit::Limits) -> u128 {
+    frozen
+        .payload_bytes
+        .min(landing.payload_bytes)
+        .min(landing.block_payload_bytes)
+}
+
+/// Byte terms for a sole edit at the next start of the selected point.
+pub(super) fn prospective_edit_limits<D>(
+    pin: &nacre_order::node::ReadPin<'_, D>,
+) -> Result<nacre_edit::Limits, Code> {
+    let start = pin.at().height.checked_add(1).ok_or(Code::LimitExceeded)?;
+    let mut limits = pin
+        .training_wire(start)
+        .map_err(|error| read_code(&error))?
+        .edit;
+    let landing = pin
+        .training_landing(start)
+        .map_err(|error| read_code(&error))?
+        .limits;
+    limits.payload_bytes = payload_bound(&limits, &landing);
+    Ok(limits)
+}
+
+fn open_sized(
+    root: &Root,
+    name: &str,
+    bound: u128,
+    exact: Option<u64>,
+) -> Result<(File, u64), Code> {
+    let file = private::open(root, name).map_err(storage)?;
+    let bytes = file.metadata().map_err(storage)?.len();
+    if exact.is_some_and(|exact| bytes != exact) {
+        return Err(Code::StaleReference);
+    }
+    check_payload_bytes(bytes, bound)?;
+    Ok((file, bytes))
+}
+
+fn edit_code(error: nacre_edit::Error) -> Code {
+    match error {
+        nacre_edit::Error::Limit("allocation") => Code::LimitExceeded,
+        nacre_edit::Error::Io(error) => storage(error),
+        _ => Code::Unverified,
+    }
+}
+
+fn read_exact_chunks(
+    input: impl Read,
+    bytes: u64,
+    deadline: Instant,
+    mut accept: impl FnMut(&[u8]),
+) -> Result<(), Code> {
+    let mut reader = input.take(bytes);
+    let mut buffer = [0; 8192];
+    while reader.limit() != 0 {
+        if Instant::now() >= deadline {
+            return Err(Code::LimitExceeded);
+        }
+        let n = match reader.read(&mut buffer) {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            read => read.map_err(storage)?,
+        };
+        if n == 0 {
+            return Err(Code::StaleReference);
+        }
+        accept(&buffer[..n]);
+    }
+    if reader.into_inner().read(&mut [0]).map_err(storage)? != 0 {
+        return Err(Code::StaleReference);
+    }
+    Ok(())
 }
 
 fn name(prefix: &str, id: Hash, extension: &str) -> String {
@@ -583,6 +1029,9 @@ fn storage(error: io::Error) -> Code {
         io::ErrorKind::NotFound => Code::MissingData,
         io::ErrorKind::FileTooLarge => Code::TooLarge,
         io::ErrorKind::PermissionDenied => Code::PermissionDenied,
+        io::ErrorKind::OutOfMemory | io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => {
+            Code::LimitExceeded
+        }
         _ => Code::Unavailable,
     }
 }
@@ -592,6 +1041,79 @@ fn principal<'a, I>(check: &Check<'a, (), I>) -> Result<&'a str, Code> {
         Identity::Scoped { invoking, .. } => Ok(invoking.principal),
         _ => Err(Code::PermissionDenied),
     }
+}
+
+pub(super) fn dedicated_filing(
+    node: &Node,
+    check: &Check<'_, (), super::head::Intent>,
+    hosting: super::admit::Hosting,
+    journal: &Journal,
+) -> Result<(), Code> {
+    if !matches!(
+        check.operation,
+        prepare::OPERATION | "work/commit" | "work/reveal"
+    ) {
+        return Ok(());
+    }
+    let Ok(owner) = principal(check) else {
+        return Ok(());
+    };
+    let grant = match node.13.grant(owner, check.net) {
+        Ok(grant) if grant.teacher_build.is_some() => grant,
+        Ok(_) | Err(Code::HumanActionRequired) => return Ok(()),
+        Err(code) => return Err(code),
+    };
+    if hosting != super::admit::Hosting::Standalone {
+        return Err(Code::PermissionDenied);
+    }
+    dedicated_cli(check, &grant)?;
+    if check.operation == "work/reveal" {
+        let id = super::branch::hash(check.input, "commit")?;
+        let usage = journal.metered().map_err(journal_error)?;
+        let hold = usage
+            .opening(GrantId(grant.filing), id, super::journal::EffectId(id))
+            .map_err(journal_error)?;
+        let pin = snapshot(node)?;
+        let next = pin.at().height.checked_add(1).ok_or(Code::Expired)?;
+        let expected = grant.opening_millis.ok_or(Code::PermissionDenied)?;
+        if next >= grant.expiry {
+            return Err(Code::Expired);
+        }
+        let (_, remaining) = usage
+            .remaining(GrantId(grant.filing), grant.ceiling(true), pin.at().height)
+            .map_err(journal_error)?;
+        if !hold.is_some_and(|(through, cost)| {
+            next <= through
+                && cost
+                    .get(Resource::Requests)
+                    .saturating_add(remaining.get(Resource::Requests))
+                    > 0
+                && cost
+                    .get(Resource::DeviceMillis)
+                    .saturating_add(remaining.get(Resource::DeviceMillis))
+                    >= u128::from(expected)
+        }) {
+            let revealed = node.5.disclosures(owner, id)?;
+            if revealed
+                .iter()
+                .any(|entry| entry.attempt.grant == grant.filing && entry.review.commit == id)
+            {
+                return Err(Code::FilingInProgress);
+            }
+            return Err(Code::LimitExceeded);
+        }
+    }
+    Ok(())
+}
+
+fn dedicated_cli<I>(check: &Check<'_, (), I>, grant: &Grant) -> Result<(), Code> {
+    if grant.teacher_build.is_some()
+        && !matches!(check.identity, Identity::Scoped { invoking, .. }
+            if invoking.client == super::auth::Client::Cli)
+    {
+        return Err(Code::PermissionDenied);
+    }
+    Ok(())
 }
 
 pub(super) use super::trials::timing::clock;
@@ -690,6 +1212,9 @@ pub(super) fn meter_check(
         Ok(_) | Err(Code::HumanActionRequired) => return Ok(None),
         Err(code) => return Err(code),
     };
+    if grant.teacher_build.is_some() != plan.has_teacher_review() {
+        return Err(Code::PermissionDenied);
+    }
     if hosting != super::admit::Hosting::Standalone {
         return Err(Code::PermissionDenied);
     }
@@ -701,4 +1226,68 @@ pub(super) fn meter_check(
         upper: Cost::default(),
         opening: super::admit::budget::Opening::None,
     }))
+}
+
+pub(in crate::local) fn applicable_build(
+    node: &Node,
+    principal: &str,
+    net: Net,
+    pin: &nacre_order::node::ReadPin<'_>,
+    payload: super::objects::Reference,
+) -> Result<(crate::agent::build::Scope, super::jobs::Caps), Code> {
+    match node.13.grant(principal, net) {
+        Ok(grant) => teacher::applicable_build(node, principal, &grant, pin, payload),
+        Err(Code::HumanActionRequired) => node.7.build_receipt(principal, &node.0, pin, payload),
+        Err(code) => Err(code),
+    }
+}
+
+#[cfg(test)]
+mod payload_tests {
+    use super::*;
+
+    struct Counted(u64);
+
+    impl Read for Counted {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let count = self.0.min(buf.len() as u64) as usize;
+            self.0 -= count as u64;
+            buf[..count].fill(0);
+            Ok(count)
+        }
+    }
+
+    #[test]
+    fn payload_length_counts_the_exact_stream_and_leaves_other_bounds_separate() {
+        let network = 4_294_967_296u128;
+        let deadline = Instant::now() + std::time::Duration::from_secs(30);
+        for bytes in [16 << 20, (16 << 20) + 1, 100_145_791, 628_638_164] {
+            assert_eq!(check_payload_bytes(bytes, network), Ok(()));
+            assert_eq!(
+                check_payload_bytes(bytes, u128::from(bytes) - 1),
+                Err(Code::TooLarge)
+            );
+            let mut seen = 0;
+            read_exact_chunks(Counted(bytes), bytes, deadline, |chunk| {
+                seen += chunk.len() as u64
+            })
+            .unwrap();
+            assert_eq!(seen, bytes);
+        }
+        assert_eq!(check_payload_bytes(network as u64, network), Ok(()));
+        assert_eq!(
+            check_payload_bytes(network as u64 + 1, network),
+            Err(Code::TooLarge)
+        );
+        for actual in [7, 9] {
+            assert_eq!(
+                read_exact_chunks(Counted(actual), 8, deadline, |_| {}),
+                Err(Code::StaleReference)
+            );
+        }
+        assert_eq!(
+            read_exact_chunks(Counted(8), 8, Instant::now(), |_| {}),
+            Err(Code::LimitExceeded)
+        );
+    }
 }

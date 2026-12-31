@@ -25,25 +25,38 @@ import os
 import signal
 import sys
 import time
+from contextlib import contextmanager
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from contributor_loop import daemon as daemons  # noqa: E402
-from contributor_loop import chat, distill, sources, steer, store  # noqa: E402
+from contributor_loop import chat, evidence, distill, sources, steer, store  # noqa: E402
 
 
 def run_daemon(args):
     config = daemons.load_config(args.config)
-    loop = daemons.Daemon(config)
+    contributor = os.path.join(config["data"], "contributor")
+    os.makedirs(contributor, mode=0o700, exist_ok=True)
+    with store.service_lock(os.path.join(contributor, "daemon.lock")) as acquired:
+        if not acquired:
+            raise SystemExit("the contributor daemon is already running on this node")
+        return supervise_daemon(daemons.Daemon(config), args.once)
+
+
+def supervise_daemon(loop, once):
     stopping = []
     signal.signal(signal.SIGTERM, lambda *_: stopping.append(True))
     signal.signal(signal.SIGINT, lambda *_: stopping.append(True))
-    if args.once:
-        # A trainer the single step starts is supervised until no child runs.
+    if once:
         loop.step()
-        while loop.running_child() and not stopping:
-            time.sleep(config["poll_seconds"])
-            loop.step()
+        producer = loop.producer
+        try:
+            while not stopping and (loop.running_child() or (producer and producer.thread and producer.thread.is_alive())):
+                time.sleep(loop.config["poll_seconds"])
+                loop.step()
+        finally:
+            if producer:
+                producer.close()
         if stopping:
             loop.stop_training("the daemon stopped")
             loop.write_status()
@@ -139,14 +152,15 @@ def run_steer(args):
         time.sleep(poll)
 
 
-def teacher_texts(client, order, source, prompts, max_tokens):
+def teacher_texts(client, order, source, prompts, max_tokens, evidence_refs):
     """The texts of one batch from one teacher model, through one node run.
 
     The first model in ORDER that answers the first prompt answers every
     later one; when it refuses, the batch ends with the texts it has, so a
     shard never mixes models and every text has its request ID."""
     model, records = None, []
-    for text in prompts:
+    total = 0
+    for text in prompts[:distill.MAX_REQUESTS]:
         messages = [{"role": "user", "content": text}]
         reply = None
         for candidate in (model,) if model else order:
@@ -164,20 +178,50 @@ def teacher_texts(client, order, source, prompts, max_tokens):
                 print("the batch ends after %d text(s)" % len(records), file=sys.stderr)
             return model, records
         model = reply["model"]
-        records.append({"text": reply["content"], "model": model, "request_ids": [reply["request_id"]]})
+        ident = reply["request_id"]
+        record = {"text": reply["content"], "model": model, "request_ids": [ident]}
+        total += len(json.dumps(record, sort_keys=True).encode()) + 1
+        if total > distill.MAX_SHARD_BYTES or ident in evidence_refs:
+            break
+        if reply.get("evidence"):
+            evidence_refs[ident] = reply["evidence"]
+        records.append(record)
     return model, records
 
 
 def run_teacher(args):
     config, client, _, _ = steer_parts(args.config)
+    with teacher_lock(config["contributor"]):
+        return run_teacher_locked(args, config, client)
+
+
+@contextmanager
+def teacher_lock(contributor):
+    os.makedirs(contributor, mode=0o700, exist_ok=True)
+    with store.service_lock(os.path.join(contributor, "teacher.lock")) as held:
+        if not held:
+            raise SystemExit("a teacher producer is already running on this node")
+        yield
+
+
+def run_teacher_locked(args, config, client):
     if not sources.SOURCE_ID.fullmatch(args.source):
         raise SystemExit("bad source ID")
     if args.max_tokens is not None and args.max_tokens < 1:
         raise SystemExit("--max-tokens is a positive integer, or absent to leave the length to the service")
+    client.journal = evidence.Journal(config["contributor"], data=config["data"])
+    os.makedirs(args.out, mode=0o700, exist_ok=True)
+    distill.enter_finished(args.out, config["contributor"], lambda _: None, client.journal)
+    try:
+        distill.check_registry_capacity(config["contributor"])
+    except distill.Halted as error:
+        raise SystemExit(str(error)) from None
+    if not distill.valid_root(args.out):
+        raise SystemExit("a private teacher root is required")
     shard = os.path.join(args.out, args.source)
     # A batch always gets a new pending ID: an existing shard or registry
     # entry (perhaps approved) is never replaced.
-    if os.path.exists(shard) or any(e["id"] == args.source for e in sources.load(config["contributor"])):
+    if os.path.lexists(shard) or any(e["id"] == args.source for e in sources.load(config["contributor"])):
         raise SystemExit("source ID %s already exists; use a new ID for each teacher batch" % args.source)
     if client.stopped():
         raise SystemExit("the STOP file is present; no teacher request is sent")
@@ -191,24 +235,17 @@ def run_teacher(args):
         raise SystemExit("models.json lists no model for the teacher role; no teacher request is sent")
     with open(args.prompts) as handle:
         prompts = [line.strip() for line in handle if line.strip()]
-    os.makedirs(shard, mode=0o700)
-    model, records = teacher_texts(client, selection.teachers, args.source, prompts, args.max_tokens)
+    refs = {}
+    model, records = teacher_texts(client, selection.teachers, args.source, prompts, args.max_tokens, refs)
     if not records:
-        os.rmdir(shard)
         print("no teacher text was produced", file=sys.stderr)
         return 1
-    request_ids = [ident for record in records for ident in record["request_ids"]]
-    store.write_atomic(os.path.join(shard, "data.jsonl"),
-                       "".join(json.dumps(r, sort_keys=True) + "\n" for r in records))
-    store.write_json(os.path.join(shard, "provenance.json"),
-                     {"teacher": [{"model": model, "request_ids": request_ids}], "records": len(records)})
-    added = sources.add_pending(config["contributor"], [{
-        "id": args.source, "name": "Teacher text %s" % args.source, "url": "local:%s" % args.source,
-        "revision": None, "license": "teacher-output", "license_evidence_url": None,
-        "size_bytes": os.path.getsize(os.path.join(shard, "data.jsonl")), "origin": "added-by-human",
-        "provenance_note": "Generated by %s; request IDs in provenance.json." % model,
-    }])
-    print(json.dumps({"shard": shard, "records": len(records), "pending": added}))
+    try:
+        summary = distill.write_shard(args.out, args.source, model, records, config["contributor"],
+                                      client.journal, replies=refs)
+    except sources.LockBusy:
+        summary = {"shard": shard, "source": args.source, "records": len(records), "pending": [], "approved": []}
+    print(json.dumps(summary, sort_keys=True))
     return 0
 
 
@@ -235,7 +272,12 @@ def end_time(text, now=None):
 
 
 def run_distill(args):
-    config, client, _, _ = steer_parts(args.config)
+    config, _, _, _ = steer_parts(args.config)
+    with teacher_lock(config["contributor"]):
+        return run_distill_locked(args, config)
+
+
+def run_distill_locked(args, config):
     try:
         categories = distill.load_categories(args.categories)
     except (OSError, distill.ConfigError) as error:
@@ -246,7 +288,8 @@ def run_distill(args):
     if args.only and not set(args.only) <= known:
         raise SystemExit("--only names a category the file does not have")
     until = end_time(args.until)
-    client = chat.Client(config["nacre"], config["data"], config["state"], timeout=categories["request_seconds"])
+    client = chat.Client(config["nacre"], config["data"], config["state"], timeout=categories["request_seconds"],
+                         journal=evidence.Journal(config["contributor"], data=config["data"]))
     stopping = []
 
     def stop(*_):
@@ -316,13 +359,17 @@ def main(argv=None):
     command.add_argument("--until")
     command.add_argument("--records", type=int)
     command = commands.add_parser("sources")
-    command.add_argument("action", choices=("list", "decide"))
-    command.add_argument("--contributor", required=True)
-    command.add_argument("id", nargs="?")
-    command.add_argument("decision", nargs="?", choices=("approved", "rejected"))
+    command.add_argument("--contributor")
+    actions = command.add_subparsers(dest="action", required=True)
+    listing = actions.add_parser("list")
+    deciding = actions.add_parser("decide")
+    for action in (listing, deciding):
+        action.add_argument("--contributor", default=argparse.SUPPRESS)
+    deciding.add_argument("id")
+    deciding.add_argument("decision", choices=("approved", "rejected"))
     args = parser.parse_args(argv)
-    if args.command == "sources" and args.action == "decide" and not (args.id and args.decision):
-        parser.error("decide needs ID and approved|rejected")
+    if args.command == "sources" and not args.contributor:
+        parser.error("sources requires --contributor")
     return {"daemon": run_daemon, "status": run_status, "steer": run_steer, "teacher": run_teacher,
             "distill": run_distill, "sources": run_sources}[args.command](args)
 

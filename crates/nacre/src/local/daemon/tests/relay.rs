@@ -46,7 +46,7 @@ pub(super) fn bare() -> PathBuf {
     PathBuf::from(std::env::var_os("NACRE_TEST_BARE").expect("pinned Bare executable required"))
 }
 
-pub(super) struct Helper(Child);
+pub(in crate::local) struct Helper(Child);
 
 impl Drop for Helper {
     fn drop(&mut self) {
@@ -57,7 +57,7 @@ impl Drop for Helper {
 }
 
 /// A private loopback HyperDHT bootstrap.
-pub(super) fn testnet() -> (Helper, Vec<String>) {
+pub(in crate::local) fn testnet() -> (Helper, Vec<String>) {
     assert!(
         std::env::var_os("NACRE_TEST_OUTBOUND_SANDBOX").is_some(),
         "loopback sandbox required"
@@ -88,7 +88,7 @@ pub(super) fn testnet() -> (Helper, Vec<String>) {
 }
 
 /// A short private directory for one sidecar store and its sockets.
-pub(super) struct Store(pub(super) PathBuf);
+pub(in crate::local) struct Store(pub(super) PathBuf);
 
 impl Store {
     pub(super) fn new() -> Self {
@@ -108,7 +108,7 @@ impl Drop for Store {
 
 /// One node's transport: its sidecar store, the serving owner and the
 /// relay owner, as the daemon starts them.
-pub(super) struct Transport {
+pub(in crate::local) struct Transport {
     pub(super) network: crate::local::network::Network,
     server: Option<serve::Worker>,
     relay: Option<relay::Worker>,
@@ -128,13 +128,16 @@ impl Drop for Transport {
 }
 
 /// The Hello the daemon offers for its checked head.
-pub(super) fn domain(node: &Node) -> Hello {
+pub(in crate::local) fn domain(node: &Node) -> Hello {
     let pin = node.0.read_status().unwrap();
     let protocol = DataProtocol::for_parameters(pin.parameters());
     super::super::checked_domain(pin.snapshot().head, pin.genesis().hash(), protocol, &[]).unwrap()
 }
 
-pub(super) fn attach(admission: &Arc<Admission<Node>>, bootstrap: &[String]) -> Transport {
+pub(in crate::local) fn attach(
+    admission: &Arc<Admission<Node>>,
+    bootstrap: &[String],
+) -> Transport {
     attach_with(admission, bootstrap, |_| {})
 }
 

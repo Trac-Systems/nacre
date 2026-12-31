@@ -17,11 +17,16 @@ pub(crate) const MAX_OPEN_BYTES: usize = 32768;
 /// Tx core (without the SignedTx framing) at its actual execution position.
 /// Execution and receipt authentication, including outcome 0, belong to the
 /// ledger. Resolution checks the Tx ID and uses the committed IDs directly.
+///
+/// `tx_version` is the Tx version of the rules that included the opening
+/// (08 §5): the core decodes under the rules of its inclusion block, never
+/// under a version inferred from the catalog at the draw.
 #[derive(Clone, Debug)]
 pub struct Opening<'a> {
     pub height: u64,
     pub index: u32,
     pub tx: &'a [u8],
+    pub tx_version: u16,
 }
 
 /// Derived preimages in opening order. The transaction archive retains the
@@ -51,9 +56,33 @@ fn blob<const N: usize>(reader: &mut Reader<'_>, expected: Hash) -> Result<Vec<u
 }
 
 impl Opening<'_> {
+    /// Decode the Document of a checked posting for a private exclusion index.
+    /// `tx_version` is the Tx version of the checked rules at the posting height.
+    pub fn contributor_document(
+        &self,
+        tx_id: Hash,
+        base: Hash,
+        tx_version: u16,
+    ) -> Result<(Hash, Document)> {
+        self.contributor_loss_document(tx_id, base, tx_version)
+            .map(|(id, _, document)| (id, document))
+    }
+
+    /// The same checked Document and the loss kind of its referring Problem.
+    pub fn contributor_loss_document(
+        &self,
+        tx_id: Hash,
+        base: Hash,
+        tx_version: u16,
+    ) -> Result<(Hash, u8, Document)> {
+        let posting = self.derive_for_version(tx_id, base, tx_version)?;
+        let id = hash_object(HashContext::ExamDocument, &posting.document);
+        Ok((id, posting.problem.kind, posting.document))
+    }
+
     #[cfg(test)]
     pub(crate) fn derive(&self, tx_id: Hash, base: Hash) -> Result<DerivedEntry> {
-        self.derive_for_version(tx_id, base, 1)
+        self.derive_for_version(tx_id, base, self.tx_version)
     }
 
     pub(crate) fn derive_for_version(

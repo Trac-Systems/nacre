@@ -202,7 +202,7 @@ pub(super) fn run(data: Option<&Path>, fields: Value, json: bool) -> Result<(), 
         }
         .map_err(output_failure);
     }
-    run_foreground(&launcher, options, json, None, None, chat, || Ok(()))
+    run_foreground(&launcher, options, json, None, None, chat, None, || Ok(()))
 }
 
 #[cfg(unix)]
@@ -216,6 +216,7 @@ pub(super) fn run_inherited(data: &Path, fields: Value, id: &str) -> Result<(), 
         Some(id),
         None,
         Default::default(),
+        None,
         || Ok(()),
     )
 }
@@ -235,6 +236,7 @@ pub(super) fn run_inherited(
         Some(id),
         None,
         Default::default(),
+        None,
         ready,
     )
 }
@@ -254,6 +256,35 @@ pub(super) fn run_mining(data: Option<&Path>, fields: Value, json: bool) -> Resu
         None,
         Some(mining),
         Default::default(),
+        None,
+        || Ok(()),
+    )
+}
+
+/// `nacre reporter run`: the reporter's own checked follower. It opens the
+/// reporter's data root as `node start --check all` does, follows peers
+/// over its own transport and relays what the reporter publishes, and
+/// runs one reporter cycle per checked head beside the node's owners.
+pub(super) fn run_reporter(
+    data: &Path,
+    reporter: super::reporter::Run,
+    json: bool,
+) -> Result<(), Failure> {
+    let options = Options {
+        kind: "full",
+        check: Some(Check::All),
+        home_router: false,
+        relay: false,
+    };
+    let launcher = approved_for_start(Some(data))?;
+    run_foreground(
+        &launcher,
+        options,
+        json,
+        None,
+        None,
+        Default::default(),
+        Some(reporter),
         || Ok(()),
     )
 }
@@ -262,6 +293,10 @@ pub(super) fn run_mining(data: Option<&Path>, fields: Value, json: bool) -> Resu
 /// current parent with a fresh host time.
 const MINING_RANGE: u64 = 4096;
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "A start also takes the reporter hosted beside the checked node."
+)]
 fn run_foreground(
     launcher: &Launcher,
     mut options: Options,
@@ -269,6 +304,7 @@ fn run_foreground(
     job: Option<&str>,
     mining: Option<super::miner::MiningConfig>,
     chat: super::openai::Start,
+    reporter: Option<super::reporter::Run>,
     ready: impl FnOnce() -> io::Result<()>,
 ) -> Result<(), Failure> {
     let data = launcher.root(RootKind::Data)?;
@@ -602,6 +638,10 @@ fn run_foreground(
             None
         };
         let follower = follow::Worker::start(&admission, session)?;
+        // The reporter's cycle runs on the heads this follower checks.
+        let reporter = reporter
+            .map(|run| super::reporter::Worker::start(&admission, run))
+            .transpose()?;
         // Set once the mining thread ends, also by unwinding, so the
         // supervision sees a mining thread that ends before the node stops.
         let ended = miner.as_ref().map(|_| Arc::new(AtomicBool::new(false)));
@@ -676,6 +716,10 @@ fn run_foreground(
             let _ = chat.await;
             // As on Unix: close the transport, then let the follower finish
             // its step. The child's own shutdown reply is the run's result.
+            // The reporter's last cycle ends before the transport closes.
+            if let Some(reporter) = reporter {
+                reporter.stop();
+            }
             network.shutdown();
             disputes.abort();
             let _ = disputes.await;
@@ -712,6 +756,10 @@ fn run_foreground(
             let _ = chat.await;
             // Close the transport first so a pending exchange returns, then let
             // the follower finish its step. Each step leaves durable state.
+            // The reporter's last cycle ends before the transport closes.
+            if let Some(reporter) = reporter {
+                reporter.stop();
+            }
             network.shutdown();
             disputes.abort();
             let _ = disputes.await;
@@ -1441,7 +1489,10 @@ fn open_at(
         archive,
         TrainingHost::open(data)?
             .with_agent_storage(path)
-            .with_models(super::agent::Models::read(launcher.config())?),
+            .with_models(
+                launcher.config(),
+                super::agent::Models::read(launcher.config())?,
+            ),
         Exports::new(
             storage,
             storage.join(relative_inputs).join("tokenizer"),

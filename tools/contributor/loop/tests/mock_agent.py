@@ -6,16 +6,25 @@ as {"op", "data", "job"}. State fields:
   selection   the `agent models` answer, or {"error": code} for a refusal
   replies     by model ID: a queue of {"content", "id", "delay": optional
               seconds to wait first, after writing STATE.started} or
-              {"error": code, "message": optional text in place of the default}
+              {"error": code, "message": optional text in place of the default,
+              "outcome": optional "open" or "failed"}
   runs        kept by the mock: a run holds the model of its first job, and a
               job's step must be the number of its completed steps, as in
-              the node's scheduler
+              the node's scheduler. An error with an outcome leaves the
+              attempt pending at its step, as the scheduler does: after
+              "open" (an unknown outcome) only the identical job is admitted
+              again, after "failed" (a complete reply the node refused) no
+              job is, and both are refused by a job rule
 """
 import fcntl
 import json
 import os
 import sys
 import time
+
+POLICY = "The job names no model with the needed role in models.json, or breaks a job rule."
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from tests.receipt_fixture import record_receipt
 
 path = os.environ["MOCK_AGENT_STATE"]
 args = sys.argv[1:]
@@ -49,17 +58,27 @@ with open(path + ".lock", "a+") as lock:
     run = state.setdefault("runs", {}).setdefault(job["run"], {"model": model, "steps": 0})
     if run["model"] != model or run["steps"] != job["step"]:
         error("unverified")
+    pending = run.pop("pending", None)
+    if pending is not None and (pending["status"] != "open" or pending["job"] != job):
+        run["pending"] = pending
+        error("unverified", POLICY)
     queue = state.setdefault("replies", {}).get(model) or []
     if not queue:
         error("unverified")
     reply = queue.pop(0)
     if "error" in reply:
+        if reply.get("outcome"):
+            run["pending"] = {"job": job, "status": reply["outcome"]}
         error(reply["error"], reply.get("message"))
     if reply.get("delay"):
         with open(path + ".started", "w"):
             pass
         time.sleep(reply["delay"])
     run["steps"] += 1
+    account = os.path.join(os.path.dirname(path), "account")
+    os.makedirs(account, mode=0o700, exist_ok=True)
+    record_receipt(os.path.join(account, ".nacre"), operation, job,
+                   {"content": reply["content"], "model": model, "request_id": reply["id"]})
     body = {"id": reply["id"], "model": reply.get("model", model), "object": "chat.completion",
             "choices": [{"index": 0, "message": {"role": "assistant", "content": reply["content"]},
                          "finish_reason": "stop"}]}

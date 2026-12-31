@@ -55,8 +55,9 @@ pub(crate) mod operations;
 #[path = "jobs/pages.rs"]
 mod pages;
 mod records;
-mod resources;
+pub(super) mod resources;
 
+pub(in crate::local) use import::BuildWorkspace;
 use index::{Entry, Index, JobKey, Lineage};
 pub(crate) use pages::Collection;
 pub(crate) use records::CheckInput;
@@ -93,6 +94,7 @@ enum Finish<'a> {
     ScheduledVerdict {
         raw: &'a [u8],
         measured: u64,
+        teacher: Option<TeacherCheck>,
     },
 }
 
@@ -317,17 +319,17 @@ impl<'de> Deserialize<'de> for OperationName {
     }
 }
 
-pub(crate) struct JobStart(JobBinding, Option<&'static str>);
+pub(crate) struct JobStart(JobBinding, Option<&'static str>, Option<CheckBuild>);
 
 impl From<JobBinding> for JobStart {
     fn from(binding: JobBinding) -> Self {
-        Self(binding, None)
+        Self(binding, None, None)
     }
 }
 
 impl From<(JobBinding, &'static str)> for JobStart {
     fn from((binding, operation): (JobBinding, &'static str)) -> Self {
-        Self(binding, Some(operation))
+        Self(binding, Some(operation), None)
     }
 }
 
@@ -352,6 +354,10 @@ struct Record {
     imported: Option<import::Imported>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     verified_build: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    teacher_review: Option<Hash>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    teacher_check: Option<TeacherCheck>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     follows_branch: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -362,7 +368,21 @@ struct Record {
     operation: Option<OperationName>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct CheckBuild {
+    job: Hash,
+    review: Hash,
+}
+
 impl Record {
+    fn check_review(&self) -> Option<Hash> {
+        if self.operation() == Some(super::source::WORK_CHECK_LOCAL) {
+            self.teacher_review
+        } else {
+            None
+        }
+    }
+
     fn operation(&self) -> Option<&'static str> {
         if let Some(operation) = self.operation {
             Some(operation.0.name)
@@ -437,6 +457,19 @@ impl Record {
             || Net::new(self.head.network, self.head.fork).is_err()
             || self.at.height == self.head.height && self.at != self.head
             || self.verified_build && self.imported.is_none()
+            || self.teacher_review.is_some()
+                && (self.hosted
+                    || self.grant.is_none()
+                    || !self.verified_build && self.check_review().is_none())
+            || self.teacher_check.is_some()
+                && (self.operation() != Some(super::source::WORK_CHECK_LOCAL)
+                    || self.hosted
+                    || self.grant.is_none()
+                    || self.kind() != VERDICT)
+            || self
+                .check_review()
+                .zip(self.teacher_check)
+                .is_some_and(|(review, checked)| review != checked.review)
         {
             return Err(Code::Unverified);
         }
@@ -495,7 +528,10 @@ impl Record {
             State::Complete(Output {
                 parts: Some(parts), ..
             }) if self.collection.is_some() => pages::index_len(parts.get()),
-            state if state.scheduled_check() => Ok(records::check_input_bytes(self.check_has_tips)),
+            state if state.scheduled_check() => Ok(records::check_input_bytes(
+                self.check_has_tips,
+                self.check_review().is_some(),
+            )),
             _ => Ok(0),
         }
     }
@@ -965,21 +1001,40 @@ impl Jobs {
         caps: Caps,
         input: CheckInput,
     ) -> Result<()> {
+        self.queue_check_for(binding, principal, pin, caps, input, None)
+    }
+
+    pub(crate) fn queue_check_for<D>(
+        &mut self,
+        binding: impl Into<JobStart>,
+        principal: &str,
+        pin: &ReadPin<'_, D>,
+        caps: Caps,
+        input: CheckInput,
+        build: Option<crate::agent::build::Scope>,
+    ) -> Result<()> {
         let payload = input.payload;
         if payload.bytes() == 0 || ObjectRef::from(payload).typed("EditPayload")? != payload {
             return Err(Code::InvalidArgument);
         }
+        let mut start = binding.into();
+        if let Some(build) = build {
+            build.check_pin(pin)?;
+            if build.principal != principal_key(principal) || build.job.grant != start.0.grant {
+                return Err(Code::PermissionDenied);
+            }
+            start.2 = Some(CheckBuild {
+                job: build.job.id,
+                review: build.teacher_review.ok_or(Code::PermissionDenied)?,
+            });
+        }
+        let trailer = records::check_trailer((input, start.2));
         self.start_bound(
-            binding.into(),
+            start,
             principal,
             pin,
             (caps, 0),
-            (
-                State::CheckQueued,
-                None,
-                &records::check_trailer(input),
-                false,
-            ),
+            (State::CheckQueued, None, &trailer, false),
         )
     }
 
@@ -1012,7 +1067,7 @@ impl Jobs {
             return Err(Code::StaleReference);
         }
         let pin = job.pin(node)?;
-        let input =
+        let (input, _) =
             records::read_check_input(&self.dir, (principal, id), entry.bytes, &mut allowance)?;
         Ok((job.binding()?, job.caps.into(), pin, input))
     }
@@ -1046,12 +1101,31 @@ impl Jobs {
 
     fn start_bound<D>(
         &mut self,
-        JobStart(binding, operation): JobStart,
+        JobStart(binding, operation, check_build): JobStart,
         principal: &str,
         pin: &ReadPin<'_, D>,
         (caps, total): (Caps, u64),
         (state, collection, trailer, follows_branch): (State, Option<Collection>, &[u8], bool),
     ) -> Result<()> {
+        let job = Self::starting_record(
+            JobStart(binding, operation, check_build),
+            pin,
+            (caps, total),
+            (state, collection, trailer, follows_branch),
+        )?;
+        let principal = principal_key(principal);
+        self.with_writable_index(principal, |jobs, measured, remaining| {
+            jobs.index.check_start((principal, job.id))?;
+            jobs.save_indexed(principal, job, true, measured, remaining, trailer)
+        })
+    }
+
+    fn starting_record<D>(
+        JobStart(binding, operation, check_build): JobStart,
+        pin: &ReadPin<'_, D>,
+        (caps, total): (Caps, u64),
+        (state, collection, trailer, follows_branch): (State, Option<Collection>, &[u8], bool),
+    ) -> Result<Record> {
         let at = pin.at();
         let snapshot = pin.snapshot();
         let admitted = if operation == Some(super::chat::OPERATION) {
@@ -1062,8 +1136,7 @@ impl Jobs {
         if (admitted.network, admitted.fork) != (binding.net.network_id(), binding.net.fork_id()) {
             return Err(Code::WrongBranch);
         }
-        let principal = principal_key(principal);
-        let job = Record {
+        Ok(Record {
             id: binding.id,
             grant: binding.grant.map(|grant| grant.0),
             hosted: binding.hosting == Hosting::Hosted,
@@ -1079,15 +1152,13 @@ impl Jobs {
             collection,
             imported: None,
             verified_build: false,
+            teacher_review: check_build.map(|build| build.review),
+            teacher_check: None,
             follows_branch,
             chat: false,
             check_has_tips: state.scheduled_check()
-                && trailer.len() as u64 == records::check_input_bytes(true),
+                && trailer.len() as u64 == records::check_input_bytes(true, check_build.is_some()),
             operation: operation.map(OperationName::parse).transpose()?,
-        };
-        self.with_writable_index(principal, |jobs, measured, remaining| {
-            jobs.index.check_start((principal, job.id))?;
-            jobs.save_indexed(principal, job, true, measured, remaining, trailer)
         })
     }
 
@@ -1724,13 +1795,29 @@ impl Jobs {
         measured: u64,
         raw: &[u8],
     ) -> Result<Reference> {
+        self.store_scheduled_verdict(principal, id, node, measured, raw, None)
+    }
+
+    pub(crate) fn store_scheduled_verdict<S: CatalogSource, D: Clone>(
+        &mut self,
+        principal: &str,
+        id: Hash,
+        node: &Coordinator<S, D>,
+        measured: u64,
+        raw: &[u8],
+        teacher: Option<TeacherCheck>,
+    ) -> Result<Reference> {
         let principal = principal_key(principal);
         self.with_writable_index(principal, |jobs, capacity, remaining| {
             jobs.finish_indexed(
                 principal,
                 id,
                 node,
-                Finish::ScheduledVerdict { raw, measured },
+                Finish::ScheduledVerdict {
+                    raw,
+                    measured,
+                    teacher,
+                },
                 capacity,
                 remaining,
             )
@@ -1752,11 +1839,32 @@ impl Jobs {
         reference: Reference,
         run: impl FnOnce(crate::agent::build::Scope, &mut ObjectStore) -> Result<T>,
     ) -> Result<T> {
+        self.with_build_receipt_for(principal, node, pin, reference, None, run)
+    }
+
+    pub(crate) fn with_build_receipt_for<S: CatalogSource, D: Clone, T>(
+        &mut self,
+        principal: &str,
+        node: &Coordinator<S, D>,
+        pin: &ReadPin<'_, D>,
+        reference: Reference,
+        id: Option<Hash>,
+        run: impl FnOnce(crate::agent::build::Scope, &mut ObjectStore) -> Result<T>,
+    ) -> Result<T> {
         let principal = principal_key(principal);
         let mut allowance = self.allowance()?;
         let scoped = self.scoped_index(principal, &mut allowance)?;
         let index = scoped.as_ref().unwrap_or(&self.index);
-        let (receipt, _) = find_build(index, principal, node, pin, reference, &mut allowance)?;
+        let selection = id.map_or(BuildSelection::Any, BuildSelection::Job);
+        let (receipt, _) = find_build(
+            index,
+            principal,
+            node,
+            pin,
+            reference,
+            selection,
+            &mut allowance,
+        )?;
         run(receipt, &mut self.objects)
     }
 
@@ -1769,17 +1877,157 @@ impl Jobs {
         pin: &ReadPin<'_, D>,
         reference: Reference,
     ) -> Result<(crate::agent::build::Scope, Caps)> {
+        self.build_receipt_for(principal, node, pin, reference, None)
+    }
+
+    pub(in crate::local) fn build_receipt_for<S: CatalogSource, D: Clone>(
+        &self,
+        principal: &str,
+        node: &Coordinator<S, D>,
+        pin: &ReadPin<'_, D>,
+        reference: Reference,
+        id: Option<Hash>,
+    ) -> Result<(crate::agent::build::Scope, Caps)> {
+        self.select_build(
+            principal,
+            node,
+            pin,
+            reference,
+            id.map_or(BuildSelection::Any, BuildSelection::Job),
+        )
+    }
+
+    pub(in crate::local) fn build_receipt_for_review<S: CatalogSource, D: Clone>(
+        &self,
+        principal: &str,
+        node: &Coordinator<S, D>,
+        pin: &ReadPin<'_, D>,
+        reference: Reference,
+        (grant, review): (Hash, Hash),
+    ) -> Result<(crate::agent::build::Scope, Caps)> {
+        self.select_build(
+            principal,
+            node,
+            pin,
+            reference,
+            BuildSelection::Review { grant, review },
+        )
+    }
+
+    fn select_build<S: CatalogSource, D: Clone>(
+        &self,
+        principal: &str,
+        node: &Coordinator<S, D>,
+        pin: &ReadPin<'_, D>,
+        reference: Reference,
+        selection: BuildSelection,
+    ) -> Result<(crate::agent::build::Scope, Caps)> {
         let principal = principal_key(principal);
         let mut allowance = self.allowance()?;
+        let scoped = self.read_index(principal, &mut allowance)?;
+        let index = scoped.as_ref().unwrap_or(&self.index);
+        find_build(
+            index,
+            principal,
+            node,
+            pin,
+            reference,
+            selection,
+            &mut allowance,
+        )
+    }
+
+    pub(crate) fn check_build(
+        &self,
+        principal: &str,
+        id: Hash,
+        build: crate::agent::build::Scope,
+    ) -> Result<()> {
+        let principal = principal_key(principal);
+        let mut allowance = self.allowance()?;
+        let scoped = self.read_index(principal, &mut allowance)?;
+        let entry = scoped
+            .as_ref()
+            .unwrap_or(&self.index)
+            .entry((principal, id))?;
+        let record = entry.record;
+        if At::from(record.at) != build.at
+            || record.grant != build.job.grant.map(|grant| grant.0)
+            || record.check_review() != build.teacher_review
+        {
+            return Err(Code::StaleReference);
+        }
+        if record.check_review().is_some() {
+            let (_, saved) =
+                records::read_check_input(&self.dir, (principal, id), entry.bytes, &mut allowance)?;
+            if saved
+                != build.teacher_review.map(|review| CheckBuild {
+                    job: build.job.id,
+                    review,
+                })
+            {
+                return Err(Code::StaleReference);
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn checked_teacher_verdict<S: CatalogSource, D: Clone>(
+        &self,
+        node: &Coordinator<S, D>,
+        build: crate::agent::build::Scope,
+        payload: Reference,
+        id: Hash,
+    ) -> Result<(TeacherCheck, Value)> {
+        let principal = build.principal;
+        let mut allowance = self.allowance()?;
+        let scoped = self.read_index(principal, &mut allowance)?;
+        let index = scoped.as_ref().unwrap_or(&self.index);
+        let entry = index.entry((principal, id))?;
+        let record = entry.record;
+        let State::Complete(output) = record.state else {
+            return Err(Code::StaleReference);
+        };
+        let verified = record.teacher_check.ok_or(Code::PermissionDenied)?;
+        if record.grant != build.job.grant.map(|grant| grant.0)
+            || verified.build != build.job.id
+            || Some(verified.review) != build.teacher_review
+            || verified.payload.typed("EditPayload")? != payload
+        {
+            return Err(Code::PermissionDenied);
+        }
+        let pin = record.pin(node)?;
+        build.check_pin(&pin)?;
+        let raw = self.checked_result_at(
+            principal,
+            entry,
+            Some((
+                false,
+                0,
+                usize::try_from(output.page.bytes).map_err(|_| Code::TooLarge)?,
+            )),
+            &mut allowance,
+            Some(&pin),
+            None,
+        )?;
+        let verdict = decode_document(&raw, VERDICT)?;
+        if verdict.get("valid") != Some(&Value::Bool(true))
+            || verdict.get("at") != Some(&branch::at_value(build.at))
+            || !super::source::check::filing_evidence(&verdict)
+        {
+            return Err(Code::Unverified);
+        }
+        Ok((verified, verdict))
+    }
+
+    fn read_index(&self, principal: Hash, allowance: &mut Allowance) -> Result<Option<Index>> {
         let resident = self.index.usage().resident()?;
-        let scoped = if self.scoped_reopen || resident > allowance.memory {
-            Some(self.load_index(Some(principal), &mut allowance)?)
+        if self.scoped_reopen || resident > allowance.memory {
+            Ok(Some(self.load_index(Some(principal), allowance)?))
         } else {
             allowance.memory -= resident;
-            None
-        };
-        let index = scoped.as_ref().unwrap_or(&self.index);
-        find_build(index, principal, node, pin, reference, &mut allowance)
+            Ok(None)
+        }
     }
 
     fn finish_indexed<S: CatalogSource, D: Clone>(
@@ -1977,8 +2225,12 @@ impl Jobs {
             }
         }
         let reference = output.descriptor.typed(ARTIFACT)?;
+        let teacher_check = match content {
+            Finish::ScheduledVerdict { teacher, .. } => teacher,
+            _ => None,
+        };
         if let Some(expected) = job.state.live_output()
-            && expected != output
+            && (expected != output || job.teacher_check != teacher_check)
         {
             return Err(Code::StaleReference);
         }
@@ -1995,6 +2247,7 @@ impl Jobs {
             state: State::Complete(output),
             imported,
             chat: chat.is_some(),
+            teacher_check,
             ..job
         };
         let prepared = Record {
@@ -2006,6 +2259,7 @@ impl Jobs {
                 State::Prepared(output)
             },
             imported,
+            teacher_check,
             ..job
         };
         let prepared_size = if matches!(job.state, State::Running | State::CheckRunning) {
@@ -2013,13 +2267,17 @@ impl Jobs {
         } else {
             0
         };
-        let bound = if scheduled && prepared_size != 0 {
-            Some(records::check_trailer(records::read_check_input(
-                &self.dir,
-                key,
-                entry.bytes,
-                allowance,
-            )?))
+        let bound = if scheduled && (prepared_size != 0 || job.check_review().is_some()) {
+            let saved = records::read_check_input(&self.dir, key, entry.bytes, allowance)?;
+            if let Some(teacher) = teacher_check
+                && saved.1.is_some_and(|build| {
+                    (build.job, build.review) != (teacher.build, teacher.review)
+                        || teacher.payload.typed("EditPayload").ok() != Some(saved.0.payload)
+                })
+            {
+                return Err(Code::StaleReference);
+            }
+            (prepared_size != 0).then(|| records::check_trailer(saved))
         } else {
             None
         };
@@ -2308,6 +2566,18 @@ impl Jobs {
         };
         let live = entry.running && job.caps.expiry.is_none_or(|end| height < end);
         let (state, error) = match job.state {
+            state
+                if state.scheduled_check()
+                    && job.check_review().is_some()
+                    && (!live || pin.at() != pin.published_head()) =>
+            {
+                let error = if job.caps.expiry.is_some_and(|end| height >= end) {
+                    Code::Expired
+                } else {
+                    Code::StaleReference
+                };
+                ("failed", Some(error))
+            }
             State::Queued | State::CheckQueued => (if live { "queued" } else { "paused" }, None),
             State::Running | State::Prepared(_) | State::CheckRunning | State::CheckPrepared(_) => {
                 (if live { "running" } else { "paused" }, None)
@@ -2537,6 +2807,28 @@ impl Jobs {
                 }
             }
             let head = node.read_status().map_err(|e| branch::read_code(&e))?;
+            if (head.at().network, head.at().fork) == (net.network_id(), net.fork_id())
+                && let Ok(checked) = node.read(Select::Head)
+            {
+                match self.objects.exam_inventory.read(
+                    principal,
+                    node,
+                    checked.snapshot(),
+                    id,
+                    |bytes, memory| {
+                        let len = read_length(bytes, offset, length)? as u64;
+                        allowance.charge(bytes + len, memory)
+                    },
+                ) {
+                    Ok(raw) => {
+                        let len = read_length(raw.len() as u64, offset, length)?;
+                        let offset = offset as usize;
+                        return Ok(raw[offset..offset + len].to_vec());
+                    }
+                    Err(Code::NotFound) => {}
+                    Err(error) => return Err(error),
+                }
+            }
             let (origin, reference) = match chain_history::object_location(&head, id) {
                 Err(Code::NotFound) => {
                     let object = self.objects.resolve_record(
@@ -2971,6 +3263,34 @@ impl Jobs {
     }
 }
 
+#[derive(Clone, Copy, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct TeacherCheck {
+    build: Hash,
+    review: Hash,
+    payload: ObjectRef,
+    pub(crate) credit: u64,
+    pub(crate) charge: u64,
+    pub(crate) shrinks: bool,
+}
+
+impl TeacherCheck {
+    pub(crate) fn verified(
+        scope: crate::agent::build::Scope,
+        payload: Reference,
+        price: nacre_edit::EditPrice,
+    ) -> Result<Self> {
+        Ok(Self {
+            build: scope.job.id,
+            review: scope.teacher_review.ok_or(Code::PermissionDenied)?,
+            payload: payload.into(),
+            credit: price.credit.credit,
+            charge: price.charge,
+            shrinks: price.shrinks(),
+        })
+    }
+}
+
 fn draw_session(bytes: &mut [u8]) -> io::Result<()> {
     let draw = getrandom::fill;
     #[cfg(all(unix, nacre_nt1_cli_test))]
@@ -3254,6 +3574,12 @@ fn object_read(error: io::Error) -> Code {
     }
 }
 
+enum BuildSelection {
+    Any,
+    Job(Hash),
+    Review { grant: Hash, review: Hash },
+}
+
 /// Find the verified build of `reference` for `principal` at the pin.
 fn find_build<S: CatalogSource, D: Clone>(
     index: &Index,
@@ -3261,6 +3587,7 @@ fn find_build<S: CatalogSource, D: Clone>(
     node: &Coordinator<S, D>,
     pin: &ReadPin<'_, D>,
     reference: Reference,
+    selection: BuildSelection,
     allowance: &mut Allowance,
 ) -> Result<(crate::agent::build::Scope, Caps)> {
     let at = pin.at();
@@ -3272,7 +3599,16 @@ fn find_build<S: CatalogSource, D: Clone>(
     for entry in candidates {
         allowance.charge(size_of::<Entry>() as u64, 0)?;
         let record = entry.record;
-        if !record.verified_build || At::from(record.at) != at {
+        if !record.verified_build
+            || At::from(record.at) != at
+            || match selection {
+                BuildSelection::Any => false,
+                BuildSelection::Job(id) => record.id != id,
+                BuildSelection::Review { grant, review } => {
+                    record.grant != Some(grant) || record.teacher_review != Some(review)
+                }
+            }
+        {
             continue;
         }
         let State::Complete(output) = record.state else {
@@ -3280,7 +3616,9 @@ fn find_build<S: CatalogSource, D: Clone>(
         };
         if output.page.typed("EditPayload")? == reference {
             let original = record.pin(node)?;
-            let receipt = crate::agent::build::Scope::new(record.binding()?, principal, &original)?;
+            let mut receipt =
+                crate::agent::build::Scope::new(record.binding()?, principal, &original)?;
+            receipt.teacher_review = record.teacher_review;
             return Ok((receipt, record.caps.into()));
         }
     }

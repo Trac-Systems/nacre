@@ -2,9 +2,8 @@
 
 This procedure applies to every contributor. The MCP server serves the same
 manual at `nacre://contributor-manual`. Check the operation inventory and the
-daemon's status before starting. The interface describes contributor operations
-whose daemon owners are still in development. Use only a build and network
-authorized for the work.
+daemon's status before starting. Use only a build and network authorized
+for the work.
 
 ## Prepare a contribution
 
@@ -28,6 +27,36 @@ authorized for the work.
    height `b−1`, the required first position at `b`, dependencies and what
    happens if the prediction misses. Review other live attempts and their
    burns before committing.
+
+### Check payload size and delivery
+
+On network 1 at founding, a single edit can use the entire **4 GiB
+(4,294,967,296 bytes)** of detached payload space. Count the encoded
+operations, framing and recipe. Each payload byte costs **zero**.
+On paid starts the registration burn is 1,000 base units plus 100 per
+explicit Use and 100,000 once for structure. Work-only registration
+waives the burn. The 4,000,000-unit pledge still applies.
+
+Check `nacre compute budget --source head`. For a new start multiply
+`capacity.next.data.coefficient` by two raised to
+`capacity.next.data.exponent`. At landing the smaller of the start
+and current allowances applies, shared by all selected edits. A
+zero-bond producer must also fit one founding unit. Check registration,
+operations, changed positions, scoring, memory and storage separately.
+
+Plan how a producer will get the opening. The network splits large
+objects into 1 MiB parts. The pending relay accepts only a **complete**
+opening with proof and payload up to 4 MiB in total. For example, a
+100,145,791-byte edit fits the founding payload budget but needs a
+producer with direct access after release. If relying on pending relay,
+fit the whole item before paying to register.
+
+This checkout can still return `too-large` at a local 16 MiB check.
+The [local size rules](../spec/13-interfaces.md#local-edit-size) require
+the node to check the live limits and available operator resources
+through build, preparation and opening. Allow 40 extra bytes for the
+protected salt and length, plus space for copies, records and scratch.
+See the [size calculations](../spec/contributor-loop.md#edit-size-and-delivery).
 
 ### Price the edit before registering
 
@@ -136,7 +165,9 @@ archive:
    names the signed record as `commit` and its `authority`. Otherwise your
    isolated signer reviews and signs exactly `core` for `commit-sign` under
    the author's authority, with the initial rule if `initial` is true. The
-   signed record is `core` followed by the authority and the sponsor flag.
+   signed record includes the author authority and sponsor option after
+   `core`. The founding network also requires a separate pledge authority
+   at the end, even when the same key signs both.
 3. `nacre work commit --commit REF --budget BUDGET --prepared ID --authority
    BYTES` files it. `REF` names the signed record, `BYTES` is everything
    after `core` in base64url. The reply repeats `register_by`. Once the
@@ -226,8 +257,9 @@ expiry height and a free lane. The
 terminal review names this training authority before you sign. Each pledge
 locks the full author pledge (0.04 NACRE) from your spendable balance and
 counts against that daily limit together with the registration fee, so
-choose a limit that covers the filings of 144 blocks. Nothing else limits
-it.
+choose a limit that covers the intended filings over 144 blocks. The
+training grant, key expiry and available funds still apply. A fee waiver
+leaves the pledge due. Genesis supplies no spendable funds.
 
 With `--sign` the node signs `commit-sign` and `safety-pledge` over the
 prepared version 8 core with that session key, and with `work reveal
@@ -285,11 +317,11 @@ trial is checked on the CPU only, so `metal` and `cuda` are refused for it
 (`unsupported`).
 
 When a producer compares your released edit, it keeps its decision as your
-private measurement. `nacre work results COMMIT` shows it as `measured.*`
+private measurement. `nacre work results --commit COMMIT` shows it as `measured.*`
 rows and `nacre work release-status COMMIT --source head` as `measured`.
-Both report each guard and the first refusal under `refused.<reason>`.
-The checks run in order of `guard`, `negative-gain`, `no-gain`,
-`growth-charge`, `below-required-gain` and `below-demand`.
+Read `measured.refused.<reason>` in results or `measured.refusal` in release status.
+For ordinary improvements the checks run in order of `guard`, `negative-gain`, `no-gain`,
+`unpaid-growth` (called `growth-charge` in 13), `below-required-gain` and `below-demand`.
 
 | Field | Meaning |
 | --- | --- |
@@ -352,40 +384,201 @@ them on a reorg.
 
 ## How to train
 
-This chapter covers training the shared model and contributing gains with
-the contributor loop in `tools/contributor/loop`. The loop trains, checks
-and submits by itself, one attempt per trial, using the CLI operations
-above.
+Start with **self-teaching**. After setup the local service uses the
+node's own teacher text to prepare training and held-out records, run
+bounded attempts and file edits that pass the [local gate](#what-gets-filed).
+It tracks openings independently of generation and training. Choose
+[steered edits on fetched data](#steered-edits-on-fetched-data) instead
+to work from approved downloads. Both modes use the
+[verified local build](../spec/contributor-loop.md#verified-local-build).
+An inert build accepts only an unassisted script. Never strip provenance.
 
-### Verified gain, not memorized gain
+### Set up teacher-only training once
 
-The network uses the producer's paired test on the trial draw and
-[prices each edit](#price-the-edit-before-registering) on the model it
-actually changes. The draw is fixed only after registration, but the
-pool it samples is public. An edit that memorizes public exam material can
-still pass one draw without improving the model elsewhere. The loop
-therefore submits an attempt only when both checks hold:
+An operator can authorize days of work from the local teacher alone.
+Any agent can explain this setup and monitor permitted status. The
+service continues when the conversation ends. The operator chooses
+funding, pledge risk, keys, data rights, paid use, machine limits and
+the duration of the grant. Keep these files private and outside prompts.
 
-1. `trainer.py evaluate` runs the exact local check (`nacre work
-   check-local`) and estimates quality gain D from held-out windows.
-   By default the estimate must reach 1.25 × max(required gain, floor).
-   One tick is 2⁻³² nat per scored target. Check the growth charge separately
-   when planning an edit. The local margin alone cannot establish net gain.
-2. The loss on a held-out set of broad open text must fall, by at least
-   0.0005 nats per target and 0.02 % of the loss, measured over at least
-   100000 targets. The held-out set shares no document and no 13-token
-   window with the exam catalog, and training data shares none with the
-   held-out set.
+1. Approve the standalone node, private data and export directories,
+   training service and restart policy. Match `cli.json`, `grants.json`
+   and the daemon principal to the [required operations](../spec/contributor-loop.md#standing-authority).
+   Include the scoped `compute/budget` read for live sizing.
+   A scoped agent's `agent-standing.json` covers only its listed eligible
+   rows. It cannot grant model export or local checks. Run the service
+   locally even if an agent monitors it remotely.
+2. In `models.json` give the chosen service the `teacher` role. Configure
+   its key privately if needed. Review the categories, output rights,
+   public model and request IDs, and provider cost limits. Verify the
+   role with `nacre agent models --data DATA`. A `contributor` role is
+   optional. Steering `off` leaves generation enabled. Without an eligible
+   teacher, new text waits. No outside dataset supplies the shortfall.
+3. For the default category license, save this explicit opt-in in
+   `DATA/contributor/source-policy.json` once.
 
-A gain on the exam sample with a flat or worse held-out loss counts as
-memorized. The loop records it as `gate-failed` and does not register it.
-It also costs no burn, because nothing is registered.
+   ```json
+   {"version":1,"licenses":["teacher-output"],"origins":["teacher"]}
+   ```
+
+   A category with a different license needs that reviewed identifier.
+   The dashboard labels origin `teacher` as “Written by your teacher model”.
+   The service pins the exact `data.jsonl` bytes by SHA-256 and checks
+   node receipts. A match enters as approved by policy. A mismatch waits
+   without prompting. Omitted origins exclude teacher text. Existing
+   decisions stand. A revision change requires a fresh ID. On startup and
+   shard completion the service can recover old pending teacher entries
+   only with matching files and verifiable evidence.
+4. In `DATA/training/policy.json` install a dedicated grant for this
+   principal, network, fork and author. Choose distinct work and filing
+   IDs, requests, fees, expiry, `device_millis`, positive `opening_millis`
+   and, if needed, a block period for renewal. Write the default
+   `"teacher_build":["weight-space","gradient"]` explicitly. Omitting
+   it leaves verified builds disabled. Omit `build_payload`. Fund the
+   author and [install a bounded session](#file-unattended-on-the-founding-network)
+   with no co-key and enough time through landing. Review the 0.04 NACRE
+   at risk per registration and any fee. Include explicit standing consent
+   for [ordinary overlap recovery](#the-loop) if enabled. A Replace can
+   overwrite newer values. Only the operator can renew or
+   expand authority. The loop never edits the grant or handles a seed.
+5. Start from `tools/contributor/loop/daemon.example.json`. Set the
+   approved binary, data, work and trainer paths, memory and time limits,
+   evaluation reserve and principal. Remove `starter` and any `signer`.
+   Merge this fragment, adapting paths to an isolated local output root.
+
+   ```json
+   {"provision":"teacher","methods":["weight-space","gradient"],"search":false,
+    "teacher_dir":"datasets/teacher","train":"datasets/prepared/train",
+    "heldout":"datasets/prepared/heldout/heldout.bin",
+    "evaluate_seq_len":256,"evaluate_windows":512,
+    "self_teach":{"steer":"steer.json","categories":"categories.json",
+                  "tokenizer":"tokenizer","interval_seconds":300}}
+   ```
+
+   Use the pinned tokenizer. In `steer.json` point `nacre`, `data` and
+   `contributor` at that same installation, use private state and exchange
+   directories and set `transport.local` to the data root. Use reviewed
+   categories with bounded requests. Never import development material,
+   private conversations, tests or examples.
+6. Run the [daemon](#the-loop) as the approved service. On startup and
+   every interval it recovers finished shards, checks the exam inventory,
+   runs a bounded `loop.py distill` pass and prepares approved shards via
+   `prepare.py --add-teacher`. No manual fetch, export, shard approval,
+   payload approval or signature is needed for routine work.
+
+### Choose the work
+
+The [unattended service specification](../spec/contributor-loop.md#work-selection)
+defines these defaults for both teacher text and approved fetched data.
+Check the installed operation list and `nacre work training-status` for
+support before enabling a service. An older build can reject these fields.
+
+```json
+{"objectives":{"repair":true,"bounties":true,"safety_reports":true}}
+```
+
+Set a switch to false in the daemon configuration or the dedicated
+training grant to stop new work of that kind. The more restrictive
+setting wins. Existing openings still need attention. Repairs and
+bounty tags share your approved methods, data, session, fees, pledge
+allowance and machine limits. They require no additional signatures
+from you. Outstanding filings take priority over new work.
+
+**Repairs.** Read `nacre safety status --source head` and `nacre safety
+findings`. An open episode takes priority. The service uses the affected
+rows as a guide and checks all permanent tests, including earlier
+repairs. It prefers a ready improvement that also clears the episode.
+Otherwise it can file a standalone repair with `--repair-only true`
+and `--expected` set to the checked manifest. Validation and held-out
+loss must not increase. The change must fit without growth and pass
+all guards. No positive gain margin applies. The repair must land
+alone on its predicted parent while the episode is still open.
+
+Only the first clearing edit earns one `RepairPayment` order, in
+addition to any ordinary award. Check `nacre safety payments --commit
+ID` with the clearing ID. A queued order can wait indefinitely. Check
+`nacre wallet safety --account ACCOUNT --source head` for installments
+from funding and pledge return from landing. A finding against the
+clearing edit can cancel its order or seize unpaid installments.
+
+**Bounties.** Read `nacre bounty list --source head` and `nacre bounty
+show --id ID`. The test stays hidden. By default the service aims to
+reduce general loss on approved data. To restrict targeting, map bounty
+IDs to eligible source IDs in the daemon's `bounty_sources` object.
+Only improvements passing the ordinary gate and a separate validation
+estimate of at least `min_gain` can carry `--bounty ID`. The first
+possible landing is one trial length after funding. The edit must land
+by `open_until` with one of two tag slots still available.
+
+Watch `nacre bounty status --id ID --source head`. A timely reveal after
+`open_until` through `reveal_by` pays qualifying authors at settlement
+in proportion to actual test gains. Without a reveal, tags share equally.
+If nobody qualifies, or there are no tags, the creator receives the
+refund. The training service never spends funds on bounty transactions.
+
+**Safety reports. Opening a report makes the trigger permanent and
+public.** The service runs synthetic checks offline after each landing.
+It requires an exact replay of a new prohibited effect on the accepted
+pair, still reproducible on the checked release and eligible for a first
+finder award. Training alone gets you to “Report ready for terminal
+review”. The node requires explicit terminal approval of the exact
+commitment and opening. Neither a session nor a standing client grant
+can authorize those signatures.
+
+For unattended filing, separately authorize an [independent
+reporter](../spec/contributor-loop.md#reporter-authority) at setup.
+Bind the grant's `reporter` limits to its protected settings. Use a
+dedicated Master account funded only for `ReporterPrincipal` and both
+fees. Its signer refuses all other uses locally. Protect the entire
+balance, including finder credits. The node never lends it a key.
+
+Read `nacre work training-reports` or the dashboard for the target,
+principal, fees, inclusion heights, next deadline and result.
+After confirmation at c the opening must land in c+1 through c+32.
+The first proven report returns principal and earns a share of the
+seized unpaid awards and any seized pledge. A shortfall to the finder
+minimum waits for funding. Additional and duplicate positives return
+principal only. A completed negative burns it. At c+33 an unresolved
+reservation burns unless a finding against the edit already exists.
+Included transactions cost fees even on failure. After a lost reply,
+check both signed IDs. Never change and sign the report again on retry.
+
+### What gets filed
+
+For `gradient` and `grow`, the target service
+[fits the trained change](../spec/contributor-loop.md#fitting-gradient-and-grow-exports)
+to the live limits and delivery route. It compares exact changed rows
+with low-rank approximations on training validation windows. If needed
+it drops lower-priority rows and checks again. Dropping rows leaves the
+full growth charge in place. The held-out set stays out of selection.
+
+After a confirmed payload `too-large` refusal before signing, the
+service can make one smaller export from the saved checkpoint without
+training again. The new ID needs its own review, build and all checks.
+Never replace a signed or possibly submitted edit this way.
+
+For ordinary improvements the trainer requires a strict improvement on validation windows
+reserved within the training shards. It applies the exported edit to
+the checked parent. A separate frozen benchmark and a valid, unskipped
+`nacre work check-local` on that same build are both required. The local
+check establishes applicability. It cannot predict the network draw.
+
+By default the loss must fall by at least 0.0005 nats per target and
+0.02 % of the starting mean on at least 100000 distinct held-out targets.
+The loop estimates quality gain D in ticks of 2⁻³² nat per target. It
+[prices the edit](#price-the-edit-before-registering) and requires
+estimated net gain `D + C − K` to reach 1.25 times the larger of the
+estimated requirement and floor, rounded up. A failed gate costs no
+registration burn. Only the network's draw, guards, size pricing and
+block demand decide acceptance. A teacher-only benchmark measures
+transfer within that distribution.
 
 ### Hardware
 
-The trainer runs where PyTorch runs: a CUDA or Metal GPU with enough
-memory for the model, its optimizer state and the chosen regions. The
-loop's systemd unit (`tools/contributor/loop/nacre-contributor.service`)
+Budget for model storage, candidate copies, exact scoring, data,
+exports and any optimizer state. The analytic method can run on CPU.
+Device acceleration requires matching results.
+The loop's systemd unit (`tools/contributor/loop/nacre-contributor.service`)
 caps the whole group with `MemoryMax=<about half your RAM>` and
 `CPUQuota=<cores x 100%>`, numbers the person picks for the machine, and
 runs it at `Nice=19` with idle I/O. The daemon config's `caps.memory_gb`
@@ -417,59 +610,63 @@ because it is on the list.
 - It has the size and quality to matter: clean, deduplicated, broad text
   or code rather than boilerplate.
 
-`tools/contributor/data/starter.json` lists pinned EXAMPLES (Wikipedia
-dumps in six languages, OASST1 conversations, Lean mathlib, three
-permissively licensed code trees, Project Gutenberg books). They are not
-the place to get data. Search for datasets yourself or ask the person
-which ones to use. The steering agent can run one read-only dataset search
-on the Hugging Face Hub (a query string only). It can also propose
-datasets from those results at a fixed commit. The loop then reads the
-license from the dataset's own card.
+For the teacher-only profile skip fetching entirely. The service exports
+the exam catalog solely to exclude matches. It verifies all expected
+Documents in a fresh destination before preparation. The exporter checks
+the installed Pool and active Document IDs against the checked service's
+`DATA/contributor/exam-catalog.json` binding. The preparer checks the export
+again before accepting it. A missing, empty, stale or incomplete inventory
+pauses preparation.
 
-Every source enters `contributor/sources.json` in the node data directory
-as `pending`, including the starter examples. Only the person approves or
-rejects a source, in the dashboard or at a terminal:
+For a separate fetched-data setup, `tools/contributor/data/starter.json`
+contains examples only. New entries in `contributor/sources.json` wait
+as `pending` unless a standing policy matches. The operator can decide
+an individual entry on the dashboard or at a terminal.
 
     python3 -I tools/contributor/loop/loop.py sources decide --contributor DATA/contributor ID approved
 
-To decide once for many sources, the person can save a standing source
-policy as `contributor/source-policy.json`:
+For example, a separate policy for fetched data could contain
 
     {"version": 1, "licenses": ["mit", "apache-2.0", "cc-by-4.0"],
      "origins": ["starter", "proposed-by-agent"], "max_bytes": 2000000000}
 
-A new source whose license identifier is listed, whose origin is listed
-(both by default) and whose pinned revision and known size fit then enters
-as `approved`, recorded as decided by `policy`; every other source waits
-as `pending`. `origins` and `max_bytes` are optional. Without the file, or
-with a malformed one, every source waits. An entry already in the
-registry keeps its decision and pin; a changed revision needs a new
-entry. Only the person writes the file.
-
-The loop trains only on approved sources. Fetch and prepare them with:
+These two origins are the defaults. An optional size limit requires a
+known size within that limit. An absent or invalid policy grants nothing.
+For approved fetched sources, export to a fresh file and verify its
+inventory before the final command.
 
     python3 -I tools/contributor/data/fetch.py --registry DATA/contributor/sources.json \
         --manifest tools/contributor/data/starter.json --out DATASETS/fetched
     python3 -I tools/contributor/data/export_catalog.py DATA --out CATALOG.jsonl
     python3 -I tools/contributor/data/prepare.py --fetched DATASETS/fetched \
-        --tokenizer TOKENIZER_DIR --catalog CATALOG.jsonl --out DATASETS/prepared
+        --registry DATA/contributor/sources.json --tokenizer TOKENIZER_DIR \
+        --catalog CATALOG.jsonl --out DATASETS/prepared
 
-`fetch.py` checks every file against its pin and deletes a mismatch.
-`export_catalog.py` reads exam Documents from a founding bundle's
-`objects/` or a node data directory's catalog, where the node reads its
-definition: `initial-inputs/objects/`, or `objects/` when the inputs lie at
-the top. With no such folder or no Document in it there is nothing to
-export: it says so, leaves `CATALOG.jsonl` as it was and exits 0. `prepare.py` writes token shards per source and the
-held-out set. Point `daemon.json`'s `train` at `DATASETS/prepared/train`
-and `heldout` at `DATASETS/prepared/heldout/heldout.bin`. The held-out
-`manifest.json` lists each held-out document and each document dropped
-for matching the catalog.
+### Steered edits on fetched data
 
-Preparing fetched sources rebuilds the shared held-out set. Include every
-existing training shard in the rebuild or choose a fresh `--out` directory.
-This also applies to `--only`. If you already added teacher shards, prepare
-the fetched sources in a fresh directory, then add the teacher shards again
-so they are checked against the new held-out set.
+Use the standalone service, grant and session from
+[setup](#set-up-teacher-only-training-once) steps 1 and 4. Set
+`"provision":"fetched"` in both the grant and daemon. List the approved
+methods in the grant's `teacher_build` and daemon's `methods`. Configure the
+`contributor` role with public request IDs and cost limits on the same
+node. Use the [fetched source policy and preparation](#data) above,
+point `train` and `heldout` at that output and set `search:false`.
+Omit `teacher_dir`, `self_teach`, external signers and all teacher text.
+Run both the daemon and steering commands [below](#the-loop).
+
+The [verified build](../spec/contributor-loop.md#verified-local-build)
+checks one contributor run, including repairs, and no teacher runs.
+Keep the pinned downloads, license evidence, prepared streams, indices
+and frozen held-out set available for verification. In plan order, each
+DataRef carries the training stream's `recipe-input` hash and license. Standing
+policy covers matching sources and the grant covers qualifying builds
+without individual approval. A local fallback cannot file under this grant.
+
+### Teacher records and held-out set
+
+Verified fetched preparation reuses and checks its frozen held-out set.
+Choose a fresh `--out` directory to build a new benchmark. Add any teacher
+shards again so preparation checks them against the new held-out set.
 
 Teacher text comes from the person's `teacher` models through the node.
 `loop.py distill` writes checked shards by category from a categories
@@ -495,8 +692,7 @@ repeat one of its prompts, are dropped, and so is a prompt or an answer
 that is not valid Unicode text. A finished shard that the registry could
 not take because another writer held it is entered at the next run.
 `records`, `batch`, `max_record_chars`, `max_requests` (at most 250 per
-shard, so a plan's teacher shards and its steering fit the recipe's 256
-request IDs), `max_tokens` and `reasoning_effort` bound each category,
+shard, subject also to the plan's combined limit of 256 request IDs), `max_tokens` and `reasoning_effort` bound each category,
 and `models` lists the teacher models the file allows. A failed request
 counts toward `max_requests` too. A refusal for capacity waits with
 backoff and asks again with the same request, so the node keeps its
@@ -516,39 +712,54 @@ folder: while a request waits there or the agent is answering one, the
 next teacher request waits. Each category gives one shard
 `<source>/data.jsonl` with `provenance.json` (model, request IDs, the
 license identifier and note, the check and the counts of refused
-answers), entered as pending for the person. Then add the approved
-shards to the prepared data without rebuilding the held-out set:
+answers). The service checks both the prompt batch and answer dependencies
+against the node and registers the completed shard under the source policy.
 
-    python3 -I tools/contributor/data/prepare.py --add-teacher DATASETS/teacher \
-        --tokenizer TOKENIZER_DIR --catalog CATALOG.jsonl --out DATASETS/prepared
+The first teacher-only preparation selects whole records by a stable hash
+of source ID and record name, by default 10 % within a million tokens.
+It excludes catalog matches before the split. It also removes exact,
+normalized and shared 13-token matches to held-out records from training,
+including records seen earlier. The split remains provisional until there
+is usable training data and enough targets. At 256 targets per window
+the default gate needs 391 complete windows, or 100096 distinct targets.
+The service collects more shards as necessary. Watch the target count,
+since the first token of each record supplies context.
 
-A record that matches the exam catalog (by text, token sequence or
-shingle), has the normalized text of a held-out document or shares a
-13-token shingle with one is dropped, and a source that already has its
-training shard keeps it. A shard is refused unless `provenance.json`
-names one teacher model that `models.json` accepts and every record
-carries that model and request IDs it lists; the counts next to the
-tokens keep the model and the request IDs of the records kept, for the
-recipe. The daemon reads them there for every plan, so `teacher_dir` in
-`daemon.json` matters only for shards prepared before, and a teacher
-shard without its provenance is never trained on as people's text. A
-default plan takes the teacher shards of one teacher model in turn,
-cycle by cycle, as many as fit the recipe's 256 request IDs.
+Once complete, `heldout/heldout.bin`, its index and `manifest.json`
+identify a frozen teacher generation. Later additions reuse it unchanged
+and undergo the same exclusions. A damaged set stops use. The service
+rechecks pins, approvals, licenses and receipts through filing. A missing
+teacher record never becomes an unassisted input.
+
+`prepare.py --add-teacher` takes the checked export and
+`--registry DATA/contributor/sources.json`. It checks each eligible shard
+against its approved revision and the private registration pin under
+`DATA/contributor/teacher-pins/`. Pass the service's evaluation length,
+window limit and target minimum through `--evaluate-seq-len`,
+`--evaluate-windows` and `--heldout-min-tokens`. Before the gate has enough
+targets and a usable training source, each call reports the provisional
+counts. The frozen manifest has `"origin": "teacher"`. Later runs require
+the same fraction and token cap and check that the set still supports the
+configured gate. Use `--existing-fetched` when adding approved teacher
+shards to an existing fetched benchmark.
 
 ### Methods
 
-- `gradient` trains the chosen regions and exports Replace or LowRankAdd
-  operations. Start here, with a small rank and a low learning rate on
-  broad text.
-- `grow` adds capacity that leaves the function unchanged at first (Grow,
-  Allocate, Widen or AddLayer, spec 04) and then trains it. Include a
-  bit-changing ordinary write. The whole edit must pay for the added cells
-  even on a zero-fee trial. A paid structural registration also burns the
-  structural surcharge. A structural win moves the next usable
-  trial anchor to its landing height (spec 06, Trials).
-- `weight-space` fits direct analytic edits, such as least-squares
-  low-rank updates on activations, with no gradient loop. It is fast and
-  small and suits narrow, well-measured targets.
+In teacher mode the grant's `teacher_build` and the daemon's `methods`
+both default to `["weight-space","gradient"]`. The operator can narrow
+either list. Only their intersection is eligible. A missing grant never
+enables training.
+
+- `weight-space` uses the analytic start at zero and can fit the output
+  head once features exist. The local planner prefers the untried
+  analytic start at zero or near zero.
+- `gradient` stays eligible even at zero. It trains selected regions.
+  For gradient and growth, omit `init_std` to use 0.02 or choose a finite
+  value greater than zero and at most one. Leave it out of weight-space.
+- `grow` requires explicit inclusion on both lists. It waits for a nonzero
+  parent and a plateau at the current size, normally three failed
+  gradient comparisons. It needs a bit-changing write and must pay the
+  full size charge. A failed analytic attempt never unlocks growth.
 
 With the bundled trainer, the default gradient plan starts a zero model
 with the embedding, final normalization and output head. Once the model
@@ -556,142 +767,225 @@ is nonzero, the cycle number rotates the default selection through those
 three tensors together and each active decoder block in turn. A block
 selection covers attention and the dense or shared feed-forward network
 with their input norms. It skips bypassed blocks, the sparse indexer and
-routed experts. A trainer that lists explicit regions keeps its rotating
-window of up to four names.
+routed experts. A trainer that supplies a region list without a full model
+layout keeps its rotating window of up to four names.
 
-A plan names the method, regions, data sources and weights, a seed, a
-rationale and bounded hyperparameters. The daemon rejects any other field,
-an unapproved source, an unknown region and any value out of bounds.
+An optional `method_mix` can set minimum shares over recent attempts.
+The largest shortfall takes priority among eligible methods. Steering,
+fallback and retries stay within both the grant and the configured list.
+With only `weight-space`, no other method can run. When nothing improves,
+the loop records the result, rotates eligible data and seeds, and backs
+off while production and filing checks continue. It never lowers the gate.
 
-`methods` in `daemon.json` lists the methods this machine may train with
-(all three by default); the steering request offers only those, and a
-plan with another method is refused before a trainer starts. A
-`method_mix` keeps every group of methods in use:
+### Weight-space programming
 
-    "method_mix": {"window": 10, "groups": [
-        {"methods": ["weight-space"], "min_share": 0.4},
-        {"methods": ["gradient", "grow"], "min_share": 0.4}]}
+A weight-space program computes new weights directly from training
+pairs and the checked parent. Choose the permitted tensors, data and
+comparison budget. The [analytic trainer](../spec/weight-space.md)
+chooses the exact columns and values. It compares the encoded writes
+with the unchanged parent using the integer scorer. No optimizer,
+learning rate, random initialization or code from a reply belongs here.
 
-Over the last `window` attempts with an allowed method, whatever their
-outcome, a group below its share is due. Of several, the one furthest
-below its share goes first. A due group's methods are the only ones that
-round, in the steering request (`methods`, with the counts in
-`method_mix`) and in the default plan. Without a due group the steering
-model chooses from every allowed method.
+#### Find a target
+
+Pin one checked block and manifest. Use these [node operations](../spec/13-interfaces.md)
+only through authorized reads. Keep every page at that point. If it
+changes, refresh the inspection before choosing a plan.
+
+| Operation | How to use the result |
+|---|---|
+| `work/loss-map` | Look for persistent high loss on comparable rows. Choose approved training sources that exercise the weak pattern. |
+| `work/behavior-map` | Identify regressions to watch alongside the loss. Check the units and direction of each metric before comparing runs. |
+| `work/regions` | Resolve region references against the exported names, slots and shapes. Intersect them with the main-path choices offered to the plan. A whole-tensor reference grants no write permission. |
+| `work/probes` | Replay the same principal's imported [scorer Vector](../spec/03-scorer.md#determinism-and-test-vectors) for that manifest. Read `probe.N` in Vector order via `jobs/page`. Compare `hidden` channels and target `logit` values at matched positions across authorized examples. Keep probes outside the recipe. |
+| `work/predicted-risk` | Supply known commitment links and an honest `complete` flag. Check `coverage_complete`, possible burn and, for proposed terms, `burn_if_registered`. This measures filing exposure. It cannot rank tensors or certify a free region. |
+
+Empty maps mean no installed observations. Use checked inspection and
+approved training and validation comparisons. Never infer zero weights
+from empty pages or a failed inspection. Check [activity](../spec/contributor-loop.md#checked-activity)
+separately. Prefer choices clear of live declarations, then the least
+recently contested writes. Keep required tensor groups together.
+
+#### Choose the program
+
+- **Zero.** Require `zero_model` from the complete export. Request
+  `embed_tokens.weight`, `norm.weight` and `lm_head.weight` together,
+  with no row filters. A head alone receives a zero vector. Starting at
+  column zero, width k gives up to k−1 frequent input tokens their own
+  classes and pools the rest. The embedding selects a class, unit final
+  gains carry it through and the matching head columns score next-token
+  counts. At rank 1 every input shares the same prediction.
+- **Near zero or flat.** On a nonzero export, `near_zero` signals sparse
+  tables or small gains. The trainer also checks whether at least three
+  quarters of sampled logit ranges are at most 1/256 nat. Offer the same
+  three tensors to try the count program in one quantization group.
+  The trainer tries narrower all-zero spans before allowing magnitudes
+  up to 2⁻¹² across all three. Check the actual width. Even a zero span
+  can change neighboring quantized values. Score the whole parent with
+  the edit applied. Never reset other columns.
+- **Active features.** If hidden channels distinguish contexts but
+  logits still miss likely targets, request just `lm_head.weight` on a
+  nonzero parent. The trainer ranks channels by summed squared activation
+  and fits the target score minus the current logit on each selected
+  positive-energy feature. It scores the combined ridge corrections
+  together. The three-tensor plan can also try this fit. If neither
+  program has a candidate, expect `no-gain`.
+- **Gradient.** If different contexts need different predictions but the
+  available features do not separate them, changing the head alone has
+  limited scope. Try `gradient` on eligible upstream regions to learn
+  features or coordinate changes across layers. Budget for optimizer
+  state and training steps. At zero keep the three starting tensors
+  together for this method too.
+
+#### Set the comparison budget
+
+Start with the following `hyper` defaults if the operator's bounds and
+resources permit. Use the effective values reported after memory fitting.
+
+| Field | Default and bounds | What to change |
+|---|---|---|
+| `rank` | 8, range 1–8 | More columns separate more input classes or fit more features. Fewer can reduce payload bytes, working memory and interference from correlated features. Neither program changes the allocated size. |
+| `ridge` | 0.01, range 0–1000 | Increase to damp large corrections on weak features. Reduce if useful changes shrink away. It affects only the later fit. |
+| `scales` | `[0.25,0.5,1,2,4]`, 1–32 distinct values in [0.000001,100] | Smaller values soften count scores or corrections and may disappear in quantization. Larger ones can overshoot. Each scale costs one comparison per available program. Budget ten steps for five scales with both programs. |
+| `windows` | 16, range 1–128 | More training windows can stabilize sparse counts and feature estimates at higher memory and scoring cost. Sampling can revisit pairs. |
+| `seq_len` | 128, range 2–2048 targets | Longer windows preserve more context within a record and cost more. Shorten for short shards or memory pressure. |
+| `validation_windows` | 8, range 1–128 | More validation windows can make scale selection less sensitive to a single sample. Every candidate must score all of them. |
+
+Keep `"quant":true`. Compare all trials on identical validation positions.
+The parent wins ties. These windows never count toward the separate
+frozen gate. Reserve time for that gate and for openings.
+
+#### Design the next attempt
+
+In the authorized private results, check the effective plan in
+`recipe.json` and the branch (0 counts, 1 head fit), actual columns,
+winning scale and validation losses in `local-eval.json`.
+Then check [history](#reading-the-results). A negative `heldout_change`
+means loss fell. Compare the drop with both required margins and estimated
+net gain with the threshold including uncertainty. A valid local check
+alone establishes applicability.
+
+For example, if the active head fit wins validation only at the smallest
+scale, try `[0.0625,0.125,0.25,0.5]` on a subsequent eligible plan.
+Keep rank and ridge fixed to isolate the scale choice. If several
+correlated columns overshoot together, try fewer columns next. If
+validation improves but transfer repeatedly fails, broaden the approved
+training mix. For `no-gain` check feature activity and which writes
+survived quantization before spending more steps. Use validation for
+selection. Never tune against individual held-out or exam records.
+
+Weight-space programming is young and techniques evolve. Read current
+work, form a testable hypothesis and try new program designs within the
+specified choices, approved budgets and local gate. Track comparable
+parents and costs, keep designs that land and publish reproducible
+findings, including failures, using only approved public information.
+No design guarantees transfer, acceptance or payment.
 
 ### The loop
 
-The daemon runs on the training machine:
+Run the service on the training machine.
 
     python3 -I tools/contributor/loop/loop.py daemon --config daemon.json
 
-Each cycle it syncs the node and reads the trial schedule and the model. It
-asks the steering agent for a plan and waits `plan_wait_seconds`, then
-falls back to its own default plan. The trainer gets the time left before
-the target trial's registration window, less the evaluation reserve. The
-daemon runs `trainer.py attempt` and `trainer.py evaluate` and applies the
-gate. A passing edit is registered with `work build` (inert profile),
-`work commit-prepare --sign` and `work commit`: the node signs with your
-automation key ([Sign on the node](#sign-on-the-node)). After the draw it
-is opened with `work reveal --commit`, which the node signs too, and the
-verdict is read from `work release-status` and `work results`. External
-`signer` commands in the daemon config (`commit` and `opening`) replace the
-node's signature when you prefer an isolated signer. Training of
-the next attempt overlaps a pending submission, but the author's turn
-allows one registration at a time. If the model changes before
-registration, the attempt is dropped as `stale-base`. The owner chooses
-how each payload reaches the grant: `"provision": "builtin"` lets the loop
-pass `--approve-build` so the trainer sets `build_payload` in
-`training/policy.json`. With a command list, the daemon runs that command
-before evaluation and again before submission. Starting the daemon is the owner's consent to file within
-the grant without asking again.
+The service reads the checked model and trial schedule. For
+steering, run `python3 -I tools/contributor/loop/loop.py steer --config steer.json`.
+It can request only an allowed plan. Steering off, a timeout or an
+incompatible response leads to a local plan. In teacher mode, generation
+and any accepted steering must fit one exact model identity and the recipe
+limits including 256 ordered request IDs. Otherwise the loop replans
+independently with compatible teacher inputs. It never runs code from replies.
 
-A filing whose reply is lost (`filing-unconfirmed`, a timeout or a closed
-reply) or that the node already holds (`filing-in-progress`) is reconciled
-by its signed ID: the loop asks `work release-status` and otherwise sends
-the same signed commitment again while its registration window is open,
-never a fresh preparation. After the window release status decides. A
-duplicate reveal means the node already holds the opening, so it is not
-sent again.
+The trainer runs `attempt`, then `evaluate`. The node verifies a
+`teacher-v1-<payload>` build against private run evidence and the
+referenced training streams. The embedded recipe records the model,
+request IDs, hashes and licenses. No prompts or credentials belong in
+it. This path never uses `--approve-build` or `provision: "builtin"`.
 
-The steering agent runs next to the person's local node:
+The [planning rules](../spec/contributor-loop.md#region-selection) prefer
+regions clear of live declarations and recent landings. A declaration
+reserves no region. On a [head change before registration](../spec/contributor-loop.md#changes-before-registration),
+reconcile signing and delivery first. Only replace a preparation after
+the node proves it was never exposed and retires it. Never sign twice
+for the same intent or replace a possibly sent filing.
 
-    python3 -I tools/contributor/loop/loop.py steer --config steer.json
+1. Start with `rebase=false`. Check the full accepted history from the
+   training point, including repairs and writes later undone. A disjoint
+   advance keeps the payload and ID. Missing history means wait.
+2. For improvements with an accepted ordinary overlap, unchanged layout and standing
+   consent, first rebuild with `rebase=true`. Only a nonempty list of
+   Replace and/or LowRankAdd qualifies. Preserve kind, ordered operations
+   and recipe exactly. The flag change gives the edit a new ID.
+   Replace writes absolute values. LowRankAdd uses the live weights.
+   The signed flag also permits ordinary overlaps at later heights.
+3. For either rebuild use a fresh declaration and a [new review](../spec/contributor-loop.md#review-at-a-later-application-point)
+   at each later block, linked to the original payload, review and
+   training point. Reapply on the checked parent and repeat validation,
+   both held-out scores, pricing, verified build and exact check. File
+   only on a fresh pass of every margin with matching terms and authorization.
+4. Keep the trained edit after any non-quality refusal, including a
+   collision, missed prediction, full bounty, size refusal or missed
+   deadline. Exhausting retries ends the current round. Once the old
+   filing is resolved, back off, rebuild and recheck for the next eligible
+   trial. A new registration needs fresh fee and pledge cover. Same-trial
+   conflicts still apply. Only a verified quality failure permits a new
+   plan or, after a failed live recheck, one linked retraining run.
 
-It sees the model inspection, the attempt history and the budget, and
-answers with a plan. `instructions` in `steer.json` names a text file of
-at most 16 KiB that is appended to the steering instructions for this
-deployment; it never widens the request's bounds. `reasoning_effort`
-is passed on to the service as written. A request that no model could
-take only for capacity is asked again at the next poll when that poll,
-`poll_seconds` later, comes before its deadline; a repair turn refused so
-goes on at its own step with the first reply kept, also after a restart
-of the agent. Nothing in the answer is run: the plan is checked
-twice, and the search query is the only input to the daemon's search. The
-agent also mirrors the machine's `contributor/` files into the local node's
-data directory, so the dashboard shows the loop. It sends source decisions
-and `control.json` back to the machine.
+The loop rechecks the trial, funds and permissions before the node
+signs with `work commit-prepare --sign`.
+The service journals the signed ID before `work commit`, tracks
+`work release-status`, opens with `work reveal --commit` during the
+checked window and follows `work results --commit ID`. A lost reply triggers a
+status check and at most a retry of the same signed filing within its
+window. Never prepare another commitment to resolve an uncertain one.
+An `opening-missing` alert needs review while the registration is live.
+Keep tracking it through [settlement](../spec/contributor-loop.md#registration-and-release).
 
-The loop sends every model request through the local node, named by
-`nacre` (its binary) and `data` (its data directory) in `steer.json`. It
-never reads `models.json` or the key file and speaks to no model service
-itself. `nacre agent models --data PATH` gives it the checked model IDs
-and roles and the steering choice in force, as the dashboard shows it;
-each request is one job of `nacre agent contributor` or `nacre agent
-teacher`, the node's own client for the service that the person's
-`models.json` names. The agent manual (`SKILL.md`, "Model service") and
-the node manual give the format and the rules. Steering asks the models
-with the `contributor` role in file order (`auto`) or the one such model
-the person chose; `off` asks none. The choice is read from the node
-before every request and after every reply, and a reply from a model it
-no longer names is dropped. `loop.py teacher` asks the `teacher` models
-in file order: the first one that answers writes the whole shard, with
-the request ID of every text. Each model gets at most its
-`max_in_flight` requests at a time across every caller of the node, and
-a top-level `max_in_flight` caps the requests of all models together.
-With `key_files` each role reads only its own key file. The
-node keeps the service's Retry-After and backoff per model, sends a
-request whose outcome is unknown again only as the same request with the
-same idempotency key, and refuses a reply that
-names another model or holds the key. `max_tokens` is sent only when
-`steer.json` or `--max-tokens` sets it. There is no spending, request,
-token or time-of-day limit.
-Without `models.json` no model request is sent: the daemon uses its own
-default plan after `plan_wait_seconds`, and the person's own agent can
-drive the node through MCP or the CLI. Every model-assisted plan records
-the model ID and request IDs in the recipe.
+Use `contributor/control.json` with `"run":false` to stop new work.
+Keep the service and node available for existing openings until settled.
+A restart recovers the journal first. Review a blocked deadline promptly.
+A stopped or expired grant never expands itself. The node's isolated
+`work agent-start` runner cannot host this service.
 
-The node's agent runs (`work agent-start`) cannot host this loop. Their
-runner is built only on macOS, gives a run no network, an empty
-environment and one image of at most 16 MiB, ends it after 24 hours, and
-cannot commit or reveal.
+### Other installations
+
+For a separate manual installation the operator can still pin an
+unassisted payload individually or use the existing provisioning
+command. The legacy `builtin` option lets the trainer change
+`build_payload` via `--approve-build`. That requires control of the
+operator's policy file. Keep this option and any external signing
+commands out of both verified modes. For separate steering hosts,
+the existing mirror can transport status and decisions. A mirrored
+record alone supplies no evidence of teacher origin.
 
 ### Reading the results
 
 `contributor/status.json` shows the current state (`training`,
 `evaluating`, `waiting-window`, `submitted`, `paused`, `stopped` or
 `error`), the plan, the local figures and the resources.
-`contributor/history.jsonl` has one line per attempt with
-`outcome`, `why` and the network `verdict`:
+`contributor/history.jsonl` and `nacre work training-history` give the
+outcome, one plain reason in `why`, its next step in `next`, and the filing
+verdict when known. A forfeiture alone leaves the cause unknown. A result
+refused for a reason other than its quality (a busy node, a lost reply, a
+closed window or a head that kept moving) is kept: the journal records it
+as `kept`, and the same edit is rebuilt, checked and filed again.
 
 | Outcome | Meaning |
 | --- | --- |
 | `landed` | Accepted at the landing height. Check `gain`, `award` and `burn` |
-| `missed` | Registered and opened, not accepted (`why` names the refusal) |
-| `not-registered` | Not included in the registration window |
-| `gate-failed` | Failed the exact check, the gain margin or the held-out drop |
+| `missed` | Registered, then forfeited or cancelled. Keep the edit unless quality failure is verified |
+| `not-registered` | Confirmed absent at close. Keep the edit for another trial |
+| `gate-failed` | A completed comparison failed an applicable quality, safety or loss test. A missing or skipped check keeps the edit waiting |
 | `no-gain`, `out-of-budget`, `refused` | The trainer's exit codes 4, 3 and 2 |
-| `stale-base`, `interrupted`, `failed` | Model changed, stopped or restarted, or an error |
+| `stale-base`, `interrupted`, `failed` | Unusable parent, interrupted work or a local error |
 
-The history field `exam_gain` is the local quality estimate. The loop
-prefers the accepted block gain for `gain` and can fall back to measured
-quality or public gain. For an edit's own net gain, check
-`measured.credited-gain` in `nacre work results COMMIT` when available.
+Keep the local estimate `exam_gain` separate from the edit's public
+`gain`. Check `measured.credited-gain` in `nacre work results --commit COMMIT`
+for a private comparison. The accepted block sum covers all winners.
 
 Many `gate-failed` lines with a small held-out drop can mean the data is too
 narrow or the edit too large. For `growth-charge` the gain does not pay for
 the added size. Try fewer new cells or a larger measured improvement.
 For `below-required-gain` the net gain is positive but misses the threshold.
 For `below-demand` the block total falls short. Burns are
-charged only on registration, so the loop's network cost is the burns of
-its registered attempts.
+charged only on registration. Track locked pledges and possible seizure
+separately from burns and provider costs.

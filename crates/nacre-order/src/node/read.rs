@@ -15,9 +15,24 @@ use policy1::{
 use std::borrow::Cow;
 use std::io::{Cursor, Read};
 
+#[path = "read/bounty_history.rs"]
+mod bounty_history;
 #[path = "read/comparison.rs"]
 mod comparison;
+pub use bounty_history::{BountyHistory, BountyTagHistory, BountyTagPlan};
+#[path = "read/edit_activity.rs"]
+mod edit_activity;
+#[path = "read/edit_capacity.rs"]
+mod edit_capacity;
+pub use edit_capacity::EditCapacityProjection;
+#[path = "read/edit_safety.rs"]
+mod edit_safety;
+pub use edit_safety::{EditSafety, EditSafetyPin};
+#[path = "read/safety_history.rs"]
+mod safety_history;
 pub use comparison::{Comparison, ItemCheck, ItemProof};
+pub use edit_activity::{ActivityBlock, ActivityDeclaration, ActivityOutcome, EditActivity};
+pub use safety_history::{CheckedSafetyFiling, CheckedSafetyTransaction};
 
 #[path = "read/index.rs"]
 pub(super) mod index;
@@ -97,8 +112,9 @@ pub struct ReadPin<'a, D = Public> {
     genesis: &'a Genesis,
     archive: &'a Archive,
     store: &'a nacre_store::Store,
+    pub(in crate::node) env: &'a Environment,
     /// Replays the generated histories of founding safety rows.
-    tokenizer: Option<&'a Tokenizer>,
+    pub(in crate::node) tokenizer: Option<&'a Tokenizer>,
     manifest_bytes: Option<u128>,
     mode: Check,
     inspected_plans: &'a BTreeMap<Hash, items::CheckPlan>,
@@ -662,6 +678,11 @@ impl<S: CatalogSource, D: Clone> Coordinator<S, D> {
         self.read_on(self.publication(), select)
     }
 
+    /// Compare a previously checked pin to the current publication.
+    pub fn is_published(&self, snapshot: BranchSnapshot) -> bool {
+        self.publication() == snapshot
+    }
+
     fn publication(&self) -> BranchSnapshot {
         BranchSnapshot {
             head: self.published.tip.release.into(),
@@ -783,6 +804,7 @@ impl<S: CatalogSource, D: Clone> Coordinator<S, D> {
             genesis: &self.genesis,
             archive: &self.archive,
             store: &self.env.store,
+            env: &self.env,
             tokenizer: self.env.tokenizer.as_deref(),
             manifest_bytes: self.pinned_manifest_bytes(entry.state.release.point.model),
             mode: self.mode,
@@ -1362,13 +1384,13 @@ impl<D> ReadPin<'_, D> {
         Ok((starts, bounds, allowance))
     }
 
-    pub(super) fn admit_exam_read(&self, bytes: u128) -> Result<()> {
+    pub(in crate::node) fn admit_exam_read(&self, bytes: u128) -> Result<()> {
         let mut plan = capacity::Plan::default();
         plan.category(capacity::Category::Staging).additional_memory = bytes;
         plan.report(self.capacity_source)?.admit()
     }
 
-    pub(super) fn exam_manifest(&self, model: Hash) -> Result<Manifest> {
+    pub(in crate::node) fn exam_manifest(&self, model: Hash) -> Result<Manifest> {
         self.admit_exam_read(
             self.store
                 .manifest_read_memory(model)
@@ -1973,6 +1995,84 @@ impl<D> ReadPin<'_, D> {
             .map(|(rules, formats)| (rules, formats))
     }
 
+    /// The catalog already authenticated on this branch. Local contribution
+    /// uses it only to exclude exam Documents from its training inputs.
+    pub fn contributor_catalog(&self) -> &nacre_exam::Catalog<D> {
+        self.entry.state.exams.active()
+    }
+
+    /// The effective RuleSet at this point, including an activated successor.
+    pub fn contributor_rules(&self) -> Hash {
+        self.entry
+            .block
+            .as_ref()
+            .map_or(self.genesis.rules, |block| block.active_rules().rules)
+    }
+
+    /// Base loss edges from the authenticated catalog, including every loss
+    /// kind regardless of sampling.
+    pub fn contributor_base_documents(
+        &self,
+    ) -> impl Iterator<Item = (u8, nacre_exam::LossDocument)> + '_ {
+        let catalog = self.contributor_catalog();
+        (0..7).flat_map(move |kind| {
+            catalog
+                .bucket(kind)
+                .into_iter()
+                .flatten()
+                .filter_map(move |entry| entry.loss.map(|loss| (kind, loss)))
+        })
+    }
+
+    /// Agreed loss openings of all live starts. Once a start reaches its
+    /// draw, its checked View supplies the entries instead of the ledger.
+    pub fn contributor_opening_documents(
+        &self,
+    ) -> impl Iterator<Item = Result<(Hash, u8, nacre_exam::Document)>> + '_ {
+        let state = &self.entry.state;
+        let ledger = self.ledger().ledger();
+        self.trial_starts().flat_map(move |start| {
+            let frozen = state
+                .windows
+                .get(&start)
+                .and_then(|window| state.trial_exams.get(&start)?.view(window.exam_trial()));
+            let openings = frozen.map_or(&[][..], nacre_exam::TrialView::openings);
+            let pending = if frozen.is_some() {
+                &[][..]
+            } else {
+                ledger.exam_openings_at(start)
+            };
+            openings
+                .iter()
+                .map(|post| {
+                    let id = nacre_codec::hash_object(HashContext::ExamDocument, &post.document);
+                    Ok((id, post.problem.kind, post.document.clone()))
+                })
+                .chain(
+                    pending
+                        .iter()
+                        .map(move |&id| self.agreed_opening_document(id)),
+                )
+        })
+    }
+
+    /// Decode an agreed opening not yet frozen into its trial's View under
+    /// the Tx version of the rules that checked its posting block.
+    fn agreed_opening_document(&self, id: Hash) -> Result<(Hash, u8, nacre_exam::Document)> {
+        let state = &self.entry.state;
+        let opening = super::replay::lookup(&state.openings, id).ok_or(Failure::MissingData)?;
+        let version = self
+            .entry_at(opening.height)?
+            .state
+            .rules
+            .terms
+            .authority_policy()
+            .transaction_version();
+        opening
+            .contributor_loss_document(id, state.exams.active().pins().pool, version)
+            .map_err(Failure::Exam)
+    }
+
     pub fn edit_limits(&self) -> nacre_edit::Limits {
         let state = &self.entry.state;
         state.rules.scaled_limits(state.capacity.exponents())
@@ -2287,8 +2387,18 @@ impl<D> ReadPin<'_, D> {
 
     /// Find where a previously checked release joins this selected ancestry.
     /// Detached checked blocks remain available after replacement.
-    pub fn common_release(&self, mut release: Release) -> Result<Release> {
+    pub fn common_release(&self, release: Release) -> Result<Release> {
+        let mut remaining = u64::MAX;
+        self.common_release_bounded(release, &mut remaining)
+    }
+
+    pub(in crate::node) fn common_release_bounded(
+        &self,
+        mut release: Release,
+        remaining: &mut u64,
+    ) -> Result<Release> {
         loop {
+            *remaining = remaining.checked_sub(1).ok_or(Failure::RateLimited)?;
             let height = release.point.height;
             if height <= self.at().height && self.ancestor_release(height)? == release {
                 return Ok(release);

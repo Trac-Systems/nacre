@@ -334,6 +334,7 @@ mod fixture {
         node.23 = SafetyReads {
             through: Some(at),
             index: Some(index),
+            verified: VerifiedFilings::default(),
             fixture: Some((at, settled)),
         };
         node.0.fixture_set_eligibility(
@@ -359,6 +360,58 @@ mod fixture {
 
 #[cfg(unix)]
 pub(in crate::local) use fixture::{COMMIT, REPORTER, install};
+
+#[test]
+fn safety_history_verifies_multiple_byte_batches() {
+    let mut batch = FilingBatch {
+        remaining: HISTORY_BYTES,
+    };
+    let mut verified = 0;
+    for _ in 0..3 {
+        batch
+            .read(|remaining| {
+                for bytes in [HISTORY_BYTES / 4, HISTORY_BYTES / 4 + 1] {
+                    *remaining = remaining.checked_sub(bytes).ok_or(Failure::RateLimited)?;
+                }
+                verified += 1;
+                Ok(())
+            })
+            .unwrap();
+    }
+    assert_eq!(verified, 3);
+}
+
+#[test]
+fn safety_history_reuses_only_verified_filings_on_the_checked_branch() {
+    let point = |height, byte| At {
+        network: 1,
+        fork: 0,
+        height,
+        block_id: [byte; 32],
+    };
+    let ancestor = point(2, 2);
+    let detached = point(3, 3);
+    let replacement = point(3, 4);
+    let mut verified = VerifiedFilings::default();
+    let filing = [7; 32];
+    let later = [8; 32];
+    verified.verify(ancestor, filing, || Ok(())).unwrap();
+    verified.verify(detached, later, || Ok(())).unwrap();
+    verified.retain_ancestry(|height| Some(if height == 3 { replacement } else { ancestor }));
+    verified
+        .verify(ancestor, filing, || panic!("verified ancestor repeated"))
+        .unwrap();
+    assert_eq!(
+        verified.verify(replacement, later, || Err(Code::MissingData)),
+        Err(Code::MissingData),
+    );
+    verified.verify(replacement, later, || Ok(())).unwrap();
+    verified
+        .verify(replacement, later, || {
+            panic!("verified replacement repeated")
+        })
+        .unwrap();
+}
 
 #[test]
 fn historical_payment_height_and_waiting_totals_use_the_queue() {

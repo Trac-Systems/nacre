@@ -52,6 +52,18 @@ pub(in crate::local) fn installed(
     account: Hash,
     permissions: &[u8],
 ) -> Result<Installed, Code> {
+    installed_through(node, pin, net, account, permissions, (0, 0))
+}
+
+/// Find one installed key that covers the entire filing and its gross debit.
+pub(in crate::local) fn installed_through(
+    node: &Node,
+    pin: &ReadPin<'_>,
+    net: Net,
+    account: Hash,
+    permissions: &[u8],
+    (through, gross): (u64, u128),
+) -> Result<Installed, Code> {
     let next = pin.at().height.checked_add(1).ok_or(Code::Expired)?;
     let ledger = pin.ledger().ledger();
     let Some(body) = ledger.account(account).map_err(|_| Code::Unverified)? else {
@@ -71,8 +83,16 @@ pub(in crate::local) fn installed(
         let grant = &entry.grant;
         if entry.epoch != body.auth_epoch
             || grant.co_key.is_some()
-            || next >= grant.expiry_height
+            || next.max(through) >= grant.expiry_height
             || !permissions.iter().all(|&bit| grant.permits(bit))
+        {
+            continue;
+        }
+        if gross != 0
+            && entry
+                .remaining(next, [0; 32])
+                .map_err(|_| Code::Unverified)?
+                < gross
         {
             continue;
         }

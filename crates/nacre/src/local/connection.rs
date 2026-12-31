@@ -843,8 +843,13 @@ fn check_socket_directory(data: &Root) -> Result<(), ListenError> {
     })
 }
 
+/// The outcome of one connect attempt to a socket left behind, `None` when
+/// it timed out. Only a refused connection shows that nothing listens
+/// there; a connection, a timeout or any other error keeps it in use. The
+/// replacement-network switch makes the same check before it clears an
+/// endpoint.
 #[cfg(unix)]
-fn check_stale_socket(connection: Option<io::Result<UnixStream>>) -> io::Result<()> {
+pub(super) fn check_stale_socket<S>(connection: Option<io::Result<S>>) -> io::Result<()> {
     match connection {
         Some(Err(error)) if error.kind() == io::ErrorKind::ConnectionRefused => Ok(()),
         Some(Err(error)) => Err(error),

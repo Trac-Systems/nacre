@@ -22,10 +22,14 @@ file, so it can be logged as it is.
 import hashlib
 import json
 import os
+import queue
 import re
 import subprocess
+import threading
+import time
+from contextlib import contextmanager
 
-from . import plan as plans
+from . import evidence, plan as plans, store
 
 ROLES = ("contributor", "teacher")
 # The node's own limit applies too; this bounds the wait for its answer.
@@ -44,6 +48,21 @@ POLICY_TEXT = "breaks a job rule"
 # A request or its reply over an interface limit: a reply comes after its
 # request reached the model, and asking again gets the same refusal.
 TOO_LARGE_CODE = "too-large:"
+# A request that failed otherwise, such as "unverified: The development
+# request did not produce a verified result.", is asked again UNCHANGED (same
+# run, step and body) up to RETRIES times. After a timeout, a lost
+# connection, a server error or an overload reply that may have been
+# processed, the outcome is unknown and the node admits that identical
+# request again under the same idempotency key. After a complete reply it
+# could not accept (a finish other than "stop", no text, a client error
+# status) it refuses the retry by a job rule before sending anything, and
+# the run cannot continue at that step. The waits are 5, 10 and 20 s with
+# jitter of up to a quarter, slept in slices of at most PAUSE_SECONDS so a
+# STOP file or a stop signal ends them.
+RETRIES = 3
+RETRY_SECONDS = 5.0
+MAX_RETRY_SECONDS = 60.0
+PAUSE_SECONDS = 1.0
 
 
 class AccessError(RuntimeError):
@@ -60,6 +79,99 @@ class Invalid(AccessError):
 
 class Unsendable(AccessError):
     """The job is larger than the node reads: it is not sent."""
+
+
+class CapacityRefusal(AccessError):
+    """The node returned its capacity refusal envelope."""
+
+
+def bounded_run(command, *, input, timeout, start_new_session, env=None):
+    """Write the job and drain the two pipes concurrently with bounded storage."""
+    process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, env=env, start_new_session=start_new_session)
+    completed = queue.Queue()
+
+    def write():
+        with process.stdin as pipe:
+            try:
+                pipe.write(input)
+            except BrokenPipeError:
+                pass
+
+    def read(pipe, keep):
+        output = bytearray()
+        remaining = MAX_REPLY_BYTES
+        with pipe:
+            while True:
+                chunk = pipe.read1(min(65536, remaining + 1))
+                if not chunk:
+                    return output
+                remaining -= len(chunk)
+                if remaining < 0:
+                    raise AccessError("nacre agent output exceeded its byte limit")
+                if keep:
+                    output.extend(chunk)
+
+    def collect(label, operation, *args):
+        try:
+            completed.put((label, operation(*args), None))
+        except (OSError, AccessError) as error:
+            completed.put((label, None, error))
+
+    deadline = time.monotonic() + timeout
+    results = {}
+    try:
+        for label, operation, args in (("job", write, ()), ("stdout", read, (process.stdout, True)),
+                                       ("stderr", read, (process.stderr, False))):
+            threading.Thread(target=collect, args=(label, operation, *args), daemon=True).start()
+        for _ in range(3):
+            try:
+                label, result, error = completed.get(timeout=max(0, deadline - time.monotonic()))
+            except queue.Empty:
+                raise subprocess.TimeoutExpired(command, timeout) from None
+            if error is not None:
+                raise error
+            results[label] = result
+        return subprocess.CompletedProcess(command, process.wait(timeout=max(0, deadline - time.monotonic())),
+                                           results["stdout"], b"")
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+
+
+@contextmanager
+def request_ticket(journal, role, job):
+    """Keep simultaneous retries from replacing an in-flight ticket."""
+    if journal is None:
+        yield None, False
+        return
+    import fcntl
+
+    fingerprint = evidence.sha(role.encode() + b"\0" + evidence.request_body(job))
+    marker = os.path.join(journal.root, fingerprint + ".open")
+    os.makedirs(journal.root, mode=0o700, exist_ok=True)
+    directory = os.open(journal.root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    descriptor = None
+    try:
+        fcntl.flock(directory, fcntl.LOCK_EX)
+        prior = os.path.lexists(marker)
+        ticket = journal.begin(role, job)
+        if ticket is None:
+            raise Unsendable("an earlier request has an unresolved outcome")
+        # A finishing request can remove its marker between begin and open.
+        try:
+            descriptor = os.open(marker, os.O_RDONLY | os.O_NOFOLLOW)
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except (BlockingIOError, FileNotFoundError):
+            raise Unsendable("an earlier request is still in flight") from None
+        finally:
+            fcntl.flock(directory, fcntl.LOCK_UN)
+        yield ticket, prior
+    finally:
+        if descriptor is not None:
+            os.close(descriptor)
+        os.close(directory)
 
 
 def capacity(error):
@@ -80,6 +192,25 @@ def too_large(error):
 
 def effort_ok(value):
     return isinstance(value, str) and EFFORT.fullmatch(value) is not None
+
+
+def retry_seconds(retry, rng):
+    """The wait before identical retry RETRY (0 for the first) of a failed request."""
+    base = min(MAX_RETRY_SECONDS, RETRY_SECONDS * (1 << min(retry, 4)))
+    return min(MAX_RETRY_SECONDS, base + rng.uniform(0, base / 4))
+
+
+def pause(seconds, sleep, stopped):
+    """Sleep SECONDS in slices of at most PAUSE_SECONDS. False as soon as
+    stopped() holds (a STOP file or a stop signal), True after the whole wait."""
+    left = seconds
+    while left > 0:
+        if stopped():
+            return False
+        part = min(PAUSE_SECONDS, left)
+        sleep(part)
+        left -= part
+    return not stopped()
 
 
 class Selection:
@@ -112,12 +243,14 @@ def run_id(kind, name, model):
 
 
 class Client:
-    def __init__(self, nacre, data, state_dir, timeout=600, runner=subprocess.run):
+    def __init__(self, nacre, data, state_dir, timeout=600, runner=None, journal=None, env=None):
         self.nacre = nacre
         self.data = data
         self.state_dir = state_dir
         self.timeout = timeout
-        self.runner = runner
+        self.runner = None if runner is subprocess.run else runner
+        self.journal = journal
+        self.env = env
 
     def stopped(self):
         return os.path.exists(os.path.join(self.state_dir, "STOP"))
@@ -136,23 +269,34 @@ class Client:
             # process group (a stop at the terminal or by the scheduler) ends
             # dispatch, while the request in flight finishes and the node
             # records its outcome.
-            done = self.runner(command, input=payload, capture_output=True,
-                               timeout=self.timeout + NODE_MARGIN_SECONDS, start_new_session=True)
+            options = {"env": self.env} if self.env is not None else {}
+            options.update(input=payload, timeout=self.timeout + NODE_MARGIN_SECONDS, start_new_session=True)
+            done = (bounded_run(command, **options) if self.runner is None
+                    else self.runner(command, capture_output=True, **options))
         except subprocess.TimeoutExpired:
             raise AccessError("nacre agent %s did not answer in time" % operation) from None
         except OSError as error:
             raise AccessError("nacre could not be started: %s" % type(error).__name__) from None
-        text = done.stdout[:MAX_REPLY_BYTES].decode("utf-8", errors="replace").strip()
+        if len(done.stdout) > MAX_REPLY_BYTES or len(getattr(done, "stderr", None) or b"") > MAX_REPLY_BYTES:
+            raise AccessError("nacre agent output exceeded its byte limit")
         try:
-            reply = json.loads(text.splitlines()[-1] if text else "")
-        except (ValueError, IndexError):
+            reply = store.decode_json(done.stdout.decode("utf-8"))
+        except ValueError:
             raise AccessError("nacre agent %s exited %d without a JSON reply" % (operation, done.returncode)) from None
-        if not isinstance(reply, dict):
+        if not isinstance(reply, dict) or type(reply.get("ok")) is not bool:
             raise AccessError("nacre agent %s gave no JSON object" % operation)
         if reply.get("ok") is not True:
-            error = reply.get("error") if isinstance(reply.get("error"), dict) else {}
+            error = reply.get("error")
+            code = error.get("code") if isinstance(error, dict) else None
+            if not isinstance(code, str) or not code or not isinstance(error.get("message"), str):
+                raise AccessError("nacre agent %s gave a malformed refusal" % operation)
             message = " ".join(str(error.get(k) or "") for k in ("message", "hint")).strip()
-            raise AccessError("%s: %s" % (error.get("code", "error"), message[:600]))
+            refusal = (CapacityRefusal if code == "limit-exceeded" or
+                       (code == "unverified" and error["message"] == "Development capacity is unavailable.")
+                       else AccessError)
+            raise refusal("%s: %s" % (code, message[:600]))
+        if "data" not in reply:
+            raise AccessError("nacre agent %s gave an incomplete JSON reply" % operation)
         return reply.get("data")
 
     def selection(self):
@@ -187,7 +331,16 @@ class Client:
             chat["reasoning_effort"] = reasoning_effort
         job = {"run": run, "step": step, "mode": "batch", "timeout_seconds": self.timeout,
                "public_provenance": True, "chat": chat}
-        data = self._call(role, job)
+        with request_ticket(self.journal, role, job) as (ticket, prior):
+            return self.complete_job(role, model, job, ticket, prior)
+
+    def complete_job(self, role, model, job, ticket, prior):
+        try:
+            data = self._call(role, job)
+        except (Unsendable, CapacityRefusal):
+            if ticket and not prior:
+                self.journal.close(ticket)
+            raise
         text = data.get("text") if isinstance(data, dict) else None
         try:
             reply = json.loads(text)
@@ -204,5 +357,10 @@ class Client:
         ident = reply.get("id")
         if not isinstance(ident, str) or not plans.REQUEST_ID.fullmatch(ident):
             # The node recorded it, but a plan or a shard cannot carry it.
+            if ticket:
+                self.journal.close(ticket)
             raise Invalid("the reply's request ID cannot be recorded in a plan")
-        return {"content": content, "model": model, "request_id": ident}
+        result = {"content": content, "model": model, "request_id": ident}
+        if ticket:
+            result["evidence"] = self.journal.close(ticket, result)
+        return result

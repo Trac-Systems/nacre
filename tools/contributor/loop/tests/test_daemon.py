@@ -4,6 +4,7 @@ Run: python3 -I -m unittest discover -s tools/contributor/loop/tests -t tools/co
 """
 
 import base64
+import hashlib
 import json
 import os
 import shutil
@@ -13,7 +14,7 @@ import sys
 import tempfile
 import time
 import unittest
-from unittest import mock
+from unittest.mock import call, patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
@@ -55,7 +56,10 @@ class Fixture:
         self.data = os.path.join(self.root, "data")
         os.makedirs(os.path.join(self.data, "training"), mode=0o700)
         store.write_json(os.path.join(self.data, "training", "policy.json"), {
-            "version": 1, "payout": None, "grants": [{"principal": "contributor", "build_payload": None}]})
+            "version": 1, "payout": None,
+            "grants": [{"principal": "contributor", "network": 1, "fork": 0, "account": "aa" * 32,
+                        "work": "81" * 32, "filing": "82" * 32, "requests": 100, "expiry": 10000,
+                        "fees": 0, "device_millis": 9_000_000, "opening_millis": 60_000, "build_payload": None}]})
         self.node_state = os.path.join(self.root, "node.json")
         store.write_json(self.node_state, {"height": height, "model": "m1"})
         nacre = os.path.join(self.root, "nacre")
@@ -152,6 +156,34 @@ class Fixture:
 
 
 class DaemonTest(unittest.TestCase):
+    def test_denied_node_operations_are_named_in_one_status_reason(self):
+        fixture = Fixture(self)
+        daemon = fixture.start(approve=True)
+        fixture.set_node(fail={"node/sync": "permission-denied", "work/edit-capacity": "permission-denied"})
+        daemon.step()
+        self.assertIsNone(daemon.state["training"])
+        self.assertEqual(fixture.status()["paused_reason"],
+                         "The training service's node permission is missing: node/sync, work/edit-capacity. "
+                         "Add them to this service's grant.")
+        self.assertEqual(fixture.status()["state"], "paused")
+        self.assertIn("work/edit-capacity", fixture.operations())
+        self.assertFalse(os.path.exists(fixture.trainer_file + ".calls"))
+
+    def test_denied_capacity_names_other_missing_permissions_in_the_standing_grant(self):
+        fixture = Fixture(self)
+        home = os.path.join(fixture.root, "home")
+        fixture.config["env"]["HOME"] = home
+        required = daemons.nodes.STANDING_OPERATIONS
+        store.write_json(os.path.join(home, ".nacre", "grants.json"), {
+            "version": 1, "grants": [{"principal": "contributor", "network": 1, "fork": 0, "client": "cli",
+                                       "operations": sorted(required - {"exam/inventory", "compute/budget"})}]})
+        fixture.set_node(fail={"work/edit-capacity": "permission-denied"})
+        daemon = fixture.start(approve=True)
+        daemon.step()
+        self.assertEqual(fixture.status()["paused_reason"],
+                         "The training service's node permission is missing: compute/budget, exam/inventory. "
+                         "Add them to this service's grant.")
+
     def test_starter_sources_enter_pending_and_no_training_without_approval(self):
         fixture = Fixture(self)
         daemon = fixture.start()
@@ -193,13 +225,71 @@ class DaemonTest(unittest.TestCase):
         self.assertFalse(sources.policy_matches(sized, {**entry, "origin": "proposed-by-agent", "size_bytes": None}))
         for broken in ({"version": 2, "licenses": ["mit"]}, {"version": 1, "licenses": []},
                        {"version": 1, "licenses": ["mit"], "origins": ["added-by-human"]},
-                       {"version": 1, "licenses": ["mit"], "max_bytes": 0}):
+                       {"version": 1, "licenses": ["mit"], "max_bytes": 0},
+                       {"version": 1, "licenses": ["mit"], "origins": [{}]},
+                       {"version": True, "licenses": ["mit"]}, {"version": 1, "licenses": ["mit"], "max_bytes": None}):
             store.write_json(sources.policy_path(fixture.contributor), broken)
             self.assertIsNone(sources.load_policy(fixture.contributor), broken)
         os.remove(sources.policy_path(fixture.contributor))
         self.assertIsNone(sources.load_policy(fixture.contributor))
         fixture.start()
         self.assertTrue(all(e["status"] == "pending" for e in sources.load(fixture.contributor)))
+
+    def test_local_fetch_inventory_survives_registration_and_mirror_conflicts(self):
+        fixture = Fixture(self)
+        store.write_json(sources.policy_path(fixture.contributor),
+                         {"version": 1, "licenses": ["MIT"], "max_bytes": 6})
+        pin = {"version": 2, "files": [{"path": "a.txt.gz", "bytes": 6, "sha256": "a" * 64,
+                                       "codec": "gzip-v1", "format": "text-v1"}]}
+        entry = {"id": "pinned", "name": "Pinned text", "url": "https://example.org/a.txt.gz",
+                 "revision": "r1", "license": "MIT", "license_evidence_url": "https://example.org/license",
+                 "size_bytes": None, "origin": "starter", "fetch_pin": pin}
+        self.assertEqual(sources.add_pending(fixture.contributor, [entry]), ["pinned"])
+        local = sources.load(fixture.contributor)[0]
+        self.assertEqual((local["fetch_pin"], local["status"]), (pin, "approved"))
+        self.assertNotIn("fetch_pin", sources.public(local))
+        changed = dict(pin, files=[dict(pin["files"][0], sha256="b" * 64)])
+        self.assertEqual(sources.add_pending(fixture.contributor, [dict(entry, fetch_pin=changed)]), [])
+        remote = dict(local, fetch_pin=changed, decided_at=local["decided_at"] + 1, decided_by="human")
+        self.assertEqual(sources.merge([local], [remote]), [local])
+        self.assertEqual(sources.merge([], [remote]), [])
+        rejected = dict(sources.public(local), status="rejected", decided_by="human",
+                        decided_at=local["decided_at"] + 2)
+        self.assertEqual(sources.merge([local], [rejected])[0]["fetch_pin"], pin)
+        self.assertEqual(sources.merge([local], [rejected])[0]["status"], "rejected")
+
+    def test_at_start_a_legacy_shard_without_node_evidence_stays_pending(self):
+        teacher_dir = tempfile.mkdtemp(prefix="loop-teacher-")
+        self.addCleanup(shutil.rmtree, teacher_dir, True)
+        fixture = Fixture(self, teacher_dir=teacher_dir)
+        entries = []
+        for ident in ("teacher-notes-1", "teacher-notes-2"):
+            shard = os.path.join(teacher_dir, ident)
+            os.makedirs(shard)
+            with open(os.path.join(shard, "data.jsonl"), "w") as handle:
+                handle.write(json.dumps({"text": "Text of %s." % ident, "model": "example-model-a",
+                                         "request_ids": ["r1"]}) + "\n")
+            store.write_json(os.path.join(shard, "provenance.json"), {
+                "teacher": [{"model": "example-model-a", "request_ids": ["r1"]}], "records": 1,
+                "license": "teacher-output"})
+            # As an earlier version entered it: no origin of its own, no pin.
+            entries.append({"id": ident, "name": "Teacher text %s" % ident, "url": "local:%s" % ident,
+                            "revision": None, "license": "teacher-output", "license_evidence_url": None,
+                            "size_bytes": 1, "origin": "added-by-human", "provenance_note": "",
+                            "status": "pending", "decided_by": None, "decided_at": None})
+        entries[1].update(status="rejected", decided_by="human", decided_at=7)
+        sources.save(fixture.contributor, entries)
+        store.write_json(sources.policy_path(fixture.contributor),
+                         {"version": 1, "licenses": ["teacher-output"], "origins": ["teacher"]})
+        fixture.start()
+        found = {e["id"]: e for e in sources.load(fixture.contributor)}
+        first = found["teacher-notes-1"]
+        self.assertEqual((first["origin"], first["status"], first["decided_by"]), ("added-by-human", "pending", None))
+        self.assertIsNone(first["revision"])
+        self.assertEqual(found["teacher-notes-2"], entries[1])
+        self.assertNotIn("sources-reconsidered", fixture.journal())
+        # Starter sources keep the default origins: they still wait.
+        self.assertEqual((found["wiki-en"]["status"], found["code-a"]["status"]), ("pending", "pending"))
 
     def test_unprepared_approval_and_unapproved_shard_do_not_start_training(self):
         fixture = Fixture(self)
@@ -242,8 +332,9 @@ class DaemonTest(unittest.TestCase):
         state["release"]["c0" * 32]["measured"] = {"accepted": True, "gain": "9100", "accepted_gain": "9100",
                                                    "refusal": None, "required_gain": "4295", "demand": "4295"}
         state["release"]["c0" * 32]["phase"] = "landed"
-        state["results"] = [{"name": "public.payment", "value": "337577", "unit": "base-units"},
-                            {"name": "registration-burn", "value": "1100", "unit": "base-units"}]
+        at = {"network": 1, "fork": 0, "height": "1", "block_id": "01" * 32}
+        state["results"] = [{"at": at, "name": "public.payment", "value": "337577", "unit": "base-units"},
+                            {"at": at, "name": "registration-burn", "value": "1100", "unit": "base-units"}]
         state["height"] = start + 17
         store.write_json(fixture.node_state, state)
         self.assertTrue(fixture.until(lambda: any(h.get("submitted") for h in fixture.history()), advance=1))
@@ -285,13 +376,19 @@ class DaemonTest(unittest.TestCase):
         # 0600, so the loop narrows earlier copies and writes new ones so.
         fixture = Fixture(self)
         paths = [os.path.join(fixture.contributor, name) for name in ("status.json", "history.jsonl")]
+        registry = os.path.join(fixture.contributor, "sources.json")
         for path in paths:
             with open(path, "w") as handle:
                 handle.write("")
             os.chmod(path, 0o644)
+        if not os.path.exists(registry):
+            sources.save(fixture.contributor, [])
+        self.assertEqual(oct(os.stat(registry).st_mode & 0o7777), "0o600")
+        os.chmod(registry, 0o644)
         daemon = fixture.start(approve=True)
-        for path in paths:
+        for path in paths + [registry]:
             self.assertEqual(oct(os.stat(path).st_mode & 0o7777), "0o600", path)
+        for path in paths:
             os.remove(path)
         daemon.write_status()
         daemon.append_history({"cycle": 1, "outcome": "test"})
@@ -326,8 +423,8 @@ class DaemonTest(unittest.TestCase):
         request = store.read_json(os.path.join(fixture.config["steer"]["outbox"],
                                                "request-%s.json" % training["request"]))
         self.assertEqual(set(request["sources"]), {"wiki-en", "code-a"})
-        self.assertEqual(request["regions"], ["layers.0.mlp", "layers.1.mlp", "layers.1.attn"])
-        plan = {"method": "weight-space", "regions": ["layers.1.attn"], "data": [{"source": "code-a", "weight": 2}],
+        self.assertEqual(request["regions"], ["layers.0.mlp", "layers.1.mlp", "layers.1.attn", *plans.BOOTSTRAP_REGIONS])
+        plan = {"method": "weight-space", "regions": ["lm_head.weight"], "data": [{"source": "code-a", "weight": 2}],
                 "budget": {"seconds": 99999, "steps": 10, "memory_gb": 99}, "hyper": {"rank": 4}, "seed": 7,
                 "rationale": "test", "assist": [{"model": "example-model-a", "request_ids": ["req-1"]}]}
         store.write_json(os.path.join(fixture.config["steer"]["inbox"], "plan-%s.json" % training["request"]),
@@ -343,7 +440,8 @@ class DaemonTest(unittest.TestCase):
         manifest = store.read_json(os.path.join(training["dir"], "sources.json"))
         self.assertEqual(manifest, {"version": 1, "sources": {
             "code-a": {"path": os.path.join(fixture.config["train"], "code-a.bin"),
-                       "license": "mit", "locator": "https://example.org/code"},
+                       "license": "mit", "locator": "https://example.org/code",
+                       "sha256": hashlib.sha256(b"\x01\0\0\0" * 2048).hexdigest()},
         }})
         status = fixture.status()
         self.assertEqual(status["plan"]["steering"]["model"], "example-model-a")
@@ -374,6 +472,26 @@ class DaemonTest(unittest.TestCase):
         daemon.step()
         self.assertEqual(fixture.phase(), "training")
         self.assertEqual(daemon.state["training"]["plan_source"], "default")
+        daemon.stop_training("test end")
+
+    def test_conflicting_steering_rows_fall_back_in_the_same_cycle(self):
+        fixture = Fixture(self, steering="auto", methods=["gradient"])
+        daemon = fixture.start(approve=True)
+        daemon.step()
+        training = daemon.state["training"]
+        cycle, request = training["cycle"], training["request"]
+        plan = {"method": "gradient", "regions": [{"tensor": "lm_head.weight", "rows": [2, 5]}, "lm_head.*"],
+                "data": [{"source": "code-a", "weight": 1}]}
+        store.write_json(os.path.join(fixture.config["steer"]["inbox"], "plan-%s.json" % request),
+                         {"request": request, "plan": plan})
+        daemon.step()
+        self.assertIs(daemon.state["training"], training)
+        self.assertEqual((training["phase"], training["cycle"], training["plan_source"]),
+                         ("training", cycle, "default"))
+        self.assertEqual(training["plan"]["method"], "gradient")
+        refusals = [entry["reason"] for entry in daemon.journal.lines() if entry["event"] == "plan-refused"]
+        self.assertEqual(refusals, ["conflicting row selections for lm_head.weight: select one row span per tensor"])
+        self.assertEqual(fixture.history(), [])
         daemon.stop_training("test end")
 
     def test_restart_during_an_attempt_ends_it_and_continues(self):
@@ -411,17 +529,16 @@ class DaemonTest(unittest.TestCase):
         daemon = fixture.start(approve=True)
         fixture.until(lambda: fixture.phase() == "training")
         pid = daemon.state["training"]["pid"]
-        open(busy, "w").close()
-        daemon.step()
-        self.assertTrue(daemon.state["training"]["paused"])
-        self.assertEqual(fixture.status()["state"], "paused")
-        state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True).stdout.decode()
-        self.assertIn("T", state)
-        os.remove(busy)
-        daemon.step()
-        self.assertFalse(daemon.state["training"]["paused"])
-        state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True).stdout.decode()
-        self.assertNotIn("T", state)
+        with patch.object(daemons, "group_signal", wraps=daemons.group_signal) as sent:
+            open(busy, "w").close()
+            daemon.step()
+            self.assertTrue(daemon.state["training"]["paused"])
+            self.assertEqual(fixture.status()["state"], "paused")
+            sent.assert_called_with(pid, signal.SIGSTOP)
+            os.remove(busy)
+            daemon.step()
+            self.assertFalse(daemon.state["training"]["paused"])
+            sent.assert_called_with(pid, signal.SIGCONT)
         self.assertIn("pause", fixture.journal())
         self.assertIn("resume", fixture.journal())
         daemon.stop_training("test end")
@@ -719,10 +836,9 @@ class DaemonTest(unittest.TestCase):
 
     def test_a_new_block_with_the_same_model_is_not_a_stale_base(self):
         fixture = Fixture(self)
-        fixture.set_node(model=release(1, 100))
         daemon = fixture.start(approve=True)
         self.assertTrue(fixture.until(lambda: fixture.phase() == "evaluating"))
-        fixture.set_node(model=release(2, 101), height=101)
+        fixture.set_node(height=101)
         self.assertTrue(fixture.until(lambda: daemon.state.get("submission") is not None))
         self.assertNotIn("stale-base", [h["outcome"] for h in fixture.history()])
         self.assertEqual(daemons.model_identity({"model": release(1, 100)}),
@@ -789,7 +905,9 @@ class DaemonTest(unittest.TestCase):
         self.assertEqual(fixture.submission_phase(), "revealed")
         state = fixture.node()
         state["release"]["c0" * 32]["phase"] = "landed"
-        state["results"] = [{"name": "public.gain", "value": "9100"}, {"name": "public.payment", "value": "5"}]
+        at = {"network": 1, "fork": 0, "height": "1", "block_id": "01" * 32}
+        state["results"] = [{"at": at, "name": "public.gain", "value": "9100", "unit": "ticks"},
+                            {"at": at, "name": "public.payment", "value": "5", "unit": "base-units"}]
         state["height"] = start + 17
         store.write_json(fixture.node_state, state)
         self.assertTrue(fixture.until(lambda: any(h.get("verdict") for h in fixture.history()), advance=1))
@@ -884,7 +1002,7 @@ class DaemonTest(unittest.TestCase):
         self.assertEqual(fixture.status()["state"], "paused")
 
     def test_a_refused_default_plan_is_recorded_and_the_loop_continues(self):
-        fixture = Fixture(self, hyper_bounds={"gradient": {"lr": ["float", 1e-3, 1e-2]}})
+        fixture = Fixture(self, methods=["gradient"], hyper_bounds={"gradient": {"lr": ["float", 1e-3, 1e-2]}})
         daemon = fixture.start(approve=True)
         daemon.step()
         self.assertIsNone(daemon.state["training"])
@@ -900,7 +1018,7 @@ class DaemonTest(unittest.TestCase):
             daemon = fixture.start(approve=True)
             daemon.step()
             request = daemon.state["training"]["request"]
-            plan = {"method": "weight-space", "regions": ["layers.1.attn"], "data": [{"source": "code-a", "weight": 2}],
+            plan = {"method": "weight-space", "regions": ["lm_head.weight"], "data": [{"source": "code-a", "weight": 2}],
                     "hyper": {"rank": 4}, "seed": 7, "rationale": "late", "assist": []}
             if case == "off":
                 store.write_json(os.path.join(fixture.contributor, "control.json"), {"run": True, "steering": "off"})
@@ -916,7 +1034,7 @@ class DaemonTest(unittest.TestCase):
 
     def steering_reply(self, fixture, daemon, steering_model, assist_model):
         request = daemon.state["training"]["request"]
-        plan = {"method": "weight-space", "regions": ["layers.1.attn"], "data": [{"source": "code-a", "weight": 2}],
+        plan = {"method": "weight-space", "regions": ["lm_head.weight"], "data": [{"source": "code-a", "weight": 2}],
                 "hyper": {"rank": 4}, "seed": 7, "rationale": "pinned",
                 "assist": [{"model": assist_model, "request_ids": ["req-1"]}]}
         store.write_json(os.path.join(fixture.config["steer"]["inbox"], "plan-%s.json" % request),
@@ -942,35 +1060,18 @@ class DaemonTest(unittest.TestCase):
                 self.assertIn("plan-refused", fixture.journal())
             daemon.stop_training("test end")
 
-    def test_teacher_provenance_needs_one_model_and_its_request_ids(self):
+    def test_an_unproved_local_teacher_shard_is_excluded_from_steering(self):
         teacher = tempfile.mkdtemp(prefix="teacher-")
         self.addCleanup(shutil.rmtree, teacher, True)
-        os.makedirs(os.path.join(teacher, "code-a"))
-        path = os.path.join(teacher, "code-a", "provenance.json")
-        good = {"teacher": [{"model": "example-model-c", "request_ids": ["chatcmpl-1"]}], "records": 1}
-        for provenance, outcome in (
-                (good, None),
-                ({"teacher": [{"model": "example-model-c", "request_ids": []}], "records": 1}, "request IDs"),
-                ({"teacher": [{"model": "example-model-c", "request_ids": ["bad id"]}]}, "request IDs"),
-                ({"teacher": [{"model": "auto", "request_ids": ["r1"]}]}, "request IDs"),
-                ({"teacher": [good["teacher"][0], {"model": "example-model-d", "request_ids": ["r2"]}]},
-                 "exactly one model"),
-                ({"teacher": []}, "exactly one model"),
-                ("not an object", "exactly one model")):
-            store.write_json(path, provenance)
-            fixture = Fixture(self, steering="auto", teacher_dir=teacher)
-            daemon = fixture.start(approve=True)
-            daemon.step()
-            training = self.steering_reply(fixture, daemon, "example-model-c", "example-model-c")
-            if outcome is None:
-                self.assertEqual(training["plan"]["assist"],
-                                 [{"model": "example-model-c", "request_ids": ["req-1", "chatcmpl-1"]}])
-                daemon.stop_training("test end")
-                continue
-            # The plan is refused, never trained with a provenance record dropped.
-            history = fixture.history()
-            self.assertEqual(history[-1]["outcome"], "refused", provenance)
-            self.assertIn(outcome, history[-1]["why"], provenance)
+        os.makedirs(os.path.join(teacher, "code-a"), mode=0o700)
+        store.write_json(os.path.join(teacher, "code-a", "provenance.json"), {
+            "teacher": [{"model": "example-model-c", "request_ids": ["chatcmpl-1"]}], "records": 1})
+        fixture = Fixture(self, steering="auto", teacher_dir=teacher)
+        daemon = fixture.start(approve=True)
+        daemon.step()
+        training = self.steering_reply(fixture, daemon, "example-model-c", "example-model-c")
+        self.assertEqual(training["plan_source"], "default")
+        self.assertEqual(training["plan"]["data"], [{"source": "wiki-en", "weight": 1}])
 
     def prepared_teacher(self, fixture, ident, model="example-model-c", request_ids=None):
         record = {"version": 1, "kind": "teacher", "documents": 1, "tokens": 2048, "removed_exam": 0,
@@ -979,37 +1080,71 @@ class DaemonTest(unittest.TestCase):
             record["teacher"] = [{"model": model, "request_ids": list(request_ids)}]
         store.write_json(os.path.join(fixture.config["train"], ident + ".json"), record)
 
-    def test_a_prepared_teacher_shard_carries_its_provenance_without_teacher_dir(self):
+    def test_a_prepared_teacher_shard_needs_its_verified_origin(self):
         fixture = Fixture(self, steering="off")
         self.prepared_teacher(fixture, "code-a", request_ids=["chatcmpl-1", "chatcmpl-2"])
         daemon = fixture.start(approve=True)
         self.assertTrue(fixture.until(lambda: fixture.phase() == "training"))
         plan = daemon.state["training"]["plan"]
-        self.assertIn("code-a", [d["source"] for d in plan["data"]])
-        self.assertEqual(plan["assist"], [{"model": "example-model-c", "request_ids": ["chatcmpl-1", "chatcmpl-2"]}])
-        daemon.stop_training("test end")
-        # A teacher shard prepared without its provenance is never trained on as people's text.
-        self.prepared_teacher(fixture, "code-a")
-        self.assertTrue(fixture.until(lambda: fixture.phase() == "training"))
-        plan = daemon.state["training"]["plan"]
         self.assertEqual(([d["source"] for d in plan["data"]], plan["assist"]), (["wiki-en"], []))
-        daemon.stop_training("test end")
 
-    def test_the_default_plan_keeps_teacher_shards_within_the_recipe_limit(self):
+    def test_a_legacy_local_teacher_binary_cannot_lose_its_origin_when_metadata_is_missing(self):
         fixture = Fixture(self, steering="off")
-        for index, ident in enumerate(("wiki-en", "code-a")):
-            self.prepared_teacher(fixture, ident, request_ids=["r%d-%d" % (index, i) for i in range(130)])
         daemon = fixture.start(approve=True)
-        used = []
-        for _ in range(2):
-            self.assertTrue(fixture.until(lambda: fixture.phase() == "training"))
-            plan = daemon.state["training"]["plan"]
-            self.assertEqual(len(plan["data"]), 1)
-            self.assertEqual(len(plan["assist"][0]["request_ids"]), 130)
-            used.append(plan["data"][0]["source"])
-            daemon.stop_training("test end")
-        # The next cycle takes the other shard.
-        self.assertEqual(sorted(used), ["code-a", "wiki-en"])
+        entries = sources.load(fixture.contributor)
+        for entry in entries:
+            if entry["id"] == "code-a":
+                entry.update(origin="added-by-human", url="local:code-a", license="teacher-output",
+                             revision=None)
+        sources.save(fixture.contributor, entries)
+        self.assertTrue(fixture.until(lambda: fixture.phase() == "training"))
+        self.assertEqual(daemon.state["training"]["plan"]["data"], [{"source": "wiki-en", "weight": 1.0}])
+
+    def test_default_sources_rotate_and_keep_complete_compatible_recipes(self):
+        fixture = Fixture(self)
+        daemon = fixture.start()
+        identifiers = ("teacher-a", "teacher-b", "teacher-c")
+        approved = dict.fromkeys(identifiers, {})
+        available = {ident: {"license": "teacher-output", "teacher": {"model": "example-model-c",
+                     "request_ids": [ident + "-%d" % n for n in range(120)]}} for ident in identifiers}
+        chosen = []
+        for cycle in range(3):
+            selected = daemon.default_sources(approved, {"cycle": cycle}, available)
+            plan = {"data": [{"source": source} for source in selected], "assist": []}
+            assist = daemon.with_teacher_assist(plan, available)
+            self.assertEqual(len(assist[0]["request_ids"]), 240)
+            chosen.append(list(selected))
+        self.assertEqual(chosen, [["teacher-a", "teacher-b"], ["teacher-b", "teacher-c"], ["teacher-c", "teacher-a"]])
+
+    def test_default_plans_rotate_every_teacher_shard_at_each_limit(self):
+        fixture = Fixture(self, methods=["gradient"])
+        daemon = fixture.start()
+        names = [f"teacher-{index:02d}" for index in range(17)]
+        approved = dict.fromkeys(names, {})
+        for ids_per_shard, cycles, source_limit in ((2, 34, 16), (16, 17, 16), (16, 17, 17)):
+            available = {
+                name: {"license": "teacher-output", "teacher": {
+                    "model": "example-model-c",
+                    "request_ids": [f"{name}-{index}" for index in range(ids_per_shard)],
+                }} for name in names
+            }
+            seen = set()
+            # Raising the source cap in the final case isolates the request-ID limit.
+            with (self.subTest(ids_per_shard=ids_per_shard, source_limit=source_limit),
+                  patch.object(plans, "MAX_SOURCES", source_limit),
+                  patch.object(daemon, "training_sources", return_value=approved),
+                  patch.object(daemon, "prepared_sources", return_value=available)):
+                for cycle in range(cycles):
+                    training = {"cycle": cycle, "dir": daemon.work, "window": fixture.clock() + 1200}
+                    self.assertTrue(daemon.take_plan(training))
+                    chosen = training["plan"]
+                    selected = [item["source"] for item in chosen["data"]]
+                    turn = cycle % len(names)
+                    self.assertEqual(selected, (names[turn:] + names[:turn])[:16])
+                    self.assertEqual(chosen["assist"][0]["request_ids"],
+                                     [rid for name in selected for rid in available[name]["teacher"]["request_ids"]])
+                    seen.update(selected)
+                self.assertEqual(seen, set(names))
 
     def test_a_published_verdict_is_not_appended_again_after_a_failed_poll(self):
         fixture, daemon, start = self.reach_registered()
@@ -1048,25 +1183,50 @@ class DaemonTest(unittest.TestCase):
         training = {"pid": 42, "phase": "training", "paused": False}
         daemon.state["training"] = training
         # The group total at 8 GB is 7,812,500 KiB. Ignore the unrelated process.
-        for kib, over, display in ((7_812_499, False, 8.0), (7_812_500, False, 8.0),
-                                   (7_812_501, True, 8.0), (8_000_000, True, 8.192)):
+        for cap, kib, over, display in (
+                (8, 7_812_499, False, 8.0), (8, 7_812_500, False, 8.0),
+                (8, 7_812_501, True, 8.0), (8, 8_000_000, True, 8.192),
+                (64.32, 62_812_500, False, 64.32), (64.32, 62_812_501, True, 64.32)):
             listing = f"42 {kib - 1000}\n42 1000\n43 9000000\n".encode()
             with (self.subTest(kib=kib),
-                  mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, listing)),
-                  mock.patch.object(daemon, "end_process") as end,
-                  mock.patch.object(daemon, "finish_training"),
-                  mock.patch.object(daemons, "group_signal") as send):
+                  patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, listing)),
+                  patch.object(daemon, "memory_cap", return_value=cap),
+                  patch.object(daemon, "end_process") as end,
+                  patch.object(daemon, "finish_training") as finish,
+                  patch.object(daemons, "group_signal") as send):
                 self.assertEqual(daemon.memory_gb(), display)
                 daemon.watch()
-                self.assertEqual(mock.call(42, signal.SIGTERM) in send.call_args_list, over)
+                self.assertEqual(call(42, signal.SIGTERM) in send.call_args_list, over)
                 daemon.supervise()
                 self.assertEqual(end.called, over)
+                if over:
+                    finish.assert_called_once_with(training, "interrupted",
+                                                   "the process group exceeded the memory cap of %.1f GB" % cap)
+
+        daemon.teacher = True
+        daemon.config["limits"]["keep_attempts"] = 0
+        attempt = os.path.join(daemon.work, "attempts", "000001")
+        raw = b'{"version":1}'
+        digest = hashlib.sha256(raw).hexdigest()
+        checkpoint = os.path.join(attempt, "out", "checkpoint-" + digest)
+        os.makedirs(checkpoint)
+        manifest = os.path.join(checkpoint, "checkpoint.json")
+        store.write_atomic(manifest, raw)
+        training.update(dir=attempt, cycle=1)
+        rss = subprocess.CompletedProcess([], 0, b"42 8000000\n")
+        with patch.object(subprocess, "run", return_value=rss), patch.object(daemons, "group_signal"):
+            daemon.supervise()
+        daemon.prune()
+        self.assertIs(daemon.state["training"], training)
+        self.assertEqual(training["phase"], "kept")
+        self.assertEqual(training["checkpoint"], {"path": os.path.realpath(checkpoint), "sha256": digest})
+        self.assertTrue(os.path.isfile(manifest))
 
     def test_failed_rss_query_leaves_usage_unknown(self):
         daemon = Fixture(self).start()
         daemon.state["training"] = {"pid": 42}
         failed = subprocess.CompletedProcess([], 1, b"42 9000000\n")
-        with mock.patch.object(subprocess, "run", return_value=failed):
+        with patch.object(subprocess, "run", return_value=failed):
             self.assertIsNone(daemon.memory_gb())
             self.assertFalse(daemon.over_memory_cap(8))
 
@@ -1109,15 +1269,18 @@ class DaemonTest(unittest.TestCase):
         daemon = fixture.start(approve=True)
         self.assertTrue(fixture.until(lambda: fixture.phase() == "training"))
         pid = daemon.state["training"]["pid"]
-        stat = lambda: subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True).stdout.decode()
-        open(busy, "w").close()
-        daemon.watch()
-        self.assertIn("T", stat())
-        os.remove(busy)
-        daemon.watch()
-        self.assertNotIn("T", stat())
-        store.write_json(os.path.join(fixture.contributor, "control.json"), {"run": False})
-        daemon.watch()
+        with patch.object(daemons, "group_signal", wraps=daemons.group_signal) as sent:
+            open(busy, "w").close()
+            daemon.watch()
+            sent.assert_called_with(pid, signal.SIGSTOP)
+            self.assertIn(pid, daemon.watch_stopped)
+            os.remove(busy)
+            daemon.watch()
+            sent.assert_called_with(pid, signal.SIGCONT)
+            self.assertNotIn(pid, daemon.watch_stopped)
+            store.write_json(os.path.join(fixture.contributor, "control.json"), {"run": False})
+            daemon.watch()
+            sent.assert_called_with(pid, signal.SIGTERM)
         daemon.procs[pid].wait(timeout=10)
         daemon.step()
         self.assertIsNone(daemon.state["training"])
@@ -1136,7 +1299,8 @@ class MethodsTest(unittest.TestCase):
                           "steering": {"model": "example-model-a", "request_ids": ["req-1"]}})
 
     def plan(self, method, **hyper):
-        return {"method": method, "regions": ["layers.1.attn"], "data": [{"source": "code-a", "weight": 1}],
+        return {"method": method, "regions": ["lm_head.weight" if method == "weight-space" else "layers.1.attn"],
+                "data": [{"source": "code-a", "weight": 1}],
                 "hyper": hyper, "seed": 5, "rationale": "test"}
 
     def history(self, fixture, methods):
@@ -1172,6 +1336,18 @@ class MethodsTest(unittest.TestCase):
         config = daemons.make_config(dict(base, methods=["weight-space", "gradient"]))
         self.assertEqual(config["methods"], ["gradient", "weight-space"])
         self.assertEqual(daemons.make_config(base)["methods"], ["gradient", "grow", "weight-space"])
+
+    def test_bounds_named_for_one_method_keep_the_built_in_bounds_of_the_others(self):
+        fixture = Fixture(self)
+        base = {k: fixture.config[k] for k in ("nacre", "data", "work", "heldout", "train", "trainer", "caps",
+                                               "provision")}
+        own = {"rank": ("int", 1, 8), "seq_len": ("int", 2, 2048)}
+        config = daemons.make_config(dict(base, methods=["gradient", "weight-space"],
+                                          hyper_bounds={"weight-space": own}))
+        self.assertEqual(config["hyper_bounds"]["weight-space"], own)
+        self.assertEqual(config["hyper_bounds"]["gradient"], plans.HYPER_BOUNDS["gradient"])
+        hyper = plans.check_hyper("gradient", dict(plans.DEFAULT_HYPER["gradient"]), config["hyper_bounds"])
+        self.assertEqual(hyper["lr"], plans.DEFAULT_HYPER["gradient"]["lr"])
 
     def test_a_weight_space_only_machine_refuses_other_plans_before_any_run(self):
         fixture = Fixture(self, steering="auto", methods=["weight-space"])
@@ -1357,22 +1533,43 @@ class MethodsTest(unittest.TestCase):
         self.assertEqual(submission["plan"]["growth"]["added_cells"], fitted["0.3"]["added_cells"])
         daemon.finish_submission(submission, True, "accepted", outcome="landed")
         self.assertEqual(daemon.state["growth_scale"], 0.6)
+        # A later growth comparison first needs another finished gradient failure at this size.
+        daemon.append_history({"cycle": daemon.state["cycle"], "method": "gradient", "model_size": 100,
+                               "comparison_valid": True, "outcome": "no-gain"})
+        daemon.state["cycle"] += 1
         weak = {**PASS, "heldout": {**PASS["heldout"], "loss_after": PASS["heldout"]["loss_before"]}}
         store.write_json(fixture.trainer_file, {**trainer, "evaluate": weak})
         daemon.step()
         self.assertEqual(daemon.state["training"]["plan"]["growth"]["added_cells"], fitted["0.6"]["added_cells"])
         self.assertTrue(fixture.until(lambda: fixture.history()[-1]["outcome"] == "gate-failed"))
-        self.assertEqual(daemon.state["growth_scale"], 1.0)
+        self.assertEqual(daemon.state["growth_scale"], 0.6)
         events = [event for event in daemon.journal.lines() if event["event"] == "growth-scale"]
         self.assertEqual([(event["previous"], event["scale"]) for event in events],
-                         [(1.0, 0.5), (0.5, 0.3), (0.3, 0.6), (0.6, 1.0)])
+                         [(1.0, 0.5), (0.5, 0.3), (0.3, 0.6)])
         self.assertTrue(all(plans.GROW_CHARGE_REFUSAL in event["reason"] for event in events[:2]))
-        self.assertTrue(all("passed the local check" in event["reason"] for event in events[2:]))
+        self.assertTrue(all("passed the gate" in event["reason"] for event in events[2:]))
+
+    def test_an_all_zero_model_starts_with_the_built_in_plan_without_steering(self):
+        inspection = {"parameters": 100, "zero_model": True}
+        fixture = Fixture(self, steering="auto", methods=["gradient", "weight-space"],
+                          trainer={"inspect": inspection, "attempt_exit": 4})
+        daemon = fixture.start(approve=True)
+        daemon.step()
+        training = daemon.state["training"]
+        self.assertIsNone(training["request"])
+        self.assertTrue(fixture.until(lambda: daemon.state["training"] and daemon.state["training"]["phase"] == "training"))
+        training = daemon.state["training"]
+        self.assertEqual(training["plan_source"], "default")
+        plan = store.read_json(os.path.join(training["dir"], "plan.json"))
+        self.assertEqual(plan["method"], "gradient")
+        self.assertEqual(plan["regions"], list(plans.BOOTSTRAP_REGIONS))
+        self.assertTrue(any(event["event"] == "steering-skipped" for event in daemon.journal.lines()))
 
     def test_weight_space_is_shrunk_at_a_twenty_gigabyte_cap(self):
         memory = {"model_bytes": 8_000_000_000, "token_bytes": 8_000_000, "position_bytes": 50,
                   "rank_bytes": 10_000_000}
-        inspection = {"parameters": 100, "regions": ["layers.1.attn"], "weight_space_memory": memory}
+        inspection = {"parameters": 100, "near_zero": False,
+                      "regions": ["layers.1.attn", "lm_head.weight"], "weight_space_memory": memory}
         for steering in ("auto", "off"):
             with self.subTest(steering=steering):
                 fixture = Fixture(self, steering=steering, methods=["weight-space"],
@@ -1396,7 +1593,8 @@ class MethodsTest(unittest.TestCase):
     def test_infeasible_weight_space_uses_another_allowed_method_in_the_same_cycle(self):
         memory = {"model_bytes": 21_000_000_000, "token_bytes": 8_000_000, "position_bytes": 50,
                   "rank_bytes": 10_000_000}
-        inspection = {"parameters": 100, "regions": ["layers.1.attn"], "weight_space_memory": memory}
+        inspection = {"parameters": 100, "near_zero": False,
+                      "regions": ["layers.1.attn", "lm_head.weight"], "weight_space_memory": memory}
         mix = {"window": 4, "groups": [{"methods": ["weight-space"], "min_share": 0.5}]}
         fixture = Fixture(self, steering="auto", method_mix=mix, caps={"memory_gb": 20},
                           trainer={"inspect": inspection, "attempt_exit": 4})
@@ -1418,7 +1616,7 @@ class MethodsTest(unittest.TestCase):
         memory = {"model_bytes": 21_000_000_000, "token_bytes": 8_000_000, "position_bytes": 50,
                   "rank_bytes": 10_000_000}
         fixture = Fixture(self, methods=["weight-space"], caps={"memory_gb": 20},
-                          trainer={"inspect": {"weight_space_memory": memory}})
+                          trainer={"inspect": {"near_zero": False, "weight_space_memory": memory}})
         daemon = fixture.start(approve=True)
         daemon.step()
         self.assertIn("method-skipped", fixture.journal())

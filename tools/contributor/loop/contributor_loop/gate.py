@@ -17,6 +17,8 @@ sits in the evaluate reply; a deployment can override it (config
 """
 
 import math
+import re
+from fractions import Fraction
 
 FIELDS = {
     "valid": "check_local.valid",
@@ -59,7 +61,7 @@ def integer_value(value):
         return None
     if isinstance(value, int):
         return value
-    if isinstance(value, str) and value.removeprefix("-").isdecimal():
+    if isinstance(value, str) and re.fullmatch(r"-?[0-9]+", value):
         try:
             return int(value)
         except ValueError:
@@ -70,13 +72,30 @@ def integer_value(value):
 def _float(value):
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    return float(value) if math.isfinite(value) else None
+    try:
+        return float(value) if math.isfinite(value) else None
+    except OverflowError:
+        return None
+
+
+def margins(overrides):
+    if not isinstance(overrides, dict) or set(overrides) - set(DEFAULT_MARGIN):
+        raise ValueError("invalid margin fields")
+    margin = {**DEFAULT_MARGIN, **overrides}
+    for key in ("factor", "heldout_nats", "heldout_relative"):
+        value = _float(margin[key])
+        if value is None or value < (1 if key == "factor" else 0):
+            raise ValueError("invalid margin %s" % key)
+    for key in ("ticks", "heldout_min_tokens"):
+        if type(margin[key]) is not int or margin[key] < (1 if key == "heldout_min_tokens" else 0):
+            raise ValueError("invalid margin %s" % key)
+    return margin
 
 
 def decide(reply, fields=None, margin=None):
     """Return (passed, reasons, figures). REASONS name every failed condition."""
     fields = {**FIELDS, **(fields or {})}
-    margin = {**DEFAULT_MARGIN, **(margin or {})}
+    margin = margins({} if margin is None else margin)
     got = {name: pick(reply, path) for name, path in fields.items()}
     reasons = []
 
@@ -92,11 +111,11 @@ def decide(reply, fields=None, margin=None):
     target = None
     if gain is None or floor is None:
         reasons.append("estimated gain or network floor missing")
-    elif required is None:
+    elif required is None or not 0 <= floor <= required:
         reasons.append("required gain is missing or malformed")
     else:
         bar = max(floor, required)
-        target = math.ceil(bar * margin["factor"]) + int(margin["ticks"])
+        target = math.ceil(bar * Fraction(margin["factor"])) + margin["ticks"]
         if gain < target:
             reasons.append("estimated gain %d is below %d (%.2f x %d + %d)" % (
                 gain, target, margin["factor"], bar, margin["ticks"]))
@@ -112,7 +131,7 @@ def decide(reply, fields=None, margin=None):
     else:
         drop = before - after
         need = max(margin["heldout_nats"], margin["heldout_relative"] * before)
-        if drop < need:
+        if drop <= 0 or drop < need:
             reasons.append("held-out loss fell %.6f, needs %.6f" % (drop, need))
     # The target count is required: without it no minimum is shown.
     if tokens is None or tokens <= 0:
@@ -126,3 +145,81 @@ def decide(reply, fields=None, margin=None):
                "heldout_tokens": tokens, "heldout_gain_per_token": _float(got["heldout_gain_per_token"]),
                "valid": valid}
     return not reasons, reasons, figures
+
+
+def root_le(square, bound):
+    return bound >= 0 and square <= bound * bound
+
+
+def root_offset(square, offset, *, ceiling=False):
+    """Round offset plus a nonnegative rational square root exactly."""
+    lo = math.floor(offset) + math.isqrt(square.numerator // square.denominator)
+    if not root_le(square, lo + 1 - offset) or square == (lo + 1 - offset) ** 2:
+        lo += 1
+    if ceiling:
+        return lo if lo >= offset and square == (lo - offset) ** 2 else lo + 1
+    diff = lo + Fraction(1, 2) - offset
+    if not root_le(square, diff) or (square == diff * diff and lo % 2):
+        return lo + 1
+    return lo
+
+
+def verified(reply, validation, size, targets, length, margin):
+    """Recompute gate figures from disjoint per-window tick sums and checked size terms.
+
+    The caller binds the evaluator to the same payload and frozen index and
+    supplies the distinct target count and the node's verified size terms.
+    """
+    margin = margins(margin)
+    try:
+        before_val = integer_value(validation["loss_before_ticks"])
+        after_val = integer_value(validation["loss_after_ticks"])
+        if not (after_val is not None and before_val is not None and 0 <= after_val < before_val):
+            return False, ["validation did not strictly improve"], {}
+        before, after = reply["heldout"]["parent_window_ticks"], reply["heldout"]["child_window_ticks"]
+        if (type(targets) is not int or targets <= 0 or targets % length
+                or not isinstance(before, list) or not isinstance(after, list)
+                or len(before) != len(after) or len(before) * length != targets
+                or integer_value(reply["heldout"]["tokens"]) != targets):
+            return False, ["held-out windows do not match the distinct target count"], {}
+        before, after = list(map(integer_value, before)), list(map(integer_value, after))
+        if any(value is None or value < 0 for value in (*before, *after)):
+            return False, ["held-out tick sums are malformed"], {}
+        change = [a - b for a, b in zip(before, after)]
+        total, count = sum(change), len(change)
+        mean = Fraction(total, 128 * count)
+        square = Fraction(count * sum(value * value for value in change) - total * total,
+                          1000 * count * (count - 1) * 128**2) if count > 1 else Fraction(0)
+        floor = integer_value(size["floor"])
+        credit, charge = integer_value(size["credit"]), integer_value(size["charge"])
+        parent, child = integer_value(size["parent_cells"]), integer_value(size["child_cells"])
+        z_score = integer_value(size["z_score"])
+        if any(value is None or value < 0 for value in (floor, credit, charge, parent, child, z_score)):
+            return False, ["checked size terms are malformed"], {}
+        z_square = z_score * z_score
+        if ((child >= parent and credit != 0) or (child <= parent and charge != 0) or floor <= 0):
+            return False, ["checked size terms are inconsistent"], {}
+        factor = Fraction(margin["factor"])
+        target = root_offset(z_square * square * factor**2, floor * factor, ceiling=True) + margin["ticks"]
+        net = mean + credit - charge
+        before_mean = Fraction(sum(before), targets * 2**32)
+        after_mean = Fraction(sum(after), targets * 2**32)
+        drop = before_mean - after_mean
+        reasons = []
+        if not root_le(z_square * square, mean - floor):
+            reasons.append("trainer estimate did not pass the local gain threshold")
+        if mean < 0 or (mean == 0 and (child >= parent or credit <= 0)) or net <= 0 or net < target:
+            reasons.append("estimated net gain is below the filing threshold")
+        if targets < margin["heldout_min_tokens"]:
+            reasons.append("held-out set has %d targets, needs %d" % (targets, margin["heldout_min_tokens"]))
+        need = max(Fraction(margin["heldout_nats"]), Fraction(margin["heldout_relative"]) * before_mean)
+        if before_mean <= 0 or drop <= 0 or drop < need:
+            reasons.append("held-out loss fell %.6f, needs %.6f" % (drop, need))
+        figures = {"valid": True, "gain": round(net), "D": round(mean), "credit": credit, "charge": charge,
+                   "floor": floor, "z_score": z_score, "required": root_offset(z_square * square, floor),
+                   "target": target,
+                   "se": root_offset(square, 0), "heldout_before": float(before_mean),
+                   "heldout_after": float(after_mean), "heldout_drop": float(drop), "heldout_tokens": targets}
+        return not reasons, reasons, figures
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return False, ["validation, score or checked size evidence is missing or malformed"], {}

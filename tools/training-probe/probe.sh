@@ -8,6 +8,7 @@
 #   probe.sh start ROOT NODE [plain] start one node in the background
 #                                   (`plain`: node a as `node start`, no miner)
 #   probe.sh cli ROOT NODE ARGS...  one `nacre --json` CLI call on that node
+#   probe.sh peer ROOT              b and c add a as a direct peer
 #   probe.sh stop ROOT NODE         guarded `node stop`, then wait for the exit
 #   probe.sh kill ROOT NODE         SIGTERM, then wait for the exit
 #   probe.sh unseed ROOT            stop the seed
@@ -19,9 +20,17 @@
 # The shipping daemon has no setting for a private bootstrap list, so the
 # bundle's `bare` is the same shim the ops_matrix loopback harness uses: it
 # sets NACRE_SIDECAR_BOOTSTRAP to the seed and NACRE_SIDECAR_LOCAL_ONLY=1.
-# Every process runs inside the loopback-only sandbox profile.
+# On macOS every process runs inside the loopback-only sandbox profile.
+# Linux has no sandbox-exec: the processes run unwrapped with the same
+# loopback-only flags (the seed listens on 127.0.0.1, the bundle's bare shim
+# sets NACRE_SIDECAR_LOCAL_ONLY=1 and the seed as the only bootstrap, peers are
+# added by key), so run it in a network namespace without outside routes.
 # Environment: NACRE_TEXT_TOKENIZER_DIR, NACRE_TEST_SIDECAR_DEPS, NACRE_SANDBOX_PROFILE
-# (default: tools/macos-loopback-only.sb in this repository);
+# (default: tools/macos-loopback-only.sb in this repository), NACRE_TEST_BARE (the
+# pinned Bare runtime; default the darwin-arm64 one in the sidecar dependencies),
+# NACRE_PROBE_PAYOUT (node a's mining payout; default the genesis test-only producer),
+# NACRE_PROBE_DEFINITION (a disposable test definition written by test_definition.py;
+# default the pinned test genesis);
 # `start` passes NACRE_SCORE_BACKEND and NACRE_SCORE_WORKERS (spec 03, Backends and node scoring) to the node.
 set -eu
 repo=$(cd "$(dirname "$0")/../.." && pwd)
@@ -32,11 +41,21 @@ install="$root/install"
 bundle="$install/sidecar"
 principal=train1-operator
 # The genesis test-only producer account (seeds 05.. and 06..).
-payout=96813a8cd4de6af881817b43a1c6267da38cacb944f948f32ee970e6be53336f
-operations=chain/block,chain/head,chain/trials,jobs/status,model/info,model/versions,\
-jobs/list,jobs/page,jobs/read,node/peer-add,node/peers,node/status,node/stop,node/sync,wallet/balance,wallet/earnings,\
-wallet/history,work/build,work/check-local,work/check-trial,work/commit,work/mining-status,work/my-edits,\
-work/parent-status,work/release-status,work/results,work/reveal
+payout=${NACRE_PROBE_PAYOUT:-96813a8cd4de6af881817b43a1c6267da38cacb944f948f32ee970e6be53336f}
+if [ "$(uname -s)" = Darwin ]; then
+    jail="sandbox-exec -f $profile"
+    jailed=NACRE_TEST_OUTBOUND_SANDBOX=1
+else
+    jail=""
+    jailed=NACRE_PROBE_LOOPBACK=1
+fi
+# The probe's reads and filings plus the contributor loop's standing
+# authority (spec/contributor-loop.md, Standing authority).
+operations=chain/block,chain/head,chain/trials,exam/inventory,compute/budget,jobs/status,model/export,model/info,model/versions,\
+jobs/list,jobs/page,jobs/read,node/peer-add,node/peers,node/principal,node/status,node/stop,node/sync,wallet/balance,\
+wallet/earnings,wallet/history,wallet/session-status,work/build,work/check-local,work/check-trial,work/commit,\
+work/commit-prepare,work/edit-activity,work/edit-capacity,work/mining-status,work/my-edits,work/parent-status,work/release-status,\
+work/results,work/reveal
 
 home() { echo "$root/$1/h"; }
 data() { (cd "$root/$1/d" && pwd -P); }
@@ -49,13 +68,15 @@ prepare)
     cmp "$deps/package-lock.json" "$repo/sidecar/package-lock.json"
     mkdir -m 700 "$bundle"
     ln -s "$deps/node_modules" "$bundle/node_modules"
-    ln -s "$(cd "$deps/node_modules/bare-runtime-darwin-arm64/bin" && pwd -P)/bare" "$bundle/real-bare"
+    bare=${NACRE_TEST_BARE:-$deps/node_modules/bare-runtime-darwin-arm64/bin/bare}
+    ln -s "$(cd "$(dirname "$bare")" && pwd -P)/$(basename "$bare")" "$bundle/real-bare"
     cp "$repo/sidecar/main.js" "$repo/sidecar/package.json" "$repo/tools/training-probe/seed.mjs" "$bundle/"
     cp -R "$repo/sidecar/src" "$repo/sidecar/vendor" "$bundle/"
     for node in a b c; do
         mkdir -m 700 "$root/$node"
         extra=""
         if [ "$node" = a ]; then extra="--payout $payout"; fi
+        if [ -n "${NACRE_PROBE_DEFINITION:-}" ]; then extra="$extra --definition $NACRE_PROBE_DEFINITION"; fi
         # shellcheck disable=SC2086
         python3 -I "$repo/tools/training-probe/prepare_node.py" --repo "$repo" \
             --tokenizer "$tokenizer" --home "$(home $node)" --data "$root/$node/d" \
@@ -68,8 +89,7 @@ seed)
     stores=$(printf '["%s/sidecar","%s/sidecar","%s/sidecar"]' "$(data a)" "$(data b)" "$(data c)")
     rm -f "$bundle/seed-ready.json"
     (sleep 2147483647 | env -i NACRE_OPS_STORES="$stores" \
-        NACRE_TEST_OUTBOUND_SANDBOX=1 sandbox-exec -f "$profile" \
-        "$bundle/real-bare" "$bundle/seed.mjs" > "$root/seed.out" 2> "$root/seed.err") \
+        $jailed $jail "$bundle/real-bare" "$bundle/seed.mjs" > "$root/seed.out" 2> "$root/seed.err") \
         > /dev/null 2>&1 &
     echo $! > "$root/seed.pid"
     while [ ! -e "$bundle/seed-ready.json" ]; do sleep 0.2; done
@@ -102,7 +122,7 @@ start)
     (cd "$h" && exec env -i HOME="$h" TMPDIR="$h" PATH=/usr/bin:/bin \
         ${NACRE_SCORE_BACKEND:+NACRE_SCORE_BACKEND="$NACRE_SCORE_BACKEND"} \
         ${NACRE_SCORE_WORKERS:+NACRE_SCORE_WORKERS="$NACRE_SCORE_WORKERS"} \
-        NACRE_TEST_OUTBOUND_SANDBOX=1 sandbox-exec -f "$profile" "$install/nacre" "$@" \
+        $jailed $jail "$install/nacre" "$@" \
         > "$root/$node/start-$stamp.out" 2> "$root/$node/start-$stamp.err" < /dev/null) &
     echo $! > "$root/$node/pid"
     ln -sf "start-$stamp.out" "$root/$node/start.out"
@@ -124,7 +144,14 @@ cli)
     h=$(home "$node")
     cd /tmp
     env -i HOME="$h" TMPDIR="$h" PATH=/usr/bin:/bin \
-        NACRE_TEST_OUTBOUND_SANDBOX=1 sandbox-exec -f "$profile" "$install/nacre" --json --data "$d" "$@"
+        $jailed $jail "$install/nacre" --json --data "$d" "$@"
+    ;;
+peer)
+    key=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["keys"]["a"])' "$root/keys.json")
+    for node in b c; do
+        "$0" cli "$root" "$node" node peer-add --key "$key"
+        echo
+    done
     ;;
 stop)
     node=$3
@@ -145,7 +172,7 @@ unseed)
     pkill -TERM -P "$pid" 2>/dev/null || true
     ;;
 *)
-    echo "usage: probe.sh prepare|seed|start|cli|stop|kill|unseed ROOT [NODE] [ARGS]" >&2
+    echo "usage: probe.sh prepare|seed|start|cli|peer|stop|kill|unseed ROOT [NODE] [ARGS]" >&2
     exit 1
     ;;
 esac

@@ -38,11 +38,35 @@ fn record() -> Record {
         },
         attempted: false,
         disclosures: Vec::new(),
+        disclosure_proofs: Vec::new(),
         edit_outcome: None,
         exam_expires: None,
         safety: None,
         scheduled_opening: None,
     }
+}
+
+#[test]
+fn edit_duty_sealing_and_reopen_use_current_memory_cap() {
+    let tree = TempTree::new();
+    let data = Root::approve_data(tree.0.to_str().unwrap()).unwrap();
+    let contributor = data.create_dir("contributor").unwrap();
+    let material = vec![3; 600_000];
+    let mut saved = record();
+    saved.history.enrollment.kind = Kind::Edit;
+    let mut store = Obligations::open(&data).unwrap();
+    private::replace(&contributor, "control.json", br#"{"max_memory_gb":0.016}"#).unwrap();
+    {
+        let _copy = private::reserve_edit_memory(15_600_000, None).unwrap();
+        assert_eq!(
+            store.write(saved.clone(), &material),
+            Err(Code::LimitExceeded)
+        );
+    }
+    private::replace(&contributor, "control.json", b"{}").unwrap();
+    store.write(saved, &material).unwrap();
+    private::replace(&contributor, "control.json", br#"{"max_memory_gb":0.001}"#).unwrap();
+    assert!(matches!(store.read(ID), Err(error) if error.kind() == io::ErrorKind::OutOfMemory));
 }
 
 #[test]
@@ -134,12 +158,12 @@ fn draw_release_journal_keeps_exposure_after_reopen() {
         checked_through: 7,
     };
     assert!(matches!(
-        store.disclosure_journal("operator").record(decision),
+        store.disclosure_journal("operator", None).record(decision),
         Err(reveal::Error::Enrollment)
     ));
     decision.checked_through = 8;
     store
-        .disclosure_journal("operator")
+        .disclosure_journal("operator", Some([22; 32]))
         .record(decision)
         .unwrap();
     drop(store);
@@ -147,11 +171,18 @@ fn draw_release_journal_keeps_exposure_after_reopen() {
     let mut store = Obligations::open(&data).unwrap();
     assert!(store.disclosures("someone-else", ID).unwrap().is_empty());
     assert_eq!(
-        store.disclosure_journal("operator").decisions(ID).unwrap(),
+        store.disclosure_proof(ID, decision.review.opening),
+        Some([22; 32])
+    );
+    assert_eq!(
+        store
+            .disclosure_journal("operator", None)
+            .decisions(ID)
+            .unwrap(),
         [decision]
     );
     assert!(matches!(
-        store.disclosure_journal("operator").record(decision),
+        store.disclosure_journal("operator", None).record(decision),
         Err(reveal::Error::Duplicate)
     ));
     let replacement = reveal::Decision {
@@ -165,7 +196,7 @@ fn draw_release_journal_keeps_exposure_after_reopen() {
         ..decision
     };
     store
-        .disclosure_journal("operator")
+        .disclosure_journal("operator", None)
         .record(replacement)
         .unwrap();
     let (saved, bytes) = store.read(ID).unwrap();
@@ -384,4 +415,32 @@ fn restart_restores_open_deadline() {
             Ok(())
         })
         .unwrap();
+}
+
+#[test]
+fn a_reopened_edit_duty_checks_its_declared_material_length() {
+    let tree = TempTree::new();
+    let data = Root::approve_data(tree.0.to_str().unwrap()).unwrap();
+    let mut store = Obligations::open(&data).unwrap();
+    let mut saved = record();
+    saved.history.enrollment.kind = Kind::Edit;
+    let length = 100_145_791;
+    let expected = crate::training::commit::protected_length(length).unwrap();
+    let mut material = vec![3; expected as usize];
+    material[32..40].copy_from_slice(&length.to_le_bytes());
+    store.write(saved, &material).unwrap();
+    drop(material);
+    drop(store);
+
+    let store = Obligations::open(&data).unwrap();
+    assert_eq!(
+        store.review_edit("operator", ID, length, |_, material| Ok(material.len())),
+        Ok(100_145_831),
+    );
+    for different in [length - 1, length + 1] {
+        assert_eq!(
+            store.review_edit("operator", ID, different, |_, _| unreachable!()),
+            Err::<(), _>(Code::Unverified)
+        );
+    }
 }

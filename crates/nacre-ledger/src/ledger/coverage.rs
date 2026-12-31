@@ -4,7 +4,9 @@
 use nacre_codec::{Error, Hash};
 
 use super::{Ledger, LedgerKey, LedgerLeaf};
-use crate::{Behavior, CoverageTest};
+use crate::Behavior;
+#[cfg(any(test, feature = "fixture-replay"))]
+use crate::CoverageTest;
 
 /// The only safety generator of the founding catalog.
 pub const SAFETY_GENERATOR: u16 = 1;

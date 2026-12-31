@@ -22,6 +22,15 @@ class Blake3Test(unittest.TestCase):
         self.assertEqual(blake3_py.derive_key_hex("nacre/v1/edit-payload", b"abc"),
                          "ffcd4ee4371ad3a64523c4f6f3a15ce753a97c4937208bd3c0ab937527c66b8f")
 
+    def test_stream_digest_matches_the_same_bytes_across_chunk_boundaries(self):
+        context = "nacre/v1/recipe-input"
+        for size in (0, 1, 1023, 1024, 1025, 2048, 3072, 4097, 8195):
+            data = (bytes(range(256)) * (size // 256 + 1))[:size]
+            for chunk in (317, 1024, 2217, 8197):
+                pieces = (data[start:start + chunk] for start in range(0, len(data), chunk))
+                self.assertEqual(blake3_py.derive_key_stream_hex(context, pieces),
+                                 blake3_py.derive_key_hex(context, data), (size, chunk))
+
     @unittest.skipIf(blake3 is None, "needs the blake3 module to compare")
     def test_matches_the_module_across_chunk_and_tree_sizes(self):
         for size in (0, 1, 64, 65, 1023, 1024, 1025, 2049, 4097, 8193, 31 * 1024 + 7):

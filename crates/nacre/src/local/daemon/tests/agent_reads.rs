@@ -509,6 +509,7 @@ fn an_ineligible_or_malformed_allowlist_refuses_the_start() {
             None,
             None,
             Default::default(),
+            None,
             || panic!("the start must refuse before it reports ready"),
         )
         .unwrap_err();
@@ -541,6 +542,7 @@ fn an_ineligible_or_malformed_allowlist_refuses_the_start() {
             None,
             None,
             Default::default(),
+            None,
             || panic!("the start must refuse before it reports ready"),
         )
         .unwrap_err();

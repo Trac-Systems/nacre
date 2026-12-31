@@ -322,6 +322,7 @@ fn openings<'a>(
             height: placed[i].0,
             index: placed[i].1,
             tx: &txs[i][..],
+            tx_version: 1,
         }))
     }
 }

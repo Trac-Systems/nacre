@@ -37,6 +37,17 @@ const STAGING: &str = "staging";
 const MAX_SCHEDULED_OPENINGS: usize = 64;
 const MAGIC: &[u8] = b"NACRE-OBLIGATION-1\0";
 
+struct OpenedMaterial {
+    bytes: Secret<Vec<u8>>,
+    _memory: private::EditMemory,
+}
+
+impl OpenedMaterial {
+    fn expose(&self) -> &[u8] {
+        self.bytes.expose()
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub(super) enum Kind {
@@ -202,6 +213,8 @@ struct Record {
     attempted: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     disclosures: Vec<reveal::Decision>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    disclosure_proofs: Vec<(Hash, Hash)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     edit_outcome: Option<EditOutcome>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -278,6 +291,8 @@ pub(super) struct MeasuredDecision {
     pub credited_gain: Option<u64>,
     pub demand: u64,
     pub accepted_gain: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub repair_only: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -293,6 +308,7 @@ pub(super) struct MeasuredGuard {
 }
 
 pub(super) struct Obligations {
+    data: Root,
     dir: Root,
     key: LocalSealingKey,
     records: BTreeMap<Hash, Record>,
@@ -308,6 +324,30 @@ pub(super) struct Obligations {
 }
 
 impl Obligations {
+    /// Check space for the staged local filing together with its sealed duty
+    /// when both directories occupy one volume. The existing duty already
+    /// counts against available space during replacement.
+    pub(super) fn check_edit_handoff(
+        &self,
+        training: &Root,
+        training_files: &[u64],
+        protected_bytes: u64,
+    ) -> Result<(), Code> {
+        let header = super::manifest::schema::JSON_BYTES as u64;
+        let sealed = protected_bytes
+            .checked_add((MAGIC.len() + 4 + 24 + 16) as u64)
+            .and_then(|bytes| bytes.checked_add(header))
+            .ok_or(Code::LimitExceeded)?;
+        if private::same_volume(&self.dir, training).map_err(private::edit_io_code)? {
+            let mut files = training_files.to_vec();
+            files.push(sealed);
+            private::check_edit_disk(training, &files).map_err(private::edit_io_code)
+        } else {
+            private::check_edit_disk(training, training_files).map_err(private::edit_io_code)?;
+            private::check_edit_disk(&self.dir, &[sealed]).map_err(private::edit_io_code)
+        }
+    }
+
     pub(super) fn open(data: &Root) -> Result<Self, Failure> {
         Self::open_inner(data, |_| {}).map_err(|error| {
             let fallback = storage_fallback(&error);
@@ -354,22 +394,35 @@ impl Obligations {
             })
     }
 
-    pub(super) fn disclosure_journal(&mut self, principal: &str) -> impl reveal::Journal + '_ {
+    pub(super) fn disclosure_proof(&self, commit: Hash, opening: Hash) -> Option<Hash> {
+        self.records
+            .get(&commit)?
+            .disclosure_proofs
+            .iter()
+            .find_map(|&(id, digest)| (id == opening).then_some(digest))
+    }
+
+    pub(super) fn disclosure_journal(
+        &mut self,
+        principal: &str,
+        proof: Option<Hash>,
+    ) -> impl reveal::Journal + '_ {
         ReleaseJournal {
             obligations: self,
             principal: principal.to_owned(),
+            proof,
         }
     }
 
     fn open_inner(data: &Root, step: impl Fn(PublishStep)) -> io::Result<Self> {
         let dir = startup_step!("obligations-dir", data.obligations())?;
-        Self::load(dir, step)
+        Self::load(data, dir, step)
     }
 
     /// The light follower's read of a stopped node's obligations.
     pub(super) fn open_existing(data: &Root) -> Result<Option<Self>, Code> {
         match data.open_obligations() {
-            Ok(dir) => Self::load(dir, |_| {})
+            Ok(dir) => Self::load(data, dir, |_| {})
                 .map(Some)
                 .map_err(|_| Code::Unavailable),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -377,7 +430,7 @@ impl Obligations {
         }
     }
 
-    fn load(dir: Root, step: impl Fn(PublishStep)) -> io::Result<Self> {
+    fn load(data: &Root, dir: Root, step: impl Fn(PublishStep)) -> io::Result<Self> {
         private::check_private_dir(&dir)?;
         #[cfg(windows)]
         let writer = windows::lock_and_recover(&dir, &step)?;
@@ -428,6 +481,7 @@ impl Obligations {
             Err(error) => return Err(error),
         };
         let mut store = Self {
+            data: data.clone(),
             dir,
             key,
             records: BTreeMap::new(),
@@ -604,7 +658,15 @@ impl Obligations {
         self.records.insert(id, record);
     }
 
-    fn read(&self, id: Hash) -> io::Result<(Record, Secret<Vec<u8>>)> {
+    fn read(&self, id: Hash) -> io::Result<(Record, OpenedMaterial)> {
+        self.read_bounded(id, None)
+    }
+
+    fn read_bounded(
+        &self,
+        id: Hash,
+        expected_material: Option<u64>,
+    ) -> io::Result<(Record, OpenedMaterial)> {
         let name = blake3::Hash::from_bytes(id).to_hex();
         let mut file = startup_step!(
             "obligations-record",
@@ -620,29 +682,32 @@ impl Obligations {
         if magic != MAGIC || check_size(size).is_err() {
             return Err(invalid());
         }
-        #[cfg(windows)]
-        let mut ciphertext = windows::read_buffers(&file, size)?;
+        let length = file
+            .metadata()?
+            .len()
+            .checked_sub((MAGIC.len() + 4 + 24 + size) as u64)
+            .filter(|&length| length >= 16)
+            .ok_or_else(invalid)?;
+        if expected_material.is_some_and(|expected| expected.checked_add(16) != Some(length)) {
+            return Err(invalid());
+        }
+        let memory = length
+            .checked_mul(2)
+            .and_then(|bytes| bytes.checked_add(size as u64))
+            .ok_or(io::ErrorKind::OutOfMemory)?;
+        let configured = private::duty_memory_limit(&self.data).map_err(|_| invalid())?;
+        let mut memory = private::reserve_edit_memory(memory, configured)?;
         let mut header = vec![0; size];
         let mut nonce = [0; 24];
         file.read_exact(&mut header)?;
         file.read_exact(&mut nonce)?;
-        #[cfg(unix)]
-        let ciphertext = {
-            let mut ciphertext = Vec::new();
-            file.read_to_end(&mut ciphertext)?;
-            ciphertext
-        };
-        #[cfg(windows)]
-        {
-            file.read_exact(&mut ciphertext)?;
-            if file.read(&mut [0])? != 0 {
-                return Err(invalid());
-            }
-        }
+        let ciphertext = private::read_section(&mut file, length)?;
+        private::require_eof(&mut file)?;
         let material = self
             .key
             .open(&header, &nonce, &ciphertext)
             .map_err(|_| invalid())?;
+        drop(ciphertext);
         let record: Record = serde_json::from_slice(&header).map_err(|_| invalid())?;
         if record.history.enrollment.id != id
             || (record.history.enrollment.kind == Kind::Safety) != record.safety.is_some()
@@ -652,18 +717,30 @@ impl Obligations {
         {
             return Err(invalid());
         }
-        Ok((record, material))
+        memory.reduce(material.expose().len() as u64);
+        Ok((
+            record,
+            OpenedMaterial {
+                bytes: material,
+                _memory: memory,
+            },
+        ))
     }
 
     fn write(&mut self, record: Record, material: &[u8]) -> Result<(), Code> {
         let header = serde_json::to_vec(&record).map_err(|_| Code::Internal)?;
         check_size(header.len())?;
-        #[cfg(windows)]
-        windows::check_buffers(
-            header.len(),
-            material.len().checked_add(16).ok_or(Code::LimitExceeded)?,
-        )
-        .map_err(storage_code)?;
+        let ciphertext_bytes = (material.len() as u64)
+            .checked_add(16)
+            .ok_or(Code::LimitExceeded)?;
+        let header_bytes = (MAGIC.len() + 4 + 24 + header.len()) as u64;
+        let record_bytes = ciphertext_bytes
+            .checked_add(header_bytes)
+            .ok_or(Code::LimitExceeded)?;
+        let configured = private::duty_memory_limit(&self.data)?;
+        let _memory = private::reserve_edit_memory(record_bytes, configured)
+            .map_err(private::edit_io_code)?;
+        private::check_edit_disk(&self.dir, &[record_bytes]).map_err(private::edit_io_code)?;
         let (nonce, ciphertext) = self
             .key
             .seal(&header, material)
@@ -891,6 +968,7 @@ impl Obligations {
                 },
                 attempted: false,
                 disclosures: Vec::new(),
+                disclosure_proofs: Vec::new(),
                 edit_outcome: None,
                 exam_expires: None,
                 safety: None,
@@ -933,6 +1011,7 @@ impl Obligations {
                 },
                 attempted: false,
                 disclosures: Vec::new(),
+                disclosure_proofs: Vec::new(),
                 edit_outcome: None,
                 exam_expires: None,
                 safety: Some(deadline),
@@ -990,7 +1069,7 @@ impl Obligations {
             Some(opening) => Ok(Secret::from_owned(
                 opening.split(material.expose())?.0.to_vec(),
             )),
-            None => Ok(material),
+            None => Ok(material.bytes),
         }
     }
 
@@ -1056,6 +1135,7 @@ impl Obligations {
                 },
                 attempted: false,
                 disclosures: Vec::new(),
+                disclosure_proofs: Vec::new(),
                 edit_outcome: None,
                 exam_expires: Some(expires),
                 safety: None,
@@ -1178,10 +1258,40 @@ impl Obligations {
         recheck: impl FnOnce(&HistoryEntry) -> Result<(), Code>,
         start: impl FnOnce(&[u8]) -> Result<T, Code>,
     ) -> Result<T, Code> {
+        self.transmit_inner(principal, pin, id, false, recheck, start)
+    }
+
+    /// Retry after the enrollment journal proved an identical queue write
+    /// eligible. Keep the existing protected material and exposure record.
+    pub(super) fn transmit_edit_retry<D, T>(
+        &mut self,
+        principal: &str,
+        pin: &ReadPin<'_, D>,
+        id: Hash,
+        start: impl FnOnce(&[u8]) -> Result<T, Code>,
+    ) -> Result<T, Code> {
+        self.transmit_inner(principal, pin, id, true, |_| Ok(()), start)
+    }
+
+    fn transmit_inner<D, T>(
+        &mut self,
+        principal: &str,
+        pin: &ReadPin<'_, D>,
+        id: Hash,
+        retry: bool,
+        recheck: impl FnOnce(&HistoryEntry) -> Result<(), Code>,
+        start: impl FnOnce(&[u8]) -> Result<T, Code>,
+    ) -> Result<T, Code> {
         self.writable()?;
         let (mut record, material) = self.owned(principal, id)?;
         let history = &mut record.history;
-        if history.progress != Progress::Prepared || record.attempted {
+        let fresh = history.progress == Progress::Prepared && !record.attempted;
+        let eligible_retry = retry
+            && history.enrollment.kind == Kind::Edit
+            && history.progress == Progress::TransmissionUncertain
+            && history.inclusion.is_none()
+            && record.disclosures.is_empty();
+        if !(fresh || eligible_retry) {
             return Err(Code::Busy);
         }
         if pin.at() != pin.snapshot().head
@@ -1209,6 +1319,22 @@ impl Obligations {
         review: impl FnOnce(&HistoryEntry, &[u8]) -> Result<T, Code>,
     ) -> Result<T, Code> {
         let (record, material) = self.owned(principal, id)?;
+        review(&record.history, material.expose())
+    }
+
+    pub(super) fn review_edit<T>(
+        &self,
+        principal: &str,
+        id: Hash,
+        payload_bytes: u64,
+        review: impl FnOnce(&HistoryEntry, &[u8]) -> Result<T, Code>,
+    ) -> Result<T, Code> {
+        let length = crate::training::commit::protected_length(payload_bytes)
+            .map_err(super::capacity::payload_error)?;
+        let (record, material) = self.owned_bounded(principal, id, Some(length))?;
+        if record.history.enrollment.kind != Kind::Edit {
+            return Err(Code::Unverified);
+        }
         review(&record.history, material.expose())
     }
 
@@ -1295,7 +1421,16 @@ impl Obligations {
         self.write(record, material.expose())
     }
 
-    fn owned(&self, principal: &str, id: Hash) -> Result<(Record, Secret<Vec<u8>>), Code> {
+    fn owned(&self, principal: &str, id: Hash) -> Result<(Record, OpenedMaterial), Code> {
+        self.owned_bounded(principal, id, None)
+    }
+
+    fn owned_bounded(
+        &self,
+        principal: &str,
+        id: Hash,
+        expected_material: Option<u64>,
+    ) -> Result<(Record, OpenedMaterial), Code> {
         if self.reopen_required {
             return Err(Code::Unavailable);
         }
@@ -1304,7 +1439,9 @@ impl Obligations {
             .get(&id)
             .filter(|record| record.principal == principal)
             .ok_or(Code::NotFound)?;
-        let (stored, material) = self.read(id).map_err(storage_code)?;
+        let (stored, material) = self
+            .read_bounded(id, expected_material)
+            .map_err(storage_code)?;
         if stored != *indexed {
             return Err(Code::Unverified);
         }
@@ -1336,11 +1473,17 @@ fn on_branch<D>(pin: &ReadPin<'_, D>, at: At) -> bool {
 struct ReleaseJournal<'a> {
     obligations: &'a mut Obligations,
     principal: String,
+    proof: Option<Hash>,
 }
 
 impl reveal::Journal for ReleaseJournal<'_> {
     fn record(&mut self, decision: reveal::Decision) -> Result<(), reveal::Error> {
-        let error = |_| reveal::Error::Storage;
+        let error = |code| match code {
+            Code::LimitExceeded => reveal::Error::Capacity(crate::training::Error::HostCapacity(
+                io::ErrorKind::OutOfMemory,
+            )),
+            _ => reveal::Error::Storage,
+        };
         self.obligations.writable().map_err(error)?;
         let (mut record, material) = self
             .obligations
@@ -1371,6 +1514,11 @@ impl reveal::Journal for ReleaseJournal<'_> {
             return Err(reveal::Error::Duplicate);
         }
         record.disclosures.push(decision);
+        if let Some(proof) = self.proof {
+            record
+                .disclosure_proofs
+                .push((decision.review.opening, proof));
+        }
         self.obligations
             .write(record, material.expose())
             .map_err(error)
@@ -1399,6 +1547,7 @@ fn storage_fallback(error: &io::Error) -> Code {
         #[cfg(windows)]
         io::ErrorKind::WouldBlock => Code::Busy,
         io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof => Code::Unverified,
+        io::ErrorKind::OutOfMemory | io::ErrorKind::StorageFull => Code::LimitExceeded,
         _ => Code::Unavailable,
     }
 }

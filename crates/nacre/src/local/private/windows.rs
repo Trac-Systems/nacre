@@ -90,6 +90,13 @@ pub(in crate::local) fn read(dir: &Root, name: &str, max: u64) -> io::Result<Vec
     read_bytes(&open(dir, name)?, max).map_err(sharing_as_would_block)
 }
 
+pub(super) fn check_current_file(dir: &Root, name: &str, file: &File) -> io::Result<()> {
+    if !check_current(&dir.private_directory()?, &Name::text(name)?, file)? {
+        return Err(replaced());
+    }
+    Ok(())
+}
+
 pub(in crate::local) fn read_config(dir: &Root, name: &str, max: u64) -> io::Result<Vec<u8>> {
     read(dir, name, max)
 }
@@ -242,7 +249,27 @@ pub(in crate::local) fn replace(dir: &Root, name: &str, bytes: &[u8]) -> io::Res
 
 /// [`replace`], then flush the directory so the new entry is durable.
 pub(in crate::local) fn replace_durable(dir: &Root, name: &str, bytes: &[u8]) -> io::Result<()> {
-    replace(dir, name, bytes)?;
+    replace_sections(dir, name, &[bytes])
+}
+
+pub(in crate::local) fn replace_sections(
+    dir: &Root,
+    name: &str,
+    sections: &[&[u8]],
+) -> io::Result<()> {
+    let directory = dir.private_directory()?;
+    let name = Name::text(name)?;
+    let lease = writer(&directory)?;
+    let previous = directory.probe(&name)?;
+    publish_with_lease(
+        &directory,
+        &directory,
+        &name,
+        sections,
+        previous,
+        &lease,
+        &mut |_| Ok(()),
+    )?;
     sync_directory(&dir.private_directory()?)
         .map(drop)
         .map_err(namespace_error)
@@ -334,14 +361,14 @@ fn publish(
 ) -> io::Result<()> {
     let lease = writer(directory)?;
     let previous = directory.probe(target)?;
-    publish_with_lease(directory, staging, target, parts, previous, &lease, hook)
+    publish_with_lease(directory, staging, target, &parts, previous, &lease, hook)
 }
 
 fn publish_with_lease(
     directory: &Directory,
     staging: &Directory,
     target: &Name,
-    parts: [&[u8]; 2],
+    parts: &[&[u8]],
     previous: Option<Stamp>,
     lease: &Lease,
     hook: &mut impl FnMut(Barrier) -> io::Result<()>,
@@ -349,17 +376,20 @@ fn publish_with_lease(
     if let Some(previous) = previous {
         check_links(previous)?;
     }
-    let [header, bytes] = parts;
     hook(Barrier::Before(Operation::CreateStage))?;
     let mut stage = Stage::create(staging).map_err(sharing_as_would_block)?;
     hook(Barrier::After(Operation::CreateStage))?;
     hook(Barrier::Before(Operation::WriteStage))?;
-    if !header.is_empty() {
-        stage.write_at(0, header).map_err(sharing_as_would_block)?;
+    let mut offset = 0u64;
+    for bytes in parts {
+        let next = offset
+            .checked_add(bytes.len() as u64)
+            .ok_or(io::ErrorKind::FileTooLarge)?;
+        stage
+            .write_at(offset, bytes)
+            .map_err(sharing_as_would_block)?;
+        offset = next;
     }
-    stage
-        .write_at(header.len() as u64, bytes)
-        .map_err(sharing_as_would_block)?;
     hook(Barrier::After(Operation::WriteStage))?;
     let result = match previous {
         Some(previous) => stage.replace(directory, target, previous.identity, lease, hook),
@@ -471,7 +501,7 @@ pub(super) fn replace_locked_with(
         &directory,
         &directory,
         &target,
-        [&header, bytes],
+        &[&header, bytes],
         previous,
         &writer,
         hook,

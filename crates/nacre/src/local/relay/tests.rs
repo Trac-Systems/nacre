@@ -37,6 +37,44 @@ fn tx(owner: u32, tip: u128) -> (Hash, Meta, u128) {
 }
 
 #[test]
+fn forecast_counts_the_complete_pending_opening() {
+    const REVEAL: u64 = 3_611;
+    const SEGMENTS: u64 = 1024;
+    const DETACHED: u64 = 4_157_792;
+    let mut trial = proof();
+    let mut delay = vec![1, 0, 0x80, 8];
+    delay.resize(4 + 32 * SEGMENTS as usize, 0x71);
+    trial.delay = DelayProof::decode(&mut Reader::new(&delay)).unwrap();
+    for payload in [DETACHED - 1, DETACHED, DETACHED + 1] {
+        let expected = if payload <= DETACHED {
+            Ok(PENDING_BYTES - (DETACHED - payload))
+        } else {
+            Err(Code::TooLarge)
+        };
+        assert_eq!(opening_bytes(REVEAL, SEGMENTS, payload), expected);
+        let item = Item::Opening {
+            reveal: vec![0; REVEAL as usize],
+            proof: trial.clone(),
+            payload: vec![0; payload as usize],
+        };
+        assert_eq!(item.encode().map(|bytes| bytes.len() as u64), expected);
+    }
+    assert_eq!(
+        opening_bytes(REVEAL, SEGMENTS, 100_145_791),
+        Err(Code::TooLarge)
+    );
+    assert_eq!(opening_bytes(REVEAL, u64::MAX, 0), Err(Code::TooLarge));
+    assert_eq!(
+        commitment_bytes(COMMITMENT_BYTES as u64),
+        Ok(COMMITMENT_BYTES as u64 + 6)
+    );
+    assert_eq!(
+        commitment_bytes(COMMITMENT_BYTES as u64 + 1),
+        Err(Code::TooLarge)
+    );
+}
+
+#[test]
 fn pending_items_round_trip_and_refuse_malformed_bytes() {
     let items = [
         Item::Tx(vec![1; 300]),

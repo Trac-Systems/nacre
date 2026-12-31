@@ -2436,6 +2436,11 @@ async fn mining_reads_bind_candidate_pages_and_replacement() {
         .as_str()
         .unwrap_or_else(|| panic!("{monitor}"));
     let hex = |bytes| blake3::Hash::from_bytes(bytes).to_hex().to_string();
+    // A rate that stays fresh for the whole test.
+    let fresh = std::time::Instant::now() + std::time::Duration::from_secs(3_600);
+    admission
+        .update(|_, node| node.22.measured(fresh, Some(500)))
+        .unwrap();
     let status_path = "/v1/work/mining-status";
     let exposure_path = "/v1/work/mining-exposure";
     let query = json!({"payout":hex(payout)}).to_string();
@@ -2448,6 +2453,7 @@ async fn mining_reads_bind_candidate_pages_and_replacement() {
     assert_eq!(status["data"]["last_closed"]["grant"], hex(grants.ids[19]));
     assert_eq!(status["data"]["mode"], "rowless");
     assert_eq!(status["data"]["template"], hex(template));
+    assert_eq!(status["data"]["hash_rate"], "500");
     let exposure = json!({"payout":hex(payout),"source":{"at":at}});
     let first = request(
         &admission,
@@ -2525,6 +2531,10 @@ async fn mining_reads_bind_candidate_pages_and_replacement() {
     .await;
     assert_eq!(wrong["error"]["code"], "wrong-branch");
     let current = request(&admission, status_path, handle, query.as_bytes()).await;
+    assert!(
+        current["data"]["hash_rate"].is_null(),
+        "the speed of the replaced search on the new block"
+    );
     assert_eq!(current["data"]["at"]["block_id"], hex(replacement.block_id));
     assert_eq!(current["data"]["grant"], hex(grants.ids[18]));
     assert_eq!(current["data"]["configured"], hex(configured));
@@ -2600,7 +2610,7 @@ mod fork_follow;
 mod item_disputes;
 mod mining_ready;
 #[cfg(unix)]
-mod relay;
+pub(in crate::local) mod relay;
 mod release;
 mod restart_pending;
 mod serve;

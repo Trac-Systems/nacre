@@ -27,20 +27,91 @@ import socket
 import subprocess
 import threading
 import time
+from decimal import Decimal
 
-from . import gate, node as nodes, plan as plans, sources as registry, store
+from . import catalog as exam, chat, distill, evidence, filing, gate, inputs, node as nodes, plan as plans, self_teach, sources as registry, steer, store
 
 TRAINER_EXIT = {0: "ok", 2: "refused", 3: "out-of-budget", 4: "no-gain"}
 # Filing replies that leave open whether the node holds the signed record.
 AMBIGUOUS = ("filing-unconfirmed", "filing-in-progress", "timeout", "no-reply")
 STATES = ("training", "evaluating", "waiting-window", "submitted", "paused", "stopped", "error")
 PAUSE_TIMEOUT = 10
+# One plain next step per finished attempt or filing, by outcome.
+NEXT_STEPS = {
+    "no-gain": "A new plan will try other data, settings or methods.",
+    "gate-failed": "A new plan will train on the next attempt.",
+    "refused": "Training waits until the inputs, method or authority allow it.",
+    "out-of-budget": "The next attempt waits for budget or uses a plan that fits.",
+    "failed": "The next cycle starts a fresh attempt.",
+    "interrupted": "Training resumes when the service runs again.",
+    "stale-base": "A new plan will train on the current parent.",
+    "not-registered": "A new plan will train on the next attempt.",
+    "missed": "A new plan will train on the next attempt.",
+    "landed": "The next cycle trains on the new model.",
+}
+# The plain reason of a measured refusal. The node's `unpaid-growth` is the
+# failure 13 calls `growth-charge`; both map once to the same reason.
+REFUSAL_REASONS = {
+    "guard": "A regression check failed.",
+    "negative-gain": "Measured quality fell.",
+    "no-gain": "Flat quality lacked a qualifying size reduction.",
+    "unpaid-growth": "The gain did not cover the added size.",
+    "growth-charge": "The gain did not cover the added size.",
+    "below-required-gain": "Net gain missed the per-edit threshold.",
+    "below-demand": "Total block gain fell short.",
+}
+GROWTH_REFUSALS = ("unpaid-growth", "growth-charge")
+
+
+def refusal_reason(status):
+    """(plain reason, refusal label or None) of a terminal non-landing status."""
+    phase = status.get("phase")
+    measured = status.get("measured") if isinstance(status.get("measured"), dict) else {}
+    label = measured.get("refusal") if measured.get("accepted") is False else None
+    if phase == "cancelled":
+        return "The trial was cancelled before release.", None
+    if label in REFUSAL_REASONS:
+        return REFUSAL_REASONS[label], label
+    return "The edit was omitted and the cause is unknown.", None
+
+
+# Refusals of a checked result that say nothing about its quality: the
+# result is kept, rebuilt and rechecked at the current head and filed again.
+KEEP_CODES = ("busy", "unavailable", "missing-data", "filing-unconfirmed", "timeout", "no-reply")
+# Typed preparation refusals that wait for another head or a relevant change.
+SIGN_WAIT = ("human-action-required", "limit-exceeded", "busy", "unverified", "not-authorized",
+             "permission-denied", "insufficient-funds", "expired", "unauthenticated", "missing-data", "unavailable")
+# Replies that leave a job read open: retry the read only.
+READ_RETRY = ("busy", "in-progress", "timeout", "no-reply", "bad-reply", "unavailable", "missing-data",
+              "filing-in-progress", "filing-unconfirmed")
+# FilingRecovery states of a signed record (work commit-prepare --recover).
+RECOVERED_REGISTERED = ("registered", "disclosed", "disclosed-direct-access")
+RECOVERED_HELD = ("pending", "pending-direct-access", "unconfirmed")
+# A measured refusal that establishes a quality failure of the landed candidate.
+QUALITY_REFUSALS = ("guard", "negative-gain", "no-gain", "unpaid-growth", "growth-charge", "below-required-gain")
+TERMINAL_PHASES = ("landed", "forfeited", "cancelled")
+OPENING_PHASES = ("release-window", "landing-parent", "draw-changed")
+WAITING_PHASES = ("waiting-for-burial", "blocked", "awaiting-parent", "parent-result")
+TEACHER_RELEASE = ("filed", "registered", "opened", "revealed")
 HISTORY_LINES = 1000
 STATUS_HISTORY = 200
 
 
+def attempt_output(item, *names):
+    """A file of the attempt's current candidate: the trained or the compact export."""
+    return os.path.join(item["dir"], item.get("output", "out"), *names)
+
+
 class ConfigError(ValueError):
     pass
+
+
+class KeepResult(Exception):
+    """A completed result refused for a reason other than its quality: keep it."""
+
+
+class SizeRefusal(ConfigError):
+    """The node refused this unsigned candidate for its payload size (typed too-large)."""
 
 
 DEFAULTS = {
@@ -75,6 +146,7 @@ DEFAULTS = {
     "starter": None,
     "gpu": None,
     "teacher_dir": None,
+    "self_teach": None,
     # The methods this machine may train with (null: every method), and an
     # optional minimum share per group of them over the recent attempts.
     "methods": None,
@@ -85,11 +157,17 @@ DEFAULTS = {
 
 def load_config(path):
     with open(path) as handle:
-        raw = json.load(handle)
+        encoded = handle.read()
+    raw = store.decode_json(encoded)
+    section = raw.get("self_teach") if isinstance(raw, dict) else None
+    if isinstance(section, dict) and isinstance(section.get("heldout_fraction"), float):
+        section["heldout_fraction"] = json.loads(encoded, parse_float=str)["self_teach"]["heldout_fraction"]
     return make_config(raw, os.path.dirname(os.path.abspath(path)))
 
 
 def make_config(raw, base="."):
+    if not isinstance(raw, dict):
+        raise ConfigError("daemon configuration must be an object")
     config = json.loads(json.dumps(DEFAULTS))
     for key, value in raw.items():
         if key not in DEFAULTS and key not in ("nacre", "data", "trainer", "heldout", "work", "signer", "steer"):
@@ -105,8 +183,13 @@ def make_config(raw, base="."):
         raise ConfigError("trainer is the command list that runs trainer.py")
     if not isinstance(config["train"], str) or not config["train"]:
         raise ConfigError("train is the directory of prepared training shards")
+    if not isinstance(config["caps"], dict) or not isinstance(config["limits"], dict):
+        raise ConfigError("caps and limits must be objects")
+    for key in ("seconds", "steps"):
+        if type(config["caps"].get(key)) is not int or config["caps"][key] < 1:
+            raise ConfigError("caps.%s must be a positive integer" % key)
     memory = config["caps"].get("memory_gb")
-    if isinstance(memory, bool) or not isinstance(memory, (int, float)) or not memory > 0:
+    if gate._float(memory) is None or memory <= 0:
         raise ConfigError("caps.memory_gb is the trainer's memory cap in GB; choose it for this machine")
     for key, low, high in (("evaluate_seq_len", 2, 2048), ("evaluate_windows", 1, 100000),
                            ("grow_min_attempts", 1, plans.GROW_MIN_ATTEMPTS_MAX)):
@@ -143,22 +226,47 @@ def make_config(raw, base="."):
     steer.update(config.get("steer") or {})
     config["steer"] = steer
     provision = config["provision"]
-    if provision != "builtin" and not (isinstance(provision, list) and provision):
+    if provision not in ("builtin", "teacher") and not (isinstance(provision, list) and provision):
         # The owner decides how a payload reaches the grant: "builtin" lets the
         # loop set build_payload in training/policy.json, a command does it
         # the owner's own way.
-        raise ConfigError('provision is "builtin" or the owner\'s command list')
+        raise ConfigError('provision is "builtin", "teacher" or a command list')
     if config["pause_mode"] not in ("stop", "end"):
         raise ConfigError("pause_mode is stop or end")
     try:
-        config["methods"] = (plans.check_methods(config["methods"]) if config["methods"] is not None
-                             else list(plans.METHODS))
+        # Self-teaching offers both first-class methods by default; an
+        # explicit list may narrow it, and the grant intersects it.
+        config["methods"] = plans.check_methods(
+            config["methods"] if config["methods"] is not None
+            else ["weight-space", "gradient"] if provision == "teacher" else list(plans.METHODS))
         config["method_mix"] = plans.check_mix(config["method_mix"], config["methods"])
     except plans.PlanError as error:
         raise ConfigError(str(error)) from None
+    try:
+        config["hyper_bounds"] = plans.effective_bounds(config["hyper_bounds"])
+        config["margin"] = gate.margins(config["margin"])
+    except (ValueError, TypeError) as error:
+        raise ConfigError(str(error)) from None
     for key in ("data", "heldout", "train", "work", "starter", "teacher_dir"):
-        if isinstance(config.get(key), str) and not os.path.isabs(config[key]):
-            config[key] = os.path.join(base, config[key])
+        if isinstance(config.get(key), str):
+            config[key] = os.path.abspath(os.path.join(base, config[key]))
+    config["steer"] = {key: os.path.abspath(os.path.join(base, path)) for key, path in config["steer"].items()}
+    if provision == "teacher":
+        if signer or config["starter"] is not None or raw.get("search", False) is not False or config["evaluate_fields"]:
+            raise ConfigError("teacher provisioning requires installed signing, verified evaluation and local sources")
+        config["search"] = False
+        if not isinstance(config["nacre"], str) or not config["nacre"]:
+            raise ConfigError("teacher provisioning requires a checked node binary")
+        config["nacre"] = os.path.abspath(os.path.join(base, config["nacre"]))
+        try:
+            config["self_teach"] = self_teach.configure(config["self_teach"], base, config)
+        except (ValueError, TypeError, ZeroDivisionError) as error:
+            raise ConfigError(str(error)) from None
+    elif config["self_teach"] is not None:
+        raise ConfigError("self_teach requires teacher provisioning")
+    storage = config["limits"].get("storage_bytes")
+    if storage is not None and (type(storage) is not int or storage <= 0):
+        raise ConfigError("limits.storage_bytes must be a positive integer")
     return config
 
 
@@ -225,6 +333,18 @@ def model_identity(info):
     return hashlib.sha256(json.dumps(strip(info), sort_keys=True).encode()).hexdigest()
 
 
+def release_point(info):
+    value = info.get("release") if isinstance(info, dict) else info
+    try:
+        raw = base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
+        if len(raw) != RELEASE_BYTES or raw[:2] != b"\x01\x00":
+            return None
+        return {"network": int.from_bytes(raw[2:6], "little"), "fork": int.from_bytes(raw[6:10], "little"),
+                "block_id": raw[10:42].hex(), "height": int.from_bytes(raw[42:50], "little")}
+    except (ValueError, TypeError):
+        return None
+
+
 def calls_line(text):
     for line in text.splitlines():
         if line.startswith("CALLS "):
@@ -275,6 +395,7 @@ class Daemon:
     def __init__(self, config, clock=time.time, node=None, search=None, runner=subprocess.run,
                  popen=subprocess.Popen):
         self.config = config
+        self.teacher = config["provision"] == "teacher"
         self.clock = clock
         self.runner = runner
         self.popen = popen
@@ -282,10 +403,13 @@ class Daemon:
         self.work = config["work"]
         self.contributor = os.path.join(config["data"], "contributor")
         os.makedirs(self.work, mode=0o700, exist_ok=True)
+        if self.teacher and not distill.valid_root(self.work):
+            raise ConfigError("teacher provisioning requires a private work directory")
         os.makedirs(self.contributor, mode=0o755, exist_ok=True)
         # A network switch keeps these files in place and checks that they
-        # are owner-only, so earlier world-readable copies are narrowed.
-        for name in ("status.json", "history.jsonl"):
+        # are owner-only, and the node reads the source registry only as a
+        # private file, so earlier world-readable copies are narrowed.
+        for name in ("status.json", "history.jsonl", "sources.json"):
             try:
                 os.chmod(os.path.join(self.contributor, name), store.PRIVATE)
             except FileNotFoundError:
@@ -306,8 +430,15 @@ class Daemon:
         self.head = None
         self.status_state = "training"
         self.paused_reason = None
+        self.denied_operations = set()
         self.since = int(clock() * 1000)
+        self.evidence = evidence.Journal(self.contributor, config["env"], config["data"])
+        self.producer = (self_teach.Producer(config, self.contributor, self.node, clock, self.is_stopped, runner)
+                         if self.teacher else None)
+        self.planner = None
         self.seed_sources()
+        if not self.teacher:
+            self.reconsider_teacher()
         self.recover()
 
     # ---- durable state -------------------------------------------------
@@ -333,10 +464,19 @@ class Daemon:
             # No process is left to resume.
             training["paused"] = False
             training.pop("paused_at", None)
-            if phase == "evaluating":
-                # The attempt finished; evaluate it again.
+            saved = self.durable_checkpoint(training) if self.teacher and phase == "training" else None
+            if phase in ("evaluating", "reinspecting"):
+                # The attempt finished; inspect and evaluate it again.
                 training["phase"] = "trained"
                 self.record("recover", cycle=training["cycle"], resumed="evaluate")
+            elif self.teacher and phase == "compacting":
+                # The journaled compact pass resumes as the same request.
+                self.record("recover", cycle=training["cycle"], resumed="compact")
+            elif saved:
+                # The trained weights were published before the restart.
+                training["checkpoint"] = saved
+                self.record("recover", cycle=training["cycle"], resumed="checkpoint")
+                self.keep_training_result(training, "the daemon restarted after the checkpoint")
             else:
                 self.record("recover", cycle=training["cycle"], resumed="none")
                 self.finish_training(training, "interrupted", "the daemon restarted during the attempt")
@@ -349,12 +489,15 @@ class Daemon:
     # ---- contributor files (dashboard contract) -----------------------
 
     def control(self):
-        value = store.read_json(os.path.join(self.contributor, "control.json"), None)
+        try:
+            value = store.read_json(os.path.join(self.contributor, "control.json"), None)
+        except (OSError, ValueError):
+            return {"run": False, "max_memory_gb": None, "steering": "off"}
         control = {"run": True, "max_memory_gb": None, "steering": "auto"}
         if isinstance(value, dict):
             if isinstance(value.get("run"), bool):
                 control["run"] = value["run"]
-            if isinstance(value.get("max_memory_gb"), (int, float)) and value["max_memory_gb"] > 0:
+            if gate._float(value.get("max_memory_gb")) and value["max_memory_gb"] > 0:
                 control["max_memory_gb"] = float(value["max_memory_gb"])
             if plans.steering_choice_ok(value.get("steering")):
                 control["steering"] = value["steering"]
@@ -371,33 +514,123 @@ class Daemon:
         if added:
             self.record("sources-pending", added=added, origin="starter")
 
-    def training_sources(self):
-        return registry.approved(registry.load(self.contributor))
+    def is_stopped(self):
+        return (not self.control()["run"] or os.path.lexists(os.path.join(self.work, "STOP"))
+                or (self.teacher and os.path.lexists(os.path.join(self.config["data"], "agent-stop"))))
 
-    def prepared_sources(self, approved):
-        sources = {}
+    def reconsider_teacher(self):
+        root = self.config.get("teacher_dir")
+        if not root:
+            return
+        try:
+            changed = distill.enter_finished(root, self.contributor, lambda _: None, self.evidence, wait=False)
+        except (registry.SourceError, OSError, ValueError):
+            return
+        if changed:
+            self.record("sources-reconsidered", changed=changed, origin="teacher")
+
+    def teacher_approvals(self, only=None):
+        return inputs.teacher_approvals(self.contributor, self.config["teacher_dir"], self.evidence, only=only)
+
+    def training_sources(self):
+        approved = registry.approved(registry.load(self.contributor))
+        teachers = self.teacher_approvals() if self.config["teacher_dir"] else {}
+        return {ident: entry for ident, entry in approved.items() if
+                ident in teachers or (not self.teacher and entry.get("origin") != "teacher")}
+
+    def prepared_sources(self, approved, benchmark=None, teacher_approvals=None):
+        available = {}
+        teacher_approvals = teacher_approvals if teacher_approvals is not None else self.teacher_approvals(set(approved))
         for ident, entry in approved.items():
             if not registry.SOURCE_ID.fullmatch(ident) or not entry.get("license"):
                 continue
-            path = os.path.abspath(os.path.join(self.config["train"], ident + ".bin"))
+            path = os.path.join(self.config["train"], ident + ".bin")
             if not os.path.isfile(path):
                 continue
-            sources[ident] = {"path": path, "license": entry["license"]}
-            if entry.get("url"):
-                sources[ident]["locator"] = entry["url"]
-        return sources
+            try:
+                meta = store.read_json(os.path.join(self.config["train"], ident + ".json"), None)
+                local_teacher = self.config["teacher_dir"] and os.path.lexists(
+                    os.path.join(self.config["teacher_dir"], ident))
+                legacy_teacher = entry.get("url") == "local:" + ident and entry.get("license") == "teacher-output"
+                if (entry.get("origin") == "teacher" or local_teacher or legacy_teacher
+                        or (isinstance(meta, dict) and meta.get("kind") == "teacher")):
+                    if ident not in teacher_approvals:
+                        continue
+                    if benchmark is None:
+                        if self.teacher:
+                            benchmark = self.checked_benchmark(self.teacher_approvals())
+                        else:
+                            # A manual mixed preparation still needs a bound generation.
+                            directory = os.path.dirname(self.config["heldout"])
+                            manifest, _ = inputs.checked_file(os.path.join(directory, "manifest.json"), inputs.REF_BYTES)
+                            benchmark = {"generation": manifest["sha256"]}
+                    available[ident] = inputs.prepared(self.config, ident, teacher_approvals[ident], benchmark)
+                elif not self.teacher:
+                    available[ident] = {"path": path, "license": entry["license"]}
+                    if entry.get("url"):
+                        available[ident]["locator"] = entry["url"]
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+        return available
 
     def write_trainer_sources(self, training):
-        available = self.prepared_sources(self.training_sources())
+        names = {item["source"] for item in training["plan"]["data"]}
+        approved = registry.approved(registry.load(self.contributor))
+        approved = {name: approved[name] for name in names if name in approved}
+        available = self.prepared_sources(approved, training.get("benchmark"))
         selected = {}
         for item in training["plan"]["data"]:
             ident = item["source"]
             if ident not in available:
-                raise ConfigError("source %r needs human approval and a prepared training shard" % ident)
-            selected[ident] = available[ident]
+                raise ConfigError("source %r needs current approval and an intact prepared training shard" % ident)
+            stream = dict(available[ident])
+            if "teacher" in stream:
+                try:
+                    stream["recipe_input"] = inputs.recipe_input_hash(stream["path"], stream["sha256"])
+                except (OSError, ValueError):
+                    raise ConfigError("the selected prepared stream changed") from None
+            else:
+                try:
+                    path = stream["path"]
+                    stream["sha256"] = inputs.checked_file(path, inputs.REF_BYTES, private=False)[0]["sha256"]
+                    index = os.path.splitext(path)[0] + ".idx"
+                    if os.path.lexists(index):
+                        stream["index_sha256"] = inputs.checked_file(
+                            index, inputs.MAX_INDEX_BYTES, private=False)[0]["sha256"]
+                except (OSError, ValueError):
+                    raise ConfigError("the selected prepared stream or index could not be pinned") from None
+            selected[ident] = stream
+        rebound = training.get("inputs")
+        if rebound is not None and rebound != selected:
+            raise ConfigError("the selected training inputs changed")
+        training["inputs"] = selected
         path = os.path.join(training["dir"], "sources.json")
-        store.write_json(path, {"version": 1, "sources": selected})
+        store.write_json(path, self.trainer_snapshot(training, selected))
         return path
+
+    def trainer_snapshot(self, training, selected):
+        """The source file the trainer reads: a bound teacher snapshot in teacher mode.
+
+        It names the frozen held-out generation and, per stream, only the
+        fields the trainer verifies; the trainer rereads the registry pins,
+        original shard bytes and provenance itself."""
+        if not any("teacher" in stream for stream in selected.values()):
+            return {"version": 1, "sources": selected}
+        benchmark = training.get("benchmark") or {}
+        snapshot = {"version": 1, "mode": "teacher", "teacher_dir": self.config["teacher_dir"],
+                    "heldout": {"path": self.config["heldout"], "sha256": benchmark["binary"]["sha256"],
+                                "index_sha256": benchmark["index"]["sha256"],
+                                "manifest_sha256": benchmark["manifest_sha256"],
+                                "generation": benchmark["generation"]},
+                    "sources": {ident: {"path": stream["path"], "license": stream["license"], "kind": "teacher",
+                                        "revision": stream["revision"], "sha256": stream["sha256"],
+                                        "index_sha256": stream["index_sha256"],
+                                        "sidecar_sha256": stream["sidecar_sha256"]}
+                                for ident, stream in selected.items()}}
+        steering = training.get("steering")
+        if steering:
+            snapshot["steering"] = {"model": steering["model"], "request_ids": list(steering["request_ids"])}
+        return snapshot
 
     def history(self, limit=STATUS_HISTORY):
         """The last LIMIT history entries, or every kept one when LIMIT is None."""
@@ -455,15 +688,19 @@ class Daemon:
         steering = current.get("steering") or training.get("steering") or {}
         figures = (current.get("figures") or {})
         trial = submission.get("deadline")
+        denied = self.denied_operations | {self.state.get("sync_permission")}
+        if self.producer:
+            denied.add(self.producer.status().get("permission"))
+        permission = nodes.permission_reason(denied) if self.status_state != "stopped" else None
         status = {
             "version": 1,
             "state": self.status_state,
             "since": self.since,
-            "paused_reason": self.paused_reason,
+            "paused_reason": permission or self.paused_reason,
             "trial": ({"anchor": trial["anchor"], "start": int(trial["start"]), "seal": int(trial["seal"]),
                        "draw_height": int(trial["draw_height"]), "last": int(trial["last"])} if trial else None),
             "plan": ({"method": plan["method"], "regions": plan["regions"], "data": plan["data"],
-                      "rationale": plan["rationale"],
+                      "rationale": None if self.teacher else plan["rationale"],
                       "steering": {"model": steering.get("model"),
                                    "request_ids": list(steering.get("request_ids") or [])}} if plan else None),
             "local": {"exam_gain": figures.get("gain"), "heldout_before": figures.get("heldout_before"),
@@ -510,7 +747,8 @@ class Daemon:
 
     def over_memory_cap(self, cap):
         used = self.memory_bytes()
-        return used is not None and used > cap * 1e9
+        cap_bytes = int(Decimal(str(cap)) * 1_000_000_000)
+        return used is not None and used > cap_bytes
 
     # ---- node ----------------------------------------------------------
 
@@ -522,7 +760,8 @@ class Daemon:
         if not blocks or blocks[-1][1] != height:
             blocks.append([now, height])
             del blocks[:-48]
-        self.head = {"height": height, "block_id": head.get("block_id")}
+        self.head = {"height": height, "block_id": head.get("block_id"),
+                     "network": head.get("network"), "fork": head.get("fork")}
         return self.head
 
     def block_seconds(self):
@@ -538,9 +777,12 @@ class Daemon:
         if self.clock() - last < self.config["sync_seconds"]:
             return
         self.state["synced"] = self.clock()
+        self.state.pop("sync_permission", None)
         try:
             self.node.sync()
         except nodes.NodeError as error:
+            if self.note_permission(error):
+                self.state["sync_permission"] = error.operation
             # An already running sync job answers busy or conflict.
             if error.code not in ("busy", "conflict", "already-running"):
                 self.record("sync-error", code=error.code)
@@ -570,7 +812,7 @@ class Daemon:
         if not training or not training.get("pid"):
             return
         control = self.control()
-        if not control["run"]:
+        if self.is_stopped():
             self.end_process(training)
             self.finish_training(training, "interrupted", "stopped from control.json")
             self.set_state("stopped", "control.json run is false")
@@ -580,40 +822,62 @@ class Daemon:
         cap = self.memory_cap()
         planned = ((training.get("plan") or {}).get("budget") or {}).get("memory_gb")
         if training["phase"] == "training" and planned and planned > cap + 1e-9:
-            reason = "the memory cap was lowered to %.1f GB" % cap
+            why = "the memory cap was lowered to %.1f GB" % cap
         elif self.over_memory_cap(cap):
-            reason = "the process group exceeded the memory cap of %.1f GB" % cap
+            why = "the process group exceeded the memory cap of %.1f GB" % cap
         else:
             return
         self.end_process(training)
-        self.finish_training(training, "interrupted", reason)
+        if self.teacher and training["phase"] == "training" and self.keep_checkpoint(training, why):
+            return
+        if self.teacher and training["phase"] in ("evaluating", "reinspecting", "compacting", "prebuild",
+                                                  "checking", "trained"):
+            self.keep_training_result(training, why)
+        else:
+            self.finish_training(training, "interrupted", why)
 
     def step(self):
-        """One pass: quick node reads and process polls only."""
-        self.supervise()
-        try:
-            if registry.take_incoming(self.contributor):
-                self.record("sources-merged")
-        except (registry.SourceError, OSError) as error:
-            self.record("sources-merge-skipped", reason=str(error)[:300])
+        """Reconcile filing deadlines before dispatching or planning new work."""
+        self.denied_operations.clear()
         try:
             self.read_head()
         except nodes.NodeError as error:
+            self.supervise()
+            self.note_permission(error)
             self.set_state("error", "node unavailable: %s" % error.code)
+            if self.producer:
+                self.producer.tick(recover_only=True)
+            else:
+                self.reconsider_teacher()
             self.save()
             self.write_status()
             return
-        self.maybe_sync()
         self.advance_submission()
+        if self.producer:
+            self.producer.tick()
+            self.producer.reconsider()
+        else:
+            try:
+                if registry.take_incoming(self.contributor):
+                    self.record("sources-merged")
+            except (registry.SourceError, OSError, ValueError):
+                self.record("sources-merge-skipped")
+            self.reconsider_teacher()
+        self.supervise()
+        self.maybe_sync()
         try:
             self.advance_training()
         except nodes.NodeError as error:
+            if reason := self.note_permission(error):
+                self.blocked(reason)
             self.record("node-error", phase="training", code=error.code)
         self.save()
         self.write_status()
 
     def running_child(self):
-        return any(proc.poll() is None for proc in self.procs.values())
+        # A child still needs supervision until its exit has been consumed.
+        training = self.state.get("training") or {}
+        return training.get("pid") in self.procs
 
     def watch(self):
         """Signal-only supervision on its own schedule (a thread in run()).
@@ -656,7 +920,7 @@ class Daemon:
         thread.start()
         try:
             while not stop():
-                if os.path.exists(os.path.join(self.work, "STOP")):
+                if not self.teacher and os.path.exists(os.path.join(self.work, "STOP")):
                     self.stop_training("stop file")
                     self.set_state("stopped", "stop file")
                     self.write_status()
@@ -665,6 +929,8 @@ class Daemon:
                 time.sleep(self.config["poll_seconds"])
         finally:
             ended.set()
+            if self.producer:
+                self.producer.close()
             thread.join(timeout=30)
 
     # ---- training ------------------------------------------------------
@@ -682,69 +948,300 @@ class Daemon:
         window = self.clock() + (target - 1 - height) * per_block
         return target, window
 
+    def teacher_grant(self):
+        return self.training_grant() if self.teacher else None
+
+    def training_grant(self):
+        try:
+            path = os.path.join(self.config["data"], "training")
+            policy = json.loads(store.private_read(path, ("policy.json",), 256 << 10))
+            grant, = [item for item in policy["grants"] if item.get("principal") == self.config["principal"]
+                      and item.get("network") == self.head["network"] and item.get("fork") == self.head["fork"]]
+            if self.teacher:
+                grant["teacher_build"] = plans.check_methods(grant["teacher_build"], "teacher_build")
+                if grant.get("build_payload") is not None or grant.get("bounty") is not None:
+                    return None
+            elif grant.get("teacher_build") is not None:
+                return None
+            for key in ("work", "filing", "account"):
+                if isinstance(grant[key], list):
+                    grant[key] = bytes(grant[key]).hex()
+                if not inputs.hash_ok(grant[key]):
+                    return None
+            if (policy["version"] != 1 or grant["work"] == grant["filing"] or type(grant["expiry"]) is not int
+                    or self.head["height"] >= grant["expiry"]
+                    or type(grant["requests"]) is not int or grant["requests"] <= 0
+                    or type(grant["fees"]) is not int or grant["fees"] < 0
+                    or type(grant["device_millis"]) is not int or type(grant["opening_millis"]) is not int
+                    or not 0 < grant["opening_millis"] <= grant["device_millis"]
+                    or ("period" in grant and grant["period"] is not None
+                        and (type(grant["period"]) is not int or grant["period"] <= 0))):
+                return None
+            return grant
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return None
+
+    def live_methods(self, inspection=None):
+        allowed = self.config["methods"]
+        if self.teacher:
+            grant = self.teacher_grant()
+            if grant is None:
+                return []
+            allowed = [method for method in allowed if method in grant["teacher_build"]]
+        if inspection is not None and type(inspection.get("near_zero")) is not bool:
+            # Older trainers implement weight-space as a projection solver.
+            allowed = [method for method in allowed if method != "weight-space"]
+        return allowed
+
+    def checked_benchmark(self, approved):
+        benchmark = inputs.frozen(self.config, approved)
+        self.producer.benchmark_binding(benchmark, self.head)
+        return benchmark
+
+    def effective_configuration(self):
+        scope = {key: self.config[key] for key in ("methods", "method_mix", "hyper_bounds", "caps",
+                                                   "margin", "evaluate_seq_len", "evaluate_windows",
+                                                   "grow_min_attempts", "self_teach")}
+        scope["live_memory_gb"] = self.memory_cap()
+        return evidence.sha(json.dumps(scope, sort_keys=True).encode())
+
+    def blocked(self, reason):
+        self.set_state("paused", reason)
+        if self.state.get("blocker") != reason:
+            self.state["blocker"] = reason
+            self.record("waiting", reason=reason)
+
+    def note_permission(self, error):
+        if error.code != "permission-denied" or error.operation not in nodes.STANDING_OPERATIONS:
+            return None
+        missing = {error.operation}
+        if error.operation == "work/edit-capacity":
+            # Capacity admission checks the entire standing scope at once.
+            # The CLI names the requested read even when a different row is missing.
+            scope = self.standing_scope()
+            if scope is not None:
+                missing = nodes.STANDING_OPERATIONS - scope
+                if not missing:
+                    return "The node refused work/edit-capacity. Check the service's training grant and its work and filing IDs."
+        self.denied_operations.update(missing)
+        return nodes.permission_reason(missing)
+
+    def standing_scope(self):
+        env = self.config["env"]
+        home = (os.environ if env is None else env).get("HOME")
+        if not home or not self.head:
+            return None
+        try:
+            raw = store.private_read(os.path.join(home, ".nacre"), ("grants.json",), 256 << 10)
+            policy = store.decode_json(raw)
+            scope, = [grant["operations"] for grant in policy["grants"] if grant.get("client") == "cli"
+                      and grant.get("principal") == self.config["principal"]
+                      and grant.get("network") == self.head["network"] and grant.get("fork") == self.head["fork"]]
+            if policy["version"] == 1 and isinstance(scope, list) and all(isinstance(op, str) for op in scope):
+                return set(scope)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            pass
+
+    def training_storage_used(self):
+        if self.producer:
+            return self.producer.storage_used()
+        total = 0
+        for root in (self.work, self.config["train"]):
+            for directory, _, files in os.walk(root, followlinks=False):
+                for name in files:
+                    try:
+                        total += os.lstat(os.path.join(directory, name)).st_size
+                    except FileNotFoundError:
+                        continue
+        return total
+
     def start_cycle(self, control):
         cycle = self.state["cycle"]
-        self.state["cycle"] = cycle + 1
-        approved = self.training_sources()
+        if self.teacher and self.state.get("submission"):
+            return
+        if not self.live_methods():
+            self.blocked("the checked training grant allows no configured method")
+            return
+        approvals = self.teacher_approvals() if self.teacher else None
+        approved = ({ident: value[0] for ident, value in approvals.items()} if self.teacher
+                    else self.training_sources())
         if not approved:
-            self.state["cycle"] = cycle
-            self.set_state("paused", "no approved data source: approve one in sources.json")
-            if not self.state.get("no_sources"):
-                self.record("no-sources", cycle=cycle)
-            self.state["no_sources"] = True
+            reason = "waiting for verified teacher source approvals" if self.teacher else "no approved data source"
+            self.blocked(reason)
             return
-        self.state["no_sources"] = False
-        prepared = self.prepared_sources(approved)
+        benchmark = None
+        if self.teacher:
+            try:
+                benchmark = self.checked_benchmark(approvals)
+            except nodes.NodeError as error:
+                self.blocked(self.note_permission(error) or str(error))
+                return
+            except (OSError, ValueError, KeyError, TypeError):
+                self.blocked("waiting for an intact frozen teacher held-out set")
+                return
+        prepared = self.prepared_sources(approved, benchmark, approvals)
         if not prepared:
-            self.state["cycle"] = cycle
-            self.set_state("paused", "no approved data source has a prepared training shard")
+            self.blocked("no approved data source has a prepared training shard")
             return
-        approved = {ident: approved[ident] for ident in prepared}
+        info = self.node.model()
+        if not nodes.same_point(release_point(info), self.head):
+            self.blocked("model info is not bound to the checked point")
+            return
+        digest = model_identity(info)
+        signature = None
+        if self.teacher:
+            signature = evidence.sha(json.dumps({
+                "model": digest, "benchmark": benchmark, "sources": prepared, "methods": self.live_methods(),
+                "grant": self.teacher_grant(), "bounds": self.config["hyper_bounds"],
+                "caps": {**self.config["caps"], "memory_gb": self.memory_cap()}, "margin": self.config["margin"],
+            }, sort_keys=True).encode())
+            retry = self.state.get("retry")
+            if retry and retry["binding"] == signature and self.clock() < retry.get("next_at", 0):
+                self.blocked("waiting before retrying the current parent and inputs")
+                return
+            if retry and retry["binding"] != signature:
+                self.state.pop("retry", None)
+            try:
+                self.work_approval()
+            except (ConfigError, nodes.NodeError, ValueError, TypeError, KeyError) as error:
+                reason = self.note_permission(error) if isinstance(error, nodes.NodeError) else None
+                self.blocked(reason or "waiting for the checked work allowance")
+                return
+        self.state["cycle"] += 1
         directory = os.path.join(self.work, "attempts", "%06d" % cycle)
         os.makedirs(directory, mode=0o700, exist_ok=True)
-        inspection = self.trainer_json(["inspect", "--node", self.config["data"]], directory, "inspect")
+        training = {"cycle": cycle, "phase": "inspecting", "dir": directory, "model": digest,
+                    "point": self.head.copy(), "started": self.clock(), "pid": None, "paused": False,
+                    "paused_seconds": 0.0, "benchmark": benchmark, "retry_binding": signature,
+                    "configuration": self.effective_configuration() if self.teacher else None}
+        linked = self.state.pop("linked", None) if self.teacher else None
+        if linked:
+            # The one linked strict run of a plan whose live recheck failed:
+            # taken with the cycle, so it runs at most once across restarts.
+            training["linked"] = linked
+        self.state["training"] = training
+        args = ["inspect", "--node", self.config["data"]]
+        try:
+            args.extend(nodes.capacity_inspect_args(self, training, info))
+        except (OSError, ValueError, nodes.NodeError) as error:
+            moved = isinstance(error, nodes.NodeError) and error.code == "wrong-branch"
+            permission = self.note_permission(error) if isinstance(error, nodes.NodeError) else None
+            reason = permission or str(error)
+            self.blocked(reason)
+            self.finish_training(training, "stale-base" if moved else "refused", reason)
+            return
+        if self.teacher:
+            self.launch(training, args, "inspect")
+            return
+        inspection = self.trainer_json(args, directory, "inspect")
+        self.finish_inspection(training, inspection, {ident: approved[ident] for ident in prepared}, control)
+
+    def finish_inspection(self, training, inspection, approved, control):
+        if not isinstance(inspection, dict) or inspection.get("ok") is not True:
+            reason = self.trainer_permission(training, "inspect") or "the checked model inspection is unavailable"
+            self.blocked(reason)
+            self.finish_training(training, "refused", reason)
+            return
+        try:
+            nodes.checked_inspection(self, training, inspection)
+        except (OSError, KeyError, TypeError, ValueError, nodes.NodeError) as error:
+            moved = isinstance(error, nodes.NodeError) and error.code == "wrong-branch"
+            permission = self.note_permission(error) if isinstance(error, nodes.NodeError) else None
+            reason = permission or "the inspection binding could not be verified"
+            self.blocked(reason)
+            self.finish_training(training, "stale-base" if moved else "refused", reason)
+            return
+        methods = self.live_methods(inspection)
+        if self.teacher:
+            source = dict(inspection.get("source") or {})
+            binding = source.get("binding") if isinstance(source.get("binding"), dict) else {}
+            for key in ("rules", "manifest"):
+                source.setdefault(key, binding.get(key))
+            point = source.get("head") or {}
+            if (not nodes.same_point(point, training["point"]) or not inputs.hash_ok(source.get("rules"))
+                    or not inputs.hash_ok(source.get("manifest")) or type(inspection.get("zero_model")) is not bool
+                    or not plans.model_size(inspection) or not plans.region_names(inspection)):
+                self.finish_training(training, "refused", "the checked model inspection lacks a current binding")
+                return
+            training["parent"] = {key: source[key] for key in ("rules", "manifest")}
+            inspection = {**inspection, "source": source}
+        export = inspection["source"].get("export")
+        if export is not None:
+            try:
+                training["export"] = inputs.export_stamp(export)
+            except (OSError, ValueError, TypeError, KeyError):
+                self.finish_training(training, "refused", "the checked model export is incomplete or linked")
+                return
+        grow_blocked = plans.grow_block_reason(self.planning_history(), inspection, self.config["grow_min_attempts"])
+        if "weight-space" in methods and not all(type(inspection.get("weight_space_memory", {}).get(key)) is int
+                                               for key in plans.WEIGHT_SPACE_MEMORY_FIELDS):
+            methods = [method for method in methods if method != "weight-space"]
+        mix = plans.mix_view(self.planning_history(), methods, self.config["method_mix"],
+                             grow_blocked=bool(grow_blocked))
+        training.update(model_size=plans.model_size(inspection), method_mix=mix, inspection=True,
+                        eligible=methods, grow_blocked=grow_blocked)
+        training["methods"] = self.round_methods(training, grow_blocked)
+        if not training["methods"]:
+            reason = ("the installed trainer does not report analytic weight-space capability"
+                      if "weight-space" in self.live_methods() and "weight-space" not in methods
+                      else grow_blocked if "grow" in methods else None)
+            self.finish_training(training, "refused", reason or "no eligible training method")
+            return
         caps = self.config["caps"]
         reserve = self.config["evaluate_reserve_seconds"]
-        wait = self.config["plan_wait_seconds"] if control["steering"] != "off" else 0
+        steering = control["steering"] != "off"
+        if self.teacher and steering:
+            binding = training["retry_binding"]
+            history = self.state.get("steering_offers")
+            if not history or history["binding"] != binding:
+                history = self.state["steering_offers"] = {"binding": binding, "offers": []}
+            choices = [control["steering"], training["methods"]]
+            if choices in history["offers"]:
+                steering = False
+            else:
+                history["offers"].append(choices)
+                del history["offers"][:-16]
+        wait = self.config["plan_wait_seconds"] if steering else 0
         target, window = self.schedule(wait + caps["seconds"] + reserve)
         try:
             deadlines = self.node.trials()
-        except nodes.NodeError:
+        except nodes.NodeError as error:
+            if reason := self.note_permission(error):
+                self.blocked(reason)
+                self.finish_training(training, "refused", reason)
+                return
             deadlines = []
-        layout = nodes.offsets(deadlines)
-        digest = self.model_digest()
-        grow_blocked = plans.grow_block_reason(self.planning_history(), inspection, self.config["grow_min_attempts"])
-        # The mix counts its whole window, which may be longer than the status history.
-        mix = plans.mix_view(self.history(None), self.config["methods"], self.config["method_mix"],
-                             grow_blocked=bool(grow_blocked))
-        training = {"cycle": cycle, "phase": "planning", "dir": directory, "target_start": target,
-                    "window": window, "model": digest, "layout": layout, "inspection": inspection is not None,
-                    "started": self.clock(), "pid": None, "paused": False, "paused_seconds": 0.0,
-                    "model_size": plans.model_size(inspection), "method_mix": mix}
-        training["methods"] = self.round_methods(training, grow_blocked)
-        if control["steering"] == "off" or not training["methods"]:
-            training["plan_deadline"] = self.clock()
-            training["request"] = None
+        training.update(phase="planning", target_start=target, window=window, layout=nodes.offsets(deadlines))
+        zero = inspection.get("zero_model") is True
+        if steering and training.get("linked"):
+            self.record("steering-skipped", cycle=training["cycle"], reason="a linked run reuses its original plan")
+            training.update(request=None, plan_deadline=self.clock())
+        elif steering and (self.teacher or not zero):
+            request = self.steer_request(training["cycle"], inspection, approved, target, window,
+                                         control, training["methods"], mix, grow_blocked)
+            training.update(request=request, plan_deadline=self.clock() + wait)
         else:
-            request = self.steer_request(cycle, inspection, approved, target, window, control,
-                                         training["methods"], mix, grow_blocked)
-            training["request"] = request
-            training["plan_deadline"] = self.clock() + wait
-        self.state["training"] = training
-        store.write_json(os.path.join(directory, "inspection.json"), inspection or {})
-        self.record("cycle", cycle=cycle, target_start=target, window=store.iso(window),
+            if steering and zero:
+                self.record("steering-skipped", cycle=training["cycle"], reason="using the built-in zero-parent plan")
+            training.update(request=None, plan_deadline=self.clock())
+        store.write_json(os.path.join(training["dir"], "inspection.json"), inspection)
+        self.state.pop("blocker", None)
+        self.record("cycle", cycle=training["cycle"], target_start=target, window=store.iso(window),
                     block_seconds=round(self.block_seconds(), 1), steering=control["steering"],
                     methods=training["methods"], grow_blocked=grow_blocked)
 
-    def round_methods(self, training, grow_blocked=None):
-        """The methods this attempt may use under its mix and the current config."""
-        allowed = self.config["methods"]
+    def round_methods(self, training, grow_blocked=None, *, skip=()):
+        """Apply live method authority, then the mix and this pass's failures."""
+        allowed = self.live_methods()
+        allowed = [method for method in allowed if method in training.get("eligible", allowed)]
+        retry = self.state.get("retry") if self.teacher else None
+        tried = retry.get("tried", []) if retry and retry["binding"] == training.get("retry_binding") else []
         mix = training.get("method_mix")
-        due = mix.get("due") if mix else None
-        if "method_mix" not in training:
-            due = training.get("methods")
-        due = [m for m in (due or []) if m in allowed]
-        return plans.round_methods(allowed, {"due": due}, grow_blocked=bool(grow_blocked))
+        due = mix.get("due") if mix else training.get("methods") if "method_mix" not in training else None
+        chosen = plans.round_methods(allowed, {"due": due}, grow_blocked=bool(grow_blocked))
+        usable = [method for method in chosen if method not in tried and method not in skip]
+        eligible = plans.round_methods(allowed, None, grow_blocked=bool(grow_blocked))
+        return usable or [method for method in eligible if method not in tried and method not in skip]
 
     def steer_request(self, cycle, inspection, approved, target, window, control, methods, mix, grow_blocked):
         ident = "c%06d-%s" % (cycle, hashlib.sha256(os.urandom(16)).hexdigest()[:12])
@@ -770,10 +1267,38 @@ class Daemon:
             "sources": {ident_: {k: entry.get(k) for k in ("name", "license", "size_bytes", "origin",
                                                             "provenance_note")}
                         for ident_, entry in approved.items()},
+            "search_allowed": self.search is not None,
             "search_results": self.state.get("search_results") or [],
         }
         store.write_json(os.path.join(self.config["steer"]["outbox"], "request-%s.json" % ident), request)
+        if self.producer:
+            self.start_steering(request)
         return ident
+
+    def start_steering(self, request):
+        if self.planner and self.planner.is_alive():
+            return
+        outbox = self.config["steer"]["outbox"]
+        marker = os.path.join(outbox, "answering-%s.json" % request["id"])
+        target = os.path.join(self.config["steer"]["inbox"], "plan-%s.json" % request["id"])
+
+        def answer():
+            try:
+                store.write_json(marker, {"deadline": request["deadline"]})
+                reply = self.producer.steering(request)
+                if self.clock() < request["deadline"] / 1000:
+                    store.write_json(target, reply or {"request": request["id"]})
+            except (OSError, ValueError, RuntimeError, TypeError):
+                if self.clock() < request["deadline"] / 1000:
+                    store.write_json(target, {"request": request["id"]})
+            finally:
+                try:
+                    os.unlink(marker)
+                except FileNotFoundError:
+                    pass
+
+        self.planner = threading.Thread(target=answer, name="teacher-planner", daemon=True)
+        self.planner.start()
 
     def fit_growth(self, training, plan, source):
         original = plan["hyper"]["structure"]
@@ -815,39 +1340,85 @@ class Daemon:
             self.state["growth_scale"] = scale
             self.record("growth-scale", cycle=item["cycle"], previous=previous, scale=scale, reason=reason)
 
+    def take_linked_plan(self, training):
+        """Validate the original plan of a linked run anew at the latest parent.
+
+        The plan, inputs, seed, settings and verified assistance stay; the
+        layout, method eligibility, rights and budgets are checked again.
+        A plan that no longer fits finishes with its reason."""
+        linked = training["linked"]
+        steering = linked.get("steering") or {}
+        approved = self.training_sources()
+        available = self.prepared_sources(approved, training.get("benchmark"))
+        approved = {ident: approved[ident] for ident in available}
+        inspection = store.read_json(os.path.join(training["dir"], "inspection.json"), {})
+        training["model_size"] = plans.model_size(inspection)
+        caps = self.attempt_caps(training)
+        bounds = self.config["hyper_bounds"]
+        original = dict(linked["plan"])
+        original["budget"] = {**original["budget"], "seconds": min(original["budget"]["seconds"], caps["seconds"]),
+                              "steps": min(original["budget"]["steps"], caps["steps"])}
+        # The teacher records are merged in again from the verified inputs.
+        original.pop("assist", None)
+        if steering.get("model"):
+            original["assist"] = [{"model": steering["model"], "request_ids": list(steering.get("request_ids") or [])}]
+        try:
+            if original["method"] not in training.get("methods", ()):
+                raise plans.PlanError("the linked method is no longer eligible")
+            chosen = plans.validate(original, sources=approved, caps=caps, inspection=inspection,
+                                    bounds=bounds, assist_models=(steering.get("model"),) if steering.get("model") else (),
+                                    methods=training["methods"], grow_blocked=training.get("grow_blocked"),
+                                    zero_model=inspection.get("zero_model") is True)
+            if chosen["method"] == "grow":
+                chosen = self.fit_growth(training, chosen, "linked")
+            if chosen["method"] in ("gradient", "grow"):
+                chosen["budget"]["memory_gb"] = self.memory_cap()
+            chosen, _ = plans.fit_weight_space(chosen, inspection, bounds)
+            chosen["assist"] = self.with_teacher_assist(chosen, available, steering, inspection)
+        except (plans.PlanError, KeyError, TypeError, ValueError) as error:
+            self.finish_training(training, "refused", "the linked plan no longer fits: %s" % str(error)[:200])
+            return False
+        training.update(plan=chosen, plan_source=linked.get("plan_source") or "default", steering=steering)
+        if linked.get("mix_method"):
+            training["mix_method"] = linked["mix_method"]
+        store.write_json(os.path.join(training["dir"], "plan.json"), chosen)
+        self.record("plan", cycle=training["cycle"], source="linked", linked_from=linked["origin_cycle"],
+                    method=chosen["method"], sources=[item["source"] for item in chosen["data"]], plan=chosen)
+        return True
+
     def take_plan(self, training):
-        """True once the attempt has a plan; False while waiting or after the cycle ended."""
-        inbox = self.config["steer"]["inbox"]
+        """Validate a current reply or make a fresh, independent local plan."""
+        if self.teacher and training.get("linked"):
+            return self.take_linked_plan(training)
         request = training.get("request")
-        reply = None
+        offer, reply = None, None
         if request:
-            path = os.path.join(inbox, "plan-%s.json" % request)
+            inbox = os.path.join(self.config["steer"]["inbox"], "plan-%s.json" % request)
+            outbox = os.path.join(self.config["steer"]["outbox"], "request-%s.json" % request)
             steering_off = self.control()["steering"] == "off"
-            # The arrival is the first poll that sees the reply, on this clock.
             arrived = training.get("reply_seen")
-            if arrived is None and os.path.exists(path):
+            if arrived is None and os.path.exists(inbox):
                 arrived = training["reply_seen"] = self.clock()
             if arrived is None and not steering_off and self.clock() < training["plan_deadline"]:
                 return False
             if arrived is not None and not steering_off and arrived < training["plan_deadline"]:
-                reply = store.read_json(path, None)
+                try:
+                    reply = store.read_json(inbox, None)
+                    offer = store.read_json(outbox, None)
+                except (ValueError, OSError):
+                    self.record("plan-refused", cycle=training["cycle"], reason="invalid steering envelope")
             elif arrived is not None:
-                # Steering was switched off, or the reply came after the deadline.
                 self.record("plan-refused", cycle=training["cycle"],
                             reason="steering is off" if steering_off else "the reply came after the deadline")
-            for name in ("plan-%s.json" % request,):
+            for path in (inbox, outbox):
                 try:
-                    os.replace(os.path.join(inbox, name), os.path.join(training["dir"], "steer-reply.json"))
+                    os.replace(path, os.path.join(training["dir"], os.path.basename(path)))
                 except FileNotFoundError:
                     pass
-            try:
-                os.remove(os.path.join(self.config["steer"]["outbox"], "request-%s.json" % request))
-            except FileNotFoundError:
-                pass
         approved = self.training_sources()
-        approved = {ident: approved[ident] for ident in self.prepared_sources(approved)}
-        if not approved:
-            # Approvals were withdrawn (or no shard is prepared) while the plan was pending.
+        available = self.prepared_sources(approved, training.get("benchmark"))
+        approved = {ident: approved[ident] for ident in available}
+        if not available:
             self.finish_training(training, "refused", "no approved data source has a prepared training shard")
             return False
         inspection = store.read_json(os.path.join(training["dir"], "inspection.json"), {})
@@ -855,147 +1426,263 @@ class Daemon:
         history = self.planning_history()
         grow_blocked = plans.grow_block_reason(history, inspection, self.config["grow_min_attempts"])
         caps = self.attempt_caps(training)
-        methods = self.round_methods(training, grow_blocked)
-        source = "default"
-        steering = {"model": None, "request_ids": []}
+        zero = inspection.get("zero_model") is True
+        bounds = self.config["hyper_bounds"]
+        skipped = set()
         chosen = None
+        source = "default"
+        steering = {}
+        methods = self.round_methods(training, grow_blocked)
+        gradient_turn = training.get("gradient_turn", self.state.get("gradient_turn", 0))
         if isinstance(reply, dict) and reply.get("request") == request:
-            self.take_search(reply)
-            steer = reply.get("steering") if isinstance(reply.get("steering"), dict) else {}
-            model = steer.get("model") if plans.model_id_ok(steer.get("model")) else None
-            choice = self.control()["steering"]
             try:
-                if choice not in plans.STEERING_WORDS and model != choice:
-                    # The person switched the choice while another model answered.
-                    raise plans.PlanError("the plan came from a model the steering choice does not name")
-                chosen = plans.validate(reply.get("plan"), sources=approved, caps=caps,
-                                        regions=plans.region_names(inspection),
-                                        bounds=self.config["hyper_bounds"],
-                                        assist_models=(model,) if model else (), methods=methods,
-                                        grow_blocked=grow_blocked)
+                methods_at_prompt = training["methods"]
+                if self.teacher:
+                    chosen, steering = self.checked_steering(reply, offer)
+                    arrived_ms = int(arrived * 1000)
+                    if not offer["created"] <= arrived_ms < offer["deadline"]:
+                        raise plans.PlanError("the steering reply was outside the saved request window")
+                    steering.update(request=offer, arrived_ms=arrived_ms)
+                else:
+                    self.take_search(reply)
+                    steering = reply.get("steering") or {}
+                    chosen = reply.get("plan")
+                    model = steering.get("model")
+                    choice = self.control()["steering"]
+                    if choice not in plans.STEERING_WORDS and model != choice:
+                        raise plans.PlanError("the plan came from a model the steering choice does not name")
+                chosen = plans.validate(chosen, sources=approved, caps=caps, inspection=inspection, bounds=bounds,
+                                        assist_models=(steering.get("model"),) if steering.get("model") else (),
+                                        methods=[method for method in methods if method in methods_at_prompt],
+                                        grow_blocked=grow_blocked, zero_model=zero)
+                if chosen["assist"] and chosen["assist"] != [{"model": steering.get("model"),
+                                                              "request_ids": steering.get("request_ids")}]:
+                    raise plans.PlanError("the steering provenance does not match the answer")
                 source = "steering"
-                steering = {"model": model,
-                            "request_ids": [i for i in steer.get("request_ids", []) if isinstance(i, str)][:64]}
-            except plans.PlanError as error:
-                self.record("plan-refused", cycle=training["cycle"], reason=str(error))
-        elif reply is not None:
-            self.record("plan-refused", cycle=training["cycle"], reason="reply names another request")
-        skipped_methods = set()
-        while True:
+            except (plans.PlanError, TypeError, KeyError, AttributeError) as error:
+                self.record("plan-refused", cycle=training["cycle"], reason=str(error)[:300])
+                chosen, steering = None, {}
+        while methods:
             if chosen is None:
+                proposed = plans.bounded_default(
+                    plans.default_plan(training["cycle"], history, {}, inspection, caps, methods,
+                                       grow_min_attempts=self.config["grow_min_attempts"],
+                                       gradient_turn=gradient_turn), bounds)
+                method = proposed["method"]
+                local = available
+                if method == "weight-space" and any("teacher" in value for value in local.values()):
+                    length = proposed["hyper"]["seq_len"]
+                    _, low, high = bounds[method].get("seq_len", plans.HYPER_BOUNDS[method]["seq_len"])
+                    usable = {key: value for key, value in available.items() if "teacher" not in value or (
+                        value["train_pairs"] >= low and value["validation_pairs"] >= 1)}
+                    if usable:
+                        longest = max(value.get("train_pairs", high) for value in usable.values())
+                        length = min(high, max(low, min(length, longest)))
+                    local = {key: value for key, value in usable.items() if value.get("train_pairs", length) >= length}
+                    proposed["hyper"]["seq_len"] = length
+                candidates = self.default_sources(approved, training, local)
+                if not candidates:
+                    self.record("method-skipped", cycle=training["cycle"], method=method,
+                                reason="no compatible source has enough verified pairs for the requested windows")
+                    skipped.add(method)
+                    methods = self.round_methods(training, grow_blocked, skip=skipped)
+                    continue
+                proposed["data"] = [{"source": ident, "weight": entry.get("default_weight", 1.0)}
+                                    for ident, entry in candidates.items()]
+                groups = plans.gradient_region_groups(inspection) if method == "gradient" else []
+                if len(groups) > 1:
+                    proposed["regions"] = self.checked_gradient_regions(training, inspection, groups, gradient_turn)
+                    if proposed["regions"] is None:
+                        return False
                 try:
-                    if not methods:
-                        raise plans.PlanError(grow_blocked)
-                    chosen = plans.validate(
-                        plans.default_plan(training["cycle"], history, self.default_sources(approved, training),
-                                           inspection, caps, methods,
-                                           grow_min_attempts=self.config["grow_min_attempts"]),
-                        sources=approved, caps=caps, regions=plans.region_names(inspection),
-                        bounds=self.config["hyper_bounds"], methods=methods)
+                    chosen = plans.validate(proposed, sources=approved, caps=caps, inspection=inspection,
+                                            bounds=bounds, methods=methods, zero_model=zero)
                 except plans.PlanError as error:
-                    # A refused fallback ends the cycle instead of failing every poll.
                     self.record("plan-refused", cycle=training["cycle"], reason="default plan: %s" % error)
                     self.finish_training(training, "refused", "the default plan was refused: %s" % str(error)[:300])
                     return False
-            # The memory budget is the person's cap, read at launch: a control
-            # change while gathering inputs can lower it. A plan cannot ask
-            # for less, since the trainer refuses any attempt that needs more
-            # than its budget and only ever uses what it needs.
-            chosen["budget"]["memory_gb"] = self.memory_cap()
+            method = chosen["method"]
             try:
-                if chosen["method"] == "grow":
+                if method == "grow":
                     chosen = self.fit_growth(training, chosen, source)
-                chosen, changes = plans.fit_weight_space(chosen, inspection, self.config["hyper_bounds"])
+                if method in ("gradient", "grow"):
+                    # Gradient's batch-halving path uses the full live memory cap.
+                    chosen["budget"]["memory_gb"] = self.memory_cap()
+                chosen, changes = plans.fit_weight_space(chosen, inspection, bounds)
+                if method == "weight-space":
+                    effective = {**plans.EFFECTIVE_DEFAULTS[method], **chosen["hyper"]}
+                    if len(effective["scales"]) > chosen["budget"]["steps"]:
+                        raise plans.WeightSpaceBudgetError("the step allowance cannot compare every analytic scale")
+                    if any("teacher" in available[item["source"]] and (
+                            available[item["source"]]["train_pairs"] < effective["seq_len"]
+                            or available[item["source"]]["validation_pairs"] < 1) for item in chosen["data"]):
+                        raise plans.WeightSpaceBudgetError("an analytic source has too few separate training or validation pairs")
+                chosen["assist"] = self.with_teacher_assist(chosen, available, steering, inspection)
+                if changes:
+                    self.record("plan-shrunk", cycle=training["cycle"], method=method, changes=changes,
+                                memory_gb=chosen["budget"]["memory_gb"])
+                break
             except plans.PlanError as error:
-                method = chosen["method"]
-                if method == "grow" and source == "steering":
-                    self.record("plan-refused", cycle=training["cycle"], method=method, reason=str(error))
-                else:
-                    self.record("method-skipped", cycle=training["cycle"], method=method, reason=str(error))
-                    skipped_methods.add(method)
+                self.record("method-skipped" if source == "default" else "plan-refused",
+                            cycle=training["cycle"], method=method, reason=str(error)[:300])
+                if source == "default":
+                    skipped.add(method)
                     if method == "grow":
                         grow_blocked = str(error)
-                    methods = [m for m in self.round_methods(training, grow_blocked) if m not in skipped_methods] or [
-                        m for m in plans.round_methods(self.config["methods"], None, grow_blocked=bool(grow_blocked))
-                        if m not in skipped_methods]
-                    if not methods:
-                        self.finish_training(training, "out-of-budget", "%s. No other eligible method" % error)
-                        return False
-                chosen = None
-                source = "default"
-                steering = {"model": None, "request_ids": []}
-                continue
-            if changes:
-                self.record("plan-shrunk", cycle=training["cycle"], method="weight-space", changes=changes,
-                            memory_gb=chosen["budget"]["memory_gb"])
-            break
+                    methods = self.round_methods(training, grow_blocked, skip=skipped)
+                chosen, source, steering = None, "default", {}
+        if chosen is None:
+            self.finish_training(training, "out-of-budget", "No other eligible method has a feasible plan")
+            return False
         training["plan"] = chosen
         mix = training.get("method_mix")
         due = mix.get("due") if mix else None
         if grow_blocked and due and "grow" in due and "gradient" not in due and chosen["method"] == "gradient":
             training["mix_method"] = "grow"
-        try:
-            chosen["assist"] = self.with_teacher_assist(chosen)
-        except plans.PlanError as error:
-            self.finish_training(training, "refused", str(error))
-            return False
+        elif due and chosen["method"] not in due:
+            self.record("method-share-unmet", cycle=training["cycle"], due=due)
         training["plan_source"] = source
         training["steering"] = steering
         store.write_json(os.path.join(training["dir"], "plan.json"), chosen)
+        if source == "default" and chosen["method"] == "gradient" and "gradient_turn" not in training:
+            training["gradient_turn"] = gradient_turn
+            self.state["gradient_turn"] = gradient_turn + 1
         self.record("plan", cycle=training["cycle"], source=source, method=chosen["method"],
-                    sources=[d["source"] for d in chosen["data"]], plan=chosen,
+                    sources=[item["source"] for item in chosen["data"]], plan=chosen,
                     **({"growth": chosen["growth"]} if "growth" in chosen else {}))
         return True
 
-    def default_sources(self, approved, training):
-        """The approved sources a default plan may use: every source of
-        people's text and the teacher shards whose provenance fits one
-        recipe, one teacher model and at most MAX_REQUEST_IDS request IDs.
-        The shards are taken in an order that turns with the cycle, so each
-        one is used in turn; a shard without usable provenance is left out."""
-        people, teachers = [], []
-        for ident in sorted(approved):
+    def checked_gradient_regions(self, training, inspection, groups, turn):
+        """Choose a whole default gradient path against the current checked activity."""
+        point = training["point"]
+        if not nodes.same_point(self.head, point):
+            self.finish_training(training, "stale-base", "the checked point changed before training")
+            return None
+        height = nodes.number(point["height"])
+        after = max(0, height - 18)
+        parent = training.get("parent") or {}
+        binding = {"rules": parent["rules"], "model": parent["manifest"]} if parent else {}
+        try:
+            items = self.node.edit_activity(after)
+            activity = filing.activity_accesses(items, point, after, binding)
+            if not nodes.same_point(self.node.head(), point):
+                raise nodes.NodeError("stale-reference", "the checked point changed during edit activity")
+            group, conflicts = filing.rank_gradient_groups(groups, inspection, activity, turn)
+        except (nodes.NodeError, plans.PlanError) as error:
+            self.blocked("waiting for checked gradient edit activity: %s" % error)
+            return None
+        if conflicts and height <= self.state.setdefault("gradient_conflict_height", height):
+            self.blocked("waiting for the next checked block before choosing a contested gradient plan")
+            return None
+        return group
+
+    def checked_steering(self, reply, offer):
+        if not isinstance(offer, dict) or set(reply) - {"request", "plan", "search", "propose", "steering"}:
+            raise plans.PlanError("missing checked steering offer")
+        record = reply["steering"]
+        model, ids, refs = record["model"], record["request_ids"], record["evidence"]
+        if (not plans.model_id_ok(model) or not isinstance(ids, list) or not isinstance(refs, list)
+                or len(set(ids)) != len(ids) or not 1 <= len(ids) == len(refs) <= 2):
+            raise plans.PlanError("invalid checked steering evidence")
+        runs = {}
+        job, content = None, None
+        try:
+            choice = self.control()["steering"]
+            selection = chat.Client(self.config["nacre"], self.config["data"], self.work, env=self.config["env"],
+                                    timeout=self.config["poll_seconds"]).selection()
+            if choice == "off" or model not in selection.planners or (choice != "auto" and choice != model):
+                raise plans.PlanError("the steering role is no longer available")
+            settings = self.producer.steering_config()
+            instructions = steer.read_instructions(settings["instructions"]) if settings.get("instructions") else None
+            expected = [{"role": "system", "content": steer.system_prompt(instructions)},
+                        {"role": "user", "content": steer.prompt(offer)}]
+            for step, (rid, ref) in enumerate(zip(ids, refs)):
+                job, matched = self.evidence.verify(ref, "contributor", model, runs)
+                if (matched["request_id"] != rid or job["step"] != step
+                        or job["run"] != chat.run_id("steer", offer["id"], model)
+                        or job["chat"]["messages"] != expected
+                        or job["chat"].get("max_tokens") != settings.get("max_tokens")
+                        or job["chat"].get("reasoning_effort") != settings.get("reasoning_effort")):
+                    raise plans.PlanError("the steering request does not match its saved offer")
+                content = matched["content"]
+                if step + 1 < len(ids):
+                    try:
+                        steer.check_envelope(steer.extract_json(content), offer)
+                    except (ValueError, plans.PlanError) as error:
+                        expected = steer.repair_messages(expected, content, error)
+                    else:
+                        raise plans.PlanError("a checked steering answer did not need repair")
+            chosen, _, _ = steer.check_envelope(steer.extract_json(content), offer)
+        except (chat.AccessError, ValueError, OSError, KeyError, TypeError, IndexError):
+            raise plans.PlanError("steering evidence could not be matched to the node") from None
+        chosen["assist"] = [{"model": model, "request_ids": ids}]
+        if chosen != reply["plan"]:
+            raise plans.PlanError("the steering plan differs from the checked answer")
+        return chosen, {**record, "positions": {rid: [job["run"], i] for i, rid in enumerate(ids)}}
+
+    def default_sources(self, approved, training, available):
+        """Rotate whole inputs and retain the compatible prefix in that order."""
+        names = sorted(available)
+        if not names:
+            return {}
+        turn = training["cycle"] % len(names)
+        names = names[turn:] + names[:turn]
+        kept = {}
+        for ident in names:
+            if len(kept) >= plans.MAX_SOURCES:
+                break
+            if kept and bool(available[ident].get("teacher")) != bool(available[next(iter(kept))].get("teacher")):
+                continue
+            trial = [*kept, ident]
             try:
-                record = teacher_record(self.config, ident)
-            except plans.PlanError as error:
-                self.record("source-skipped", cycle=training["cycle"], source=ident, reason=str(error))
+                self.with_teacher_assist({"data": [{"source": item} for item in trial], "assist": []}, available)
+            except plans.PlanError:
                 continue
-            (people if record is None else teachers).append((ident, record))
-        if teachers:
-            turn = training["cycle"] % len(teachers)
-            teachers = teachers[turn:] + teachers[:turn]
-        model, ids, kept = None, set(), []
-        for ident, record in teachers:
-            more = ids | set(record["request_ids"])
-            if (model is not None and record["model"] != model) or len(more) > plans.MAX_REQUEST_IDS:
-                continue
-            model, ids = record["model"], more
-            kept.append(ident)
-        return {ident: approved[ident] for ident in sorted([i for i, _ in people] + kept)}
+            kept[ident] = approved[ident]
+        return kept
 
-    def with_teacher_assist(self, chosen):
-        """Teacher shards carry their model and request IDs into the recipe.
-
-        A teacher source's provenance comes from its prepared shard
-        (<train>/<source id>.json of kind "teacher", which names the model
-        and the request IDs of the records kept), or else from
-        <teacher_dir>/<source id>/provenance.json: {"teacher": [{"model",
-        "request_ids"}]}, one model and at least one request ID. All IDs are
-        kept, one record per model; a plan whose complete provenance is
-        missing, malformed or does not fit the bounds is refused (PlanError),
-        never cut or dropped.
-        """
-        merged = {}
-        for record in chosen["assist"]:
-            merged.setdefault(record["model"], []).extend(record["request_ids"])
-        for item in chosen["data"]:
-            record = teacher_record(self.config, item["source"])
-            if record is not None:
-                merged.setdefault(record["model"], []).extend(record["request_ids"])
-        if len(merged) > plans.MAX_ASSIST:
-            raise plans.PlanError("the recipe can record only one assisting model across steering and data sources")
-        assist = [{"model": model, "request_ids": list(dict.fromkeys(ids))} for model, ids in merged.items()]
-        if any(len(r["request_ids"]) > plans.MAX_REQUEST_IDS for r in assist):
+    def with_teacher_assist(self, chosen, available=None, steering=None, inspection=None):
+        """Keep verified dependencies in run order, with steering after data."""
+        if available is None:
+            available = {item["source"]: {"teacher": teacher_record(self.config, item["source"])}
+                         for item in chosen["data"]}
+        streams = [available[item["source"]] for item in chosen["data"]]
+        records = [item["teacher"] for item in streams if item.get("teacher")]
+        if records and len(records) != len(streams):
+            raise plans.PlanError("the selected streams have incompatible origins")
+        if chosen["assist"]:
+            records.extend({**record, "positions": (steering or {}).get("positions", {})} for record in chosen["assist"])
+        models = {record["model"] for record in records}
+        if len(models) > 1:
+            raise plans.PlanError("the recipe can record only one model across steering and data sources")
+        ids, seen, by_run = [], {}, {}
+        for record in records:
+            for rid in record["request_ids"]:
+                binding = record.get("positions", {}).get(rid)
+                if rid in seen:
+                    if binding is None or seen[rid] != binding:
+                        raise plans.PlanError("a provider request ID names conflicting evidence")
+                    continue
+                seen[rid] = binding
+                if binding is None:
+                    by_run[None, rid] = [(0, rid)]
+                else:
+                    by_run.setdefault((binding[0],), []).append((binding[1], rid))
+        for steps in by_run.values():
+            if len({step for step, _ in steps}) != len(steps):
+                raise plans.PlanError("different request IDs occupy one node step")
+            ids.extend(rid for _, rid in sorted(steps))
+        assist = [{"model": next(iter(models)), "request_ids": ids}] if models else []
+        if all("license" in item for item in streams):
+            method = chosen.get("method")
+            settings = None
+            if method == "weight-space":
+                hyper = {**plans.EFFECTIVE_DEFAULTS[method], **chosen["hyper"]}
+                settings = 2 + 1 + 32 + 16 + 8 + 1 + 8 * len(hyper["scales"]) + 4
+                settings += 1 + 4 * hyper["rank"] + 1 + 40 * len(streams)
+            inputs.recipe_bound(assist, streams, settings_bytes=settings,
+                                limits=(inspection or {}).get("recipe_limits"))
+        if len(ids) > plans.MAX_REQUEST_IDS:
             raise plans.PlanError("the assist provenance has more than %d request IDs" % plans.MAX_REQUEST_IDS)
         return assist
 
@@ -1027,6 +1714,9 @@ class Daemon:
             except (registry.SourceError, OSError, ValueError) as error:
                 self.record("search-refused", reason=str(error)[:300])
 
+    def evaluation_budget(self):
+        return {"seconds": int(self.config["evaluate_reserve_seconds"]), "memory_gb": self.memory_cap()}
+
     def attempt_caps(self, training):
         caps = self.config["caps"]
         left = training["window"] - self.clock() - self.config["evaluate_reserve_seconds"]
@@ -1055,12 +1745,26 @@ class Daemon:
     def trainer_command(self, args):
         return list(self.config["trainer"]) + args + ["--nacre", self.config["nacre"]]
 
+    def trainer_permission(self, training, step):
+        try:
+            path = os.path.join(training["dir"], "%s.err" % step)
+            with open(path, "rb") as handle:
+                handle.seek(max(0, os.fstat(handle.fileno()).st_size - 4096))
+                lines = handle.read(4096).splitlines()
+            reply = json.loads(lines[-1])
+            operation = reply.get("operation")
+            if isinstance(operation, str):
+                return self.note_permission(nodes.NodeError(reply.get("node_code"), "", operation=operation))
+        except (OSError, IndexError, ValueError, AttributeError):
+            pass
+
     def launch(self, training, args, name):
         directory = training["dir"]
         out = open(os.path.join(directory, "%s.out" % name), "wb")
         err = open(os.path.join(directory, "%s.err" % name), "wb")
         try:
-            proc = self.popen(self.trainer_command(args), stdout=out, stderr=err,
+            options = {"umask": 0o077} if self.teacher else {}
+            proc = self.popen(self.trainer_command(args), stdout=out, stderr=err, **options,
                               stdin=subprocess.DEVNULL, env=self.config["trainer_env"], start_new_session=True)
         finally:
             out.close()
@@ -1084,10 +1788,22 @@ class Daemon:
 
     def stop_training(self, why):
         training = self.state.get("training")
-        if training and training.get("pid"):
-            self.end_process(training)
+        if training:
+            if training.get("pid"):
+                self.end_process(training)
+            if self.teacher and training.get("phase") in ("trained", "prebuild", "reinspecting", "compacting",
+                                                          "evaluating", "checking", "kept"):
+                # A completed attempt outlives a service stop: its saved jobs
+                # are reconciled at startup and only an evaluation or the live
+                # inspection reruns; a journaled compact pass resumes.
+                if training["phase"] in ("evaluating", "reinspecting"):
+                    training["phase"] = "trained"
+                training["paused"] = False
+                training.pop("paused_at", None)
+                self.record("suspend", cycle=training["cycle"], phase=training["phase"], why=why)
+                self.save()
+                return
             self.finish_training(training, "interrupted", why)
-            self.save()
 
     def end_process(self, training):
         pid = training.get("pid")
@@ -1125,7 +1841,7 @@ class Daemon:
     def advance_training(self):
         control = self.control()
         training = self.state.get("training")
-        if not control["run"]:
+        if self.is_stopped():
             if training:
                 if training.get("pid"):
                     self.end_process(training)
@@ -1147,6 +1863,27 @@ class Daemon:
             self.set_state("paused", "the inference service is busy")
             return
         phase = training["phase"]
+        if phase == "inspecting":
+            code = self.poll(training)
+            if code is None:
+                if self.running_seconds(training) > self.config["caps"]["seconds"]:
+                    self.end_process(training)
+                    self.finish_training(training, "out-of-budget", "model inspection timed out")
+                return
+            self.procs.pop(training["pid"], None)
+            training["pid"] = None
+            try:
+                inspection = store.read_json(os.path.join(training["dir"], "inspect.out"), None) if code == 0 else None
+            except (OSError, ValueError):
+                inspection = None
+            self.cut_outputs(training, "inspect")
+            if not nodes.same_point(self.head, training["point"]):
+                self.finish_training(training, "stale-base", "the checked point changed during inspection")
+                return
+            self.finish_inspection(training, inspection, self.training_sources(), control)
+            if not self.state["training"]:
+                return
+            phase = training["phase"]
         if phase == "planning":
             self.set_state("training")
             if busy:
@@ -1154,7 +1891,7 @@ class Daemon:
                 return
             if not self.take_plan(training):
                 return
-            if training["plan"]["method"] not in self.config["methods"]:
+            if training["plan"]["method"] not in self.live_methods():
                 # Checked once more right before any trainer process starts.
                 self.finish_training(training, "refused", "method %s is not allowed on this machine"
                                      % training["plan"]["method"])
@@ -1162,12 +1899,42 @@ class Daemon:
             if self.attempt_caps(training)["seconds"] < self.config["min_attempt_seconds"]:
                 self.finish_training(training, "out-of-budget", "too little time before the window")
                 return
-            training["phase"] = "training"
+            if not nodes.same_point(self.head, training["point"]):
+                self.finish_training(training, "stale-base", "the checked point changed before training")
+                return
+            try:
+                nodes.capacity_at(self, training, training["point"])
+            except (OSError, KeyError, TypeError, ValueError, nodes.NodeError):
+                self.finish_training(training, "refused", "the saved capacity or training grant changed before training")
+                return
+            if self.teacher:
+                try:
+                    if self.checked_benchmark(self.teacher_approvals()) != training["benchmark"]:
+                        raise ValueError("the frozen teacher benchmark changed")
+                except (OSError, KeyError, ValueError, TypeError, nodes.NodeError) as error:
+                    reason = self.note_permission(error) if isinstance(error, nodes.NodeError) else None
+                    self.set_state("paused", reason or "the current exam inventory has not checked the training benchmark")
+                    return
             plan = dict(training["plan"])
+            if training.get("plan_source") == "default" and plan["method"] == "gradient" and not training.get("linked"):
+                inspection = store.read_json(os.path.join(training["dir"], "inspection.json"), {})
+                groups = plans.gradient_region_groups(inspection)
+                if len(groups) > 1:
+                    regions = self.checked_gradient_regions(training, inspection, groups, training["gradient_turn"])
+                    if regions is None:
+                        return
+                    if regions != plan["regions"]:
+                        plan["regions"] = regions
+                        self.record("plan-refreshed", cycle=training["cycle"], regions=regions)
+                    self.state.pop("gradient_conflict_height", None)
             caps = self.attempt_caps(training)
+            if caps["seconds"] < self.config["min_attempt_seconds"]:
+                self.finish_training(training, "out-of-budget", "too little time before the window")
+                return
             plan["budget"] = {**plan["budget"],
                               "seconds": min(plan["budget"]["seconds"], caps["seconds"]),
                               "steps": min(plan["budget"]["steps"], caps["steps"])}
+            training["phase"] = "training"
             training["plan"] = plan
             store.write_json(os.path.join(training["dir"], "plan.json"), plan)
             try:
@@ -1175,9 +1942,14 @@ class Daemon:
             except ConfigError as error:
                 self.finish_training(training, "refused", str(error))
                 return
-            self.launch(training, ["attempt", "--node", self.config["data"], "--plan",
-                                   os.path.join(training["dir"], "plan.json"), "--out",
-                                   os.path.join(training["dir"], "out"), "--sources", sources], "attempt")
+            args = ["attempt", "--node", self.config["data"], "--plan", os.path.join(training["dir"], "plan.json"),
+                    "--out", os.path.join(training["dir"], "out"), "--sources", sources,
+                    "--inspection", os.path.join(training["dir"], "inspection.json")]
+            if self.teacher and plan["method"] == "weight-space":
+                args.append("--analytic")
+            if training.get("export"):
+                args.extend(("--model-dir", training["export"]["path"]))
+            self.launch(training, args, "attempt")
             self.record("attempt", cycle=training["cycle"], seconds=plan["budget"]["seconds"])
             return
         if phase == "training":
@@ -1189,14 +1961,26 @@ class Daemon:
                     self.end_process(training)
                     self.finish_training(training, "out-of-budget", "the attempt overran its budget")
                 return
+            self.procs.pop(training["pid"], None)
             training["pid"] = None
             self.cut_outputs(training, "attempt")
             if code != 0:
                 outcome = TRAINER_EXIT.get(code, "failed")
-                self.finish_training(training, outcome, "trainer attempt exited %d" % code)
+                if self.teacher and code != 4 and self.keep_checkpoint(
+                        training, "trainer attempt exited %d after its checkpoint" % code, exit=code):
+                    return
+                training["comparison_valid"] = code == 4
+                reason = self.trainer_permission(training, "attempt")
+                if reason:
+                    self.blocked(reason)
+                self.finish_training(training, outcome, reason or "trainer attempt exited %d" % code)
                 return
             training["phase"] = "trained"
             phase = "trained"
+        if self.teacher and phase in ("trained", "prebuild", "reinspecting", "compacting", "evaluating", "checking",
+                                      "ready", "kept"):
+            self.advance_teacher_attempt(training, phase, busy)
+            return
         if phase == "trained":
             if busy:
                 self.set_state("paused", "the inference service is busy")
@@ -1227,9 +2011,11 @@ class Daemon:
                 self.finish_training(training, "failed", "work build before evaluate ended %s" % job["state"])
                 return
             payload = os.path.join(training["dir"], "out", "edit-payload.nbe")
+            budget = os.path.join(training["dir"], "evaluate-budget.json")
+            store.write_json(budget, self.evaluation_budget())
             args = ["evaluate", "--node", self.config["data"], "--payload", payload,
                     "--heldout", self.config["heldout"], "--seq-len", str(self.config["evaluate_seq_len"]),
-                    "--windows", str(self.config["evaluate_windows"])]
+                    "--windows", str(self.config["evaluate_windows"]), "--budget", budget]
             device = training["plan"]["hyper"].get("device")
             if device:
                 args += ["--device", device]
@@ -1250,10 +2036,14 @@ class Daemon:
                     self.end_process(training)
                     self.finish_training(training, "failed", "evaluate did not finish")
                 return
+            self.procs.pop(training["pid"], None)
             training["pid"] = None
             self.cut_outputs(training, "evaluate")
             if code != 0:
-                self.finish_training(training, TRAINER_EXIT.get(code, "failed"), "trainer evaluate exited %d" % code)
+                reason = self.trainer_permission(training, "evaluate")
+                if reason:
+                    self.blocked(reason)
+                self.finish_training(training, TRAINER_EXIT.get(code, "failed"), reason or "trainer evaluate exited %d" % code)
                 return
             try:
                 with open(os.path.join(training["dir"], "evaluate.out"), "rb") as handle:
@@ -1265,8 +2055,13 @@ class Daemon:
             training["figures"] = figures
             training["gate_passed"] = passed
             self.record("gate", cycle=training["cycle"], passed=passed, reasons=reasons, figures=figures)
-            if training["plan"]["method"] == "grow" and figures["valid"]:
-                self.adjust_growth_scale(training, "the grown candidate passed the local check")
+            training["comparison_valid"] = (
+                figures["valid"] and figures["heldout_before"] is not None
+                and figures["heldout_after"] is not None and figures["heldout_tokens"] is not None
+                and figures["heldout_tokens"] >= self.config["margin"]["heldout_min_tokens"]
+                and figures["gain"] is not None and figures["required"] is not None)
+            if training["plan"]["method"] == "grow" and passed:
+                self.adjust_growth_scale(training, "the grown candidate passed the gate")
                 training["local_check_passed"] = True
             if not passed:
                 fields = {**gate.FIELDS, **self.config["evaluate_fields"]}
@@ -1305,6 +2100,755 @@ class Daemon:
             self.state["training"] = None
             self.record("submit", cycle=training["cycle"])
 
+    def current_teacher_binding(self, item):
+        grant = self.teacher_grant()
+        if grant is None or item["plan"]["method"] not in self.live_methods():
+            raise ConfigError("the training grant no longer allows this method")
+        if item.get("configuration") != self.effective_configuration():
+            raise ConfigError("the effective training configuration changed")
+        if item.get("authority_binding") and item["authority_binding"] != self.grant_binding(grant):
+            raise ConfigError("the dedicated training authority changed")
+        export = item.get("export")
+        if export:
+            try:
+                valid_export = export == inputs.export_stamp(export["path"])
+            except (OSError, ValueError, KeyError, TypeError):
+                valid_export = False
+            if not valid_export:
+                raise ConfigError("the checked parent export changed")
+        if not nodes.same_point(self.head, item["point"]):
+            original = self.node.model(str(item["point"]["height"]))
+            if not nodes.same_point(release_point(original), item["point"]):
+                raise ConfigError("the original checked point is no longer an ancestor")
+        if self.model_digest() != item["model"]:
+            # Accepted history since O decides; a changed digest alone ends nothing.
+            self.head_test(item)
+            raise KeepResult("the parent changed; the disjoint edit waits for a fresh comparison on the live parent")
+        try:
+            benchmark = self.checked_benchmark(self.teacher_approvals())
+        except (OSError, KeyError, ValueError, TypeError):
+            raise ConfigError("the frozen teacher benchmark is no longer verified") from None
+        if benchmark != item["benchmark"]:
+            raise ConfigError("the frozen teacher benchmark changed")
+        self.write_trainer_sources(item)
+        return grant
+
+    def head_test(self, item):
+        """Classify the complete accepted history from the training point O to H.
+
+        Returns on a verified disjoint path. Raises KeepResult on changed
+        rules, a transition or structural landing, or an accepted access
+        that intersects this edit's regions, and NodeError while the
+        complete interval cannot be read."""
+        origin = item["point"]
+        items = self.node.edit_activity(nodes.number(origin["height"]))
+        bad = nodes.NodeError("bad-reply", "the edit activity is incomplete or inconsistent")
+        if not items or not isinstance(items[0].get("header"), dict):
+            raise bad
+        header = items[0]["header"]
+        if not nodes.same_point(header.get("from"), origin) or not nodes.same_point(header.get("at"), self.head):
+            raise nodes.NodeError("stale-reference", "the edit activity names another interval")
+        _, ours, structural = filing.payload_accesses(self.candidate_payload(item)[1])
+        edits, blocks, transition, live = {}, 0, False, 0
+        for entry in items[1:]:
+            if len(entry) != 1:
+                raise bad
+            if isinstance(entry.get("block"), dict):
+                blocks += 1
+                transition = transition or entry["block"].get("outcome") == "activation"
+            elif isinstance(entry.get("edit"), dict):
+                edit = entry["edit"]
+                if edit.get("commit") in edits:
+                    raise bad
+                live += not blocks
+                edits[edit["commit"]] = {"accepted": blocks > 0, "declared": nodes.number(edit["accesses"]),
+                                         "accesses": [], "changes": 0}
+            elif isinstance(entry.get("part"), dict):
+                part = entry["part"]
+                record = edits.get(part.get("commit"))
+                if record is None:
+                    raise bad
+                if "region" in part:
+                    record["accesses"].append(filing.region_from_wire(part["region"]))
+                elif "change" in part:
+                    record["changes"] += 1
+            else:
+                raise bad
+        accepted = [commit for commit, record in edits.items() if record["accepted"]]
+        if (blocks != nodes.number(header["blocks"]) or live != nodes.number(header["live"])
+                or len(accepted) != nodes.number(header["accepted"])
+                or blocks != nodes.number(self.head["height"]) - nodes.number(origin["height"])
+                or any(len(record["accesses"]) != record["declared"] for record in edits.values())):
+            raise bad
+        if header.get("from_rules") != header.get("rules"):
+            raise KeepResult("the effective rules changed since the training point")
+        if transition or any(edits[commit]["changes"] for commit in accepted):
+            raise KeepResult("a structural change landed since the training point")
+        if accepted and structural:
+            raise KeepResult("an accepted edit landed beside this structural edit")
+        overlap = [commit for commit in accepted
+                   if any(filing.regions_intersect(mine, theirs) for mine in ours for theirs in edits[commit]["accesses"])]
+        item["head_test"] = {"at": dict(self.head), "accepted": accepted, "overlap": overlap,
+                             "rules": header.get("rules") if inputs.hash_ok(header.get("rules")) else None}
+        if overlap:
+            raise KeepResult("An accepted edit wrote the same rows.")
+
+    @staticmethod
+    def grant_binding(grant):
+        return evidence.sha(json.dumps(grant, sort_keys=True).encode())
+
+    def payload_limit(self, item):
+        """The effective checked bound for reading this attempt's candidate payload.
+
+        The attempt's one checked capacity document (its per-edit, block and,
+        at zero bond, one-unit payload allowances, and the remaining memory)
+        and the operator's memory cap, both halved to hold the candidate and
+        its staged copy; never a fixed size."""
+        try:
+            document = nodes.attempt_capacity(item)
+            bounds = [nodes.payload_room(document),
+                      gate.integer_value(document["prices"]["memory_remaining"]),
+                      int(self.memory_cap() * 10**9)]
+        except (OSError, KeyError, TypeError, ValueError, nodes.NodeError):
+            raise ConfigError("the attempt has no complete checked live capacity document") from None
+        if any(value is None or value <= 0 for value in bounds):
+            raise ConfigError("the checked capacity document has malformed live payload limits")
+        return min(bounds[0], bounds[1] // 2, bounds[2] // 2)
+
+    def candidate_payload(self, item):
+        try:
+            header, payload = inputs.checked_file(attempt_output(item, "edit-payload.nbe"),
+                                                  self.payload_limit(item), keep=True)
+        except ValueError:
+            raise ConfigError("the candidate payload is unsafe or exceeds the checked live limits") from None
+        return header, bytes(payload)
+
+    def start_teacher_build(self, item, grant):
+        header, payload = self.candidate_payload(item)
+        ref = {"id": payload_id(payload), "bytes": header["bytes"]}
+        if item.get("payload") and item["payload"] != ref:
+            raise ConfigError("the candidate payload changed")
+        item["payload"] = ref
+        item["teacher_dir"] = self.config["teacher_dir"]
+        item["authority_binding"] = self.grant_binding(grant)
+        storage = self.config["limits"].get("storage_bytes")
+        prior = item.get("stage")
+        if storage is not None:
+            # The attempt's own payload and any staged review are already
+            # counted; staging charges only the new review directory.
+            storage -= self.producer.storage_used()
+            if storage <= 0 and not prior:
+                raise ConfigError("the teacher service storage allowance is exhausted")
+        # Until this attempt has staged its own review, a differing directory
+        # for the same payload belongs to an ended attempt.
+        staged = filing.stage(self.config["data"], item, payload, grant, self.evidence, storage,
+                              settings=self.review_settings(grant), replace=not prior)
+        item["stage"] = staged["dir"]
+        item["review_digest"], item["review_heldout"] = staged["review"], staged["heldout"]
+        item.pop("application", None)
+        if not nodes.same_point(self.head, item["point"]):
+            # A later application point: the complete path from O is checked
+            # and a version 2 review for H is staged beside the original.
+            self.head_test(item)
+            application = nodes.application_capacity(self, item, ref)
+            if storage is not None:
+                # The strict review just staged is stored now; the version 2
+                # directory is charged against what is left beside it.
+                storage = self.config["limits"]["storage_bytes"] - self.producer.storage_used()
+            applied = filing.stage_application(self.config["data"], grant,
+                                               {"dir": staged["dir"], "payload": ref, "point": item["point"]},
+                                               payload, application, storage)
+            item["application"] = {"dir": applied["dir"], "review": applied["review"],
+                                   "original_review": applied["original_review"], "point": self.head.copy(),
+                                   "payload": ref, "rebase": False}
+            # The node's gate reader still binds the original version 1
+            # review, so the gate keeps that digest; the review for H is
+            # kept with both digests for the node's version 2 lookup.
+        # Journal the dispatch first: a reply lost to a crash is recovered
+        # from the node's admitted jobs, never dispatched again blindly.
+        agent = self.agent_json(item, grant)
+        item["build_dispatch"] = {"point": self.head.copy(), "payload": ref, "known": self.known_jobs(item)}
+        item.pop("check_job", None)
+        item.pop("gate_binding", None)
+        self.save()
+        # Admission rereads and hashes the whole staged review before it
+        # answers, so the build waits as long as any other node call.
+        try:
+            reply = self.node.call("work", "build", "--agent", agent)
+        except nodes.NodeError as error:
+            if error.code == "too-large":
+                item.pop("build_dispatch", None)
+                raise self.size_refusal(item, None, "build admission") from None
+            raise
+        item["build_job"] = self.job_id(reply)
+        item.pop("build_dispatch", None)
+        item["build_point"] = self.head.copy()
+        item["built_at"] = self.head["height"]
+        item.pop("check_job", None)
+        item.pop("gate_binding", None)
+        self.record("build", cycle=item["cycle"], payload=ref["id"], job=item["build_job"])
+        self.save()
+
+    def review_settings(self, grant):
+        """The checked catalog, gate sizing, margins and work budget of a review."""
+        stamp = json.loads(store.private_read(self.work, ("teacher-catalog.json",), filing.REVIEW_LIMIT))
+        catalog = stamp.get("review")
+        if not isinstance(catalog, dict) or not catalog.get("documents"):
+            raise ConfigError("the checked catalog export has no reviewable Document inventory")
+        margin = self.config["margin"]
+        device = grant["device_millis"] - grant["opening_millis"]
+        if device <= 0:
+            raise ConfigError("the training grant leaves no device time beyond its opening reservation")
+        return {"catalog": catalog, "catalog_bytes": catalog["bytes"], "heldout_path": self.config["heldout"],
+                "length": self.config["evaluate_seq_len"], "windows": self.config["evaluate_windows"],
+                "margins": {"heldout_min_tokens": margin["heldout_min_tokens"], "factor": float(margin["factor"]),
+                            "extra_ticks": margin["ticks"], "absolute_nats": float(margin["heldout_nats"]),
+                            "relative": float(margin["heldout_relative"])},
+                "budget": {"device_millis": device, "memory_bytes": int(self.memory_cap() * 10**9)}}
+
+    def comparison(self, item):
+        """The trainer's comparison in the gate's exact form, or ConfigError.
+
+        Held-out sums are one integer tick total per window for parent and
+        child (`heldout.loss_sums`). Validation sums are the integer ticks of
+        the bound evaluation or of the attempt (analytic: exact 03 integers
+        in the private recipe); a float loss is never converted."""
+        reply = store.read_json(os.path.join(item["dir"], "evaluate.out"), None)
+        validation = store.read_json(attempt_output(item, "local-eval.json"), None)
+        recipe = store.read_json(attempt_output(item, "recipe.json"), None) or {}
+        if not isinstance(reply, dict) or not isinstance(validation, dict):
+            raise ConfigError("the trainer comparison is missing")
+        heldout = dict(reply.get("heldout") or {})
+        if "parent_window_ticks" not in heldout and isinstance(heldout.get("loss_sums"), list):
+            pairs = heldout["loss_sums"]
+            if not pairs or any(not isinstance(pair, list) or len(pair) != 2
+                                or any(gate.integer_value(value) is None or gate.integer_value(value) < 0
+                                       for value in pair) for pair in pairs):
+                raise ConfigError("the trainer evaluation reports malformed per-window held-out tick sums")
+            heldout["parent_window_ticks"] = [pair[0] for pair in pairs]
+            heldout["child_window_ticks"] = [pair[1] for pair in pairs]
+        if not isinstance(heldout.get("parent_window_ticks"), list):
+            raise ConfigError("the trainer evaluation reports no per-window held-out tick sums")
+        validation = dict(validation)
+        analytic = recipe.get("analytic") if isinstance(recipe.get("analytic"), dict) else {}
+        evaluated = reply.get("validation") if isinstance(reply.get("validation"), dict) else {}
+        if "loss_before_ticks" not in validation and "loss_before_ticks" in evaluated:
+            # The bound evaluation's integer sums on the application parent.
+            if evaluated.get("targets") != validation.get("validation_targets"):
+                raise ConfigError("the trainer evaluation measured different validation targets")
+            validation["loss_before_ticks"] = evaluated["loss_before_ticks"]
+            validation["loss_after_ticks"] = evaluated["loss_after_ticks"]
+        if "loss_before_ticks" not in validation and "validation_before_ticks" in analytic:
+            validation["loss_before_ticks"] = analytic["validation_before_ticks"]
+            validation["loss_after_ticks"] = analytic["validation_after_ticks"]
+        if "loss_before_ticks" not in validation:
+            raise ConfigError("the trainer reports no integer validation tick sums")
+        return {**reply, "heldout": heldout}, validation
+
+    @staticmethod
+    def job_id(reply):
+        ident = reply["job_id"]
+        if not inputs.hash_ok(ident):
+            raise ConfigError("the node returned an invalid job ID")
+        return ident
+
+    def job_failure(self, item, status, stage):
+        """KeepResult for a failed or cancelled job of this item, by its typed code."""
+        code = status.get("error")
+        code = code if isinstance(code, str) and nodes.CODE.fullmatch(code) and len(code) <= 64 else None
+        if code == "too-large":
+            # A confirmed size refusal of this exact payload: the result stays
+            # pinned for one compact pass of the same delta.
+            item["size_refused"] = {"payload": item["payload"], "job": status.get("job_id"), "stage": stage}
+            self.record("size-refused", cycle=item["cycle"], payload=item["payload"]["id"], stage=stage)
+            return KeepResult("the payload exceeds the current limit")
+        return KeepResult("the %s job ended %s (%s)" % (stage, status["state"], code or "no recognized code"))
+
+    def size_refusal(self, item, job, stage):
+        """A typed too-large refusal of this exact unsigned build: journal it
+        and follow the one compact pass, which keeps the result otherwise."""
+        item["size_refused"] = {"payload": item["payload"], "job": job, "stage": stage}
+        self.record("size-refused", cycle=item["cycle"], payload=item["payload"]["id"], stage=stage)
+        return SizeRefusal("the node refused the candidate payload for its size")
+
+    def teacher_build_complete(self, item):
+        status = self.node.job(item["build_job"])
+        if status["state"] in filing.PENDING_STATES:
+            return False
+        if status["state"] in ("failed", "cancelled") and status.get("job_id") == item["build_job"]:
+            if (status["state"] == "failed" and status.get("error") == "too-large"
+                    and nodes.same_point(status.get("at"), item["build_point"])):
+                raise self.size_refusal(item, status.get("job_id"), "build")
+            raise self.job_failure(item, status, "build")
+        if (status["state"] != "complete" or self.job_id(status) != item["build_job"]
+                or not nodes.same_point(status.get("at"), item["build_point"])):
+            raise ConfigError("the reviewed build did not complete at the checked point")
+        return True
+
+    def request_teacher_check(self, item):
+        if not self.teacher_build_complete(item):
+            return False
+        ref = nodes.Node.ref("EditPayload", item["payload"]["id"], item["payload"]["bytes"])
+        item["check_dispatch"] = {"point": item["build_point"], "build_job": item["build_job"],
+                                  "known": self.known_jobs(item)}
+        self.save()
+        item["check_job"] = self.job_id(self.node.check_local(ref))
+        item.pop("check_dispatch", None)
+        self.save()
+        return True
+
+    @staticmethod
+    def known_jobs(item):
+        known = item.setdefault("jobs_seen", [])
+        for key in ("build_job", "check_job"):
+            if item.get(key) and item[key] not in known:
+                known.append(item[key])
+        del known[:-64]
+        return list(known)
+
+    def recover_dispatch(self, item):
+        """Resolve a build or check dispatch whose reply was not saved.
+
+        True once nothing is open: the admitted job is adopted, or the node's
+        job list shows none was admitted. False while that is unresolved."""
+        for key, job_key, operation in (("build_dispatch", "build_job", "work/build"),
+                                        ("check_dispatch", "check_job", "work/check-local")):
+            dispatch = item.get(key)
+            if not dispatch:
+                continue
+            try:
+                admitted = self.node.admitted_jobs()
+            except nodes.NodeError as error:
+                self.filing_notice(item, key, error.code)
+                return False
+            matches = [job for job in admitted if job.get("operation") == operation
+                       and job.get("job_id") not in dispatch["known"] and nodes.same_point(job.get("at"), dispatch["point"])]
+            if len(matches) > 1:
+                self.filing_notice(item, key, "several admitted jobs match one dispatch")
+                return False
+            item.pop(key)
+            if matches:
+                item[job_key] = self.job_id(matches[0])
+                if job_key == "build_job":
+                    item["build_point"] = dict(dispatch["point"])
+                    item["built_at"] = nodes.number(dispatch["point"]["height"])
+                self.record("dispatch-recovered", cycle=item["cycle"], operation=operation, job=item[job_key])
+            else:
+                if job_key == "build_job":
+                    item.pop("build_job", None)
+                    item.pop("build_point", None)
+                self.record("dispatch-unadmitted", cycle=item["cycle"], operation=operation)
+            self.save()
+        return True
+
+    def teacher_verdict(self, item):
+        status = self.node.job(item["check_job"])
+        if status["state"] in filing.PENDING_STATES:
+            return None
+        if status["state"] in ("failed", "cancelled") and status.get("job_id") == item["check_job"]:
+            raise self.job_failure(item, status, "local check")
+        if (status["state"] != "complete" or self.job_id(status) != item["check_job"]
+                or status.get("operation", "work/check-local") != "work/check-local"
+                or not nodes.same_point(status.get("at"), item["build_point"])):
+            raise ConfigError("the local check did not complete at the checked point")
+        verdict = self.node.artifact(status)
+        if not nodes.same_point(verdict.get("at"), item["build_point"]) or verdict.get("skipped") not in (False, None):
+            raise ConfigError("the local verdict is skipped or has a different point")
+        if verdict.get("valid") is not True:
+            # Only a typed refusal is growth evidence; the free text is not.
+            if (item["plan"]["method"] == "grow" and verdict.get("valid") is False
+                    and verdict.get("refusal") in GROWTH_REFUSALS):
+                self.adjust_growth_scale(item, plans.GROW_CHARGE_REFUSAL, refused=True)
+                raise plans.PlanError(plans.GROW_CHARGE_REFUSAL)
+            raise ConfigError("the node did not verify the candidate")
+        # The 13 Verdict carries no payload or build: the loop started this
+        # check job for the exact payload, and the node binds it to the build
+        # and rechecks that binding when it reads the gate.
+        self.checked_safety(verdict)
+        return verdict
+
+    @staticmethod
+    def checked_safety(verdict):
+        """Complete passing EditSafety of a successful local check, or ConfigError.
+
+        A valid verdict alone is no pass: the checked child needs every
+        permanent test and every applicable guard passing."""
+        safety = verdict.get("safety")
+        fields = {"child", "open_since", "tests", "covered", "outstanding", "permanent_pass", "guards_pass"}
+        if not isinstance(safety, dict) or set(safety) != fields:
+            raise ConfigError("the local check reports no complete safety evidence")
+        counts = [gate.integer_value(safety[key]) for key in ("tests", "covered", "outstanding")]
+        since = safety["open_since"]
+        if (not inputs.hash_ok(safety["child"]) or any(value is None or value < 0 for value in counts)
+                or counts[1] > counts[0] or counts[2] > counts[0]
+                or (since is not None and (gate.integer_value(since) is None or gate.integer_value(since) < 0))
+                or type(safety["permanent_pass"]) is not bool or type(safety["guards_pass"]) is not bool):
+            raise ConfigError("the local check reports inconsistent safety evidence")
+        if safety["permanent_pass"] is not True or safety["guards_pass"] is not True:
+            raise ConfigError("the checked child fails a permanent test or guard")
+        return safety
+
+    def teacher_gate(self, item, verdict):
+        safety = self.checked_safety(verdict)
+        reply, validation = self.comparison(item)
+        if (not isinstance(reply, dict) or reply.get("payload") != item["payload"]["id"]
+                or not isinstance(validation, dict) or validation.get("payload") != item["payload"]["id"]
+                or gate.integer_value(validation.get("bytes")) != item["payload"]["bytes"]
+                or (reply.get("heldout") or {}).get("sha256") != item["benchmark"]["binary"]["sha256"]
+                or (reply.get("heldout") or {}).get("index_sha256") != item["benchmark"]["index"]["sha256"]
+                or (reply.get("heldout") or {}).get("generation") != item["benchmark"]["generation"]
+                or (reply.get("heldout") or {}).get("seq_len") != self.config["evaluate_seq_len"]):
+            raise ConfigError("the comparison is not bound to the exact edit and frozen benchmark")
+        size = verdict.get("size")
+        if not isinstance(size, dict) or gate.integer_value(size.get("parent_cells")) != item["model_size"]:
+            raise ConfigError("the local check lacks verified size terms for this parent")
+        if item["plan"]["method"] == "grow":
+            grown = item["plan"]["growth"]
+            delta = gate.integer_value(size.get("child_cells"))
+            if (delta is None or delta - item["model_size"] != grown["added_cells"]
+                    or gate.integer_value(size.get("charge")) != grown["charge"]):
+                raise ConfigError("the checked growth size or charge differs from the plan")
+        passed, reasons, figures = gate.verified(reply, validation, size, item["benchmark"]["targets"],
+                                                self.config["evaluate_seq_len"], self.config["margin"])
+        item["figures"], item["gate_passed"] = figures, passed
+        item["comparison_valid"] = bool(figures)
+        binding = {"build_job": item["build_job"], "check_job": item["check_job"], "point": item["build_point"],
+                   "payload": item["payload"], "benchmark": item["benchmark"],
+                   "configuration": item["configuration"], "authority": item["authority_binding"],
+                   "inputs": evidence.sha(json.dumps(item["inputs"], sort_keys=True).encode()), "figures": figures,
+                   "safety": safety}
+        if passed:
+            measurements = filing.gate_measurements(item, reply, validation, item["review_digest"],
+                                                    item["benchmark"]["targets"] // self.config["evaluate_seq_len"])
+            binding["measurements"] = evidence.digest(evidence.compact(measurements))
+            filing.write_gate(self.config["data"], self.teacher_grant(), item, measurements)
+            item["gate_binding"] = binding
+            store.write_json(os.path.join(item["dir"], "gate.json"), binding)
+            self.save()
+        self.record("gate", cycle=item["cycle"], passed=passed, reasons=reasons, figures=figures)
+        return passed, reasons
+
+    @staticmethod
+    def durable_checkpoint(training):
+        """The published checkpoint of an attempt, {path, sha256}, or None.
+
+        A checkpoint directory is renamed into place only once complete and is
+        named by the SHA-256 of its checkpoint.json."""
+        out = os.path.join(training["dir"], "out")
+        try:
+            names = sorted(os.listdir(out))
+        except OSError:
+            return None
+        for name in names:
+            digest = name.removeprefix("checkpoint-")
+            if name == digest or not inputs.hash_ok(digest):
+                continue
+            path = os.path.join(out, name)
+            try:
+                with open(os.path.join(path, "checkpoint.json"), "rb") as handle:
+                    raw = handle.read(filing.REVIEW_LIMIT + 1)
+            except OSError:
+                continue
+            if len(raw) <= filing.REVIEW_LIMIT and hashlib.sha256(raw).hexdigest() == digest:
+                return {"path": os.path.realpath(path), "sha256": digest}
+        return None
+
+    def keep_checkpoint(self, training, reason, **details):
+        """Pin published weights for export recovery."""
+        saved = self.durable_checkpoint(training)
+        if saved is None:
+            return False
+        training["checkpoint"] = saved
+        self.record("checkpoint", cycle=training["cycle"], sha256=saved["sha256"], **details)
+        self.keep_training_result(training, reason)
+        return True
+
+    def count_rebuild(self, training):
+        """Charge one rebuild of the round, shared across phases and heads.
+        False (and the result kept) once the round's rebuilds are used."""
+        rebuilds = training.get("rebuilds", 0)
+        if rebuilds >= self.config["commit_attempts"]:
+            self.keep_training_result(training, "the local check could not keep up with the checked point")
+            return False
+        training["rebuilds"] = rebuilds + 1
+        self.save()
+        return True
+
+    def keep_training_result(self, training, reason):
+        """Keep a completed attempt refused for a reason other than its quality.
+
+        Its payload, plan, inputs and review stay pinned in the training slot
+        (never pruned); jobs and gate of the old point are dropped and the
+        same result is rebuilt and checked at the current head after
+        min(3600, poll x 2^(n-1)) seconds. Nothing counts as a tried method."""
+        kept = training.get("kept", 0) + 1
+        for key in ("build_job", "check_job", "gate_binding", "rebuilds", "build_point", "built_at",
+                    "build_dispatch", "check_dispatch"):
+            training.pop(key, None)
+        delay = min(3600, self.config["poll_seconds"] * 2 ** min(16, kept - 1))
+        training.update(phase="kept", kept=kept, kept_reason=reason, kept_until=self.clock() + delay, pid=None)
+        self.record("kept", cycle=training["cycle"], reason=reason, attempt=kept,
+                    next="The same result is rebuilt and checked at the current head.")
+        self.save()
+
+    def start_compact(self, training, reason):
+        """One checkpoint-only compact export per trained delta after a confirmed size refusal.
+
+        The attempt is unsigned by construction. A second refusal, a
+        result without a saved checkpoint or a moved parent (whose
+        intervening activity the loop cannot yet authenticate) keeps the
+        result under the ordinary nonquality rules instead."""
+        compact = training.get("compact")
+        if compact and compact.get("state") == "running" and compact.get("args"):
+            # The journaled pass was stopped before it finished: resume that same request.
+            training["phase"] = "compacting"
+            self.save()
+            self.launch(training, compact["args"], "reexport")
+            return
+        if compact:
+            self.keep_training_result(training, "the compact payload was also refused for its size")
+            return
+        local = store.read_json(attempt_output(training, "local-eval.json"), None) or {}
+        saved = local.get("checkpoint") if isinstance(local, dict) else None
+        if (not isinstance(saved, dict) or not isinstance(saved.get("path"), str)
+                or not all(inputs.hash_ok(saved.get(key)) for key in ("sha256", "original_sha256"))):
+            self.keep_training_result(training, reason + "; no saved checkpoint for a compact export")
+            return
+        if not nodes.same_point(self.head, training["point"]):
+            self.keep_training_result(training, reason + "; a compact export at a moved parent needs "
+                                      "checked intervening activity")
+            return
+        rejected = training["payload"]
+        training["compact"] = {"rejected": rejected, "state": "running"}
+        budget = os.path.join(training["dir"], "compact-budget.json")
+        caps = self.attempt_caps(training)
+        store.write_json(budget, {"seconds": caps["seconds"], "steps": caps["steps"], "memory_gb": caps["memory_gb"]})
+        args = ["reexport", "--node", self.config["data"], "--checkpoint", saved["path"],
+                "--checkpoint-sha256", saved["sha256"], "--original-sha256", saved["original_sha256"],
+                "--rejected-id", rejected["id"], "--rejected-bytes", str(rejected["bytes"]),
+                "--application-inspection", os.path.join(training["dir"], "inspection.json"),
+                "--budget", budget, "--seq-len", str(self.config["evaluate_seq_len"]),
+                "--windows", str(self.config["evaluate_windows"]), "--out", os.path.join(training["dir"], "compact")]
+        training["compact"]["args"] = args
+        training["phase"] = "compacting"
+        # Journal the single pass before it starts; a restart resumes this same request.
+        self.save()
+        self.record("compact", cycle=training["cycle"], rejected=rejected["id"], reason=reason)
+        self.launch(training, args, "reexport")
+
+    def finish_compact(self, training, code):
+        if code:
+            self.cut_outputs(training, "reexport")
+            training["compact"]["state"] = "failed"
+            self.keep_training_result(training, "the compact export did not finish (exit %d)" % code)
+            return
+        result = store.read_json(os.path.join(training["dir"], "reexport.out"), None)
+        self.cut_outputs(training, "reexport")
+        rejected = training["compact"]["rejected"]
+        if (not isinstance(result, dict) or result.get("replaces") != rejected["id"]
+                or not inputs.hash_ok(result.get("payload")) or result["payload"] == rejected["id"]
+                or type(result.get("bytes")) is not int or not 0 < result["bytes"] < rejected["bytes"]):
+            raise ConfigError("the compact export is not a shorter replacement of the refused payload")
+        training["compact"]["state"] = "done"
+        training["output"] = "compact"
+        # Fresh build, exact check, evaluation and gate for the new bytes.
+        self.invalidate_comparison(training)
+        for key in ("payload", "stage", "build_job", "build_point", "built_at", "review_digest", "review_heldout"):
+            training.pop(key, None)
+        training["phase"] = "trained"
+        self.save()
+
+    def invalidate_comparison(self, training):
+        """Drop measurements of a parent that is no longer the head."""
+        for name in ("evaluate.out", "evaluate.err", "gate.json"):
+            try:
+                os.unlink(os.path.join(training["dir"], name))
+            except FileNotFoundError:
+                pass
+        for key in ("figures", "gate_passed", "comparison_valid", "gate_binding", "check_job"):
+            training.pop(key, None)
+
+    def start_application_inspection(self, training):
+        """Inspect the live parent under the capacity document read afresh at the head."""
+        pending = self.head.copy()
+        path, document = nodes.capacity_at(self, training, pending)
+        training["live_inspection"] = {"pending": pending}
+        training["phase"] = "reinspecting"
+        self.launch(training, ["inspect", "--node", self.config["data"], "--rules", document["rules"],
+                               "--limits", path], "application-inspect")
+        self.save()
+
+    def finish_application_inspection(self, training, code):
+        """Bind a fresh inspection of the live parent at the head it measured."""
+        path = os.path.join(training["dir"], "application-inspect.out")
+        inspection = store.read_json(path, None) if code == 0 else None
+        self.cut_outputs(training, "application-inspect")
+        pending = (training.get("live_inspection") or {}).get("pending")
+        source = inspection.get("source") if isinstance(inspection, dict) else None
+        binding = source.get("binding") if isinstance(source, dict) else None
+        try:
+            # The returned binding must equal the document read at that head.
+            nodes.checked_inspection(self, training, inspection, pending)
+            current = True
+        except (KeyError, TypeError, ValueError, nodes.NodeError):
+            current = False
+        if (not current or not isinstance(binding, dict) or not nodes.same_point(source.get("head"), pending)
+                or binding.get("rules", source.get("rules")) != training["parent"]["rules"]):
+            training.pop("live_inspection", None)
+            raise ConfigError("the live parent inspection is unavailable or lacks a current binding")
+        saved = os.path.join(training["dir"], "application-inspection.json")
+        store.write_json(saved, inspection)
+        training["live_inspection"] = {"point": pending, "path": saved}
+        training["phase"] = "prebuild"
+        self.save()
+
+    def advance_teacher_attempt(self, training, phase, busy):
+        if busy and phase in ("trained", "prebuild", "kept"):
+            return
+        try:
+            if phase == "kept":
+                if self.clock() < training["kept_until"]:
+                    return
+                if not os.path.isfile(attempt_output(training, "edit-payload.nbe")):
+                    # A pinned checkpoint without an export waits for export
+                    # recovery; it is never retrained or pruned.
+                    self.keep_training_result(training, training.get("kept_reason") or "the export is missing")
+                    return
+                training["phase"] = phase = "trained"
+            if not self.recover_dispatch(training):
+                return
+            if "build_job" not in training and phase in ("prebuild", "checking"):
+                training["phase"] = phase = "trained"
+            if phase == "trained":
+                grant = self.current_teacher_binding(training)
+                retry = self.state.get("retry") or {}
+                if retry.get("binding") == training["retry_binding"] and retry.get("failed_payloads"):
+                    _, raw = self.candidate_payload(training)
+                    if payload_id(raw) in retry["failed_payloads"]:
+                        self.finish_training(training, "no-gain", "the payload already failed this gate")
+                        return
+                if "build_job" not in training or not nodes.same_point(self.head, training.get("build_point")):
+                    if "build_job" in training and not self.count_rebuild(training):
+                        return
+                    self.start_teacher_build(training, grant)
+                training["phase"] = "prebuild"
+                return
+            if phase == "prebuild":
+                self.set_state("evaluating")
+                if not nodes.same_point(self.head, training["build_point"]):
+                    if self.count_rebuild(training):
+                        self.start_teacher_build(training, self.current_teacher_binding(training))
+                    return
+                # The local check holds admission during verification. The
+                # trainer's comparison first needs its checked model read.
+                if not self.teacher_build_complete(training):
+                    return
+                if not nodes.same_point(self.head, training["point"]) and not nodes.same_point(
+                        (training.get("live_inspection") or {}).get("point"), self.head):
+                    # A moved parent is measured afresh: the same bytes on the live weights.
+                    self.start_application_inspection(training)
+                    return
+                # The operator's memory cap and the reserved evaluation time;
+                # the trainer intersects both with the checked live terms.
+                budget = os.path.join(training["dir"], "evaluate-budget.json")
+                store.write_json(budget, self.evaluation_budget())
+                args = ["evaluate", "--node", self.config["data"], "--payload",
+                        attempt_output(training, "edit-payload.nbe"), "--heldout", self.config["heldout"],
+                        "--seq-len", str(self.config["evaluate_seq_len"]), "--windows",
+                        str(self.config["evaluate_windows"]), "--no-exact",
+                        "--inspection", os.path.join(training["dir"], "inspection.json"), "--budget", budget]
+                device = training["plan"]["hyper"].get("device")
+                if device:
+                    args.extend(("--device", device))
+                if training.get("export"):
+                    args.extend(("--model-dir", training["export"]["path"]))
+                if nodes.same_point((training.get("live_inspection") or {}).get("point"), self.head):
+                    args.extend(("--application-inspection", training["live_inspection"]["path"]))
+                training["phase"] = "evaluating"
+                self.launch(training, args, "evaluate")
+                return
+            if phase == "compacting":
+                if not training.get("pid"):
+                    self.start_compact(training, "the compact export resumes")
+                    return
+                code = self.poll(training)
+                if code is None:
+                    if self.running_seconds(training) > self.config["caps"]["seconds"]:
+                        self.end_process(training)
+                        training["compact"]["state"] = "failed"
+                        self.keep_training_result(training, "the compact export timed out")
+                    return
+                self.procs.pop(training["pid"], None)
+                training["pid"] = None
+                self.finish_compact(training, code)
+                return
+            if phase == "reinspecting":
+                code = self.poll(training)
+                if code is None:
+                    if self.running_seconds(training) > self.config["evaluate_reserve_seconds"]:
+                        self.end_process(training)
+                        self.finish_training(training, "out-of-budget", "the live parent inspection timed out")
+                    return
+                self.procs.pop(training["pid"], None)
+                training["pid"] = None
+                self.finish_application_inspection(training, code)
+                return
+            if phase == "evaluating":
+                code = self.poll(training)
+                if code is None:
+                    if self.running_seconds(training) > self.config["evaluate_reserve_seconds"]:
+                        self.end_process(training)
+                        self.keep_training_result(training, "the teacher evaluation did not finish in its reserve")
+                    return
+                self.procs.pop(training["pid"], None)
+                training["pid"] = None
+                if code:
+                    self.cut_outputs(training, "evaluate")
+                    self.finish_training(training, TRAINER_EXIT.get(code, "failed"), "the teacher evaluation failed")
+                    return
+                training["phase"] = "checking"
+            if not nodes.same_point(self.head, training["build_point"]):
+                if self.count_rebuild(training):
+                    # The comparison measured the old parent: repeat the build, the
+                    # exact check and the evaluation at the new point.
+                    self.invalidate_comparison(training)
+                    self.start_teacher_build(training, self.current_teacher_binding(training))
+                    training["phase"] = "prebuild"
+                return
+            if "check_job" not in training:
+                self.request_teacher_check(training)
+                return
+            verdict = self.teacher_verdict(training)
+            if verdict is None:
+                return
+            self.current_teacher_binding(training)
+            passed, reasons = self.teacher_gate(training, verdict)
+            if not passed:
+                self.finish_training(training, "gate-failed", ". ".join(reasons))
+                return
+            self.adjust_growth_scale(training, "the grown candidate passed the gate")
+            training["local_check_passed"] = True
+            training["phase"] = "prepare"
+            training.setdefault("ready_at", self.clock())
+            self.state["submission"] = training
+            self.state["training"] = None
+            self.state.pop("retry", None)
+            self.save()
+        except KeepResult as kept:
+            self.keep_training_result(training, str(kept))
+        except SizeRefusal as error:
+            self.start_compact(training, str(error))
+        except plans.PlanError as error:
+            self.finish_training(training, "no-gain", str(error))
+        except (ConfigError, ValueError, OSError, TypeError, KeyError) as error:
+            message = str(error) if isinstance(error, ConfigError) else "the teacher build or evaluation evidence is invalid"
+            self.finish_training(training, "refused", message)
+        except nodes.NodeError as error:
+            # A failed read or job leaves the completed result in place.
+            self.note_permission(error)
+            if error.code not in READ_RETRY:
+                self.keep_training_result(training, "the build or local check did not complete (%s)" % error.code)
+
     def cut_outputs(self, training, name):
         for suffix in ("out", "err"):
             store.keep_tail(os.path.join(training["dir"], "%s.%s" % (name, suffix)),
@@ -1320,8 +2864,9 @@ class Daemon:
             "time": int(self.clock() * 1000), "cycle": item.get("cycle"),
             "trial": ({"anchor": deadline["anchor"], "start": int(deadline["start"]),
                        "last": int(deadline["last"])} if deadline else None),
-            "method": plan.get("method"), "data": plan.get("data"), "rationale": plan.get("rationale"),
+            "method": plan.get("method"), "data": plan.get("data"), "rationale": None if self.teacher else plan.get("rationale"),
             "model_size": item.get("model_size"), "gate_passed": item.get("gate_passed"),
+            "comparison_valid": item.get("comparison_valid", False),
             "mix_method": item.get("mix_method", plan.get("method")),
             "plan_source": item.get("plan_source"),
             "steering_model": (item.get("steering") or {}).get("model"),
@@ -1333,13 +2878,36 @@ class Daemon:
             "fees": network.get("fees") if network.get("fees") is not None else item.get("fee"),
             "commit": item.get("commit"),
             "outcome": item.get("outcome"),
+            "next": item.get("next_step") or NEXT_STEPS.get(item.get("outcome")),
+            **({"kept": item["kept"]} if item.get("kept") else {}),
             **({"growth": plan["growth"]} if "growth" in plan else {}),
         }
 
     def finish_training(self, training, outcome, why):
         training["outcome"] = outcome
+        if self.teacher and training.get("retry_binding") and outcome in (
+                "no-gain", "gate-failed", "refused", "out-of-budget", "failed"):
+            binding = training["retry_binding"]
+            retry = self.state.get("retry")
+            if not retry or retry["binding"] != binding:
+                retry = self.state["retry"] = {"binding": binding, "tried": [], "passes": 0}
+            if outcome == "gate-failed" and training.get("payload"):
+                failed = retry.setdefault("failed_payloads", [])
+                ident = training["payload"]["id"]
+                if ident not in failed:
+                    failed.append(ident)
+                    del failed[:-HISTORY_LINES]
+            method = (training.get("plan") or {}).get("method")
+            if method and method not in retry["tried"]:
+                retry["tried"].append(method)
+            methods = plans.round_methods(training.get("eligible", []), None,
+                                          grow_blocked=bool(training.get("grow_blocked")))
+            if not method or set(methods) <= set(retry["tried"]):
+                retry["tried"] = []
+                retry["passes"] = min(16, retry["passes"] + 1)
+                retry["next_at"] = self.clock() + min(3600, self.config["poll_seconds"] * 2 ** (retry["passes"] - 1))
         self.append_history(self.history_entry(training, False, why))
-        self.record("finish", cycle=training["cycle"], outcome=outcome, why=why)
+        self.record("finish", cycle=training["cycle"], outcome=outcome, why=why, next=NEXT_STEPS.get(outcome))
         self.state["training"] = None
         self.save()
         self.prune()
@@ -1370,7 +2938,7 @@ class Daemon:
                 "expiry": str(self.config["budget_expiry"]), "fee_cap": str((1 << 128) - 1),
                 "spend_cap": "0"}
 
-    def node_signed_calls(self, submission, prepared):
+    def node_signed_calls(self, submission, prepared, grant=None):
         """The work commit arguments of a commitment the node signed."""
         commit = prepared.get("commit") or {}
         if not prepared.get("authority") or not commit.get("id"):
@@ -1378,6 +2946,11 @@ class Daemon:
         calls = {"commit": commit["id"], "commit_ref": commit, "prepared": prepared["prepared"],
                  "authority": prepared["authority"], "register_by": prepared["register_by"],
                  "budget": self.filing_budget(prepared["author"])}
+        if grant is not None:
+            if (commit.get("type") != "Commitment" or not inputs.hash_ok(commit["id"])
+                    or nodes.number(commit["bytes"]) <= 0 or not inputs.hash_ok(prepared["prepared"])):
+                raise ConfigError("the node did not return a signed commitment reference")
+            calls["budget"].update(expiry=str(grant["expiry"]), fee_cap=str(grant["fees"]))
         store.write_json(os.path.join(submission["dir"], "calls-commit.json"), calls)
         return calls
 
@@ -1419,6 +2992,8 @@ class Daemon:
             grants = [g for g in policy.get("grants", []) if g.get("principal") == self.config["principal"]]
             if len(grants) != 1:
                 raise RuntimeError("training/policy.json needs exactly one grant for the principal")
+            if grants[0].get("teacher_build") is not None:
+                raise RuntimeError("an installed teacher grant requires teacher provisioning")
             grants[0]["build_payload"] = list(bytes.fromhex(ident))
             store.write_json(policy_path, policy)
         else:
@@ -1428,32 +3003,539 @@ class Daemon:
                 raise RuntimeError("the provision command exited %d" % done.returncode)
         return ident
 
-    def agent_json(self):
+    def work_approval(self):
+        principal = self.node.call("node", "principal")
+        approval = principal.get("work_approval")
+        if (principal.get("principal") != self.config["principal"]
+                or principal.get("work_account") != job_account(self.config["principal"])
+                or not isinstance(approval, dict) or nodes.number(approval["height"]) != self.head["height"]
+                or nodes.number(approval["expiry"]) <= self.head["height"]
+                or nodes.number(approval["requests_remaining"]) <= 0
+                or nodes.number(approval["device_millis_remaining"]) <= 0):
+            raise ConfigError("the standalone node does not report usable dedicated work authority")
+        return approval
+
+    def agent_json(self, item=None, grant=None):
         account = job_account(self.config["principal"])
-        # Size the request from the node's remaining work allowance: refuse only
-        # when the person's approved requests are used up, and otherwise send
-        # the largest count so that the node applies the person's ceiling alone.
-        try:
-            approval = self.node.call("node", "principal").get("work_approval")
-        except nodes.NodeError:
-            approval = None
-        if approval is not None and int(approval.get("requests_remaining", 1)) < 1:
-            raise RuntimeError("the approved work requests are used up: the owner raises them in the grant")
+        if grant is not None:
+            self.work_approval()
+        else:
+            try:
+                approval = self.node.call("node", "principal").get("work_approval")
+            except nodes.NodeError as error:
+                if self.note_permission(error):
+                    raise
+                approval = None
+            if approval is not None and int(approval.get("requests_remaining", 1)) < 1:
+                raise RuntimeError("the approved work requests are used up: the owner raises them in the grant")
         budget = {"account": account, "key_id": 0, "requests": 4294967295,
                   "expiry": str(self.config["budget_expiry"]), "fee_cap": "0", "spend_cap": "0"}
-        return json.dumps({"source": {"head": True}, "profile": "inert", "budget": budget, "signals": 0},
+        profile = "inert"
+        if grant is not None:
+            profile = "teacher-v1-" + item["payload"]["id"]
+            budget["expiry"] = str(grant["expiry"])
+        return json.dumps({"source": {"head": True}, "profile": profile, "budget": budget, "signals": 0},
                           separators=(",", ":"))
 
     def finish_submission(self, submission, submitted, why, verdict=None, network=None, outcome=None):
         submission["outcome"] = outcome or ("missed" if submitted else "not-registered")
-        if outcome == "landed" and not submission.get("local_check_passed"):
-            self.adjust_growth_scale(submission, "the grown candidate landed")
         self.append_history(self.history_entry(submission, submitted, why, verdict, network))
         self.record("verdict", cycle=submission["cycle"], outcome=submission["outcome"], verdict=verdict,
-                    why=why, network=network or {})
+                    why=why, network=network or {}, next=NEXT_STEPS.get(submission["outcome"]))
         self.state["submission"] = None
         self.save()
         self.prune()
+
+    def keep_teacher_result(self, item, reason, signed=False, archive="unregistered"):
+        """Keep a checked result refused for a reason other than its quality.
+
+        The payload, plan, inputs and review stay. Every job, gate and
+        preparation of the old head is dropped, so the result is rebuilt and
+        rechecked at the current head and then filed again. SIGNED marks a
+        commitment that is definitively unregistered (window closed with a
+        checked absence) or closed without acceptance: its saved handoff
+        moves aside under ARCHIVE, never resent. The retry waits
+        min(3600, poll x 2^(n-1)) seconds for the n-th keep, and only the
+        round's call limits and readiness clock renew."""
+        kept = item.get("kept", 0) + 1
+        if signed:
+            for name in ("calls-commit.json", "prepared.json", "receipt.json"):
+                path = os.path.join(item["dir"], name)
+                if os.path.exists(path):
+                    os.replace(path, os.path.join(item["dir"], "%s.%s-%d" % (name, archive, kept)))
+        for key in ("build_job", "check_job", "gate_binding", "commit", "register_by", "deadline",
+                    "commit_attempts", "rebuilds", "preparation_wait_point", "build_point", "built_at",
+                    "preparations", "ready_at", "intent", "sign_refusal", "receipt", "reveals", "window_missed",
+                    "notices", "build_dispatch", "check_dispatch", "burn", "fee", "send_after", "reveal_after"):
+            item.pop(key, None)
+        delay = min(3600, self.config["poll_seconds"] * 2 ** min(16, kept - 1))
+        item.update(phase="prepare", kept=kept, kept_reason=reason, kept_until=self.clock() + delay)
+        self.record("kept", cycle=item["cycle"], reason=reason, attempt=kept,
+                    next="The same result is rebuilt and checked at the current head, then filed again.")
+        self.save()
+
+    def filing_notice(self, item, phase, code):
+        notices = item.setdefault("notices", [])
+        key = phase + "/" + code
+        if key not in notices:
+            notices.append(key)
+            del notices[:-32]
+            self.record("filing-wait", cycle=item["cycle"], phase=phase, code=code)
+
+    def signing_ref(self, item):
+        return nodes.Node.ref("EditPayload", item["payload"]["id"], item["payload"]["bytes"])
+
+    def checked_preparation(self, item, prepared, grant, point):
+        """The deadline and register_by of a signed preparation that matches
+        the saved intent, or ConfigError."""
+        deadline = prepared["deadline"]
+        end = nodes.number(prepared["register_by"])
+        if (not nodes.same_point(prepared.get("at"), point) or prepared.get("rebase") is not False
+                or prepared.get("payload") != item["payload"]["id"]
+                or nodes.number(prepared.get("payload_bytes")) != item["payload"]["bytes"]
+                or prepared.get("author") != grant["account"] or prepared.get("payer") != grant["account"]
+                or not nodes.number(point["height"]) < end < nodes.number(deadline["first"]) < nodes.number(deadline["last"])
+                or grant["expiry"] < nodes.number(deadline["last"])):
+            raise ConfigError("the node returned inconsistent signed preparation terms")
+        return deadline, end
+
+    def adopt_signed(self, item, prepared, grant):
+        """Persist a signed preparation that matches the saved intent."""
+        intent = item.get("intent") or {"point": (item.get("gate_binding") or {}).get("point")}
+        deadline, end = self.checked_preparation(item, prepared, grant, intent["point"])
+        saved = {key: value for key, value in prepared.items() if key != "filing"}
+        store.write_json(os.path.join(item["dir"], "prepared.json"), {"ok": True, "data": saved})
+        calls = self.node_signed_calls(item, saved, grant=grant)
+        item.update(phase="signed", deadline=deadline, register_by=end, commit=calls["commit"])
+        item.pop("sign_refusal", None)
+        self.save()
+        self.record("signed", cycle=item["cycle"], commit=calls["commit"], register_by=end)
+
+    def recover_signing(self, item, grant):
+        """A signing call whose outcome is open: only the non-signing lookup
+        decides whether the node signed, and no second signing call is made
+        until it proves the intent unsigned."""
+        calls = store.read_json(os.path.join(item["dir"], "calls-commit.json"), None)
+        prepared = store.read_json(os.path.join(item["dir"], "prepared.json"), None)
+        if calls and prepared:
+            # The signed handoff reached disk before the journal was updated.
+            prepared = prepared["data"]
+            item.update(phase="signed", commit=calls["commit"], deadline=prepared["deadline"],
+                        register_by=nodes.number(prepared["register_by"]))
+            self.save()
+            return
+        try:
+            prepared = self.node.commit_prepare(self.signing_ref(item), recover=True)
+        except nodes.NodeError as error:
+            if error.code != "not-found":
+                self.filing_notice(item, "prepare-signing", error.code)
+                return
+            # No saved intent for this payload: the preparation never signed.
+            refused = item.pop("sign_refusal", None)
+            item["phase"] = "prepare"
+            if refused in SIGN_WAIT:
+                item["preparation_wait_point"] = self.head.copy()
+            self.record("unsigned", cycle=item["cycle"], code=refused)
+            self.save()
+            return
+        if not isinstance(prepared, dict):
+            self.filing_notice(item, "prepare-signing", "malformed recovery")
+            return
+        self.adopt_signed(item, prepared, grant)
+
+    def recovery_state(self, item):
+        """The node's FilingRecovery of the signed record, or None if unknown."""
+        try:
+            prepared = self.node.commit_prepare(self.signing_ref(item), recover=True)
+        except nodes.NodeError as error:
+            self.filing_notice(item, item["phase"], "recovery " + error.code)
+            return None
+        filing = prepared.get("filing") if isinstance(prepared, dict) else None
+        commit = prepared.get("commit") if isinstance(prepared, dict) else None
+        if (not isinstance(filing, dict) or not isinstance(commit, dict) or commit.get("id") != item["commit"]
+                or not isinstance(filing.get("state"), str) or not isinstance(filing.get("queue_absent"), bool)
+                or not isinstance(filing.get("retry_remaining"), bool)):
+            self.filing_notice(item, item["phase"], "unverified recovery")
+            return None
+        return filing
+
+    def resend_allowed(self, item, filing):
+        """One identical resend in total, within the configured send count,
+        and only on the node's proof that the record is not held, queued or
+        included: a provably unsent record, or a node-authorized timeout."""
+        if item.get("commit_attempts", 0) >= min(2, self.config["commit_attempts"]):
+            return False
+        if filing["state"] == "signed-unsent":
+            return filing["queue_absent"] and filing.get("carried_at") is None
+        return (filing["state"] == "timed-out" and filing["queue_absent"] and filing["retry_remaining"]
+                and filing.get("carried_at") is None)
+
+    def retry_wait(self, count):
+        """min(3600, poll x 2^(i-1)) seconds before retry number COUNT."""
+        return min(3600, self.config["poll_seconds"] * 2 ** min(16, max(0, count - 1)))
+
+    def gate_current(self, item):
+        """True if the recorded gate pass measured the current checked point."""
+        saved = item.get("gate_binding") or {}
+        return (bool(saved) and nodes.same_point(saved.get("point"), self.head)
+                and saved.get("build_job") == item.get("build_job") and saved.get("check_job") == item.get("check_job"))
+
+    def teacher_send(self, item, grant):
+        """Send the signed record: the first send, or one proven identical resend."""
+        if self.adopt_filed(item):
+            return
+        if item.get("commit_attempts", 0):
+            if self.clock() < item.get("send_after", 0):
+                return
+            filing = self.recovery_state(item)
+            if filing is None:
+                return
+            if not self.resend_allowed(item, filing):
+                # Held, queued, included or not provably absent: observe only.
+                item["phase"] = "filed"
+                self.save()
+                return
+        if self.head["height"] + 1 > item["register_by"]:
+            item["phase"] = "filed"
+            self.save()
+            return
+        if not self.gate_current(item):
+            # The pass measured an earlier point: the same signed bytes need a
+            # fresh build and pass at this point before any send.
+            if item.get("rebuilds", 0) >= self.config["commit_attempts"]:
+                self.filing_notice(item, "signed", "rebuild limit before sending")
+                item["phase"] = "filed"
+                self.save()
+                return
+            item["rebuilds"] = item.get("rebuilds", 0) + 1
+            self.start_teacher_build(item, grant)
+            item["phase"] = "signed-check"
+            self.save()
+            return
+        calls = store.read_json(os.path.join(item["dir"], "calls-commit.json"))
+        item["commit_attempts"] = item.get("commit_attempts", 0) + 1
+        self.save()
+        try:
+            receipt = self.node.commit(json.dumps(calls["commit_ref"], separators=(",", ":")),
+                                       json.dumps(calls["budget"], separators=(",", ":")),
+                                       calls["prepared"], calls["authority"])
+        except nodes.NodeError as error:
+            # Whatever the code, the signed handoff stays: only the recovery
+            # lookup can prove non-delivery, and a resend waits its turn.
+            item["send_after"] = self.clock() + self.retry_wait(item["commit_attempts"])
+            self.filing_notice(item, "signed", error.code)
+            self.save()
+            return
+        try:
+            matches = (isinstance(receipt, dict) and receipt.get("id") == item["commit"]
+                       and nodes.number(receipt.get("register_by")) == item["register_by"])
+        except ValueError:
+            matches = False
+        item["phase"] = "filed"
+        if not matches:
+            # An inconsistent receipt is an uncertain send: observe it.
+            self.filing_notice(item, "signed", "receipt mismatch")
+            self.save()
+            return
+        store.write_json(os.path.join(item["dir"], "receipt.json"), receipt)
+        item["receipt"] = receipt
+        self.save()
+        self.record("filed", cycle=item["cycle"], commit=item["commit"])
+
+    def advance_teacher_filing(self, item):
+        if item.get("kept_until") and self.clock() < item["kept_until"] and item["phase"] == "prepare":
+            return
+        phase = item["phase"]
+        try:
+            if phase in TEACHER_RELEASE:
+                if phase == "filed":
+                    self.teacher_filed(item)
+                else:
+                    self.advance_teacher_release(item)
+                return
+            grant = self.current_teacher_binding(item) if phase != "prepare-signing" else self.teacher_grant()
+            if phase == "prepare-signing":
+                if grant is None:
+                    self.filing_notice(item, phase, "no training grant")
+                    return
+                self.recover_signing(item, grant)
+                return
+            if not self.recover_dispatch(item):
+                return
+            signed = phase in ("signed", "signed-check")
+            if self.is_stopped() and not (signed and item.get("commit_attempts", 0)):
+                self.finish_submission(item, False, "training service stopped before registration",
+                                       outcome="interrupted")
+                return
+            if self.is_stopped():
+                item["phase"] = "filed"
+                self.save()
+                return
+            if signed and self.head["height"] + 1 > item["register_by"]:
+                item["phase"] = "filed"
+                self.save()
+                return
+            if phase == "signed":
+                self.teacher_send(item, grant)
+                return
+            if not signed:
+                started = item.setdefault("ready_at", self.clock())
+                if self.clock() - started > self.config["max_ready_seconds"]:
+                    self.keep_teacher_result(item, "the result stayed unfiled for the readiness limit")
+                    return
+            if not nodes.same_point(self.head, item.get("build_point")):
+                if item.get("rebuilds", 0) >= self.config["commit_attempts"]:
+                    if signed:
+                        self.filing_notice(item, phase, "rebuild limit before sending")
+                        item["phase"] = "filed"
+                        self.save()
+                        return
+                    self.keep_teacher_result(item, "the checked point kept changing before filing")
+                    return
+                item["rebuilds"] = item.get("rebuilds", 0) + 1
+                self.start_teacher_build(item, grant)
+                item["phase"] = "signed-check" if signed else "review-check"
+                self.save()
+                return
+            if phase in ("review-check", "signed-check"):
+                if "check_job" not in item:
+                    self.request_teacher_check(item)
+                    return
+                verdict = self.teacher_verdict(item)
+                if verdict is None:
+                    return
+                passed, reasons = self.teacher_gate(item, verdict)
+                if not passed:
+                    if signed and item.get("commit_attempts", 0):
+                        item["phase"] = "filed"
+                        self.save()
+                        return
+                    if item.get("comparison_valid") and not item.get("linked"):
+                        # A completed comparison failed on the live parent:
+                        # one linked strict run of the same plan follows.
+                        self.state["linked"] = {"origin_cycle": item["cycle"], "plan": item["plan"],
+                                                "plan_source": item.get("plan_source"),
+                                                "steering": item.get("steering"), "mix_method": item.get("mix_method")}
+                        item["next_step"] = "Retry training once on the current parent."
+                        self.record("linked-queued", cycle=item["cycle"])
+                    self.finish_submission(item, False, ". ".join(reasons), outcome="gate-failed")
+                    return
+                item["phase"] = "signed" if signed else "prepare"
+                self.save()
+                return
+            if nodes.same_point(self.head, item.get("preparation_wait_point")):
+                return
+            saved = store.read_json(os.path.join(item["dir"], "gate.json"), None)
+            if (not saved or saved != item.get("gate_binding") or saved["build_job"] != item["build_job"]
+                    or saved["check_job"] != item["check_job"] or saved["payload"] != item["payload"]
+                    or saved["benchmark"] != item["benchmark"] or saved["authority"] != self.grant_binding(grant)
+                    or saved["configuration"] != self.effective_configuration()):
+                # The pass does not bind this build: rebuild and check again.
+                raise KeepResult("the recorded gate pass does not match the current build")
+            if not nodes.same_point(saved["point"], self.node.head()) or self.teacher_verdict(item) is None:
+                # The head moved since this poll's read: the next poll rebuilds.
+                return
+            prepared_count = item.get("preparations", 0)
+            if prepared_count >= self.config["commit_attempts"]:
+                self.keep_teacher_result(item, "the preparation limit of this round was reached")
+                return
+            # Journal the exact intent and count the call before dispatch.
+            item["preparations"] = prepared_count + 1
+            item["intent"] = {"point": saved["point"], "payload": item["payload"],
+                              "gate": evidence.digest(evidence.compact(saved)), "preparation": prepared_count + 1}
+            item["phase"] = "prepare-signing"
+            self.save()
+            try:
+                prepared = self.node.commit_prepare(self.signing_ref(item), sign=True)
+            except nodes.NodeError as error:
+                # Any refusal is reconciled through the non-signing lookup
+                # before another signing call.
+                item["sign_refusal"] = error.code
+                self.filing_notice(item, "prepare-signing", error.code)
+                self.save()
+                return
+            if not isinstance(prepared, dict):
+                self.filing_notice(item, "prepare-signing", "malformed preparation")
+                return
+            self.adopt_signed(item, prepared, grant)
+        except nodes.NodeError as error:
+            self.filing_notice(item, item["phase"], error.code)
+        except KeepResult as kept:
+            if item["phase"] in ("signed", "signed-check") and item.get("commit_attempts", 0):
+                item["phase"] = "filed"
+                self.save()
+            else:
+                self.keep_teacher_result(item, str(kept), signed=item["phase"] in ("signed", "signed-check"),
+                                         archive="unsent")
+        except (RuntimeError, ValueError, OSError, KeyError, TypeError) as error:
+            reason = str(error) if isinstance(error, ConfigError) else "the filing evidence was invalid"
+            current = item["phase"]
+            if current in ("prepare-signing",) + TEACHER_RELEASE:
+                # The signing outcome or a possible registration is open: keep observing.
+                self.filing_notice(item, current, "invalid evidence")
+            elif current in ("signed", "signed-check"):
+                if item.get("commit_attempts", 0):
+                    item["phase"] = "filed"
+                    self.save()
+                else:
+                    self.filing_notice(item, current, "invalid evidence")
+                    self.keep_teacher_result(item, reason, signed=True, archive="unsent")
+            elif isinstance(error, ConfigError):
+                # Changed authority, configuration or frozen inputs end this filing.
+                self.finish_submission(item, False, reason, outcome="not-registered")
+            else:
+                # Missing or invalid local evidence never ends reuse.
+                self.keep_teacher_result(item, reason)
+
+    def teacher_filed(self, item):
+        """A possibly sent record: observe it until the node's records settle it."""
+        self.set_state("submitted")
+        height = self.head["height"]
+        status = None
+        try:
+            status = self.node.release_status(item["commit"])
+        except nodes.NodeError as error:
+            self.filing_notice(item, "filed", error.code)
+        if status is not None:
+            registration = status.get("registration") if isinstance(status, dict) else None
+            if not isinstance(registration, dict) or registration.get("commit") != item["commit"]:
+                self.filing_notice(item, "filed", "release status names another commitment")
+                return
+            registered = gate.integer_value(registration.get("registered"))
+            if registered:
+                item["phase"] = "registered"
+                item["burn"] = registration.get("burn")
+                item["fee"] = status.get("fee")
+                self.save()
+                self.record("registered", cycle=item["cycle"], height=registered)
+                return
+        if height + 1 <= item["register_by"]:
+            # Registration can still occur: absence proves nothing, and only
+            # the node's proof permits the one identical resend.
+            if (item.get("commit_attempts", 0) < min(2, self.config["commit_attempts"])
+                    and self.clock() >= item.get("send_after", 0)):
+                filing = self.recovery_state(item)
+                if filing is not None and self.resend_allowed(item, filing):
+                    item["phase"] = "signed"
+                    self.save()
+            return
+        filing = self.recovery_state(item)
+        closed = filing is not None and (
+            (filing["state"] in ("signed-unsent", "timed-out") and filing["queue_absent"]
+             and filing.get("carried_at") is None)
+            or (filing["state"] == "skipped" and filing.get("carried_at") is not None))
+        if not closed:
+            if height > item["register_by"] + self.config["verdict_grace_blocks"]:
+                self.filing_notice(item, "filed", "registration unconfirmed past the grace period")
+            return
+        self.record("not-registered", cycle=item["cycle"], commit=item["commit"], state=filing["state"])
+        self.keep_teacher_result(item, "the registration window closed without the filing", signed=True)
+
+    def advance_teacher_release(self, item):
+        """A checked registration: open in window, never close on elapsed time."""
+        self.set_state("submitted")
+        height = self.head["height"]
+        deadline = item["deadline"]
+        first, last = nodes.number(deadline["first"]), nodes.number(deadline["last"])
+        try:
+            status = self.node.release_status(item["commit"])
+        except nodes.NodeError as error:
+            self.filing_notice(item, item["phase"], error.code)
+            if error.code in ("not-found", "wrong-branch", "stale-reference"):
+                # The registration left the selected branch: observe it as filed.
+                item["phase"] = "filed"
+                self.save()
+            return
+        registration = status.get("registration") if isinstance(status, dict) else None
+        label = status.get("phase") if isinstance(status, dict) else None
+        if (not isinstance(registration, dict) or registration.get("commit") != item["commit"]
+                or not gate.integer_value(registration.get("registered")) or not isinstance(label, str)):
+            self.filing_notice(item, item["phase"], "release status does not match the registration")
+            return
+        attempt, occupied = registration.get("attempt"), registration.get("occupied")
+        if label in TERMINAL_PHASES:
+            if attempt != label or occupied is not False:
+                self.filing_notice(item, item["phase"], "inconsistent terminal status")
+                return
+            self.teacher_terminal(item, status)
+            return
+        frozen = registration.get("deadline") if isinstance(registration.get("deadline"), dict) else {}
+        if (attempt != "live" or occupied is not True or not nodes.same_point(registration.get("at"), self.head)
+                or any(str(frozen.get(key)) != str(deadline[key]) for key in ("anchor", "start", "first", "last"))):
+            self.filing_notice(item, item["phase"], "unverified release status")
+            return
+        if height >= last:
+            # No opening is sent at or after last; the duty stays to a terminal status.
+            if not item.get("window_missed"):
+                item["window_missed"] = True
+                self.save()
+                self.record("opening-window-closed", cycle=item["cycle"], commit=item["commit"], height=height)
+            if height >= last + self.config["verdict_grace_blocks"]:
+                self.filing_notice(item, item["phase"], "no terminal status past the grace period")
+            return
+        if label == "opening-missing":
+            self.filing_notice(item, item["phase"], "opening-missing")
+            return
+        if label not in OPENING_PHASES:
+            if label == "stale-signals":
+                # Inconsistent signed terms: stop automatic release and flag them.
+                self.filing_notice(item, item["phase"], "stale-signals")
+            elif label not in WAITING_PHASES:
+                self.filing_notice(item, item["phase"], "unknown release phase")
+            return
+        latest = status.get("latest") if isinstance(status.get("latest"), dict) else None
+        if latest is not None and latest.get("current_input") is True:
+            # A matching disclosure: retry status only.
+            if item["phase"] != "revealed":
+                item["phase"] = "revealed"
+                self.save()
+            return
+        if item["phase"] == "revealed":
+            item["phase"] = "registered"
+        if height + 1 < first:
+            return
+        key = "%s/%s" % ((latest or {}).get("id"), (latest or {}).get("draw"))
+        reveals = item.setdefault("reveals", {})
+        if reveals.get(key, 0) >= self.config["commit_attempts"]:
+            self.filing_notice(item, item["phase"], "opening retries used for this draw")
+            return
+        if reveals.get(key) and self.clock() < item.get("reveal_after", 0):
+            return
+        reveals[key] = reveals.get(key, 0) + 1
+        item["reveal_after"] = self.clock() + self.retry_wait(reveals[key])
+        self.save()
+        filed = store.read_json(os.path.join(item["dir"], "calls-commit.json"))
+        try:
+            reply = self.node.reveal_commit(item["commit"], json.dumps(filed["budget"], separators=(",", ":")))
+        except nodes.NodeError as error:
+            self.filing_notice(item, "opened", error.code)
+            return
+        item["phase"] = "revealed"
+        self.save()
+        self.record("revealed", cycle=item["cycle"], opening=(reply or {}).get("id") if isinstance(reply, dict) else None)
+
+    def teacher_terminal(self, item, status):
+        """A terminal status of the registered filing. Only acceptance or a
+        measured quality failure ends reuse; any other closure keeps the
+        result for a fresh check after backoff."""
+        label = status["phase"]
+        network = self.network_result(item, status)
+        if label == "landed":
+            self.finish_submission(item, True, "accepted", verdict="accepted", network=network, outcome="landed")
+            return
+        reason, refusal = refusal_reason(status)
+        verdict = "cancelled" if label == "cancelled" else "forfeited"
+        if label == "forfeited" and refusal in QUALITY_REFUSALS:
+            if refusal in GROWTH_REFUSALS and (item.get("plan") or {}).get("method") == "grow":
+                self.adjust_growth_scale(item, plans.GROW_CHARGE_REFUSAL, refused=True)
+            self.finish_submission(item, True, reason, verdict=verdict, network=network, outcome="missed")
+            return
+        closed = {"commit": item["commit"], "verdict": verdict, "why": reason, "refusal": refusal,
+                  "burn": network.get("burn"), "fees": network.get("fees")}
+        item.setdefault("closed", []).append(closed)
+        del item["closed"][:-HISTORY_LINES]
+        self.record("closed", cycle=item["cycle"], **closed)
+        self.keep_teacher_result(item, reason, signed=True, archive="closed")
 
     def advance_submission(self):
         submission = self.state.get("submission")
@@ -1461,6 +3543,9 @@ class Daemon:
             return
         height = self.head["height"]
         phase = submission["phase"]
+        if self.teacher:
+            self.advance_teacher_filing(submission)
+            return
         if phase in ("build", "building", "prepare", "signed") and not self.control()["run"]:
             # Nothing is filed yet: a stop ends it. Filed commitments stay tracked.
             if phase == "signed" and self.adopt_filed(submission):
@@ -1535,6 +3620,7 @@ class Daemon:
                                         timeout=self.blocks_left(submission["register_by"], height))
                 submission["commit"] = calls["commit"]
                 submission["phase"] = "signed"
+                self.save()
                 self.record("signed", cycle=submission["cycle"], commit=calls["commit"],
                             start=prepared["deadline"]["start"], register_by=submission["register_by"])
                 phase = "signed"
@@ -1578,7 +3664,16 @@ class Daemon:
                 try:
                     status = self.node.release_status(submission["commit"])
                 except nodes.NodeError as error:
+                    if (self.teacher and error.code in ("not-found", "wrong-branch", "stale-reference")
+                            and height < submission["register_by"] and submission.get("commit_attempts", 0) < 2):
+                        submission["phase"] = "signed"
+                        self.save()
+                        return
                     if height > submission["register_by"] + self.config["verdict_grace_blocks"]:
+                        if self.teacher and error.code == "not-found":
+                            self.keep_teacher_result(submission, "the registration window closed without the filing",
+                                                     signed=True)
+                            return
                         self.finish_submission(submission, False, "no registration by height %d (%s)" % (
                             submission["register_by"], error.code), verdict="missed-window",
                             outcome="not-registered")
@@ -1598,9 +3693,27 @@ class Daemon:
             first, last = nodes.number(deadline["first"]), nodes.number(deadline["last"])
             if phase == "registered":
                 self.set_state("submitted")
+                if self.teacher:
+                    try:
+                        status = self.node.release_status(submission["commit"])
+                    except nodes.NodeError as error:
+                        self.filing_notice(submission, phase, error.code)
+                        if error.code in ("not-found", "wrong-branch", "stale-reference"):
+                            submission["phase"] = "filed"
+                        return
+                    tracked = status.get("registration") or {}
+                    if tracked.get("commit") not in (None, submission["commit"]):
+                        raise ConfigError("release status names another commitment")
+                    if (status.get("latest") or {}).get("current_input") is True:
+                        submission["phase"] = "revealed"
+                        return
                 if height < first - 1:
                     return
                 if height > last - 1:
+                    if self.teacher:
+                        self.filing_notice(submission, phase, "opening deadline passed")
+                        submission["phase"] = "revealed"
+                        return
                     self.finish_submission(submission, True, "the opening was not signed before %d" % (last - 1),
                                            verdict="missed-window", outcome="missed")
                     return
@@ -1642,6 +3755,16 @@ class Daemon:
                 return
             if phase == "revealed":
                 self.set_state("submitted")
+                if self.teacher and height < last:
+                    try:
+                        status = self.node.release_status(submission["commit"])
+                    except nodes.NodeError as error:
+                        if error.code in ("not-found", "wrong-branch", "stale-reference"):
+                            submission["phase"] = "filed"
+                        raise
+                    if status.get("phase") == "draw-changed" or (status.get("latest") or {}).get("current_input") is False:
+                        submission["phase"] = "registered"
+                    return
                 if height < last:
                     return
                 try:
@@ -1667,14 +3790,22 @@ class Daemon:
                     self.finish_submission(submission, True, "the opening is missing on chain",
                                            verdict="missed-window", network=network, outcome="missed")
                 elif final or (measured and not measured.get("accepted")):
-                    self.finish_submission(submission, True, measured.get("refusal") or canonical or "not accepted",
-                                           verdict="rejected", network=network, outcome="missed")
+                    reason, label = refusal_reason(status)
+                    if label in GROWTH_REFUSALS and submission.get("plan", {}).get("method") == "grow":
+                        self.adjust_growth_scale(submission, plans.GROW_CHARGE_REFUSAL, refused=True)
+                    self.finish_submission(submission, True, reason,
+                                           verdict="cancelled" if canonical == "cancelled" else "forfeited",
+                                           network=network, outcome="missed")
                 else:
                     self.finish_submission(submission, True, "no outcome by height %d (%s)" % (height, canonical),
                                            verdict="missed-window", network=network, outcome="missed")
                 return
         except nodes.NodeError as error:
-            self.record("node-error", cycle=submission["cycle"], phase=phase, code=error.code)
+            self.note_permission(error)
+            if self.teacher:
+                self.filing_notice(submission, phase, error.code)
+            else:
+                self.record("node-error", cycle=submission["cycle"], phase=phase, code=error.code)
         except (RuntimeError, OSError, KeyError, ValueError, TypeError) as error:
             self.record("submission-error", cycle=submission["cycle"], phase=phase, reason=str(error)[:300])
             if phase in ("build", "building", "prepare"):
@@ -1691,11 +3822,16 @@ class Daemon:
             return False
         try:
             status = self.node.release_status(calls["commit"])
-        except nodes.NodeError:
+        except nodes.NodeError as error:
+            self.note_permission(error)
             return False
         prepared = (store.read_json(os.path.join(submission["dir"], "prepared.json"), None) or {}).get("data")
         if not isinstance(status, dict) or not status.get("registration") or not isinstance(prepared, dict):
             return False
+        if self.teacher:
+            registration = status["registration"]
+            if registration.get("commit") != calls["commit"] or not gate.integer_value(registration.get("registered")):
+                return False
         submission["deadline"] = prepared["deadline"]
         submission["register_by"] = nodes.number(prepared["register_by"])
         submission["commit"] = calls["commit"]
@@ -1719,6 +3855,6 @@ class Daemon:
                     network["burn"] = metric.get("value")
                 elif name == "public.gain" and network["gain"] is None:
                     network["gain"] = metric.get("value")
-        except nodes.NodeError:
-            pass
+        except nodes.NodeError as error:
+            self.note_permission(error)
         return network

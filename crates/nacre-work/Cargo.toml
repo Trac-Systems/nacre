@@ -8,14 +8,14 @@ rust-version.workspace = true
 
 [dependencies]
 candle-core = { version = "=0.11.1", default-features = false }
-nacre-codec = { version = "0.0.12", path = "../nacre-codec" }
-nacre-edit = { version = "0.0.12", path = "../nacre-edit" }
-nacre-model = { version = "0.0.12", path = "../nacre-model" }
-nacre-scorer = { version = "0.0.12", path = "../nacre-scorer" }
-nacre-store = { version = "0.0.12", path = "../nacre-store" }
+nacre-codec = { version = "0.0.13", path = "../nacre-codec" }
+nacre-edit = { version = "0.0.13", path = "../nacre-edit" }
+nacre-model = { version = "0.0.13", path = "../nacre-model" }
+nacre-scorer = { version = "0.0.13", path = "../nacre-scorer" }
+nacre-store = { version = "0.0.13", path = "../nacre-store" }
 
 [lints]
 workspace = true
 
 [target.'cfg(windows)'.dependencies]
-nacre-host = { version = "0.0.12", path = "../nacre-host" }
+nacre-host = { version = "0.0.13", path = "../nacre-host" }

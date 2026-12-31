@@ -14,14 +14,14 @@ use nacre_codec::Hash;
 use nacre_exam::Public;
 use nacre_order::{
     CheckedWorkRequest, CheckedWorkTemplate,
-    node::{BranchSnapshot, Coordinator, Select},
+    node::{BranchSnapshot, Coordinator, ReadPin, Select},
 };
 
 use crate::{
     failure::Failure,
     mining::{
         host::{Activity, Fed, Feed, Host, Mined, Next, Runner, child_time},
-        lifecycle::WorkFailure,
+        lifecycle::{MiningSigner, WorkFailure},
         signer::{
             IDENTITY, LockedIdentity,
             backing::{GrantPin, HostSigner},
@@ -265,14 +265,25 @@ pub(super) fn check_threads(threads: u64) -> Result<u32, Code> {
     u32::try_from(threads).map_err(|_| Code::LimitExceeded)
 }
 
-/// Measurements of the current foreground runner. The rate ages out even
-/// if the runner has no recent work or exits without a final publication.
+/// Measurements of the current runner. The rate ages out even if the runner
+/// has no recent work or exits without a final publication. Without a rate
+/// the search is still being set up or its last sample is too old. That is
+/// not a rate of zero.
 #[derive(Default)]
-pub(super) struct Statistics(Mutex<Counters>, Orders);
+pub(super) struct Statistics(Mutex<Counters>, Orders, Mutex<Option<Producer>>);
+
+struct Producer {
+    payout: Hash,
+    grant: Option<Hash>,
+    key: Option<Vec<u8>>,
+}
+
+/// How long a measured rate describes the running search.
+const FRESH: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 struct Counters {
-    rate: Option<(std::time::Instant, u64)>,
+    rate: Option<(Instant, u64)>,
     stale: u64,
 }
 
@@ -283,13 +294,29 @@ impl Statistics {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    pub(super) fn values(&self) -> (Option<u64>, u64) {
+    pub(super) fn has_producer(&self) -> bool {
+        self.producer().is_some()
+    }
+
+    fn producer(&self) -> std::sync::MutexGuard<'_, Option<Producer>> {
+        self.2
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The rate measured within the last [`FRESH`] and the stale searches.
+    pub(super) fn values(&self, now: Instant) -> (Option<u64>, u64) {
         let stats = self.update();
         let rate = stats
             .rate
-            .filter(|(at, _)| at.elapsed().as_secs() < 5)
+            .filter(|(at, _)| now.saturating_duration_since(*at) < FRESH)
             .map(|(_, rate)| rate);
         (rate, stats.stale)
+    }
+
+    /// Keep the rate a sample measured at `now`, or drop the last one.
+    pub(super) fn measured(&self, now: Instant, rate: Option<u64>) {
+        self.update().rate = rate.map(|rate| (now, rate));
     }
 }
 
@@ -686,8 +713,8 @@ impl Host for Hosted {
         .map_err(|_| Code::Unavailable)
     }
 
-    fn hash_rate(&self, rate: u64) {
-        self.statistics.update().rate = Some((std::time::Instant::now(), rate));
+    fn hash_rate(&self, rate: Option<u64>) {
+        self.statistics.measured(Instant::now(), rate);
     }
 
     fn searched(&self, outcome: &Mined) {
@@ -754,6 +781,12 @@ impl Host for Hosted {
         self.monitor
             .as_ref()
             .is_some_and(|monitor| monitor.sheds_memory())
+    }
+}
+
+impl Drop for Hosted {
+    fn drop(&mut self) {
+        *self.statistics.producer() = None;
     }
 }
 
@@ -1064,6 +1097,14 @@ fn start_with(
         None
     };
     publisher.warn(missing_signer);
+    *statistics.producer() = Some(Producer {
+        payout,
+        grant,
+        key: signer
+            .as_ref()
+            .and_then(MiningSigner::public_key)
+            .map(<[u8]>::to_vec),
+    });
     *statistics.update() = Counters::default();
     let halt = Arc::new(AtomicBool::new(false));
     let host = Hosted {
@@ -1089,6 +1130,65 @@ fn start_with(
     )
     .map_err(Failure::Interface)?;
     Ok((miner, Halt(halt)))
+}
+
+/// Check the live producer's installed key and the sole edit's score bond
+/// against both balances required by settlement.
+pub(super) fn preview_backing(
+    node: &Node,
+    pin: &ReadPin<'_>,
+    opening: &nacre_ledger::Ledger,
+    height: u64,
+) -> Result<bool, Code> {
+    use nacre_rules::grants::{GrantAuthorization, GrantSnapshot, ScoreMode, lock_score};
+
+    let producer = node.22.producer();
+    let Some(Producer {
+        payout,
+        grant: Some(grant_id),
+        key: Some(key),
+    }) = producer.as_ref()
+    else {
+        return Ok(false);
+    };
+    let grant = |ledger: &nacre_ledger::Ledger| {
+        let grant = ledger.mining_grant(*payout).map_err(|_| Code::Unverified)?;
+        let account = ledger.account(*payout).map_err(|_| Code::Unverified)?;
+        Ok::<_, Code>(grant.zip(account))
+    };
+    let Some((parent, parent_owner)) = grant(pin.ledger().ledger())? else {
+        return Ok(false);
+    };
+    let Some((current, current_owner)) = grant(opening)? else {
+        return Ok(false);
+    };
+    let parameters = pin.mining_grant_parameters();
+    let reward = pin
+        .ledger()
+        .next_improvement_subsidy()
+        .map_err(|_| Code::Unverified)?;
+    let required = parameters
+        .required(reward, 0)
+        .map_err(|_| Code::Unverified)?;
+    Ok(lock_score(
+        parameters,
+        height,
+        Some(GrantSnapshot {
+            grant: parent.view(*payout),
+            owner_epoch: parent_owner.auth_epoch,
+        }),
+        Some(GrantSnapshot {
+            grant: current.view(*payout),
+            owner_epoch: current_owner.auth_epoch,
+        }),
+        GrantAuthorization {
+            producer: *payout,
+            grant_id: *grant_id,
+            verified_key: key,
+        },
+        ScoreMode::Backed { amount: required },
+    )
+    .is_ok())
 }
 
 fn unlock_signer(

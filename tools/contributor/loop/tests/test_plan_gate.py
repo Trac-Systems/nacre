@@ -20,7 +20,7 @@ EVALUATION = {"check_local": {"valid": True},
 
 
 def check(plan, **kwargs):
-    return plans.validate(plan, sources=SOURCES, caps=CAPS, regions=kwargs.pop("regions", ["layers.0.mlp"]),
+    return plans.validate(plan, sources=SOURCES, caps=CAPS, regions=kwargs.pop("regions", ["layers.0.mlp", *plans.BOOTSTRAP_REGIONS]),
                           assist_models=kwargs.pop("assist_models", ("example-model-a",)), **kwargs)
 
 
@@ -52,9 +52,9 @@ class PlanTest(unittest.TestCase):
                     "weight_decay": 0, "warmup": 20, "init_std": 0.02, "export": "low_rank",
                     "rank": 64, "device": "cpu", "validation_windows": 8, "vocab_rows": "seen"}
         self.assertEqual(check(dict(PLAN, hyper=gradient))["hyper"], gradient)
-        weight_space = {"rank": 8, "ridge": 0.01, "windows": 16, "quant": False, "seq_len": 128,
+        weight_space = {"rank": 8, "ridge": 0.01, "windows": 16, "quant": True, "seq_len": 128,
                         "scales": [0.25, 1, 4], "device": "mps", "validation_windows": 8}
-        self.assertEqual(check(dict(PLAN, method="weight-space", hyper=weight_space))["hyper"], weight_space)
+        self.assertEqual(check(dict(PLAN, method="weight-space", regions=["lm_head.weight"], hyper=weight_space))["hyper"], weight_space)
         for method, hyper in (
             ("gradient", {"seq_len": 2049}), ("gradient", {"rank": 65}), ("gradient", {"quant": 1}),
             ("gradient", {"batch_tokens": 64}), ("gradient", {"export": "low-rank-add"}),
@@ -62,14 +62,66 @@ class PlanTest(unittest.TestCase):
             ("weight-space", {"scales": [True]}), ("weight-space", {"scales": [float("inf")]}),
         ):
             with self.subTest(method=method, hyper=hyper), self.assertRaises(plans.PlanError):
-                check(dict(PLAN, method=method, hyper=hyper))
+                check(dict(PLAN, method=method, regions=["lm_head.weight"], hyper=hyper))
+
+    def test_early_stop_fields_are_optional_bounded_and_passed_through(self):
+        for method, extra in (("gradient", {}), ("grow", {"structure": [{"op": "add_layer"}]})):
+            plan = dict(PLAN, method=method, hyper=dict(extra, lr=1e-5))
+            omitted = check(plan)["hyper"]
+            self.assertFalse({"eval_every", "patience", "min_delta"} & set(omitted), method)
+            chosen = {"eval_every": 50, "patience": 3, "min_delta": 0.001}
+            self.assertEqual({key: check(dict(plan, hyper={**plan["hyper"], **chosen}))["hyper"][key]
+                              for key in chosen}, chosen)
+            for edge in ({"eval_every": 1}, {"eval_every": 100000}, {"patience": 1}, {"patience": 1000},
+                         {"min_delta": 0}, {"min_delta": 1}, {"min_delta": 0.0}):
+                self.assertEqual(check(dict(plan, hyper={**plan["hyper"], **edge}))["hyper"][next(iter(edge))],
+                                 next(iter(edge.values())))
+            for bad in ({"eval_every": 0}, {"eval_every": 100001}, {"eval_every": 2.0}, {"eval_every": True},
+                        {"patience": 0}, {"patience": 1001}, {"patience": "3"}, {"min_delta": -0.1},
+                        {"min_delta": 1.5}, {"min_delta": float("nan")}, {"min_delta": False}):
+                with self.subTest(method=method, bad=bad), self.assertRaises(plans.PlanError):
+                    check(dict(plan, hyper={**plan["hyper"], **bad}))
+        with self.assertRaises(plans.PlanError):
+            check(dict(PLAN, method="weight-space", regions=["lm_head.weight"], hyper={"patience": 3}))
+
+    def test_omitted_early_stop_defaults_must_fit_the_deployment_bounds(self):
+        grow = {"structure": [{"op": "add_layer"}]}
+        for method, extra, name, rule, chosen in (("gradient", {}, "patience", ["int", 1, 2], 2),
+                                                  ("grow", grow, "eval_every", ["int", 1, 10], 10),
+                                                  ("grow", grow, "min_delta", ["float", 0.01, 0.5], 0.01)):
+            narrow = {method: {**plans.HYPER_BOUNDS[method], name: rule}}
+            plan = dict(PLAN, method=method, hyper=dict(extra, lr=1e-5))
+            with self.subTest(method=method, name=name), self.assertRaisesRegex(plans.PlanError, name):
+                check(copy.deepcopy(plan), bounds=narrow)
+            generated = plans.bounded_default(copy.deepcopy(plan), plans.effective_bounds(narrow))
+            self.assertEqual(generated["hyper"][name], chosen)
+            self.assertEqual(check(generated, bounds=narrow)["hyper"][name], chosen)
+
+    def test_initialization_and_exact_weight_space_bounds(self):
+        self.assertEqual(check(PLAN)["hyper"]["init_std"], 0.02)
+        for value in (None, False, 0, -0.5, 1.01, float("nan"), float("inf")):
+            with self.subTest(value=value), self.assertRaises(plans.PlanError):
+                check(dict(PLAN, hyper={"init_std": value}))
+        for value in (1e-10, 1):
+            self.assertEqual(check(dict(PLAN, hyper={"init_std": value}))["hyper"]["init_std"], value)
+        analytic = dict(PLAN, method="weight-space", regions=list(plans.BOOTSTRAP_REGIONS))
+        for hyper in ({"init_std": 0.02}, {"rank": 9}, {"quant": False}, {"quant": 1}, {"scales": [1, 1.0]}):
+            with self.subTest(hyper=hyper), self.assertRaises(plans.PlanError):
+                check(dict(analytic, hyper=hyper), zero_model=True)
+        for regions in (["lm_head.weight"], [{"tensor": "lm_head.weight", "rows": [0, 1]}], ["*.weight"]):
+            with self.subTest(regions=regions), self.assertRaises(plans.PlanError):
+                check(dict(analytic, regions=regions), zero_model=True)
+        with self.assertRaises(plans.PlanError):
+            check(analytic, bounds={"weight-space": {"rank": ("int", 1, 9)}})
+        with self.assertRaises(plans.PlanError):
+            check(dict(PLAN, hyper={}), bounds={"gradient": {"init_std": ("float", 0.03, 1.0)}})
 
     def test_grow_requires_typed_structure(self):
         structure = [{"op": "widen", "layer": 0, "to": 64}, {"op": "allocate", "layer": 1, "slot": 12},
                      {"op": "enable", "layer": 1, "slot": 12}, {"op": "add_layer"},
                      {"op": "clear_bypass", "index": 4}, {"op": "grow", "axis": 0, "layer": None, "to": 8192},
                      {"op": "grow", "axis": 10, "layer": "mtp", "to": 128}]
-        hyper = {"structure": structure, "quant": True, "vocab_rows": "all"}
+        hyper = {"structure": structure, "quant": True, "vocab_rows": "all", "init_std": 0.02}
         self.assertEqual(check(dict(PLAN, method="grow", hyper=hyper))["hyper"], hyper)
         for value in (None, {}, [], [{"op": "add_layer"}] * (plans.MAX_STRUCTURE + 1), ["add_layer"],
                       [{"op": "add_layer", "index": 4}], [{"op": "widen", "layer": 0}],
@@ -108,13 +160,13 @@ class PlanTest(unittest.TestCase):
         block = {"index": 0, "attention": "linear", "ff": "dense", "bypass": False}
         info = {"zero_model": False, "blocks": [block]}
         bootstrap = list(plans.BOOTSTRAP_REGIONS)
-        self.assertNotEqual(regions(info), bootstrap)
+        self.assertNotEqual(set(regions(info)), set(bootstrap))
         self.assertEqual(regions(info, "weight-space"), bootstrap)
         self.assertEqual(regions(dict(info, regions=["norm.weight"])), ["norm.weight"])
         for other in (None, {}, {"blocks": [block]}, dict(info, zero_model=True),
                       dict(info, blocks=[dict(block, bypass=True)]), dict(info, blocks=[dict(block, index="mtp")])):
             with self.subTest(inspection=other):
-                self.assertEqual(regions(other), bootstrap)
+                self.assertCountEqual(regions(other), bootstrap)
 
     def test_a_source_object_is_a_plan_error(self):
         plan = copy.deepcopy(PLAN)
@@ -194,6 +246,53 @@ class GateTest(unittest.TestCase):
                   "heldout_after": "held_out.after", "heldout_tokens": "held_out.targets", "required": "exam.required"}
         self.assertTrue(gate.decide(evaluation, fields=fields)[0])
 
+    def test_verified_gate_recomputes_ticks_size_and_distinct_targets(self):
+        validation = {"loss_before_ticks": "500", "loss_after_ticks": "400"}
+        size = {"parent_cells": 10, "child_cells": 10, "credit": 0, "charge": 0, "floor": 4295, "z_score": 8}
+        heldout = {"tokens": 8, "parent_window_ticks": [40000000000, 40000000000],
+                   "child_window_ticks": [36000000000, 36000000000]}
+        margin = {"heldout_min_tokens": 8}
+        passed, reasons, figures = gate.verified({"heldout": heldout}, validation, size, 8, 4, margin)
+        self.assertTrue(passed, reasons)
+        self.assertEqual(figures["D"], 31250000)
+        self.assertEqual(figures["target"], 5369)
+        self.assertFalse(gate.verified({"heldout": heldout}, validation, size, 4, 4, margin)[0])
+        self.assertFalse(gate.verified({"heldout": heldout}, dict(validation, loss_after_ticks="500"),
+                                       size, 8, 4, margin)[0])
+        self.assertFalse(gate.verified({"heldout": heldout}, validation,
+                                       dict(size, child_cells=12, charge=31_249_999), 8, 4, margin)[0])
+
+    def test_verified_gate_uses_the_checked_z_score(self):
+        validation = {"loss_before_ticks": "500", "loss_after_ticks": "400"}
+        heldout = {"tokens": 256, "parent_window_ticks": [10**12, 10**12],
+                   "child_window_ticks": [10**12 - 1000 * 128, 10**12 - 19000 * 128]}
+        margin = {"heldout_min_tokens": 1, "factor": 1, "ticks": 0, "heldout_nats": 0, "heldout_relative": 0}
+        size = {"parent_cells": 10, "child_cells": 10, "credit": 0, "charge": 0, "floor": 4295, "z_score": 8}
+        passed, reasons, figures = gate.verified({"heldout": heldout}, validation, size, 256, 128, margin)
+        self.assertTrue(passed, reasons)
+        self.assertEqual((figures["D"], figures["required"], figures["target"]), (10000, 7515, 7515))
+        passed, reasons, figures = gate.verified({"heldout": heldout}, validation, dict(size, z_score=24),
+                                                 256, 128, margin)
+        self.assertFalse(passed)
+        self.assertEqual((figures["required"], figures["target"]), (13955, 13955))
+        for bad in (None, -1, "x", True):
+            self.assertFalse(gate.verified({"heldout": heldout}, validation, dict(size, z_score=bad),
+                                           256, 128, margin)[0])
+        missing = dict(size)
+        del missing["z_score"]
+        self.assertFalse(gate.verified({"heldout": heldout}, validation, missing, 256, 128, margin)[0])
+
+    def test_gate_margin_values_and_half_integer_rounding(self):
+        from fractions import Fraction
+
+        for margin in ({"factor": True}, {"factor": 0.99}, {"ticks": 0.5}, {"heldout_nats": float("inf")},
+                       {"heldout_min_tokens": 0}):
+            with self.assertRaises(ValueError):
+                gate.margins(margin)
+        self.assertEqual(gate.root_offset(Fraction(1, 4), 2), 2)
+        self.assertEqual(gate.root_offset(Fraction(1, 4), 3), 4)
+        self.assertEqual(gate.root_offset(Fraction(2), Fraction(2, 3), ceiling=True), 3)
+
     def test_held_out_count_is_required_and_the_loss_nonnegative(self):
         for heldout in ({"loss_before": 3.0, "loss_after": 2.99},
                         {"loss_before": 3.0, "loss_after": 2.99, "tokens": None},
@@ -246,9 +345,11 @@ class MethodsTest(unittest.TestCase):
             plan = plans.default_plan(1, history, SOURCES, {"regions": ["layers.0.mlp"]}, CAPS, allowed)
             self.assertIn(plan["method"], allowed)
             check(plan, methods=allowed)
-        # A zero model starts with a mechanical method when one is allowed.
-        zero = {"zero_model": True, "regions": ["layers.0.mlp"]}
-        self.assertEqual(plans.default_plan(0, [], SOURCES, zero, CAPS)["method"], "gradient")
+        zero = {"zero_model": True, "regions": [*plans.BOOTSTRAP_REGIONS]}
+        self.assertEqual(plans.default_plan(0, [], SOURCES, zero, CAPS)["method"], "weight-space")
+        self.assertEqual(plans.default_plan(0, [], SOURCES, zero, CAPS, ["gradient"])["method"], "gradient")
+        self.assertEqual(plans.default_plan(0, [{"method": "weight-space", "outcome": "no-gain"}],
+                                            SOURCES, zero, CAPS)["method"], "gradient")
         self.assertEqual(plans.default_plan(0, [], SOURCES, zero, CAPS, ["weight-space"])["method"], "weight-space")
 
     def test_growth_requires_recent_finished_gradient_attempts_at_this_size(self):

@@ -1237,6 +1237,8 @@ mod commitments;
 mod founding_delegation;
 #[path = "tests/founding_evidence.rs"]
 mod founding_evidence;
+#[path = "tests/founding_exam_posts.rs"]
+mod founding_exam_posts;
 #[path = "tests/founding_frames.rs"]
 mod founding_frames;
 #[path = "tests/founding_mining.rs"]

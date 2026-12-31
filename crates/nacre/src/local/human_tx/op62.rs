@@ -190,12 +190,31 @@ pub(super) fn approve(
     Ok(())
 }
 
+/// The existing seal an opening command names, for the pause refusal.
+fn paused_seal(operation: Operation, input: &Value) -> Option<Hash> {
+    match operation {
+        Operation::OpenSeal => hash(input, "seal").ok(),
+        Operation::Open => {
+            let fields = Submission::read(input).ok()?;
+            match fields.action.as_slice() {
+                [57, rest @ ..] => rest.get(..32)?.try_into().ok(),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
 pub(super) fn run(
     data: Option<&Path>,
     operation: Operation,
     input: &Value,
     json: bool,
 ) -> Result<ExitCode, Failure> {
+    crate::local::exam_pause::check(
+        crate::local::exam_pause::paused(),
+        paused_seal(operation, input),
+    )?;
     let mut terminal = human_terminal()?;
     let launcher = approved(data)?;
     let root = launcher.root(RootKind::Data)?;

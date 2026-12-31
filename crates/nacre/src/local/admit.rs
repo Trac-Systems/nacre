@@ -263,6 +263,15 @@ pub(crate) trait Policy {
         Ok(Hosting::Standalone)
     }
 
+    fn effect_preflight(
+        &self,
+        _check: &Check<'_, Self::HumanReview, Self::Intent>,
+        _hosting: Hosting,
+        _journal: &Journal,
+    ) -> Result<()> {
+        Ok(())
+    }
+
     /// Confirm read scope, including the owner and branch of any references.
     fn read(&self, _check: &Check<'_, Self::HumanReview, Self::Intent>) -> Result<Self::Intent> {
         Err(Code::PermissionDenied)
@@ -1229,6 +1238,33 @@ impl<P: Policy> Admission<P> {
         } else {
             policy.hosting(&request.identity)?
         };
+        policy.effect_preflight(&check, hosting, &state.journal)?;
+        if matches!(
+            row.name,
+            crate::agent::build::OPERATION | crate::agent::jobs::START
+        ) && super::training_host::teacher::requested(&request.input)
+            || row.name == super::training_host::edit_capacity::OPERATION
+        {
+            let Identity::Scoped { invoking, handle } = &request.identity else {
+                return Err(Code::PermissionDenied);
+            };
+            if row.name == crate::agent::jobs::START
+                || hosting != Hosting::Standalone
+                || invoking.client != Client::Cli
+            {
+                return Err(Code::PermissionDenied);
+            }
+            // The CLI attaches a handle for the one operation it sends; the
+            // standing grant row must allow the whole standalone service.
+            state.auth.authorize_standing(
+                handle,
+                *invoking,
+                super::training_host::teacher::OPERATIONS,
+            )?;
+        }
+        if row.name == "exam/inventory" && hosting != Hosting::Standalone {
+            return Err(Code::PermissionDenied);
+        }
         // Decisions on waiting reviews belong to the person at the node's own
         // dashboard. No bearer, MCP, job or hosted caller reaches them.
         if approvals::is_route(row.name) && (!request.browser || hosting == Hosting::Hosted) {

@@ -700,7 +700,9 @@ pub(super) fn capacity() {
     let (mut auth, _, bearer) = root.auth(&node);
     let allowance = Allowance {
         work: 524_288,
-        memory: 65_536,
+        // Keep the ceiling between the six- and seven-entry charges as the
+        // resident record layout changes.
+        memory: 6 * index::ENTRY_BYTES + index::ENTRY_BYTES / 2,
     };
     let open = |allowance| {
         let mut jobs = Jobs::open_with(&root.data, allowance).unwrap();

@@ -24,6 +24,13 @@ const LOCK_FILE: &str = "agent-scheduler-v1.lock";
 /// One holder lock for each request that may be in flight at once: up to 16
 /// models with up to 8 requests each.
 const HOLDER_SLOTS: u32 = 128;
+pub(super) const MAX_SHARD_REQUESTS: usize = 250;
+/// How long a reservation that names no holder stays counted after this
+/// version first finds it: the longest a request of the contributor loop may
+/// run, its largest `timeout_seconds` (3,600) and the margin after which it
+/// stops the node (60). An earlier version's `nacre agent` may still wait on
+/// such a request until then; after it, that process has ended.
+pub(super) const LEGACY_REQUEST_SECONDS: u64 = 3_660;
 
 pub(super) struct Scheduler<'a>(pub &'a Root);
 
@@ -58,15 +65,30 @@ struct Reservation {
     /// the outcome. A reservation written by an earlier version names none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     holder: Option<u32>,
+    /// For a reservation that names no holder, when this version first found
+    /// it, in Unix seconds. An earlier version reads past the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    seen: Option<u64>,
 }
 
 /// The holder lock of one dispatching process. It is taken before the
 /// request is admitted and dropped after its outcome is recorded; the system
 /// releases it when the process ends in any way, so a reservation whose
 /// holder lock is free belongs to a process that ended without recording.
+/// On Unix the transport child keeps a duplicate of the locked descriptor, so
+/// the lock is free only once both have ended.
 pub(super) struct Holder {
     slot: u32,
-    _lock: super::storage::Held,
+    #[cfg_attr(windows, allow(dead_code, reason = "Windows waits for its child"))]
+    lock: super::storage::Held,
+}
+
+impl Holder {
+    /// The locked file, which the transport child inherits a duplicate of.
+    #[cfg(unix)]
+    pub(super) fn lock(&self) -> &super::storage::Held {
+        &self.lock
+    }
 }
 
 fn holder_name(slot: u32) -> String {
@@ -100,6 +122,15 @@ struct Run {
     tail: Option<Hash>,
     pending: Option<Attempt>,
     sealed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    data: Option<Hash>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    batch: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_completed_ms: Option<u64>,
+    /// Distinct keys reserved for a teacher shard, including unfinished attempts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dispatched: Option<usize>,
 }
 
 impl Run {
@@ -111,7 +142,26 @@ impl Run {
             tail: None,
             pending: None,
             sealed: false,
+            data: None,
+            batch: None,
+            last_completed_ms: None,
+            dispatched: None,
         }
+    }
+
+    fn new_attempt_key(&mut self) -> Result<String> {
+        if self
+            .dispatched
+            .is_some_and(|count| count >= MAX_SHARD_REQUESTS)
+        {
+            return Err(Error::Policy);
+        }
+        let mut nonce = [0; 16];
+        getrandom::fill(&mut nonce).map_err(|_| Error::Storage)?;
+        if let Some(count) = &mut self.dispatched {
+            *count += 1;
+        }
+        Ok(super::hex(&nonce))
     }
 }
 
@@ -122,11 +172,29 @@ pub(super) struct Receipt {
     pub output: Option<Hash>,
 }
 
+pub(super) struct Evidence<'a> {
+    pub step: usize,
+    pub id: &'a str,
+    pub input: Hash,
+    pub output: Hash,
+}
+
 #[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
 struct Attempt {
     payload: Hash,
     key: String,
     status: Status,
+    /// How many earlier attempts of this request ended `Unfinished`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    unfinished: u8,
+}
+
+/// How many times the identical request may be asked again after a reply
+/// without a finished answer, before its run cannot continue at that step.
+const MAX_UNFINISHED: u8 = 3;
+
+fn is_zero(count: &u8) -> bool {
+    *count == 0
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -140,6 +208,10 @@ enum Status {
     /// continues only with the same request under the same idempotency key,
     /// unless the owner confirms its cancellation.
     Open,
+    /// Answered completely without a finished answer; nothing was recorded
+    /// at its step. Only the identical request may follow, as a new attempt
+    /// under a new idempotency key, since the endpoint answered the old one.
+    Unfinished,
 }
 
 pub(super) enum Outcome {
@@ -154,6 +226,9 @@ pub(super) enum Outcome {
         conflict: bool,
     },
     Failed,
+    /// A complete reply without a finished answer, such as a finish reason
+    /// of "length" or no text.
+    Unfinished,
     Conflict {
         completed: bool,
     },
@@ -177,7 +252,7 @@ impl Scheduler<'_> {
     pub(super) fn hold(&self) -> Result<Holder> {
         for slot in 0..HOLDER_SLOTS {
             if let Some(lock) = super::storage::try_lock(self.0, &holder_name(slot))? {
-                return Ok(Holder { slot, _lock: lock });
+                return Ok(Holder { slot, lock });
             }
         }
         Err(Error::Capacity)
@@ -249,18 +324,26 @@ impl State {
 
     /// Free the place of every request whose `nacre agent` process ended
     /// without recording its outcome, for example when a signal ended it: its
-    /// holder lock is free, or is the caller's own `holder`, or it names none
-    /// because an earlier version wrote it. Such a request may have reached
-    /// the model, so its outcome is unknown: its run continues only with the
-    /// same request under the same idempotency key.
-    pub(super) fn release_abandoned(&mut self, holder: &Holder) -> Result<()> {
+    /// holder lock is free, or is the caller's own `holder`. A reservation
+    /// that names no holder, as an earlier version writes it, may still have
+    /// that version's process waiting on it: it stays counted until it is
+    /// older than `LEGACY_REQUEST_SECONDS`, counted from `now` when it is
+    /// first found. Such a request may have reached the model, so its outcome
+    /// is unknown: its run continues only with the same request under the
+    /// same idempotency key.
+    pub(super) fn release_abandoned(&mut self, holder: &Holder, now: u64) -> Result<()> {
         let config = self.config.clone();
-        let abandoned: Vec<String> = self
-            .live
-            .active
-            .iter()
-            .filter(|(_, reservation)| match reservation.holder {
-                None => true,
+        let mut abandoned = Vec::new();
+        for (run, reservation) in &mut self.live.active {
+            let free = match reservation.holder {
+                None => match reservation.seen {
+                    Some(seen) if seen <= now => now - seen > LEGACY_REQUEST_SECONDS,
+                    // First found, or found again after the clock went back.
+                    _ => {
+                        reservation.seen = Some(now);
+                        false
+                    }
+                },
                 Some(slot) if slot == holder.slot => true,
                 Some(slot) => config.as_ref().is_some_and(|config| {
                     matches!(
@@ -268,18 +351,44 @@ impl State {
                         Ok(Some(_))
                     )
                 }),
-            })
-            .map(|(run, _)| run.clone())
-            .collect();
-        for id in abandoned {
-            let mut attempt = self.live.active.remove(&id).ok_or(Error::Storage)?.attempt;
-            if let Some(Entry::Model(mut run)) = self.entry(&id)? {
-                attempt.status = Status::Open;
-                run.pending = Some(attempt);
-                self.set_entry(&id, Entry::Model(run), None);
+            };
+            if free {
+                abandoned.push(run.clone());
             }
         }
+        for id in abandoned {
+            self.abandon(&id)?;
+        }
         self.settle_stop();
+        Ok(())
+    }
+
+    /// Give back the place of a completed request whose reply did not reach
+    /// the caller, without recording its step: as for an abandoned request,
+    /// the run continues only with the same request under the same key,
+    /// which fetches the reply again.
+    pub(super) fn undelivered(&mut self, job: &Job, key: &str) -> Result<()> {
+        if self
+            .live
+            .active
+            .get(&job.run)
+            .is_none_or(|active| active.attempt.key != key)
+        {
+            return Err(Error::Storage);
+        }
+        self.abandon(&job.run)?;
+        self.settle_stop();
+        Ok(())
+    }
+
+    /// Free the place of request `id`, keeping its attempt open under its key.
+    fn abandon(&mut self, id: &str) -> Result<()> {
+        let mut attempt = self.live.active.remove(id).ok_or(Error::Storage)?.attempt;
+        if let Some(Entry::Model(mut run)) = self.entry(id)? {
+            attempt.status = Status::Open;
+            run.pending = Some(attempt);
+            self.set_entry(id, Entry::Model(run), None);
+        }
         Ok(())
     }
 
@@ -290,13 +399,60 @@ impl State {
         role: Role,
         model: &Model,
         now: u64,
-        payload: Hash,
+        (payload, data): (Hash, Option<Hash>),
         holder: &Holder,
     ) -> Result<String> {
-        let key = self.reserve(job, role, model, now, payload)?;
+        let key = self.reserve_at(job, role, model, now, payload, data)?;
         let reservation = self.live.active.get_mut(&job.run).ok_or(Error::Storage)?;
         reservation.holder = Some(holder.slot);
         Ok(key)
+    }
+
+    /// Take back the place of the attempt of `job` open under `key`, held by
+    /// `holder`, to deliver the reply saved for it. Nothing is sent again, so
+    /// neither the model's places, its health nor a stop being reconciled
+    /// applies. Gives `false`, changing nothing, when no attempt of this
+    /// request is open under `key`.
+    pub(super) fn resume_held(
+        &mut self,
+        job: &Job,
+        role: Role,
+        (payload, data): (Hash, Option<Hash>),
+        key: &str,
+        holder: &Holder,
+    ) -> Result<bool> {
+        let Some(Entry::Model(mut run)) = self.entry(&job.run)? else {
+            return Ok(false);
+        };
+        let batch = job.mode == super::policy::Mode::Batch;
+        if run.sealed
+            || run.role != role
+            || run.model != job.chat.model
+            || run.data != data
+            || run.batch.is_some_and(|pinned| pinned != batch)
+            || job.step != run.steps
+            || self.live.active.contains_key(&job.run)
+        {
+            return Ok(false);
+        }
+        let Some(mut attempt) = run.pending.take_if(|attempt| {
+            attempt.status == Status::Open && attempt.payload == payload && attempt.key == key
+        }) else {
+            return Ok(false);
+        };
+        attempt.status = Status::Active;
+        self.live.active.insert(
+            job.run.clone(),
+            Reservation {
+                model: run.model.clone(),
+                attempt,
+                holder: Some(holder.slot),
+                seen: None,
+            },
+        );
+        self.set_entry(&job.run, Entry::Model(run), None);
+        self.admission = true;
+        Ok(true)
     }
 
     /// How many requests are in flight across every model.
@@ -306,6 +462,7 @@ impl State {
 
     /// Admit one request to `model`, which the job names, within the
     /// model's `max_in_flight`. The caller checks a list-wide limit first.
+    #[cfg(test)]
     pub(super) fn reserve(
         &mut self,
         job: &Job,
@@ -313,6 +470,31 @@ impl State {
         model: &Model,
         now: u64,
         payload: Hash,
+    ) -> Result<String> {
+        self.reserve_at(job, role, model, now, payload, None)
+    }
+
+    /// As `reserve`, for a request with the origin `data`.
+    #[cfg(test)]
+    pub(super) fn reserve_from(
+        &mut self,
+        job: &Job,
+        role: Role,
+        model: &Model,
+        now: u64,
+        (payload, data): (Hash, Option<Hash>),
+    ) -> Result<String> {
+        self.reserve_at(job, role, model, now, payload, data)
+    }
+
+    fn reserve_at(
+        &mut self,
+        job: &Job,
+        role: Role,
+        model: &Model,
+        now: u64,
+        payload: Hash,
+        data: Option<Hash>,
     ) -> Result<String> {
         if self.live.reconciling_stop || model.id() != job.chat.model {
             return Err(Error::Capacity);
@@ -335,18 +517,35 @@ impl State {
         {
             return Err(Error::Capacity);
         }
+        let batch = job.mode == super::policy::Mode::Batch;
         let mut run = match self.entry(&job.run)? {
             Some(Entry::Model(run)) => run,
             Some(Entry::Script(_)) => return Err(Error::Policy),
-            None => Run::new(role, job.chat.model.clone()),
+            None => Run {
+                data,
+                batch: Some(batch),
+                ..Run::new(role, job.chat.model.clone())
+            },
         };
+        // A run keeps the origin, or its absence, of its first step: a
+        // public step in a run without one could never verify.
         if run.sealed
             || run.role != role
             || run.model != job.chat.model
+            || run.data != data
+            || run.batch.is_some_and(|pinned| pinned != batch)
             || job.step != run.steps
             || self.live.active.contains_key(&job.run)
         {
             return Err(Error::Policy);
+        }
+        if role == Role::Teacher && run.dispatched.is_none() {
+            // Older snapshots retain completed steps and attempts at the current step.
+            let pending = run
+                .pending
+                .as_ref()
+                .map_or(0, |attempt| usize::from(attempt.unfinished) + 1);
+            run.dispatched = Some(run.steps.saturating_add(pending));
         }
         let mut attempt = match run.pending.take() {
             Some(attempt)
@@ -355,16 +554,24 @@ impl State {
             {
                 attempt
             }
-            Some(_) => return Err(Error::Policy),
-            None => {
-                let mut nonce = [0; 16];
-                getrandom::fill(&mut nonce).map_err(|_| Error::Storage)?;
+            Some(attempt)
+                if attempt.status == Status::Unfinished
+                    && attempt.payload == payload
+                    && attempt.unfinished < MAX_UNFINISHED =>
+            {
                 Attempt {
-                    payload,
-                    key: super::hex(&nonce),
-                    status: Status::Active,
+                    key: run.new_attempt_key()?,
+                    unfinished: attempt.unfinished + 1,
+                    ..attempt
                 }
             }
+            Some(_) => return Err(Error::Policy),
+            None => Attempt {
+                payload,
+                key: run.new_attempt_key()?,
+                status: Status::Active,
+                unfinished: 0,
+            },
         };
         attempt.status = Status::Active;
         let key = attempt.key.clone();
@@ -374,6 +581,7 @@ impl State {
                 model: job.chat.model.clone(),
                 attempt,
                 holder: None,
+                seen: None,
             },
         );
         self.set_entry(&job.run, Entry::Model(run), None);
@@ -390,6 +598,11 @@ impl State {
         jitter: u64,
         input: Hash,
     ) -> Result<()> {
+        let completed_ms = now
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .ok()
+            .and_then(|time| u64::try_from(time.as_millis()).ok())
+            .ok_or(Error::Storage)?;
         let rounded = deadline(now, 0).ok_or(Error::Storage)?;
         let now = seconds(now)?;
         let Some(Entry::Model(mut run)) = self.entry(&job.run)? else {
@@ -439,6 +652,7 @@ impl State {
                             .then_some(Receipt { id, input, output }),
                     ],
                 )?);
+                run.last_completed_ms = Some(completed_ms);
                 if now >= health.resume_at {
                     health.failures = 0;
                     health.resume_at = 0;
@@ -464,6 +678,10 @@ impl State {
             Outcome::Failed => {
                 health.record_failure(rounded);
                 Some(Status::Failed)
+            }
+            Outcome::Unfinished => {
+                health.record_failure(rounded);
+                Some(Status::Unfinished)
             }
             Outcome::Conflict { completed } => {
                 health.suspended = true;
@@ -612,6 +830,81 @@ impl State {
             self.set_entry(id, Entry::Model(run), None);
         }
         Ok(model)
+    }
+
+    /// Read original step ordinals from the independent ledger. A review may
+    /// select a subset of a run, while unselected replies keep their positions.
+    pub(super) fn verify_evidence(
+        &self,
+        id: &str,
+        role: Role,
+        model: &str,
+        data: Hash,
+        expected: &[Evidence<'_>],
+        deadline: std::time::Instant,
+    ) -> Result<()> {
+        let Some(Entry::Model(run)) = self.entry(id)? else {
+            return Err(Error::Provenance);
+        };
+        if run.role != role
+            || run.model != model
+            || run.data != Some(data)
+            || run.pending.is_some()
+            || self.live.active.contains_key(id)
+            || expected.is_empty()
+            || role == Role::Teacher && run.steps > MAX_SHARD_REQUESTS
+        {
+            return Err(Error::Provenance);
+        }
+        let mut next = expected.iter().peekable();
+        let mut step = 0;
+        archive::receipts(
+            self.config.as_ref().ok_or(Error::Storage)?,
+            id,
+            &run,
+            |receipt| {
+                if std::time::Instant::now() >= deadline {
+                    return Err(Error::Capacity);
+                }
+                if next.peek().is_some_and(|entry| entry.step == step) {
+                    let entry = next.next().ok_or(Error::Provenance)?;
+                    let receipt = receipt.ok_or(Error::Provenance)?;
+                    if (entry.id, entry.input, Some(entry.output))
+                        != (receipt.id.as_str(), receipt.input, receipt.output)
+                    {
+                        return Err(Error::Provenance);
+                    }
+                }
+                step += 1;
+                Ok(())
+            },
+        )?;
+        if next.next().is_some() {
+            return Err(Error::Provenance);
+        }
+        Ok(())
+    }
+
+    /// A planning build uses the complete batch run, including every repair.
+    pub(super) fn check_build_run(
+        &self,
+        id: &str,
+        steps: usize,
+        window: Option<&std::ops::RangeInclusive<u64>>,
+    ) -> Result<()> {
+        let Some(Entry::Model(run)) = self.entry(id)? else {
+            return Err(Error::Provenance);
+        };
+        if run.batch != Some(true)
+            || steps != run.steps
+            || window.is_some_and(|window| {
+                run.last_completed_ms
+                    .is_none_or(|completed| !window.contains(&completed))
+            })
+        {
+            return Err(Error::Provenance);
+        }
+        Ok(())
     }
 
     pub(super) fn seal_script(&mut self, id: &str, builder: &str) -> Result<()> {

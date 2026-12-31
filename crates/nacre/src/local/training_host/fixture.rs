@@ -75,6 +75,7 @@ impl Entry {
         !self.label.is_empty()
             && self.label.len() <= 128
             && self.label != "inert"
+            && !self.label.starts_with(super::teacher::PROFILE_PREFIX)
             && !self.principals.is_empty()
             && self
                 .principals

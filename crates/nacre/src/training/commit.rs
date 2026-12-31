@@ -18,6 +18,49 @@ use nacre_rules::{
 };
 use nacre_store::Release;
 
+pub(crate) const PROTECTED_HEADER: u64 = 32 + 8;
+
+/// Check the detached length before host conversions or allocations. The
+/// package carries the body and all detached payloads in a single u64 count.
+pub(crate) fn check_payload_size(
+    length: u64,
+    limits: &Limits,
+    listed_payload_bytes: u128,
+    body_bytes: u64,
+) -> nacre_edit::Result<u64> {
+    let excess = nacre_edit::Error::Limit("payload bytes");
+    let total = listed_payload_bytes
+        .checked_add(u128::from(length))
+        .ok_or(nacre_edit::Error::Limit("payload bytes"))?;
+    if u128::from(length) > limits.payload_bytes || total > limits.block_payload_bytes {
+        return Err(excess);
+    }
+    if u64::try_from(total)
+        .ok()
+        .and_then(|total| total.checked_add(body_bytes))
+        .is_none()
+    {
+        return Err(excess);
+    }
+    protected_length(length)
+}
+
+pub(crate) fn protected_length(length: u64) -> nacre_edit::Result<u64> {
+    length
+        .checked_add(PROTECTED_HEADER)
+        .ok_or(nacre_edit::Error::Limit("payload bytes"))
+}
+
+/// Working set for a sized decode and derivation of its declaration. Value
+/// arrays occupy their encoded word width. Reserve operation and declaration
+/// metadata separately because small operations can expand when decoded.
+pub(crate) fn payload_workspace(length: u64, limits: &Limits) -> nacre_edit::Result<u64> {
+    let rows = limits.operations.min(u128::from(length));
+    let metadata = rows * (size_of::<nacre_edit::Op>() + 2 * size_of::<nacre_edit::Use>()) as u128;
+    let bytes = u128::from(length) * 2 + metadata + limits.recipe_bytes.min(u128::from(length));
+    u64::try_from(bytes).map_err(|_| nacre_edit::Error::Limit("allocation"))
+}
+
 #[derive(Debug)]
 pub(crate) enum Error {
     Unavailable,
@@ -27,7 +70,7 @@ pub(crate) enum Error {
     Terms,
     Funds,
     Confirmation(Confirmation),
-    StampAllowance,
+    StampDeadline,
     StampExhausted,
     WorkAllowance,
     OpeningAllowance,
@@ -184,6 +227,8 @@ pub(crate) struct Allowance {
     pub input: u128,
     /// Caller allowance for stamping attempts on the reviewed core.
     pub stamps: u64,
+    /// Optional deadline set by the owner from its remaining device time.
+    pub deadline: Option<std::time::Instant>,
 }
 
 /// All confirmations and the authorization callback see the same finished
@@ -362,7 +407,13 @@ impl Allowance {
     fn stamp(&mut self, core: &mut [u8], bits: u32, mut nonce: u64) -> Result<u64, Error> {
         let offset = core.len() - size_of::<u64>();
         loop {
-            self.stamps = self.stamps.checked_sub(1).ok_or(Error::StampAllowance)?;
+            if self
+                .deadline
+                .is_some_and(|end| std::time::Instant::now() >= end)
+            {
+                return Err(Error::StampDeadline);
+            }
+            self.stamps = self.stamps.checked_sub(1).ok_or(Error::StampExhausted)?;
             core[offset..].copy_from_slice(&nonce.to_le_bytes());
             if stamp_passes(core, bits) {
                 return Ok(nonce);
@@ -428,6 +479,13 @@ impl Unsigned {
         &self.core_bytes
     }
 
+    pub(crate) fn opening_header(&self) -> nacre_crypto::Secret<[u8; PROTECTED_HEADER as usize]> {
+        let mut header = [0; PROTECTED_HEADER as usize];
+        header[..32].copy_from_slice(&self.salt.0);
+        header[32..].copy_from_slice(&self.payload_bytes.to_le_bytes());
+        nacre_crypto::Secret::from_owned(header)
+    }
+
     /// The protected framing for the journal: salt, exact payload length
     /// and the payload bytes, as [`PrivateRecord::write_opening`] writes it.
     pub(crate) fn write_opening(
@@ -435,12 +493,12 @@ impl Unsigned {
         payload: &[u8],
         mut sealed: impl Write,
     ) -> Result<(), Error> {
-        if payload.len() as u64 != self.payload_bytes {
+        if u64::try_from(payload.len()).ok() != Some(self.payload_bytes) {
             return Err(Error::Payload);
         }
+        protected_length(self.payload_bytes)?;
         sealed
-            .write_all(&self.salt.0)
-            .and_then(|()| sealed.write_all(&self.payload_bytes.to_le_bytes()))
+            .write_all(self.opening_header().expose())
             .and_then(|()| sealed.write_all(payload))
             .map_err(|error| Error::Storage(error.kind()))
     }
@@ -470,13 +528,14 @@ fn unsigned_with_salt(
 ) -> Result<Unsigned, Error> {
     checked.attempt()?;
     let payload_bytes = u64::try_from(payload.len()).map_err(|_| Error::Payload)?;
+    check_payload_size(payload_bytes, checked.edit, 0, 0)?;
     allowance.charge_input(&[checked.group.len() as u128])?;
     let group_bytes = checked.group.iter().try_fold(0u128, |sum, other| {
         sum.checked_add(other.signed.len() as u128)
             .ok_or(Error::WorkAllowance)
     })?;
     allowance.charge_input(&[payload_bytes.into(), group_bytes])?;
-    let edit = EditPayload::decode(payload, checked.edit)?;
+    let edit = EditPayload::read_sized(payload, payload_bytes, checked.edit)?;
     if edit.rebase != proposal.rebase {
         return Err(Error::Payload);
     }
@@ -886,6 +945,7 @@ mod tests {
         Allowance {
             input: u128::MAX,
             stamps: 256,
+            deadline: None,
         }
     }
 
@@ -1577,7 +1637,7 @@ mod tests {
             };
             let result = budget.stamp(&mut stamp_wire, 3, 0);
             if available == nonce {
-                assert!(matches!(result, Err(Error::StampAllowance)));
+                assert!(matches!(result, Err(Error::StampExhausted)));
             } else {
                 assert_eq!(result.unwrap(), nonce);
             }
@@ -1892,9 +1952,10 @@ mod tests {
         let mut no_stamps = Allowance {
             input: u128::MAX,
             stamps: 0,
+            deadline: None,
         };
         let (result, confirmed, signed_by_author) = retry(&mut fresh, &mut no_stamps, true, None);
-        assert!(matches!(result, Err(Error::StampAllowance)));
+        assert!(matches!(result, Err(Error::StampExhausted)));
         assert!(confirmed.is_empty() && !signed_by_author);
         assert!(!fresh.ready());
 

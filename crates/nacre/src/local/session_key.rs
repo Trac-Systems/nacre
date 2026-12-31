@@ -78,6 +78,8 @@ pub(super) fn run(
         .and_then(|()| root.check_writer_path(launcher.data_path()))
         .map_err(denied)?;
     let mut terminal = human_terminal()?;
+    // A plain confirmation: it reads the typed yes and derives no key.
+    terminal.reserve_confirmation();
     terminal
         .approve(&format!(
             "Create the node-held seed of session key {key_id} for account {}?\n\

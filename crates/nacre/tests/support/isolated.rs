@@ -63,6 +63,9 @@ impl TempTree {
         command
             .env_clear()
             .env("NACRE_NT1_TEST_ACCOUNT_HOME", self.0.join("account"))
+            // The exam flows these fixtures drive predate the node-local
+            // exam posting pause; its own tests cover the paused default.
+            .env("NACRE_EXAM_POSTING", "resume")
             .current_dir(&self.0)
             .stdin(Stdio::null());
         #[cfg(unix)]

@@ -1919,8 +1919,9 @@ pub(crate) mod host {
         /// Record the host's activity on the checked head.
         fn publish(&mut self, activity: Activity<'_>) -> Result<(), Self::Error>;
 
-        /// Publish the rate of completed nonce checkpoints.
-        fn hash_rate(&self, _rate: u64) {}
+        /// Publish the rate of completed nonce checkpoints, or `None` before
+        /// a search that has none yet.
+        fn hash_rate(&self, _rate: Option<u64>) {}
 
         /// Record the outcome of an issued search.
         fn searched(&self, _outcome: &Mined) {}
@@ -1959,6 +1960,58 @@ pub(crate) mod host {
         Stale,
     }
 
+    /// Counts completed nonces over the time spent hashing. Each range
+    /// starts its clock at its first completed nonce, so building the
+    /// dataset, preparing a template or a pause between two ranges is never
+    /// part of a rate. Ranges on one parent share a sample, because a fast
+    /// host finishes a whole range within one.
+    #[derive(Default)]
+    pub(crate) struct Sample {
+        since: Option<Instant>,
+        time: Duration,
+        hashes: u64,
+        /// This search had a full sample.
+        full: bool,
+    }
+
+    impl Sample {
+        const TIME: Duration = Duration::from_secs(1);
+
+        /// Another range begins. Its first nonce starts the clock again.
+        pub(crate) fn range(&mut self) {
+            self.since = None;
+        }
+
+        /// Count one nonce completed at `now`. A full sample returns its
+        /// rate and starts the next one there. The rate is at least one,
+        /// because a zero would say that nothing was hashed.
+        pub(crate) fn completed(&mut self, now: Instant) -> Option<u64> {
+            let since = self.since.replace(now)?;
+            self.time += now.saturating_duration_since(since);
+            self.hashes = self.hashes.saturating_add(1);
+            if self.time < Self::TIME {
+                return None;
+            }
+            let rate = self.rate();
+            (self.time, self.hashes, self.full) = (Duration::ZERO, 0, true);
+            rate
+        }
+
+        /// The rate of a search that ended before its first full sample.
+        pub(crate) fn short(&self) -> Option<u64> {
+            if self.full { None } else { self.rate() }
+        }
+
+        fn rate(&self) -> Option<u64> {
+            let time = self.time.as_nanos();
+            if self.hashes == 0 || time == 0 {
+                return None;
+            }
+            let rate = u128::from(self.hashes) * 1_000_000_000 / time;
+            Some(u64::try_from(rate).unwrap_or(u64::MAX).max(1))
+        }
+    }
+
     /// Setup and hashing time allowed for one range of fed checked work.
     /// The process work account still bounds dataset and VM memory.
     const FED_RANGE_TIME: Duration = Duration::from_secs(3_600);
@@ -1970,6 +2023,8 @@ pub(crate) mod host {
         delays: Vec<DelayWork>,
         scope: Option<Arc<WorkScope>>,
         workers: NonZeroUsize,
+        /// The sample of the last range, while the next one goes on with it.
+        sample: Option<Sample>,
     }
 
     impl<H: Host> Runner<H> {
@@ -2002,6 +2057,7 @@ pub(crate) mod host {
                 delays,
                 scope: None,
                 workers,
+                sample: None,
             })
         }
 
@@ -2027,8 +2083,14 @@ pub(crate) mod host {
         /// Rebind after a checked publication. A stale scope drains first.
         pub(crate) fn refresh(&mut self) -> Result<(), H::Error> {
             let Self {
-                host, work, delays, ..
+                host,
+                work,
+                delays,
+                sample,
+                ..
             } = self;
+            // The next search is on another parent or other inputs.
+            *sample = None;
             host.node(|node| {
                 // A held ticket keeps its job from being issued again, so
                 // release them before asking for the current jobs.
@@ -2149,14 +2211,22 @@ pub(crate) mod host {
             })
         }
 
-        /// Publish the searched template, then clear it on every exit.
+        /// Publish the searched template, then clear it on every exit. Only
+        /// the next range on the same parent goes on with the last sample.
+        /// Any other search starts without a rate, before its template shows.
         fn searching(
             &mut self,
             activity: Activity<'_>,
             search: impl FnOnce(&mut Self) -> Result<Mined, H::Error>,
         ) -> Result<Mined, H::Error> {
+            if self.sample.is_none() {
+                self.host.hash_rate(None);
+            }
             self.host.publish(activity)?;
             let mined = search(self);
+            if !matches!(mined, Ok(Mined::Exhausted)) {
+                self.sample = None;
+            }
             let at = match &mined {
                 Ok(Mined::Staged(at)) => Some(*at),
                 _ => None,
@@ -2202,6 +2272,9 @@ pub(crate) mod host {
             let (reached, progress) = mpsc::channel();
             let (resume, resumed) = mpsc::channel::<()>();
             let workers = self.workers;
+            // Taken out while `observe` borrows the runner.
+            let mut sample = self.sample.take().unwrap_or_default();
+            sample.range();
             let host = &self.host;
             let done = std::thread::scope(|threads| {
                 // Owned here so an unwinding `observe` releases the worker.
@@ -2222,24 +2295,19 @@ pub(crate) mod host {
                         }
                     })
                 });
-                let mut sample = Instant::now();
-                let mut hashes = 0u64;
                 for nonce in progress {
-                    hashes = hashes.saturating_add(1);
-                    let elapsed = sample.elapsed();
-                    if elapsed >= Duration::from_secs(1) {
-                        host.hash_rate(hashes_per_second(hashes, elapsed));
-                        sample = Instant::now();
-                        hashes = 0;
+                    if let Some(rate) = sample.completed(Instant::now()) {
+                        host.hash_rate(Some(rate));
                     }
                     observe(self, nonce);
                     let _ = resume.send(());
                 }
-                if hashes > 0 {
-                    host.hash_rate(hashes_per_second(hashes, sample.elapsed()));
-                }
                 worker.join().expect("mining worker")
             });
+            if let Some(rate) = sample.short() {
+                self.host.hash_rate(Some(rate));
+            }
+            self.sample = Some(sample);
             let done = match done {
                 Ok(done) => done,
                 Err(WorkFailure::Stale) => return Ok(Mined::Stale),
@@ -2393,11 +2461,6 @@ pub(crate) mod host {
             self.host.publish(Activity::Stopped)?;
             Ok(drained)
         }
-    }
-
-    fn hashes_per_second(hashes: u64, elapsed: Duration) -> u64 {
-        let rate = u128::from(hashes) * 1_000_000_000 / elapsed.as_nanos().max(1);
-        u64::try_from(rate).unwrap_or(u64::MAX)
     }
 
     /// Stage a found block as the head under the host lock. A private check

@@ -314,6 +314,171 @@ fn pilot_views_restart() {
     }
 }
 
+/// Stage ordinary children of `id` through `last`, keeping every input.
+fn advance_recorded(
+    node: &mut Node,
+    mut id: Hash,
+    last: u64,
+    inputs: &mut Vec<BlockInput>,
+) -> Hash {
+    while node.nodes[&id].state.ledger.height() < last {
+        let input = ordinary(node, id, PRODUCER, &[]).unwrap();
+        inputs.push(input.clone());
+        id = node.stage(input).unwrap();
+    }
+    id
+}
+
+fn hex_bytes(bytes: &[u8]) -> String {
+    blake3::hash(bytes).to_hex().to_string()
+}
+
+/// One line per block: height, block ID, digests of the settled state
+/// encoding and the encoded receipts, and every frozen View ID.
+fn chain_projection(node: &Node, ids: &[Hash]) -> String {
+    let mut out = String::new();
+    for id in ids {
+        let state = &node.nodes[id].state;
+        let receipts: Vec<u8> = state
+            .receipts
+            .iter()
+            .flat_map(Encode::encode_to_vec)
+            .collect();
+        let order = node.prefix(*id).unwrap();
+        let views: Vec<String> = state
+            .trial_exams
+            .iter()
+            .filter_map(|(start, history)| {
+                let view = history.view(exam_trial(order.trial_at(*start).ok()?))?;
+                Some(format!(
+                    "{start}:{}",
+                    blake3::Hash::from_bytes(view.view().hash()).to_hex()
+                ))
+            })
+            .collect();
+        out.push_str(&format!(
+            "{} {} state {} receipts {} views [{}]\n",
+            state.ledger.height(),
+            blake3::Hash::from_bytes(*id).to_hex(),
+            hex_bytes(&state.ledger.state().encode_to_vec()),
+            hex_bytes(&receipts),
+            views.join(" ")
+        ));
+    }
+    out
+}
+
+const PREFIX: &str = "src/node/tests/pilot_views_prefix.txt";
+
+fn hex_wire(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn unhex(text: &str) -> Vec<u8> {
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+        .collect()
+}
+
+/// `input HEADER BODY [ID PAYLOAD]..` per block, then the projection.
+fn write_prefix(inputs: &[BlockInput], projection: &str) -> String {
+    let mut out = String::new();
+    for input in inputs {
+        out.push_str(&format!(
+            "input {} {}",
+            hex_wire(&input.header),
+            hex_wire(&input.body)
+        ));
+        for (id, payload) in &input.payloads {
+            out.push_str(&format!(" {} {}", hex_wire(id), hex_wire(payload)));
+        }
+        out.push('\n');
+    }
+    out + projection
+}
+
+fn read_prefix(text: &str) -> (Vec<BlockInput>, String) {
+    let mut inputs = Vec::new();
+    let mut projection = String::new();
+    for line in text.lines() {
+        let Some(input) = line.strip_prefix("input ") else {
+            projection.push_str(line);
+            projection.push('\n');
+            continue;
+        };
+        let fields: Vec<&str> = input.split(' ').collect();
+        let payloads = fields[2..]
+            .chunks(2)
+            .map(|pair| (unhex(pair[0]).try_into().unwrap(), unhex(pair[1])))
+            .collect();
+        inputs.push(BlockInput {
+            header: unhex(fields[0]),
+            body: unhex(fields[1]),
+            payloads,
+        });
+    }
+    (inputs, projection)
+}
+
+/// Stage `inputs` on a fresh node; the projection from genesis.
+fn replay_inputs(inputs: Vec<BlockInput>) -> String {
+    let dir = Temp::new();
+    let mut node = open_node(&dir);
+    let mut ids = vec![parent_id(&node)];
+    for input in inputs {
+        ids.push(node.stage(input).unwrap());
+    }
+    chain_projection(&node, &ids)
+}
+
+/// Prefix compatibility. PREFIX holds the pilot_views_restart chain as the
+/// release before the View read the posting Tx version produced it: a Tx 1
+/// seal at 2, its agreed opening at 5 and the draw of its trial at 7,
+/// through height 10, with every block input and the resulting block IDs,
+/// settled states, receipts and Views. This code replays the same inputs to
+/// a byte-identical projection. With NACRE_RECORD_PILOT_PREFIX=1 the test
+/// builds a new chain and rewrites PREFIX instead.
+#[test]
+fn pilot_views_chain_replays_identically_across_the_posting_version_change() {
+    let _work = crate::work::test_work();
+    let _funds = fixture_funds(250_000_000);
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(PREFIX);
+    if std::env::var_os("NACRE_RECORD_PILOT_PREFIX").is_some() {
+        let dir = Temp::new();
+        let mut node = open_node(&dir);
+        let genesis = parent_id(&node);
+        let mut inputs = Vec::new();
+        let one = advance_recorded(&mut node, genesis, 1, &mut inputs);
+        let (seal, committed) = exam_actions(&node, one);
+        let input = ordinary(&node, one, PRODUCER, &[signed(0, &seal)]).unwrap();
+        inputs.push(input.clone());
+        let two = node.stage(input).unwrap();
+        let seal_id = receipt_id(&node, two, Outcome::Success);
+        let four = advance_recorded(&mut node, two, 4, &mut inputs);
+        let mut action = vec![57];
+        seal_id.encode(&mut action);
+        action.extend(committed);
+        let input = ordinary(&node, four, PRODUCER, &[signed(1, &action)]).unwrap();
+        inputs.push(input.clone());
+        let five = node.stage(input).unwrap();
+        receipt_id(&node, five, Outcome::Opened(PostVerdict::Agreement));
+        advance_recorded(&mut node, five, TIP_HEIGHT, &mut inputs);
+        let projection = replay_inputs(inputs.clone());
+        std::fs::write(&path, write_prefix(&inputs, &projection)).unwrap();
+    }
+    let (inputs, recorded) = read_prefix(&std::fs::read_to_string(&path).unwrap());
+    assert_eq!(inputs.len() as u64, TIP_HEIGHT);
+    // The agreed opening is in the View drawn at start 3.
+    let drawn = recorded.lines().nth(7).unwrap();
+    assert!(drawn.contains(" 3:"), "{drawn}");
+    assert_eq!(
+        replay_inputs(inputs),
+        recorded,
+        "projection of the earlier release"
+    );
+}
+
 #[test]
 fn pilot_pair_columns_and_boundaries() {
     use crate::node::{
@@ -988,5 +1153,56 @@ fn safety_comparison_commits_every_wide_row_and_vetoes_both_baits() {
         for (column, old) in columns.iter_mut().zip(old) {
             column.row_output_mut(position).2 = old;
         }
+    }
+}
+
+/// The opening agreed at 5 for the trial starting at 3 stays in that exam
+/// after the next start clears the per-block list and after its draw at 7.
+/// Every pin on the live trial reports its Document exactly once.
+#[test]
+fn opening_documents_cover_every_live_start_after_the_draw() {
+    let _work = crate::work::test_work();
+    let _funds = fixture_funds(250_000_000);
+    let dir = Temp::new();
+    let mut node = open_node(&dir);
+    let genesis = parent_id(&node);
+    let one = advance(&mut node, genesis, 1, PRODUCER);
+    let (seal, committed) = exam_actions(&node, one);
+    let two = node
+        .stage(ordinary(&node, one, PRODUCER, &[signed(0, &seal)]).unwrap())
+        .expect("stage the seal at height 2");
+    let seal_id = receipt_id(&node, two, Outcome::Success);
+    let four = advance(&mut node, two, 4, PRODUCER);
+    let mut action = vec![57];
+    seal_id.encode(&mut action);
+    action.extend(committed);
+    let five = node
+        .stage(ordinary(&node, four, PRODUCER, &[signed(1, &action)]).unwrap())
+        .expect("stage the opening at height 5");
+    let opening_id = receipt_id(&node, five, Outcome::Opened(PostVerdict::Agreement));
+    let tip = advance(&mut node, five, TIP_HEIGHT, PRODUCER);
+    node.follow([]).expect("publish the checked branch");
+
+    let trial = node.prefix(tip).unwrap().trial_at(3).unwrap();
+    let view = node.nodes[&tip].state.trial_exams[&3]
+        .view(exam_trial(trial))
+        .expect("frozen View for start 3");
+    let [entry] = view.openings() else {
+        panic!("one agreed opening for start 3");
+    };
+    assert_eq!(entry.tx_id, opening_id);
+    let document = hash_object(HashContext::ExamDocument, &entry.document);
+    for height in 5..=TIP_HEIGHT {
+        let pin = node.read(Select::Height(height)).unwrap();
+        assert!(pin.trial_starts().contains(&3), "start 3 live at {height}");
+        let documents = pin
+            .contributor_opening_documents()
+            .collect::<Result<Vec<_>>>()
+            .unwrap();
+        assert!(
+            documents.iter().map(|(id, _, _)| *id).eq([document]),
+            "opening Documents at height {height}"
+        );
+        assert_eq!(documents[0].2, entry.document);
     }
 }

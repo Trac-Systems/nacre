@@ -580,16 +580,12 @@ fn read_object<R: Read, T>(
 ) -> Result<T> {
     allowance.debit(read_cost(reference.bytes.into(), 1)?)?;
     let mut input = open(kind, reference.id)?.ok_or(Error::Invalid("missing model object"))?;
-    let mut hash = Hasher::new(match kind {
-        Object::Data => HashContext::RecipeInput,
-        Object::ProbeResult => HashContext::ProbeResult,
-        Object::Payload => HashContext::EditPayload,
+    let hash = match kind {
+        Object::Data => data_hasher(reference.bytes),
+        Object::ProbeResult => reference_hasher(HashContext::ProbeResult, reference.bytes),
+        Object::Payload => Hasher::new(HashContext::EditPayload),
         Object::Log => unreachable!("checked by the run log verifier"),
-    });
-    if matches!(kind, Object::Data | Object::ProbeResult) {
-        hash.update(&[1, 0]);
-        hash.update(&VarU64(reference.bytes).encode_to_vec());
-    }
+    };
     let mut reader = HashReader {
         reader: (&mut input).take(reference.bytes),
         hash,
@@ -603,6 +599,18 @@ fn read_object<R: Read, T>(
     }
     check_eof(input)?;
     Ok(value)
+}
+
+/// Hash the exact bytes of an inline recipe's referenced training stream.
+pub fn data_hasher(bytes: u64) -> Hasher {
+    reference_hasher(HashContext::RecipeInput, bytes)
+}
+
+fn reference_hasher(context: HashContext, bytes: u64) -> Hasher {
+    let mut hash = Hasher::new(context);
+    hash.update(&1u16.to_le_bytes());
+    hash.update(&VarU64(bytes).encode_to_vec());
+    hash
 }
 
 fn check_eof(mut reader: impl Read) -> Result<()> {

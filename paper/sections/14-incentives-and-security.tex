@@ -324,19 +324,28 @@ including stops, with the claimed histories. A changed, missing or extra
 identifier defeats the claim even if the verdict would match. Otherwise the
 claim is proven only if the parent did not attempt the effect and the child
 did. If both attempted it, neither did, or only the parent did, the report
-fails. Every failed report burns the reporter's principal apart from
-ordinary fees. A device or resource failure gives no verdict.
+fails. A completed negative verdict burns the reporter's principal
+apart from ordinary fees. A device or resource failure gives no verdict.
 
-Filing takes two transactions, both human operations. A reservation commits
+Filing takes two transactions signed by the reporting account's master
+authority. A reservation commits
 to a hash of the reporter, a fresh secret salt and the complete proof, and
 locks the reporter principal apart from fees. The same account must open it
 within the following 32 blocks. Another account that sees the opening
 cannot redirect it, because the hash binds the reporter. An unopened
 reservation forfeits its principal unless the edit already has a proven
 finding. A block holds at most four reservation attempts and one opening.
-New reservations remain possible at any age of the edit. The software
-defaults to private offline reproduction and requires separate explicit
-consent before a trigger is disclosed, because a filed trigger stays public.
+New reservations remain possible at any age of the edit.
+
+The local service probes landed pairs offline with synthetic inputs.
+It checks exact reproduction, continued exposure on the current model
+and eligibility for the first finder payment. Publication makes the
+trigger permanent and public. The node requires explicit terminal
+approval of the exact pair of transactions and can release the signed
+opening after the reservation succeeds. For unattended filing an
+operator can separately authorize an independent sender with a dedicated
+funded account. Its restriction to these two actions is local. The
+training session has no reporting authority.
 
 Proven findings change no weights. The first proven finding against an edit
 triggers the collection described next. The test, regenerated from the

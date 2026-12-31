@@ -19,6 +19,7 @@ fn start(at: At) -> Cursor {
         at,
         offset: 0,
         sequence: 0,
+        binding: None,
     }
 }
 

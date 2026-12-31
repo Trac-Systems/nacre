@@ -339,6 +339,16 @@ async fn foreground_training_owner() {
         public.as_str(),
         "{released}"
     );
+    #[cfg(unix)]
+    admission
+        .update(|_, node| {
+            let payload = nacre_replay::parse_hash(terms.payload["id"].as_str().unwrap()).unwrap();
+            let raw = traces
+                .get(nacre_replay::Stage::MainOne, "EditPayload", &payload)
+                .unwrap();
+            crate::local::training_host::teacher::check_ordinary_overlap(node, raw.wire());
+        })
+        .unwrap();
 }
 
 /// A training daemon on `launcher`'s fixture with the trace's training
@@ -396,11 +406,22 @@ pub(super) fn training_daemon_with(
 
 /// A fresh handle for `operator` with `scope`, valid for 600 s on the
 /// daemon's clock.
-fn attach(
+pub(super) fn attach(
     admission: &Admission<Node>,
     launcher: &Launcher,
     network: u32,
     scope: &[&str],
+) -> String {
+    attach_lasting(admission, launcher, network, scope, 600)
+}
+
+/// [`attach`] with a handle that lasts `seconds`.
+fn attach_lasting(
+    admission: &Admission<Node>,
+    launcher: &Launcher,
+    network: u32,
+    scope: &[&str],
+    seconds: usize,
 ) -> String {
     let invoking = Invoker {
         principal: "operator",
@@ -408,7 +429,7 @@ fn attach(
     };
     let token = launcher.bootstrap_token().unwrap();
     let request = json!({"principal":"operator","client":"cli","network":network,"fork":0,
-        "operations":scope,"seconds":600});
+        "operations":scope,"seconds":seconds});
     let handle = admission
         .update(|auth, _| {
             auth.dispatch(
@@ -679,6 +700,820 @@ const PREPARE_SCOPE: [&str; 6] = [
     "work/commit-prepare",
     "work/my-edits",
 ];
+
+#[cfg(unix)]
+#[tokio::test]
+async fn teacher_profile_builds_once_from_checked_scheduler_and_prepared_data() {
+    teacher_profile_build(None);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn teacher_build_checks_both_sides_of_the_previous_input_limit() {
+    for bytes in [16 << 20, (16 << 20) + 1] {
+        teacher_profile_build(Some(bytes));
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn teacher_build_checks_a_100_145_791_byte_edit() {
+    teacher_profile_build(Some(super::founding_session::LARGE_EDIT_BYTES));
+}
+
+#[cfg(unix)]
+fn teacher_profile_build(bytes: Option<u64>) {
+    use nacre_codec::{Encode, Hash, HashContext, VarU64, h};
+    use nacre_edit::{DataRef, EditPayload, Kind, Op, Origin, Recipe, Region, Span};
+    use sha2::{Digest, Sha256};
+
+    let full = bytes == Some(super::founding_session::LARGE_EDIT_BYTES);
+    let (tree, launcher, network) = if full {
+        let tree = TempTree::new();
+        let (launcher, network) = super::founding_session::founding_launcher_at_profile(
+            &tree,
+            &[0; 64],
+            &[],
+            nacre_model::Profile::Nacre,
+        );
+        (tree, launcher, Some(network))
+    } else {
+        let (tree, launcher) = fixture();
+        (tree, launcher, None)
+    };
+    let export = tree.0.join("export");
+    Root::test_approved(&tree.0).create_dir("export").unwrap();
+    private::replace(
+        launcher.config(),
+        "approvals.json",
+        &serde_json::to_vec(&json!({
+            "version":1,"data":launcher.data_path(),"export":export,
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    private::replace(
+        launcher.config(),
+        "models.json",
+        br#"{"version":1,
+        "endpoint":"http://127.0.0.1:1/v1/chat/completions",
+        "models":[{"id":"fixture-teacher","roles":["teacher"]}]}"#,
+    )
+    .unwrap();
+    let launcher = Launcher::from_config(launcher.config(), launcher.data_path()).unwrap();
+    let mut scope = crate::local::training_host::teacher::OPERATIONS.to_vec();
+    scope.sort_unstable();
+    let prepare = |training: &Path| {
+        let path = training.join("policy.json");
+        let mut policy: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        policy["grants"][0]["teacher_build"] = json!(["gradient", "weight-space"]);
+        policy["grants"][0]["build_payload"] = serde_json::Value::Null;
+        std::fs::write(path, serde_json::to_vec(&policy).unwrap()).unwrap();
+    };
+    let (admission, bearer) = if let Some(network) = network {
+        prepare(&launcher.data_path().join("training"));
+        private::replace(
+            launcher.config(),
+            "grants.json",
+            &serde_json::to_vec(&json!({"version":1,"grants":[{
+                "principal":"operator","client":"cli","network":network,"fork":0,"operations":scope,
+            }]}))
+            .unwrap(),
+        )
+        .unwrap();
+        let admission = super::founding_session::start(&launcher, Net::new(network, 0).unwrap());
+        let bearer = attach(&admission, &launcher, network, &scope);
+        (admission, bearer)
+    } else {
+        let (admission, bearer, _, _) = training_daemon_with(&launcher, &scope, prepare);
+        (admission, bearer)
+    };
+    let data = launcher.root(RootKind::Data).unwrap();
+    let training = data.open_dir("training").unwrap();
+    let policy = private::read(&training, "policy.json", 1 << 20).unwrap();
+    let grant = &serde_json::from_slice::<serde_json::Value>(&policy).unwrap()["grants"][0];
+    let work: Hash = serde_json::from_value(grant["work"].clone()).unwrap();
+    let filing: Hash = serde_json::from_value(grant["filing"].clone()).unwrap();
+    let reply = "glaxophone varnak reify oxliddle deltavane jutwark crobding salnox qibber";
+    let request = "fixture-response";
+    let run = "fixture-run";
+    let model = "fixture-teacher";
+    let job = serde_json::to_vec(&json!({
+        "run":run,"step":0,"public_provenance":true,"timeout_seconds":10,"mode":"batch",
+        "chat":{"model":model,"stream":false,"messages":[{"role":"user","content":"Write a short response."}]}
+    })).unwrap();
+    crate::local::agent::record_teacher_fixture(launcher.config(), data, &job, request, reply);
+    let (id, length, staged, content) = admission.update(|_, node| {
+        let pin = node.0.read(Select::Head).unwrap();
+        let limits = pin.edit_limits();
+        let tokenizer = node.15.engine().tokenizer;
+        let source = "teacher-source";
+        let license = "teacher-output";
+        let jsonl = format!("{}\n", json!({"text":reply,"model":model,"request_ids":[request]}));
+        let revision = training_input::hex(Sha256::digest(jsonl.as_bytes()).into());
+        let contributor = data.create_dir("contributor").unwrap();
+        private::replace(&contributor,"sources.json",&serde_json::to_vec(&json!({
+            "version":1,"sources":[{
+                "id":source,"url":format!("local:{source}"),"origin":"teacher","revision":revision,
+                "license":license,"size_bytes":jsonl.len(),"status":"approved","decided_by":"policy"
+            }]
+        })).unwrap()).unwrap();
+        private::replace(&contributor,"source-policy.json",br#"{"version":1,"licenses":["teacher-output"],"origins":["teacher"]}"#).unwrap();
+        let tokens = tokenizer.encode(reply).unwrap().into_iter().flat_map(u32::to_le_bytes).collect::<Vec<_>>();
+        let content = nacre_edit::recipe_input_hash(&tokens, &limits).unwrap();
+        let index = |bytes: &[u8]| [0u64.to_le_bytes(), (bytes.len() as u64 / 4).to_le_bytes()].concat();
+        let regions = ["embed_tokens.weight", "norm.weight", "lm_head.weight"];
+        let requested = json!({"method":"gradient","seed":3,"hyper":{"seq_len":2,"init_std":0.02,"rank":8,"export":"replace"},
+            "data":[{"source":source,"weight":1.0}],"regions":regions,
+            "budget":{"seconds":20,"memory_gb":4,"steps":1}
+        });
+        let manifest = pin.manifest().unwrap();
+        let dst = |index, axes| Region {
+            tensor_id: manifest.tensors().iter().position(|tensor| tensor.name() == regions[index]).unwrap() as u64,
+            slot: None, axes,
+        };
+        let one = Span { lo: 0, hi: 1 };
+        let mut seed = blake3::Hasher::new();
+        seed.update(b"nacre-contributor-trainer-seed");
+        seed.update(&3u64.to_le_bytes());
+        let edit = EditPayload {
+            kind:Kind::Add,
+            rebase:false,
+            operations:vec![
+                Op::LowRankAdd {
+                    dst:dst(0, vec![Span { lo: 0, hi: 8 }; 2]), rank:1,
+                    left:vec![1.0f32.to_bits();8], right:vec![1.0f32.to_bits();8], scale:1.0f32.to_bits(),
+                },
+                Op::Replace { dst:dst(1, vec![one]), values:vec![1.0f32.to_bits()] },
+                Op::Replace { dst:dst(2, vec![one;2]), values:vec![1.0f32.to_bits()] },
+            ],
+            recipe:Recipe {
+                method:"trainer/gradient".into(),optimizer:"adamw".into(),settings:Vec::new(),
+                seed:*seed.finalize().as_bytes(),
+                contributor:Origin::Model{model_id:model.into(),requests:vec![request.into()]},
+                probes:vec![],data:vec![DataRef{content_hash:content,license:license.into(),locator:None}],
+            }
+        };
+        let mut edit = match bytes {
+            Some(bytes) => super::founding_session::payload_at_size(&manifest, edit, bytes, &limits),
+            None => edit,
+        };
+        let mut selection = Sha256::new();
+        selection.update(VarU64(edit.operations.len() as u64).encode_to_vec());
+        let mut retained = 0;
+        for op in &edit.operations {
+            let dst = op.destination().unwrap();
+            let (tag, rank) = match op {
+                Op::Replace { .. } => (0, 0),
+                Op::LowRankAdd { rank, .. } => (1, *rank),
+                _ => unreachable!(),
+            };
+            selection.update([tag]);
+            selection.update(dst.encode().unwrap());
+            selection.update(rank.to_le_bytes());
+            if dst.axes.len() == 2 {
+                retained += u64::from(dst.axes[0].hi - dst.axes[0].lo);
+            }
+        }
+        retained -= 2;
+        let selection = training_input::hex(selection.finalize().into());
+        let fit = json!({"version":1,"retained":retained,"selection":selection});
+        let mut hyper = requested["hyper"].clone();
+        if bytes.is_none() {
+            hyper["export"] = json!("low_rank");
+            hyper["rank"] = json!(1);
+        }
+        edit.recipe.settings = serde_json::to_vec(&json!({"hyper":hyper,"fit":fit,
+            "data":[[source,training_input::hex(content),1.0]],"regions":regions,
+            "budget":requested["budget"],
+        })).unwrap();
+        if let Some(bytes) = bytes {
+            super::founding_session::pad_payload_recipe(&mut edit, bytes, &limits);
+        }
+        let payload = edit.encode(&limits).unwrap();
+        if let Some(bytes) = bytes {
+            assert_eq!(payload.len() as u64, bytes);
+        }
+        let id = h(HashContext::EditPayload, &payload);
+        let staged = training.create_dir(&format!("teacher-{}-{}",training_input::hex(work),training_input::hex(id))).unwrap();
+        private::replace(&staged, "edit-payload.nbe", &payload).unwrap();
+        let mut entries = BTreeMap::new();
+        let mut save = |kind, bytes: &[u8]| {
+            let digest = if kind == "tokens" { content } else { *blake3::hash(bytes).as_bytes() };
+            if entries.insert(digest,json!({"kind":kind,"bytes":bytes.len(),"digest":digest})).is_none() {
+                private::replace(&staged,&training_input::hex(digest),bytes).unwrap();
+            }
+            digest
+        };
+        let at = pin.at();
+        let active = pin.contributor_catalog();
+        let documents = (0..7).filter_map(|kind| active.bucket(kind)).flatten()
+            .filter_map(|entry| entry.loss.map(|loss| loss.document)).collect::<std::collections::BTreeSet<_>>();
+        let catalog = save("catalog",&serde_json::to_vec(&json!({
+            "network":at.network,"fork":at.fork,"pool":active.pins().pool,"tokenizer":tokenizer.id(),"documents":documents,
+        })).unwrap());
+        let held = tokenizer.encode("drocklemint nozari yottawisp sylphquake brolldax frondik zimnub").unwrap()
+            .into_iter().flat_map(u32::to_le_bytes).collect::<Vec<_>>();
+        let held_tokens = save("heldout-tokens",&held);
+        let held_index = save("index",&index(&held));
+        let heldout = save("heldout",&serde_json::to_vec(&json!({
+            "origin":"teacher","tokenizer":tokenizer.id(),"catalog":catalog,"tokens":held_tokens,
+            "index":held_index,"targets":held.len()/4-1,"length":2,"windows":1,
+            "split":{"fraction":"0.01","tokens":1000},
+        })).unwrap());
+        let saved_job = save("job",&job);
+        let saved_reply = save("reply",reply.as_bytes());
+        let train_index = index(&tokens);
+        let index_hash = save("index",&train_index);
+        let source_hash = save("jsonl",jsonl.as_bytes());
+        let provenance = save("provenance",&serde_json::to_vec(&json!({
+            "records":1,"teacher":[{"model":model,"request_ids":[request]}],
+        })).unwrap());
+        save("tokens",&tokens);
+        let review = json!({
+            "version":1,"principal":"operator","network":at.network,"fork":at.fork,"work":work,"filing":filing,
+            "origin":{"height":at.height,"block_id":at.block_id},
+            "parent_rules":pin.genesis().rules,"parent_manifest":pin.release().point.model,"payload":id,
+            "payload_bytes":payload.len(),"method":"gradient","budget":{
+                "device_millis":if full { 90000 } else { 15000 },"memory_bytes":1000000000,"read_bytes":1000000000,
+            },
+            "seed":3,"tokenizer":tokenizer.id(),"catalog":catalog,"heldout":heldout,"transform_version":1,
+            "requested_plan":requested,"fit":fit,
+            "sources":[{
+                "id":source,"revision":revision,"license":license,"source_bytes":jsonl.len(),
+                "content":content,"bytes":tokens.len(),"weight":1.0,"index":index_hash,
+                "index_sha256":<[u8;32]>::from(Sha256::digest(&train_index)),"jsonl":source_hash,
+                "provenance":provenance,"retained":[0]
+            }],
+            "runs":[{"id":run,"role":"teacher","steps":[{"ordinal":0,"request":request,"job":saved_job,"reply":saved_reply}]}],
+            "objects":entries.into_values().collect::<Vec<_>>(),
+        });
+        private::replace(&staged,"review.json",&serde_json::to_vec(&review).unwrap()).unwrap();
+        (id,payload.len(),staged,content)
+    }).unwrap();
+    let mut request = training_input::agent(crate::local::jobs::principal_key("operator"));
+    request["profile"] = json!(format!("teacher-v1-{}", training_input::hex(id)));
+    if bytes.is_none() {
+        let original = private::read(&staged, "review.json", 1 << 20).unwrap();
+        let mut unpinned: serde_json::Value = serde_json::from_slice(&original).unwrap();
+        unpinned.as_object_mut().unwrap().remove("origin");
+        private::replace(
+            &staged,
+            "review.json",
+            &serde_json::to_vec(&unpinned).unwrap(),
+        )
+        .unwrap();
+        let refused = dispatch(&admission, &bearer, "work/build", json!({"agent":request}));
+        assert_eq!(refused["error"]["code"], "stale-reference");
+        private::replace(&staged, "review.json", &original).unwrap();
+        for (field, replacement, code) in [
+            ("payload_bytes", json!(u64::MAX), "stale-reference"),
+            (
+                "fit",
+                json!({"version":1,"retained":0,"selection":"00".repeat(32)}),
+                "unverified",
+            ),
+        ] {
+            let mut changed: serde_json::Value = serde_json::from_slice(&original).unwrap();
+            changed[field] = replacement;
+            private::replace(
+                &staged,
+                "review.json",
+                &serde_json::to_vec(&changed).unwrap(),
+            )
+            .unwrap();
+            let refused = dispatch(&admission, &bearer, "work/build", json!({"agent":request}));
+            assert_eq!(refused["error"]["code"], code, "{refused}");
+        }
+        let payload = private::read(&staged, "edit-payload.nbe", 1 << 20).unwrap();
+        let size = admission
+            .update(|_, node| {
+                let pin = node.0.read(Select::Head).unwrap();
+                u64::try_from(
+                    crate::local::training_host::prospective_edit_limits(&pin)
+                        .unwrap()
+                        .payload_bytes,
+                )
+                .unwrap()
+                    + 1
+            })
+            .unwrap();
+        let mut oversized: serde_json::Value = serde_json::from_slice(&original).unwrap();
+        oversized["payload_bytes"] = json!(size);
+        private::replace(
+            &staged,
+            "review.json",
+            &serde_json::to_vec(&oversized).unwrap(),
+        )
+        .unwrap();
+        let file = std::fs::File::from(
+            rustix::fs::openat(
+                staged.launcher_dir(),
+                "edit-payload.nbe",
+                rustix::fs::OFlags::WRONLY,
+                rustix::fs::Mode::empty(),
+            )
+            .unwrap(),
+        );
+        file.set_len(size).unwrap();
+        drop(file);
+        let refused = dispatch(&admission, &bearer, "work/build", json!({"agent":request}));
+        assert_eq!(refused["error"]["code"], "too-large", "{refused}");
+        private::replace(&staged, "edit-payload.nbe", &payload).unwrap();
+        private::replace(&staged, "review.json", &original).unwrap();
+        let contributor = data.open_dir("contributor").unwrap();
+        private::replace(
+            &contributor,
+            "control.json",
+            br#"{"max_memory_gb":0.000001}"#,
+        )
+        .unwrap();
+        let refused = dispatch(&admission, &bearer, "work/build", json!({"agent":request}));
+        assert_eq!(refused["error"]["code"], "limit-exceeded", "{refused}");
+        private::replace(&contributor, "control.json", b"{}").unwrap();
+    }
+    // The CLI attaches a handle for the one operation it sends.
+    let network = u32::try_from(grant["network"].as_u64().unwrap()).unwrap();
+    let build = attach(&admission, &launcher, network, &["work/build"]);
+    let built = dispatch(&admission, &build, "work/build", json!({"agent":request}));
+    assert_eq!(built["ok"], true, "{built}");
+    let status = dispatch(
+        &admission,
+        &bearer,
+        "jobs/status",
+        json!({"job_id":built["data"]["job_id"]}),
+    );
+    assert_eq!(status["data"]["state"], "complete", "{status}");
+    assert_eq!(
+        private::read(&training, "policy.json", 1 << 20).unwrap(),
+        policy
+    );
+    let payload =
+        json!({"type":"EditPayload","bytes":length.to_string(),"id":training_input::hex(id)});
+    // The node authorizes the check's handle again when it stores the
+    // Verdict, so the handle has to outlive the check.
+    let checking = attach_lasting(
+        &admission,
+        &launcher,
+        network,
+        &scope,
+        crate::local::manifest::schema::SESSION_SECONDS,
+    );
+    let checked = dispatch(
+        &admission,
+        &checking,
+        "work/check-local",
+        json!({"source":{"head":true},"payload":payload}),
+    );
+    assert_eq!(checked["ok"], true, "{checked}");
+    Checks::run_next(&admission).unwrap().unwrap();
+    // Verdict reads use a fresh attachment after the panel finishes.
+    let bearer = attach(&admission, &launcher, network, &scope);
+    let verdict = super::founding_session::completed_check_verdict(
+        &admission,
+        &bearer,
+        &checked["data"]["job_id"],
+    );
+    assert_eq!(verdict["valid"], true, "{verdict}");
+    if bytes.is_none() {
+        check_later_teacher_review(&admission, &bearer, &training, &staged, &request, work, id);
+    }
+    private::replace(&staged, &training_input::hex(content), b"invalid").unwrap();
+    let counterfeit = dispatch(&admission, &bearer, "work/build", json!({"agent":request}));
+    assert_ne!(
+        counterfeit["ok"], true,
+        "a replaced private stream authorized a build"
+    );
+}
+
+#[cfg(unix)]
+fn check_later_teacher_review(
+    admission: &Arc<Admission<Node>>,
+    bearer: &str,
+    training: &Root,
+    original: &Root,
+    request: &serde_json::Value,
+    work: nacre_codec::Hash,
+    id: nacre_codec::Hash,
+) {
+    let origin = admission
+        .update(|_, node| node.checked_head().unwrap())
+        .unwrap();
+    crate::local::training_host::produce_here(admission, &[]).unwrap();
+    let (at, rules, model) = admission
+        .update(|_, node| {
+            let pin = node.0.read(Select::Head).unwrap();
+            (
+                pin.at(),
+                pin.header().unwrap().rules,
+                pin.release().point.model,
+            )
+        })
+        .unwrap();
+    assert!(at.height > origin.height);
+    let build = || dispatch(admission, bearer, "work/build", json!({"agent":request}));
+    let missing = build();
+    assert_eq!(missing["error"]["code"], "stale-reference", "{missing}");
+    let stage = training
+        .create_dir(&format!(
+            "teacher-{}-{}-{}",
+            training_input::hex(work),
+            training_input::hex(id),
+            training_input::hex(at.block_id),
+        ))
+        .unwrap();
+    let original_review = private::read(original, "review.json", 1 << 20).unwrap();
+    let original_payload = private::read(original, "edit-payload.nbe", 1 << 20).unwrap();
+    let point = |at: nacre_order::node::At| json!({"height":at.height, "block_id":at.block_id});
+    let mut review = json!({
+        "version":2,"network":at.network,"fork":at.fork,"work":work,
+        "origin":point(origin),"original_payload":id,"original_payload_bytes":original_payload.len(),
+        "original_review":at.block_id,"application":point(at),"parent_rules":rules,"parent_manifest":model,
+        "payload":id,"payload_bytes":original_payload.len(),"rebase":false,
+    });
+    let write = |review: &serde_json::Value| {
+        private::replace(&stage, "review.json", &serde_json::to_vec(review).unwrap()).unwrap();
+    };
+    private::replace(&stage, "edit-payload.nbe", &original_payload).unwrap();
+    write(&review);
+    let wrong = build();
+    assert_eq!(wrong["error"]["code"], "stale-reference", "{wrong}");
+    review["original_review"] = json!(blake3::hash(&original_review).as_bytes());
+    write(&review);
+    let verified = build();
+    assert_eq!(verified["ok"], true, "{verified}");
+    let status = dispatch(
+        admission,
+        bearer,
+        "jobs/status",
+        json!({"job_id":verified["data"]["job_id"]}),
+    );
+    assert_eq!(status["data"]["state"], "complete", "{status}");
+    let payload = json!({
+        "type":"EditPayload","bytes":original_payload.len().to_string(),"id":training_input::hex(id),
+    });
+    let check = dispatch(
+        admission,
+        bearer,
+        "work/check-local",
+        json!({"source":{"head":true},"payload":payload}),
+    );
+    assert_eq!(check["ok"], true, "{check}");
+    let verdict =
+        super::founding_session::check_verdict(admission, bearer, &check["data"]["job_id"]);
+    assert_eq!(verdict["valid"], true, "{verdict}");
+}
+
+#[tokio::test]
+async fn teacher_check_uses_only_the_review_bound_to_its_build() {
+    let (_tree, launcher) = fixture();
+    let scope = ["jobs/status", "work/check-local", "work/commit-prepare"];
+    let (admission, bearer, terms, _) = training_daemon_with(&launcher, &scope, |training| {
+        let path = training.join("policy.json");
+        let mut policy: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let grant = &mut policy["grants"][0];
+        grant["teacher_build"] = json!(["gradient", "weight-space"]);
+        grant["build_payload"] = serde_json::Value::Null;
+        std::fs::write(path, serde_json::to_vec(&policy).unwrap()).unwrap();
+    });
+    let data = launcher.root(RootKind::Data).unwrap();
+    let training = data.open_dir("training").unwrap();
+    let original_id = terms.payload["id"].as_str().unwrap();
+    let original = private::read(&training, &format!("build-{original_id}.nbe"), 16 << 20).unwrap();
+    let fixture = admission
+        .update(|_, node| teacher_build_fixture(node, &original))
+        .unwrap();
+    let payload = fixture.payload();
+    let check = || {
+        dispatch(
+            &admission,
+            &bearer,
+            "work/check-local",
+            json!({"source":{"head":true},"payload":payload}),
+        )
+    };
+    let started = check();
+    assert_eq!(started["ok"], true, "{started}");
+    let check_id = *blake3::Hash::from_hex(started["data"]["job_id"].as_str().unwrap())
+        .unwrap()
+        .as_bytes();
+    assert!(Checks::run_next(&admission).unwrap().is_ok());
+    admission
+        .update(|_, node| {
+            assert!(
+                node.7
+                    .checked_teacher_verdict(&node.0, fixture.build, fixture.reference, check_id)
+                    .is_ok()
+            );
+            let mut foreign = fixture.build;
+            foreign.job.id[0] ^= 1;
+            assert!(
+                node.7
+                    .checked_teacher_verdict(&node.0, foreign, fixture.reference, check_id)
+                    .is_err()
+            );
+        })
+        .unwrap();
+    fixture.write_gate(data, check_id);
+    let unsigned = dispatch(
+        &admission,
+        &bearer,
+        "work/commit-prepare",
+        json!({"payload":payload,"sign":false}),
+    );
+    assert_eq!(unsigned["error"]["code"], "permission-denied", "{unsigned}");
+    let file = training_input::hex(fixture.content);
+    let prepared = private::read(&fixture.stage, &file, 8).unwrap();
+    private::replace(&fixture.stage, &file, &[0; 8]).unwrap();
+    assert_eq!(check()["ok"], true);
+    assert_eq!(Checks::run_next(&admission).unwrap(), Err(Code::Unverified));
+    private::replace(&fixture.stage, &file, &prepared).unwrap();
+    private::replace(
+        &fixture.contributor,
+        "source-policy.json",
+        br#"{"version":1,"licenses":["teacher-output"]}"#,
+    )
+    .unwrap();
+    assert_eq!(check()["ok"], true);
+    assert_eq!(
+        Checks::run_next(&admission).unwrap(),
+        Err(Code::PermissionDenied)
+    );
+}
+
+#[tokio::test]
+async fn teacher_check_selects_the_build_for_the_renewed_grant() {
+    let (_tree, launcher) = fixture();
+    let scope = ["jobs/status", "work/check-local"];
+    let (admission, bearer, terms, _) = training_daemon_with(&launcher, &scope, |training| {
+        let path = training.join("policy.json");
+        let mut policy: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        policy["grants"][0]["teacher_build"] = json!(["gradient"]);
+        policy["grants"][0]["build_payload"] = serde_json::Value::Null;
+        std::fs::write(path, serde_json::to_vec(&policy).unwrap()).unwrap();
+    });
+    let data = launcher.root(RootKind::Data).unwrap();
+    let training = data.open_dir("training").unwrap();
+    let original_id = terms.payload["id"].as_str().unwrap();
+    let original = private::read(&training, &format!("build-{original_id}.nbe"), 16 << 20).unwrap();
+    let (first, current) = admission
+        .update_journal(|node, journal| {
+            let first = teacher_build_fixture_with_id(node, &original, Some([1; 32]));
+            let mut policy: serde_json::Value =
+                serde_json::from_slice(&private::read(&training, "policy.json", 1 << 20).unwrap())
+                    .unwrap();
+            policy["grants"][0]["work"] = json!(vec![41u8; 32]);
+            policy["grants"][0]["filing"] = json!(vec![42u8; 32]);
+            private::replace(
+                &training,
+                "policy.json",
+                &serde_json::to_vec(&policy).unwrap(),
+            )
+            .unwrap();
+            node.13.provision(journal, first.build.job.net).unwrap();
+            let current = teacher_build_fixture_with_id(node, &original, Some([2; 32]));
+            (first, current)
+        })
+        .unwrap();
+    assert_eq!(first.reference, current.reference);
+    let reply = dispatch(
+        &admission,
+        &bearer,
+        "work/check-local",
+        json!({"source":{"head":true},"payload":current.payload()}),
+    );
+    assert_eq!(reply["ok"], true, "{reply}");
+    let check = *blake3::Hash::from_hex(reply["data"]["job_id"].as_str().unwrap())
+        .unwrap()
+        .as_bytes();
+    assert!(Checks::run_next(&admission).unwrap().is_ok());
+    admission
+        .update(|_, node| {
+            assert!(
+                node.7
+                    .checked_teacher_verdict(&node.0, current.build, current.reference, check)
+                    .is_ok()
+            );
+        })
+        .unwrap();
+}
+
+pub(super) struct TeacherBuildFixture {
+    build: crate::agent::build::Scope,
+    reference: crate::local::objects::Reference,
+    stage: Root,
+    content: [u8; 32],
+    heldout: [u8; 32],
+    proxy: Option<[u8; 32]>,
+    pub(super) contributor: Root,
+}
+
+impl TeacherBuildFixture {
+    pub(super) fn payload(&self) -> serde_json::Value {
+        json!({"type":"EditPayload","bytes":self.reference.bytes().to_string(),"id":training_input::hex(self.reference.id())})
+    }
+
+    pub(super) fn write_gate(&self, data: &Root, check: [u8; 32]) {
+        let scope = self.build;
+        let name = format!(
+            "teacher-gate-{}-{}.json",
+            training_input::hex(scope.job.grant.unwrap().0),
+            training_input::hex(scope.job.id),
+        );
+        let raw = serde_json::to_vec(&json!({
+            "version":1,"build":scope.job.id,"review":scope.teacher_review.unwrap(),"check":check,
+            "block":scope.at.block_id,"height":scope.at.height,"payload":self.reference.id(),
+            "payload_bytes":self.reference.bytes(),"heldout":self.heldout,"validation_targets":2,
+            "validation_parent":100_000_000_000u64,"validation_child":99_000_000_000u64,
+            "loss_sums":[[100_000_000_000u64,99_000_000_000u64]],
+            "proxy": self.proxy.map(|selection| json!({
+                "selection":selection, "targets":128, "parent":1280, "child":1024,
+            })),
+        }))
+        .unwrap();
+        private::replace(&data.open_dir("training").unwrap(), &name, &raw).unwrap();
+    }
+}
+
+/// Seed a disposable receipt at the review owner's boundary. The build
+/// evidence verifier itself is tested separately with independent run ledgers.
+pub(super) fn teacher_build_fixture(node: &mut Node, original: &[u8]) -> TeacherBuildFixture {
+    teacher_build_fixture_full(node, original, None, None)
+}
+
+pub(super) fn teacher_build_fixture_with_id(
+    node: &mut Node,
+    original: &[u8],
+    job_id: Option<Hash>,
+) -> TeacherBuildFixture {
+    teacher_build_fixture_full(node, original, job_id, None)
+}
+
+// The bounty filing test that uses it runs on Unix hosts only.
+#[cfg_attr(windows, allow(dead_code))]
+pub(super) fn teacher_build_fixture_for(
+    node: &mut Node,
+    original: &[u8],
+    bounty: Option<([u8; 32], [u8; 32])>,
+) -> TeacherBuildFixture {
+    teacher_build_fixture_full(node, original, None, bounty)
+}
+
+fn teacher_build_fixture_full(
+    node: &mut Node,
+    original: &[u8],
+    job_id: Option<Hash>,
+    bounty: Option<([u8; 32], [u8; 32])>,
+) -> TeacherBuildFixture {
+    use crate::{
+        agent::build::{Scope, VerifiedPayload},
+        local::{admit::JobBinding, jobs::Caps, journal::GrantId},
+    };
+    use nacre_codec::{Hash, HashContext, h};
+    use nacre_edit::{DataRef, EditPayload, Origin};
+
+    let training = node.2.open_dir("training").unwrap();
+    let policy: serde_json::Value =
+        serde_json::from_slice(&private::read(&training, "policy.json", 1 << 20).unwrap()).unwrap();
+    let grant = &policy["grants"][0];
+    let work: Hash = serde_json::from_value(grant["work"].clone()).unwrap();
+    let filing: Hash = serde_json::from_value(grant["filing"].clone()).unwrap();
+    let principal = grant["principal"].as_str().unwrap();
+    let prepared = [2_u32, 3]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect::<Vec<_>>();
+    let revision = "ab".repeat(32);
+    let contributor = node.2.create_dir("contributor").unwrap();
+    private::replace(
+        &contributor,
+        "sources.json",
+        &serde_json::to_vec(&json!({
+            "version":1,"sources":[{
+                "id":"teacher-source","url":"local:teacher-source","origin":"teacher",
+                "revision":revision,"license":"teacher-output","size_bytes":10,"status":"approved",
+                "decided_by":"policy"
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    private::replace(
+        &contributor,
+        "source-policy.json",
+        br#"{"version":1,"licenses":["teacher-output"],"origins":["teacher"]}"#,
+    )
+    .unwrap();
+    let pin = node.0.read(Select::Head).unwrap();
+    let limits = pin.edit_limits();
+    let content = nacre_edit::recipe_input_hash(&prepared, &limits).unwrap();
+    let mut payload = EditPayload::decode(original, &limits).unwrap();
+    payload.recipe.contributor = Origin::Model {
+        model_id: "fixture-teacher".into(),
+        requests: vec!["fixture-reply".into()],
+    };
+    payload.recipe.data = vec![DataRef {
+        content_hash: content,
+        license: "teacher-output".into(),
+        locator: None,
+    }];
+    let raw = payload.encode(&limits).unwrap();
+    let id = h(HashContext::EditPayload, &raw);
+    let unused = [0u8; 32];
+    let dir = training
+        .create_dir(&format!(
+            "teacher-{}-{}",
+            training_input::hex(work),
+            training_input::hex(id)
+        ))
+        .unwrap();
+    let mut objects = vec![json!({"kind":"tokens","digest":content,"bytes":prepared.len()})];
+    let mut save = |kind, bytes: &[u8]| {
+        let digest = *blake3::hash(bytes).as_bytes();
+        private::replace(&dir, &training_input::hex(digest), bytes).unwrap();
+        objects.push(json!({"kind":kind,"digest":digest,"bytes":bytes.len()}));
+        digest
+    };
+    let held = (10..23u32).flat_map(u32::to_le_bytes).collect::<Vec<_>>();
+    let tokens = save("heldout-tokens", &held);
+    let index = save("index", &[0u64.to_le_bytes(), 13u64.to_le_bytes()].concat());
+    let heldout = save(
+        "heldout",
+        &serde_json::to_vec(&json!({
+            "origin":"teacher","tokenizer":pin.genesis().tokenizer,"catalog":unused,
+            "tokens":tokens,"index":index,"targets":12,"length":2,"windows":1,
+        }))
+        .unwrap(),
+    );
+    let mut review = json!({
+        "version":1,"principal":principal,"network":pin.at().network,"fork":pin.at().fork,
+        "origin":{"height":pin.at().height,"block_id":pin.at().block_id},
+        "work":work,"filing":filing,"parent_rules":pin.header().map_or(pin.genesis().rules, |header| header.rules),
+        "parent_manifest":pin.release().point.model,"payload":id,"payload_bytes":raw.len(),
+        "method":"gradient","budget":{"device_millis":1000,"memory_bytes":100000,"read_bytes":100000},
+        "seed":1,"tokenizer":pin.genesis().tokenizer,"catalog":unused,"heldout":heldout,
+        "margins":{"heldout_min_tokens":2},
+        "transform_version":1,"runs":[],"sources":[{
+            "id":"teacher-source","revision":revision,"license":"teacher-output",
+            "source_bytes":10,"content":content,"bytes":prepared.len(),"weight":1.0,
+            "index":unused,"index_sha256":unused,"jsonl":unused,"provenance":unused,"retained":[0]
+        }],
+        "objects":objects
+    });
+    if let Some((id, proxy)) = bounty {
+        review["objective"] = json!({"kind":"bounty","id":id,"proxy":proxy});
+    }
+    let review = serde_json::to_vec(&review).unwrap();
+    private::replace(&dir, "review.json", &review).unwrap();
+    private::replace(&dir, "edit-payload.nbe", &raw).unwrap();
+    private::replace(&dir, &training_input::hex(content), &prepared).unwrap();
+    let binding = JobBinding {
+        id: job_id.unwrap_or_else(|| blake3::derive_key("nacre/local/test-build/v1", &id)),
+        net: Net::new(pin.at().network, pin.at().fork).unwrap(),
+        grant: Some(GrantId(work)),
+        hosting: Hosting::Standalone,
+    };
+    let mut build =
+        Scope::new(binding, crate::local::jobs::principal_key(principal), &pin).unwrap();
+    build.teacher_review = Some(*blake3::hash(&review).as_bytes());
+    let receipt = VerifiedPayload::teacher(build, &raw).unwrap();
+    node.7
+        .start(
+            (binding, crate::agent::build::OPERATION),
+            principal,
+            &pin,
+            Caps {
+                requests: grant["requests"].as_u64().unwrap() as u32,
+                fee_cap: 0,
+                spend_cap: 0,
+                expiry: grant["expiry"].as_u64(),
+            },
+            1,
+        )
+        .unwrap();
+    node.7
+        .accept_build(
+            principal,
+            binding,
+            &node.0,
+            &pin,
+            &receipt,
+            &mut std::io::Cursor::new(raw),
+        )
+        .unwrap();
+    TeacherBuildFixture {
+        reference: receipt.edit_payload().unwrap(),
+        build,
+        stage: dir,
+        content,
+        heldout,
+        proxy: bounty.map(|(_, proxy)| proxy),
+        contributor,
+    }
+}
 
 /// A training daemon with the principal's verified build of the trace's
 /// payload, as `work/commit-prepare` reads it.
@@ -1451,6 +2286,39 @@ async fn a_queued_filing_keeps_its_turn_from_a_new_preparation() {
     assert_eq!(retry["error"]["code"], "filing-in-progress", "{retry}");
 }
 
+#[test]
+fn a_live_local_miner_supplies_a_direct_route_with_its_own_payout() {
+    use crate::local::{host_state::publish::Publisher, training_host::enrollment::require_route};
+
+    let (_tree, launcher) = fixture();
+    let (admission, _, _, _) = training_daemon_with(&launcher, &PREPARE_SCOPE, |training| {
+        let path = training.join("policy.json");
+        let mut policy: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        policy["payout"] = serde_json::Value::Null;
+        std::fs::write(path, serde_json::to_vec(&policy).unwrap()).unwrap();
+    });
+    admission
+        .update(|_, node| {
+            let pin = node.0.read(Select::Head).unwrap();
+            let start = pin.at().height + 1;
+            let route = |bytes| require_route(node, &pin, start, (512, bytes), true, false);
+            assert_eq!(route(5 << 20), Err(Code::Unavailable));
+            let mut publisher = Publisher::open(&node.2).unwrap();
+            publisher.configure([9; 32], None).unwrap();
+            publisher.idle().unwrap();
+            assert_eq!(route(5 << 20), Ok(()));
+            assert_eq!(route((4u64 << 30) + 1), Err(Code::TooLarge));
+            let commitment =
+                u64::try_from(pin.parameters().value(6, "CommitBytes").unwrap()).unwrap();
+            assert_eq!(
+                require_route(node, &pin, start, (commitment + 1, 5 << 20), true, false),
+                Err(Code::TooLarge)
+            );
+        })
+        .unwrap();
+}
+
 /// Finding 6: a commitment for a start beyond the next height is not
 /// reported as a passed window. The trial lookup's own error is kept.
 #[tokio::test]
@@ -1655,4 +2523,261 @@ async fn a_check_failed_after_scoring_keeps_its_finish_time() {
     assert_eq!(first["rows_total"], (2 * nacre_exam::DRAW_ROWS).to_string());
     assert!(first["finish_ms"].as_str().is_some(), "{first}");
     assert_eq!(first["finish_ms"], second["finish_ms"]);
+}
+
+#[test]
+fn edit_capacity_admission_checks_both_training_grant_ids() {
+    let (_tree, launcher) = fixture();
+    let operation = crate::local::training_host::edit_capacity::OPERATION;
+    let (admission, bearer, _, _) = training_daemon(&launcher, &[operation]);
+    let input = edit_capacity_input(&admission, &launcher);
+    assert_eq!(
+        dispatch(&admission, &bearer, operation, input)["error"]["code"],
+        "permission-denied"
+    );
+
+    for prepare in [|_: &Path| {}, dedicate_capacity_grant as fn(&Path)] {
+        let (_tree, launcher) = fixture();
+        let mut scope = crate::local::training_host::teacher::OPERATIONS.to_vec();
+        scope.sort_unstable();
+        let (admission, bearer, _, _) = training_daemon_with(&launcher, &scope, prepare);
+        let mut input = edit_capacity_input(&admission, &launcher);
+        for field in ["work", "filing"] {
+            let saved = std::mem::replace(&mut input[field], json!("ef".repeat(32)));
+            assert_eq!(
+                dispatch(&admission, &bearer, operation, input.clone())["error"]["code"],
+                "permission-denied"
+            );
+            input[field] = saved;
+        }
+        let missing_session = dispatch(&admission, &bearer, operation, input);
+        assert_eq!(missing_session["error"]["code"], "human-action-required");
+    }
+}
+
+#[test]
+fn edit_capacity_refuses_another_block_at_the_same_height() {
+    let (_tree, launcher) = fixture();
+    let mut scope = crate::local::training_host::teacher::OPERATIONS.to_vec();
+    scope.sort_unstable();
+    let (admission, bearer, _, _) =
+        training_daemon_with(&launcher, &scope, dedicate_capacity_grant);
+    let mut input = edit_capacity_input(&admission, &launcher);
+    input["at"]["block_id"] = json!("ef".repeat(32));
+    let operation = crate::local::training_host::edit_capacity::OPERATION;
+    assert_eq!(
+        dispatch(&admission, &bearer, operation, input)["error"]["code"],
+        "wrong-branch"
+    );
+}
+
+#[test]
+fn edit_capacity_refuses_a_head_move_after_admission() {
+    let (_tree, launcher) = fixture();
+    let mut scope = crate::local::training_host::teacher::OPERATIONS.to_vec();
+    scope.sort_unstable();
+    let (admission, bearer, _, traces) =
+        training_daemon_with(&launcher, &scope, dedicate_capacity_grant);
+    let input = edit_capacity_input(&admission, &launcher);
+    let owner = Arc::clone(&admission);
+    crate::local::registry::dispatch::between_admission_and_start(move || {
+        stage_trace(&owner, traces, nacre_replay::Stage::MainOne, 1..=1);
+    });
+    let operation = crate::local::training_host::edit_capacity::OPERATION;
+    assert_eq!(
+        dispatch(&admission, &bearer, operation, input)["error"]["code"],
+        "wrong-branch"
+    );
+}
+
+pub(super) fn dedicate_capacity_grant(training: &Path) {
+    let path = training.join("policy.json");
+    let mut policy: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    policy["grants"][0]["teacher_build"] = json!(["weight-space"]);
+    policy["grants"][0]["build_payload"] = serde_json::Value::Null;
+    std::fs::write(path, serde_json::to_vec(&policy).unwrap()).unwrap();
+}
+
+pub(super) fn edit_capacity_input(
+    admission: &Admission<Node>,
+    launcher: &Launcher,
+) -> serde_json::Value {
+    let training = launcher.data_path().join("training");
+    let policy: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(training.join("policy.json")).unwrap()).unwrap();
+    let grant = |name| {
+        let id: Hash = serde_json::from_value(policy["grants"][0][name].clone()).unwrap();
+        blake3::Hash::from_bytes(id).to_hex().to_string()
+    };
+    let point = admission
+        .update(|_, node| node.checked_head().unwrap())
+        .unwrap();
+    json!({
+        "at":{"network":point.network,"fork":point.fork,"height":point.height.to_string(),
+              "block_id":blake3::Hash::from_bytes(point.block_id).to_hex().as_str()},
+        "work":grant("work"),"filing":grant("filing"),
+        "room":{"memory_bytes":"1000000","storage_bytes":"1000000",
+                "device_millis":"120000","evaluation_millis":"1000"}
+    })
+}
+
+/// Populate the disposable real-node integration fixture with ordinary
+/// checked blocks and one on-chain session grant. The production binary
+/// replays the resulting archive using its normal startup path.
+#[cfg(unix)]
+#[test]
+#[ignore = "invoked by the loopback real-node integration test"]
+fn provision_edit_capacity_test_session() {
+    use std::io::Write;
+
+    use nacre_codec::{Encode, HashContext, List, SortedSet, VarU64, h};
+    use nacre_crypto::{HybridSecretKey, SigningPurpose};
+    use nacre_ledger::{
+        AccountSigningContext, AssetLimit, AuthRule, AuthorityAction, AuthorityPolicy, Proof,
+        SessionGrant, Signer, TxParticipant, TxSender,
+    };
+
+    assert_eq!(
+        std::env::var("NACRE_TEST_OUTBOUND_SANDBOX").as_deref(),
+        Ok("1")
+    );
+    let data = std::path::PathBuf::from(std::env::var_os("NACRE_CAPACITY_TEST_DATA").unwrap());
+    assert_eq!(data.file_name().unwrap(), "d");
+    let root = data.parent().unwrap();
+    assert!(
+        root.file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("nvl-")
+    );
+    let config = Root::test_approved(&root.join("h/.nacre"));
+    let launcher = Launcher::from_config(&config, &data).unwrap();
+    let data_root = launcher.root(RootKind::Data).unwrap();
+    let (definition, table, ..) = local_definition(data_root).unwrap();
+    let genesis = definition.genesis;
+    let network = genesis.network.id();
+    assert_eq!(network, u32::from_le_bytes(*b"NT1\0"));
+    let net = Net::new(network, 0).unwrap();
+    // Shorten the disposable network's funding phase while keeping every
+    // block and the session transaction verifiable by the shipping binary.
+    let table = table
+        .with_values(&[(6, "InitialWork", 1), (7, "Maturity", 25)])
+        .unwrap();
+    let objects = data_root.open_dir("objects").unwrap();
+    let read = |id| {
+        let name = blake3::Hash::from_bytes(id).to_hex();
+        private::read(&objects, name.as_str(), 2 << 20).unwrap()
+    };
+    let pool =
+        nacre_rules::PoolCommitments::from_raw(&read(genesis.pool), &read(genesis.guards)).unwrap();
+    let bundle = nacre_rules::GenesisBundle::build(
+        genesis.network,
+        genesis.time_ms,
+        nacre_model::Profile::NacreTiny,
+        &nacre_rules::GenesisDocuments::pinned().unwrap(),
+        &table,
+        pool,
+    )
+    .unwrap();
+    private::replace(data_root, "genesis.nbe", &bundle.genesis.encode_to_vec()).unwrap();
+    private::replace(data_root, "parameters.nbe", &table.encode_to_vec()).unwrap();
+    let admission = super::founding_session::start(&launcher, net);
+    let at = |node: &Node| node.checked_head().unwrap();
+    assert_eq!(admission.update(|_, node| at(node).height).unwrap(), 0);
+
+    let author = HybridSecretKey::from_seeds(&[5; 32], &[6; 32]).unwrap();
+    let initial = AuthRule::Single(Box::new(author.public_key().unwrap()));
+    let payout = h(HashContext::Account, &initial.encode_to_vec());
+    let policy: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(data.join("training/policy.json")).unwrap()).unwrap();
+    let configured: Hash = serde_json::from_value(policy["payout"].clone()).unwrap();
+    assert_eq!(configured, payout);
+    let maturity = u64::try_from(table.value(7, "Maturity").unwrap()).unwrap();
+    for _ in 0..maturity + 8 {
+        crate::local::training_host::produce_here(&admission, &[]).unwrap();
+    }
+
+    let automation = HybridSecretKey::from_seeds(&[73; 32], &[74; 32]).unwrap();
+    let sessions = data_root.create_wallet_sessions().unwrap();
+    let key_id = blake3::Hash::from_bytes(payout).to_hex();
+    let mut file = sessions
+        .create_private(&format!("key-{key_id}-0.seed"))
+        .unwrap();
+    file.write_all(&[[73; 32], [74; 32]].concat()).unwrap();
+    file.sync_all().unwrap();
+
+    let (height, rate) = admission
+        .update(|_, node| {
+            let pin = node.0.read(nacre_order::node::Select::Head).unwrap();
+            (pin.at().height, pin.ledger().state().base_rate)
+        })
+        .unwrap();
+    let key = AuthorityAction::AddSessionKey(Box::new(SessionGrant {
+        key: Box::new(automation.public_key().unwrap()),
+        co_key: None,
+        expiry_height: height + 1000,
+        max_per_day: List::new(vec![AssetLimit {
+            asset: [0; 32],
+            limit: 1_000_000,
+        }])
+        .unwrap(),
+        recipients: None,
+        actions: (1 << 48) | (1 << 49),
+        lane: 1,
+        calls: SortedSet::new(vec![]).unwrap(),
+    }));
+    let policy = AuthorityPolicy::from_table(&table).unwrap();
+    let version = policy.transaction_version();
+    let mut core = version.encode_to_vec();
+    network.encode(&mut core);
+    0u32.encode(&mut core);
+    TxSender {
+        participant: TxParticipant {
+            account: payout,
+            lane: 0,
+            nonce: 0,
+            initial: Some(initial),
+        },
+        signer: Signer::Master,
+    }
+    .encode_with_caps(policy.caps, &mut core)
+    .unwrap();
+    rate.encode(&mut core);
+    0u128.encode(&mut core);
+    3_000_000u64.encode(&mut core);
+    (height + 1).encode(&mut core);
+    false.encode(&mut core);
+    VarU64(1).encode(&mut core);
+    key.encode(&mut core);
+    VarU64(0).encode(&mut core);
+    let message = AccountSigningContext::from_transaction_core(
+        net,
+        SigningPurpose::Tx,
+        SigningPurpose::Tx.signer_role(),
+        payout,
+        &core,
+        policy,
+    )
+    .unwrap();
+    let proof = Proof::new(vec![author.sign(message.message()).unwrap()]).unwrap();
+    let mut signed = version.encode_to_vec();
+    signed.extend(core);
+    proof.encode(&mut signed);
+    false.encode(&mut signed);
+    crate::local::training_host::produce_here(&admission, &[signed]).unwrap();
+    admission
+        .update(|_, node| {
+            let pin = node.0.read(nacre_order::node::Select::Head).unwrap();
+            let receipt = &pin.receipts()[0];
+            assert_eq!(
+                receipt.outcome,
+                nacre_ledger::Outcome::Success,
+                "session grant used {} units",
+                receipt.units
+            );
+            assert!(pin.ledger().ledger().session(payout, 0).unwrap().is_some());
+        })
+        .unwrap();
 }
