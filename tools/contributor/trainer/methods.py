@@ -554,7 +554,7 @@ def weight_space(model, selection, mixture, hyper, budget, device, log=None):
         for i in range(0, windows, 4):
             if budget.expired():
                 break
-            batch = mixture.fixed(min(4, windows - i), split="train", seed=1000 + i).to(device)
+            batch = mixture.batch(min(4, windows - i)).to(device)
             forward.token_losses(model.config, params, batch, quant).mean().backward()
             for n in targets:
                 params[n].grad = None

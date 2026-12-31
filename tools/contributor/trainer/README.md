@@ -98,6 +98,9 @@ Each path is a flat little-endian u32 stream of token IDs from the pinned tokeni
 drawn from the first 95 % of every source, validation windows from the rest. The
 held-out file for `evaluate` uses the same format and must be disjoint from training.
 
+Gradient, growth and weight-space fitting sample training windows according
+to the plan's source weights and seed. Validation keeps a fixed sampling order.
+
 ## Outputs
 
 `attempt` writes `DIR/edit-payload.nbe` (EditPayload v2, kind chosen from the

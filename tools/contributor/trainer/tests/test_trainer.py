@@ -6,6 +6,7 @@ import os
 import shutil
 import tempfile
 import unittest
+from unittest import mock
 
 import numpy as np
 import torch
@@ -215,6 +216,27 @@ class Payload(unittest.TestCase):
         with self.assertRaises(ValueError):  # structure after an ordinary write
             edit.encode_payload("add", [{"op": "replace", "region": region, "values": np.zeros(16)},
                                         {"op": "widen", "layer": 0, "to": 64}], recipe)
+
+
+class WeightSpaceSampling(unittest.TestCase):
+    def test_fit_samples_all_sources_by_weight_across_batches(self):
+        streams = [np.full(1024, i, dtype=np.int64) for i in range(6)]
+        model = layout.Model.zero(layout.Config("tiny"))
+        device = torch.device("cpu")
+
+        def fitted_sources(weights):
+            mixture = Mixture(streams, weights, length=8, seed=7)
+            budget = methods.Budget({}, device)
+            # Inspect the batches without fitting a projection. No hooks run on a mocked forward pass.
+            with mock.patch.object(forward, "token_losses") as losses, self.assertRaises(methods.NoGain):
+                methods.weight_space(model, {"lm_head.weight": None}, mixture, {"windows": 66}, budget, device)
+            return [int(row[0]) for call in losses.call_args_list for row in call.args[2]]
+
+        equal = fitted_sources([1] * 6)
+        self.assertEqual(len(equal), 66)
+        self.assertEqual(set(equal), set(range(6)))
+        self.assertEqual(equal, fitted_sources([1] * 6))
+        self.assertGreater(fitted_sources([1, 1, 1, 1, 1, 1000]).count(5), 60)
 
 
 class Cli(unittest.TestCase):
