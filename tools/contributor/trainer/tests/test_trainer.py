@@ -193,6 +193,24 @@ class RowSelection(unittest.TestCase):
             factors = fitting.shorter_factors(op, before[2:5].numpy(), [1], budget, 0)
             self.assertEqual(factors[1]["region"].axes[0], (2, 5))
 
+    def test_seen_vocabulary_rows_intersect_the_requested_span(self):
+        model = random_tiny(2)
+        names = ("embed_tokens.weight", "lm_head.weight")
+        regions = [{"tensor": name, "rows": [2, 6]} for name in names]
+        selected = methods.select(model, regions)
+        tokens = np.arange(200) % 4 + 1
+        tokens[-10:] = 5  # Only the validation reserve contains token 5.
+        device = torch.device("cpu")
+        for mode, expected in (("seen", [2, 3, 4]), ("all", [2, 3, 4, 5])):
+            with self.subTest(vocab_rows=mode):
+                mixture = IndexedMixture([tokens], [np.array([0, len(tokens)])], [1], length=8, seed=7)
+                hyper = {"batch": 1, "vocab_rows": mode, "weight_decay": 0.1, "warmup": 1}
+                trained, _ = methods.gradient_train(model, selected, mixture, hyper,
+                                                    methods.Budget({"steps": 1}, device), device)
+                for name in names:
+                    changed = trained[name].view(torch.int32) != model.tensors[name].view(torch.int32)
+                    self.assertEqual(torch.nonzero(changed.any(dim=1)).flatten().tolist(), expected, name)
+
     def test_weight_space_fits_and_exports_only_the_selected_rows(self):
         model = random_tiny(2)
         name = "lm_head.weight"

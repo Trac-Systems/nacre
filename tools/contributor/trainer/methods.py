@@ -314,8 +314,8 @@ def gradient_train(model, selection, mixture, hyper, budget, device, extra_train
     params = dict(base)
     for n in names:
         params[n] = base[n].clone()
-    vocab_rows = hyper.get("vocab_rows", "seen")
-    initialize_zero(params, names, init_std, generator, mixture.seen if vocab_rows == "seen" else None)
+    seen = mixture.seen if hyper.get("vocab_rows", "seen") == "seen" else None
+    initialize_zero(params, names, init_std, generator, seen)
     for name, rows in selection.items():
         if rows is not None:
             lo, hi = rows
@@ -326,15 +326,15 @@ def gradient_train(model, selection, mixture, hyper, budget, device, extra_train
     masks = {}
     for n in names:
         rows = selection.get(n)
-        if rows is not None:
+        if n in VOCABULARY_TENSORS and seen is not None:
+            indices = seen if rows is None else seen[(seen >= rows[0]) & (seen < rows[1])]
+            m = torch.zeros(params[n].shape[0], 1, device=device)
+            m[torch.from_numpy(indices.astype(np.int64)).to(device)] = 1
+            masks[n] = m
+        elif rows is not None:
             m = torch.zeros(params[n].shape[0], 1, device=device)
             m[rows[0]:rows[1]] = 1
             masks[n] = m.reshape(-1, *([1] * (params[n].dim() - 1)))
-        elif n in VOCABULARY_TENSORS and vocab_rows == "seen":
-            # Only rows of tokens in the data change; the rest keep their exact bits.
-            m = torch.zeros(params[n].shape[0], 1, device=device)
-            m[torch.from_numpy(mixture.seen.astype(np.int64)).to(device)] = 1
-            masks[n] = m
     # Masked tensors take AdamW's decoupled decay and the value clamp on
     # their selected rows only, so every other row keeps its exact bits.
     selected = {n: torch.nonzero(masks[n].reshape(-1)).reshape(-1) for n in masks}
