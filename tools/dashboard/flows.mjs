@@ -2054,6 +2054,24 @@ const flows = {
       } finally { await end(); }
     }
   },
+  async livePayout() {
+    const { node, page, open, asked, end } = await session();
+    try {
+      await open('mining');
+      const next = 'ab'.repeat(32);
+      assert.equal((await asked('wallet/earnings')).account, node.account);
+      // The miner was restarted from another page. This page stays open.
+      node.mining.payout = next;
+      const reads = operation => `t.asked.filter(([url]) => url === '/v1/${operation}').at(-1)?.[1]`;
+      await page.wait(`${reads('work/mining-status')}?.payout === '${next}'`, 'the new miner', 12);
+      await page.wait(`${reads('wallet/earnings')}?.account === '${next}'`, 'earnings of the new payout');
+      await open('mining/history');
+      assert.equal((await asked('work/mining-templates')).payout, next);
+      await open('home');
+      assert.equal((await asked('work/mining-status')).payout, next);
+      assert.equal(await page.run("sessionStorage.getItem('nacre-payout')"), node.account);
+    } finally { await end(); }
+  },
   // A full final page and a page with another cursor have the same size.
   async earningsWindow() {
     for (const [extra, age, recent] of [[false, 0, '400 NACRE'], [true, 0, 'Not known'], [true, 144, '399 NACRE']]) {

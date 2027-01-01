@@ -3,7 +3,7 @@ import { hideTip } from '/charts.js';
 import approvals, { canDecide, requests, waiting } from '/consent.js';
 import { h, fill, icon, logo } from '/dom.js';
 import { count, words } from '/format.js';
-import { compare, learnAccounts, learnNewest, learnPayout, node, standstill, synced, upgrade, warnings } from '/state.js';
+import { compare, learnAccounts, learnNewest, learnPayout, miningSetup, node, standstill, synced, upgrade, warnings } from '/state.js';
 import { showTheme } from '/theme.js';
 import { Scope, active, halt, jobRow, onJobs, pill, toast } from '/ui.js';
 import advanced from '/views/advanced.js';
@@ -190,6 +190,14 @@ function shell() {
     }
     main.setAttribute('aria-busy', 'true');
     const mine = scope;
+    // These screens capture the payout when they build their cards.
+    const tracksPayout = place === 'home' || place === 'mining' || (place === 'wallet' && node.accountsDenied);
+    node.miningChanged = () => { if (tracksPayout && !ended && !mine.ended) open(); };
+    if (tracksPayout && served('work/mining-setup')) {
+      const check = () => ended || miningSetup().catch(() => null);
+      check();
+      mine.every(5, check);
+    }
     const parts = await draw(scope, section && decodeURIComponent(section));
     if (mine.ended) return;
     main.parentElement.scrollTop = 0;

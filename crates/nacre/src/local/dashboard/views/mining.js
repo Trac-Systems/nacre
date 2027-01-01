@@ -6,7 +6,7 @@ import { bins, coin, columns, segments, trace } from '/charts.js';
 import { h } from '/dom.js';
 import { BLOCKS_PER_DAY, NACRE, ago, blocks, compact, count, money, until, words } from '/format.js';
 import { big } from '/plan.js';
-import { canReadHeaders, follows, headers, miner, minerSays, node, sample, startFollowing, stopNode } from '/state.js';
+import { canReadHeaders, follows, headers, miner, minerSays, miningSetup, node, sample, startFollowing, stopNode } from '/state.js';
 import { account, button, confirm, dialog, empty, explain, facts, form, id, kindName, kv, lead, notice, paged, pages, pill, sections, stats, table, toast } from '/ui.js';
 import { makeAccount } from '/views/wallet.js';
 
@@ -150,10 +150,10 @@ function machine(scope) {
     title: 'Mining', wide: true, every: 5, live: true, needs: ['work/mining-status'],
     why: 'Your computer searches for the next block. Whoever finds it gets the block reward.',
     load: async () => {
-      const setup = hosted ? await call('work/mining-setup') : null;
+      const setup = hosted ? await miningSetup() : null;
       // Stop needs no chain state. Only the start form lists the accounts, all of them.
       const accounts = setup?.available && !setup.running && !setup.start && !setup.blocked ? await everything('wallet/accounts') : [];
-      const payout = (setup?.running || setup?.start) && setup.payout ? setup.payout : node.miningPayout;
+      const payout = node.miningPayout;
       const status = payout ? settled(await minerStatus(payout)) : null;
       return { setup, accounts, status: status && { ...status, paged: setup?.available === true, speeds: speed(payout, status), resync: follows(node.status).start && served('node/sync') } };
     },
