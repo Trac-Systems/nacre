@@ -478,7 +478,7 @@ export function form({ fields, submit, yes, network, tone = 'go', extra, chain }
           : field.kind === 'file' ? h('input', { ...shared, type: 'file' })
             : field.kind === 'time' ? h('input', { ...shared, type: 'datetime-local' })
               : field.kind === 'date' ? h('input', { ...shared, type: 'date', value: field.value, min: field.min })
-            : h('input', { ...shared, type: 'text', inputmode: ['amount', 'number'].includes(field.kind) ? 'decimal' : undefined, placeholder: field.example, value: field.value ?? '', readonly: field.fixed });
+            : h('input', { ...shared, type: 'text', inputmode: ['amount', 'number', 'gb'].includes(field.kind) ? 'decimal' : undefined, placeholder: field.example, value: field.value ?? '', readonly: field.fixed });
     inputs[field.name] = input;
     const text = h('label', { for: key }, field.label);
     const name = h('div', { class: 'label' }, text, field.hint && info(field.hint));
@@ -549,6 +549,7 @@ export function form({ fields, submit, yes, network, tone = 'go', extra, chain }
 const WRONG = {
   amount: 'use a number with up to 8 decimals after the point.',
   number: 'use a whole number.',
+  gb: 'use a positive number of GB with up to 9 decimal places.',
   account: 'this is not a valid address for this network.',
   payee: 'use an address of this network or a registered name.',
   hash: 'use a 64 character ID.',
@@ -558,6 +559,13 @@ const WRONG = {
 function parse({ kind }, text, network) {
   if (kind === 'amount') return parseAmount(text);
   if (kind === 'number') return digits(text, 20)?.replace(/^0+(?=\d)/, '') ?? null;
+  if (kind === 'gb') {
+    const match = /^([\d,]+)(?:\.(\d{1,9}))?$/.exec(text);
+    const whole = match && digits(match[1], 11);
+    if (whole === null) return null;
+    const bytes = BigInt(whole + (match[2] ?? '').padEnd(9, '0'));
+    return bytes > 0n && bytes < (1n << 64n) ? String(bytes) : null;
+  }
   if (kind === 'account') return parseAccount(text, network);
   if (kind === 'payee') return parseAccount(text, network) ?? parseName(text, network);
   if (kind === 'time') return Number.isNaN(Date.parse(text)) ? null : BigInt(Math.floor(Date.parse(text) / 1000));

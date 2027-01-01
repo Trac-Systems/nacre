@@ -223,6 +223,33 @@ const flows = {
     page.problems.splice(0, page.problems.length, ...page.problems.filter(text => !text.includes('409')));
     await end();
   },
+  async memoryLimit() {
+    const { node, page, open, asked, end } = await session();
+    node.training.status.control = { run: false, steering: 'off', max_memory: '8500000000' };
+    await open('training');
+    assert.equal(await page.run("document.querySelector('input[name=memory]').value"), '8.5');
+    await page.run("t.set('Plans come from', 'auto'); t.click('Save')");
+    await page.wait("t.top().includes('8.5 GB')", 'the unchanged limit');
+    await page.run("t.click('Save', 'dialog[open]')");
+    await page.wait("!document.querySelector('dialog[open]')", 'the saved choice');
+    assert.deepEqual(await asked('work/training-control'), { run: false, steering: 'auto', max_memory: '8500000000' });
+    await page.run("t.set('Memory limit', '0.500000001'); t.click('Save')");
+    await page.wait("t.top().includes('0.500000001 GB')", 'the exact new limit');
+    await page.run("t.click('Save', 'dialog[open]')");
+    await page.wait("!document.querySelector('dialog[open]')", 'the saved limit');
+    assert.equal((await asked('work/training-control')).max_memory, '500000001');
+    for (const invalid of ['0', '8.5000000001', '18446744073.709551616']) {
+      await page.run(`t.set('Memory limit', '${invalid}'); t.click('Save')`);
+      assert.equal(await page.run("document.querySelector('input[name=memory]').getAttribute('aria-invalid')"), 'true');
+    }
+    await page.run("t.set('Memory limit', ''); t.click('Save')");
+    await page.wait("t.top().includes('Automatic')", 'the automatic limit');
+    await page.run("t.click('Save', 'dialog[open]')");
+    await page.wait("!document.querySelector('dialog[open]')", 'the cleared limit');
+    assert.deepEqual(await asked('work/training-control'), { run: false, steering: 'auto' });
+    assert.equal(node.training.status.control.max_memory, null);
+    await end();
+  },
   // Stop and start the training program, and change what it may use. Each change is one reviewed request.
   async training() {
     const { node, page, open, asked, shot, end } = await session();
