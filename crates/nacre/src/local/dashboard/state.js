@@ -28,6 +28,7 @@ export const node = {
   payout: sessionStorage.getItem('nacre-payout'),
   /** A running miner can pay a different account from the one selected for training. */
   livePayout: null,
+  miningChanged() {},
   get miningPayout() {
     return this.livePayout ?? this.payout;
   },
@@ -85,13 +86,25 @@ export async function learnAccounts() {
   Object.assign(node, { own, watched });
 }
 
+// The status poll and the Mining card can ask together. Share the read so an
+// older reply cannot switch the page back to a previous miner.
+let pendingSetup;
+export async function miningSetup() {
+  if (!served('work/mining-setup')) return null;
+  pendingSetup ??= call('work/mining-setup').finally(() => { pendingSetup = null; });
+  const setup = await pendingSetup;
+  const before = node.miningPayout;
+  node.livePayout = setup.state === 'mining-run' || setup.running || setup.start ? setup.payout : null;
+  if (before !== node.miningPayout) node.miningChanged();
+  return setup;
+}
+
 /**
  * Which account this node mines for: the one a person chose here, the one the
  * node was told, the one a running miner pays, or else the first account.
  */
 export async function learnPayout() {
-  const setup = served('work/mining-setup') ? await call('work/mining-setup').catch(() => null) : null;
-  node.livePayout = setup?.state === 'mining-run' || setup?.running || setup?.start ? setup.payout : null;
+  const setup = await miningSetup().catch(() => null);
   if (node.payout) return;
   if (setup?.payout) { node.setPayout(setup.payout); return; }
   const own = [...node.own.keys()];
