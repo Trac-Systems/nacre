@@ -525,6 +525,11 @@ const flows = {
     await page.wait(`(${NODE})?.querySelector('.figure')?.textContent === '3 blocks to go'`, 'the full node behind', 12);
     const [pill, , rows, , top] = await says();
     assert.deepEqual([pill, rows[0], top], ['Catching up', ['Newest block', '120'], 'Catching upBlock 120']);
+    await open('settings/connection');
+    const sync = cardOf('Sync');
+    await page.wait(`${sync}?.querySelector('.big')`, 'the running follower');
+    assert.equal(await page.run(`${sync}.querySelector('.big').textContent`), 'Catching up');
+    assert.equal(await page.run(`${sync}.querySelector('.pill').textContent`), 'On');
     await end();
   },
   // A sampler without a candidate asks about no block. One whose three archives all answered says so.

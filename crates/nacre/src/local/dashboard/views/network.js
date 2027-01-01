@@ -6,7 +6,7 @@ import { links } from '/charts.js';
 import { h } from '/dom.js';
 import { FILE, FILES, bring, prove } from '/files.js';
 import { count, stamp, words } from '/format.js';
-import { chosenSplit, follows, node, startFollowing, unsynced } from '/state.js';
+import { chosenSplit, follows, node, startFollowing, synced } from '/state.js';
 import { button, confirm, copyBox, dialog, empty, facts, finding, form, id, jobRow, kv, paged, pill, runningJob, toast } from '/ui.js';
 import { judge } from '/views/work.js';
 
@@ -48,11 +48,11 @@ function sync(scope) {
     every: 5,
     live: true,
     load: async () => {
-      const { following, follow_reason: reason } = node.status;
-      return { now: follows({ following, follow_reason: reason }), doing: unsynced(), job: runningJob(await collect('jobs/list', {}, 100), 'node/sync') };
+      const { status } = node;
+      return { now: follows(status), progress: synced(status)[0], job: runningJob(await collect('jobs/list', {}, 100), 'node/sync') };
     },
-    render: ({ now, doing, job }, reload) => [
-      h('div', { class: 'line' }, h('div', null, h('b', { class: 'big' }, now.text === 'On' ? 'In sync' : doing ?? 'Not in sync'), now.next && h('small', null, now.next)), pill(now.text, now.tone)),
+    render: ({ now, progress, job }, reload) => [
+      h('div', { class: 'line' }, h('div', null, h('b', { class: 'big' }, progress), now.next && h('small', null, now.next)), pill(now.text, now.tone)),
       job && jobRow(job, reload),
       !job && now.start && h('div', { class: 'row' }, startFollowing(reload)),
     ],
