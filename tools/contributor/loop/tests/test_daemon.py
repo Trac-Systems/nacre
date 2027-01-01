@@ -1191,6 +1191,26 @@ class DaemonTest(unittest.TestCase):
             chosen.append(list(selected))
         self.assertEqual(chosen, [["teacher-a", "teacher-b"], ["teacher-b", "teacher-c"], ["teacher-c", "teacher-a"]])
 
+    def test_gradient_plans_fit_teacher_windows_before_rotating_sources(self):
+        fixture = Fixture(self, methods=["gradient"])
+        daemon = fixture.start()
+        available = {
+            name: {"train_pairs": train, "validation_pairs": valid, "license": "teacher-output",
+                   "teacher": {"model": "example-model-c", "request_ids": [name]}}
+            for name, train, valid in (("a", 59, 3), ("b", 128, 1), ("c", 242, 12), ("d", 300, 0))
+        }
+        with (patch.object(daemon, "training_sources", return_value=dict.fromkeys(available, {})),
+              patch.object(daemon, "prepared_sources", return_value=available)):
+            for cycle, expected in enumerate((["b", "c"], ["c", "b"], ["a"])):
+                if cycle == 2:
+                    del available["b"], available["c"]
+                training = {"cycle": cycle, "dir": daemon.work, "window": fixture.clock() + 1200}
+                self.assertTrue(daemon.take_plan(training))
+                chosen = training["plan"]
+                self.assertEqual([row["source"] for row in chosen["data"]], expected)
+                self.assertEqual(chosen["assist"][0]["request_ids"], expected)
+                self.assertEqual(chosen["hyper"]["seq_len"], 59 if cycle == 2 else 128)
+
     def test_default_plans_rotate_every_teacher_shard_at_each_limit(self):
         fixture = Fixture(self, methods=["gradient"])
         daemon = fixture.start()
@@ -1198,7 +1218,7 @@ class DaemonTest(unittest.TestCase):
         approved = dict.fromkeys(names, {})
         for ids_per_shard, cycles, source_limit in ((2, 34, 16), (16, 17, 16), (16, 17, 17)):
             available = {
-                name: {"license": "teacher-output", "teacher": {
+                name: {"license": "teacher-output", "train_pairs": 128, "validation_pairs": 1, "teacher": {
                     "model": "example-model-c",
                     "request_ids": [f"{name}-{index}" for index in range(ids_per_shard)],
                 }} for name in names

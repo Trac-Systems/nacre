@@ -1547,7 +1547,8 @@ class Daemon:
                                        gradient_turn=gradient_turn), bounds)
                 method = proposed["method"]
                 local = available
-                if method == "weight-space" and any("teacher" in value for value in local.values()):
+                # Every method needs a full training window and a separate validation pair per source.
+                if any("teacher" in value for value in local.values()):
                     length = proposed["hyper"]["seq_len"]
                     _, low, high = bounds[method].get("seq_len", plans.HYPER_BOUNDS[method]["seq_len"])
                     usable = {key: value for key, value in available.items() if "teacher" not in value or (
