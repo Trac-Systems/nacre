@@ -106,7 +106,13 @@ export async function runs() {
   return { on: now.on, text: now.on ? null : now.label === 'Paused' ? 'It is paused. Resume it on the Training screen.' : `${now.title}.` };
 }
 
-const memory = control => (control.max_memory === null ? 'Automatic' : size(control.max_memory));
+// Keep every byte of the configured limit in the field and the review.
+function gigabytes(bytes) {
+  const digits = String(bytes).padStart(10, '0');
+  const fraction = digits.slice(-9).replace(/0+$/, '');
+  return digits.slice(0, -9) + (fraction ? `.${fraction}` : '');
+}
+const memory = control => (control.max_memory === null ? 'Automatic' : `${gigabytes(control.max_memory)} GB`);
 
 /** Every change sends all three values, so the review shows exactly what holds afterwards. */
 function change(control, next, { title, yes, why }, reload) {
@@ -291,15 +297,12 @@ function choices(scope) {
     load: async () => { const { loop, control, models = [] } = await status(); return loop && { ...control, models }; },
     render: (control, reload) => (control ? form({
       fields: [
-        { name: 'memory', label: 'Memory limit', kind: 'number', half: true, unit: 'GB', optional: true, value: control.max_memory === null ? '' : String(Math.max(1, Math.round(Number(control.max_memory) / 1e9))), hint: 'Leave it empty to let training choose.' },
+        { name: 'memory', label: 'Memory limit', kind: 'gb', half: true, unit: 'GB', optional: true, value: control.max_memory === null ? '' : gigabytes(control.max_memory), hint: 'Leave it empty to let training choose.' },
         { name: 'steering', label: 'Plans come from', half: true, value: control.steering, options: planners(control.models, control.steering), hint: 'Who decides what to try next.' },
       ],
       yes: 'Save', tone: 'sec',
-      submit: ({ memory: most, steering }) => {
-        if (most !== undefined && big(most) === 0n) throw new Error('Memory limit: use at least 1 GB.');
-        return change(control, { max_memory: most === undefined ? null : String(big(most) * 1000000000n), steering },
-          { title: 'Change how it trains?', yes: 'Save' }, reload);
-      },
+      submit: ({ memory: most, steering }) => change(control, { max_memory: most ?? null, steering },
+        { title: 'Change how it trains?', yes: 'Save' }, reload),
     }) : empty('Nothing to set yet', 'It shows up here once training runs.')),
   });
 }
