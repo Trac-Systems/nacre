@@ -535,6 +535,29 @@ const flows = {
     await follower(seen, ['sampler-agreed', 'sampler', 'archive-sampler', 120, '', archives(true), 'Asks archives', '120Candidate block', 'All three agree', SAMPLES]);
     await seen.end();
   },
+  async manyAccounts() {
+    const { node, page, open, end } = await session();
+    try {
+      for (const total of [8, 9]) {
+        await open('blocks');
+        await page.run(`import('/state.js').then(({ node }) => {
+          node.own = new Map(Array.from({ length: ${total - 1} }, (_, i) => [String(i + 1).padStart(64, '0'), 'Account']));
+          node.own.set(node.miningPayout, 'Miner');
+          t.asked.length = 0;
+        })`);
+        await open('home');
+        const wallet = cardOf('Wallet');
+        const payments = cardOf('Last payments');
+        await page.wait(`${wallet}?.querySelector('.figure') && ${payments}?.querySelector('.line')`, 'both account summaries');
+        for (const operation of ['wallet/balance', 'wallet/history']) {
+          const accounts = await page.run(`t.asked.filter(([url]) => url === '/v1/${operation}').map(([, input]) => input.account)`);
+          assert.equal(new Set(accounts).size, 8);
+          assert.ok(accounts.includes(node.account), operation);
+        }
+        for (const card of [wallet, payments]) assert.equal(await page.run(`${card}.textContent.includes('8 of 9')`), total === 9);
+      }
+    } finally { await end(); }
+  },
   // The wallet tile and the last payments are about the same accounts, also when no key is on this node.
   async tiles() {
     const tile = "[...document.querySelectorAll('.tile')].find(item => item.querySelector('h2').textContent === 'Wallet')";

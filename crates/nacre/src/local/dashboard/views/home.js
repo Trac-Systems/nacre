@@ -86,8 +86,12 @@ const sync = scope => tile(scope, {
  * own and the one a miner pays, or else those they watch.
  */
 function accounts() {
-  const mine = new Set([...node.own.keys(), node.miningPayout].filter(Boolean));
-  return [...(mine.size ? mine : node.watched.keys())].slice(0, 8);
+  // Keep the payout in both summaries even when the wallet exceeds the read limit.
+  const mine = new Set([node.miningPayout, ...node.own.keys()].filter(Boolean));
+  const all = mine.size ? mine : node.watched;
+  const shown = [...all.keys()].slice(0, 8);
+  const coverage = shown.length < all.size ? `${count(shown.length)} of ${count(all.size)} accounts` : null;
+  return { shown, coverage };
 }
 const nameOf = account => node.own.get(account) || node.watched.get(account) || `${address(account, node.network).slice(0, 14)}…`;
 /** Where these accounts are. The wallet does not list one that a miner pays with a key kept elsewhere. */
@@ -96,16 +100,16 @@ const place = ([first]) => (!first || node.own.size || node.watched.has(first) ?
 const wallet = scope => tile(scope, {
   title: 'Wallet', glyph: 'wallet',
   load: async () => {
-    const shown = accounts();
+    const { shown, coverage } = accounts();
     const all = await Promise.all(shown.map(account => call('wallet/balance', { account, asset: NACRE, source: HEAD })));
     const add = name => all.reduce((total, row) => total + BigInt(row[name]), 0n);
-    return { shown, here: shown.filter(account => node.own.has(account)).length, ready: add('spendable'), later: add('immature') };
+    return { shown, coverage, here: shown.filter(account => node.own.has(account)).length, ready: add('spendable'), later: add('immature') };
   },
   // Only an account with its key here can spend from here.
-  render: ({ shown, here, ready, later }) => (shown.length ? {
+  render: ({ shown, coverage, here, ready, later }) => (shown.length ? {
     mark: here ? undefined : ['Watching'],
-    figure: [coins(ready), h('span', null, here === shown.length ? 'Ready to spend' : 'Balance')],
-    rows: [['Ready soon', coin(later)], here || shown.length > 1 ? ['Accounts', count(shown.length)] : ['Account', nameOf(shown[0])]],
+    figure: [coins(ready), h('span', null, coverage ? 'Partial balance' : here === shown.length ? 'Ready to spend' : 'Balance')],
+    rows: [['Ready soon', coin(later)], coverage ? ['Showing', coverage] : here || shown.length > 1 ? ['Accounts', count(shown.length)] : ['Account', nameOf(shown[0])]],
     actions: go(place(shown), place(shown) === '#/wallet' ? 'Open wallet' : 'Open account'),
   } : {
     figure: 'Nothing yet', rows: [],
@@ -208,12 +212,12 @@ function activity(scope) {
 
 /** The last things that moved money in or out of the accounts of the wallet tile. */
 function moneyMoves(scope) {
-  const shown = accounts();
+  const { shown, coverage } = accounts();
   if (!shown.length || !served('wallet/history')) return null;
   const last = async account => (await collect('wallet/history', { account }, 100)).filter(row => NAMES[row.kind]).slice(0, 6).map(row => ({ ...row, account }));
   return scope.panel({
     title: 'Last payments', live: true, every: 30,
-    tools: h('a', { class: 'btn ghost small', href: place(shown) }, 'All'),
+    tools: [coverage && h('small', null, coverage), h('a', { class: 'btn ghost small', href: place(shown) }, 'All')],
     load: async () => (await Promise.all(shown.map(last))).flat().sort((a, b) => Number(BigInt(b.at.height) - BigInt(a.at.height))).slice(0, 6),
     render: rows => (rows.length ? rows.map(row => h('div', { class: 'line' },
       h('div', null, NAMES[row.kind], h('small', null, `Block ${count(row.at.height)}${shown.length > 1 ? `, ${nameOf(row.account)}` : ''}`)), h('strong', null, coin(row.amount, row.asset))))
