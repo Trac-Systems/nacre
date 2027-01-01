@@ -195,6 +195,32 @@ const flows = {
     await none.shot('quiet-never');
     await none.end();
   },
+  async trainingEarnings() {
+    const earned = card => `[...${card}.querySelectorAll('.stat')].find(item => item.textContent.includes('Earned')).textContent.trim()`;
+    for (const without of [['wallet/earnings'], []]) {
+      const { node, page, open, end } = await session({ without, earnings: () => [] });
+      try {
+        node.training.status.loop = null;
+        await open('wallet');
+        await open('home');
+        assert.equal(await page.run(earned(PART)), without.length ? 'Not knownEarned' : '0 NACREEarned');
+      } finally { await end(); }
+    }
+    const { node, page, open, end } = await session();
+    try {
+      const wins = node.training.history.filter(row => row.verdict === 'accepted');
+      wins.forEach(row => { row.award = '0'; });
+      wins[0].award = '100000000';
+      wins[1].award = null;
+      await open('training/results');
+      assert.equal(await page.run(earned(cardOf('Your results'))), 'Not knownEarned');
+      await open('home');
+      assert.equal(await page.run(earned(PART)), 'Not knownEarned');
+      wins[1].award = '0';
+      await open('training/results');
+      assert.equal(await page.run(earned(cardOf('Your results'))), '1 NACREEarned');
+    } finally { await end(); }
+  },
   // An agent can send improvements without the training program. The chain knows them.
   async sent() {
     const { node, page, open, again, shot, end } = await session({ oldestFirst: true });

@@ -2,7 +2,7 @@
 // attempts, and the data it may learn from. That program is another process.
 // It writes files the node reads, and it follows what a person decides here.
 
-import { HEAD, call, collect, collectPages, everything, served } from '/api.js';
+import { HEAD, call, collectPages, everything, served } from '/api.js';
 import { coin, columns, limits, segments } from '/charts.js';
 import { ask } from '/consent.js';
 import { h } from '/dom.js';
@@ -321,6 +321,9 @@ const OUTCOME = {
 };
 const outcome = row => OUTCOME[row.outcome] ?? [row.outcome ? words(row.outcome) : 'Not known', 'off'];
 const won = row => row.verdict === 'accepted';
+// An accepted attempt can be recorded before its payment is known.
+const missingAward = row => won(row) && row.award === null;
+const awards = rows => (rows.some(missingAward) ? 'Not known' : coin(sum(rows, 'award')));
 /** The network's number once there is one, and the local exam before that. */
 const reached = row => row.gain ?? row.exam_gain;
 
@@ -339,7 +342,7 @@ function record(scope) {
         stats(
           lead(count(rows.length), 'Attempts', rows.length === 200 && 'The newest 200'),
           lead(`${count(rows.filter(won).length)} of ${count(sent.length)}`, 'Accepted', undefined, 'Out of those that were sent to the network.'),
-          lead(coin(sum(rows, 'award')), 'Earned', undefined, 'A quarter is paid after two weeks, the rest in six monthly parts.'),
+          lead(awards(rows), 'Earned', undefined, 'A quarter is paid after two weeks, the rest in six monthly parts.'),
           lead(coin(cost), 'Fees')),
         columns({
           label: 'Points of each attempt', unit: 'points', foot: 'Attempt', series: ['Accepted', 'Not accepted', 'Not sent'], colors: ['var(--c3)', 'var(--c1)', 'var(--quiet)'],
@@ -379,7 +382,7 @@ function showAttempt(row) {
         row.trial?.start && kv('Trial started at block', count(row.trial.start)),
         kv('Result', verdict(row)),
         kv('Better by', row.gain === null ? 'Not measured' : gain(row.gain)),
-        kv('Earned', row.award === null ? 'None yet' : money(row.award), undefined, PAYS[row.objective]),
+        kv('Earned', missingAward(row) ? 'Not known' : row.award === null ? 'None yet' : money(row.award), undefined, PAYS[row.objective]),
         kv('Entry fee', row.burn === null ? 'Not known' : money(row.burn)),
         kv('Other fees', row.fees === null ? 'Not known' : money(row.fees)),
         row.commit && kv('Improvement', id(row.commit, 'Improvement ID')))],
@@ -396,7 +399,7 @@ function history(scope) {
     render: () => paged({
       scope, operation: 'work/training-history', head: ['When', 'Method', 'Result', 'Network', 'Points', 'Earned', 'Fees', ''],
       row: row => [row.time ? date(row.time) : 'No date', [method(row.method), row.objective && row.objective !== 'improvement' && h('small', null, goal(row.objective))], pill(...outcome(row)), verdict(row), reached(row) === null ? 'Not measured' : [gain(reached(row)), row.gain === null && h('small', null, 'Tested here')],
-        row.award === null ? 'None' : coin(row.award), row.burn === null && row.fees === null ? 'Nothing' : coin(big(row.burn) + big(row.fees)),
+        missingAward(row) ? 'Not known' : row.award === null ? 'None' : coin(row.award), row.burn === null && row.fees === null ? 'Nothing' : coin(big(row.burn) + big(row.fees)),
         button('Details', () => showAttempt(row), { small: true, tone: 'ghost' })],
       none: empty('No attempts yet', 'Each one shows up here with its result.'),
     }),
@@ -526,8 +529,10 @@ async function onChain() {
   const account = node.payout;
   const rows = await onRecord();
   if (!rows) return null;
-  const paid = rows.length && served('wallet/earnings') ? await collect('wallet/earnings', { account }, MOST) : [];
-  return { rows, cut: paid.length >= MOST, earned: paid.filter(row => ['author', 'author-lot'].includes(row.kind) && row.asset === NACRE).reduce((all, row) => all + big(row.amount) - big(row.canceled), 0n) };
+  const paid = rows.length && served('wallet/earnings') ? await collectPages('wallet/earnings', { account }, MOST).catch(() => null) : null;
+  if (!paid) return { rows, earned: null };
+  const earned = paid.items.filter(row => ['author', 'author-lot'].includes(row.kind) && row.asset === NACRE).reduce((all, row) => all + big(row.amount) - big(row.canceled), 0n);
+  return { rows, cut: paid.more, earned };
 }
 const REWARD = 'A quarter is paid after two weeks, the rest in six monthly parts.';
 const SENT = 'Out of those that were sent to the network.';
@@ -554,7 +559,7 @@ export function part(scope) {
           h('div', { class: 'line' }, h('div', null, h('b', { class: 'big' }, now.title)), pill(now.label, now.tone)),
           tries.length > 0 && stats(
             lead(`${count(tries.filter(won).length)} of ${count(tries.length)}`, 'Accepted', undefined, SENT),
-            lead(coin(sum(tries, 'award')), 'Earned', undefined, REWARD)),
+            lead(awards(tries), 'Earned', undefined, REWARD)),
           tries.length > 0 || live ? [h('h3', null, 'Latest improvements you sent'), h('div', { class: 'job-list' },
             live && sent(`Sent in block ${count(live.height)}`, `Result at block ${count(live.last)}, ${until(live.last, head)}`, ATTEMPT.live, null, () => showEdit(live.commit)),
             tries.slice(0, 3).map(row => sent(method(row.method), [row.time && date(row.time), row.gain !== null && gain(row.gain)].filter(Boolean).join(', '), outcome(row), row.award, () => showAttempt(row))))]
@@ -568,7 +573,7 @@ export function part(scope) {
         stats(
           done.length > 0 && lead(`${count(done.filter(row => row.kind === 'landed').length)} of ${count(done.length)}`, 'Accepted', undefined, SENT),
           lead(count(chain.rows.length - done.length), 'Still open'),
-          lead(coin(chain.earned), chain.cut ? 'Earned lately' : 'Earned', undefined, REWARD)),
+          lead(chain.earned === null ? 'Not known' : coin(chain.earned), chain.cut ? 'Earned lately' : 'Earned', undefined, REWARD)),
         h('h3', null, 'Latest improvements you sent'),
         h('div', { class: 'job-list' }, chain.rows.slice(0, 3).map(row => sent(`Sent in block ${count(row.at.height)}`, until(row.at.height, head), ATTEMPT[row.kind] ?? [words(row.kind), 'off'], null, served('work/parent-status') && (() => showEdit(row.id))))),
         h('div', { class: 'row' }, go('#/advanced/improvements', 'All improvements'), go('#/training', 'Open training', 'ghost')),
