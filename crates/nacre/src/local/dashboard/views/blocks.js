@@ -146,13 +146,18 @@ const PAID = ['block-pay', 'producer-cut', 'tips'];
 const DEEP = 5;
 
 /** What the miner of a block got for it, or null when it is too far back. */
-async function reward(who, height) {
+async function reward({ producer, height, id }) {
   if (!served('wallet/earnings')) return null;
   let cursor;
   let sum = null;
   for (let page = 0; page < DEEP; page += 1) {
-    const { items, next_cursor: next } = await call('wallet/earnings', { account: who, limit: 100, ...(cursor && { cursor }) });
-    for (const row of items) if (row.at.height === height && PAID.includes(row.kind)) sum = (sum ?? 0n) + BigInt(row.amount);
+    const { items, next_cursor: next } = await call('wallet/earnings', { account: producer, limit: 100, ...(cursor && { cursor }) });
+    for (const row of items) {
+      if (row.at.height !== height) continue;
+      // The branch can change between the header and any page of earnings.
+      if (row.at.block_id !== id) return null;
+      if (PAID.includes(row.kind)) sum = (sum ?? 0n) + BigInt(row.amount);
+    }
     if (!next || items.some(row => BigInt(row.at.height) < BigInt(height))) return sum;
     cursor = next;
   }
@@ -182,7 +187,7 @@ export function block(scope, height) {
       tools: [step(at - 1n, 'back', 'Older block'), step(at + 1n, 'chevron', 'Newer block')],
       load: async () => {
         const [row] = await headers([String(height)]);
-        return row ? { row, state: trust(height), own: node.mine(row.producer), paid: await reward(row.producer, row.height).catch(() => null) } : null;
+        return row ? { row, state: trust(height), own: node.mine(row.producer), paid: await reward(row).catch(() => null) } : null;
       },
       render: found => {
         if (!found) return h('div', null, at === 0n ? empty('The very first block', 'It has no miner and no transactions.') : empty('Not here yet', 'This block is still on its way.'));

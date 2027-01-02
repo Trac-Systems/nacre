@@ -2804,6 +2804,49 @@ const flows = {
     page.problems.splice(0, page.problems.length, ...page.problems.filter(text => !text.includes('404')));
     await end();
   },
+  async overlappingPanels() {
+    const { page, end } = await session();
+    try {
+      const shown = await page.run(`import('/ui.js').then(async ({ Scope }) => {
+        const scope = new Scope();
+        const calls = [];
+        const panel = scope.panel({
+          title: 'Block',
+          load: () => new Promise((resolve, reject) => calls.push({ resolve, reject })),
+          render: text => text,
+        });
+        const older = panel.reload();
+        const newest = panel.reload();
+        calls[2].resolve('Current');
+        await newest;
+        calls[1].resolve('Previous');
+        await older;
+        const body = panel.querySelector('.card-body');
+        const afterSuccess = body.textContent;
+        calls[0].reject(new Error('Previous read failed'));
+        await Promise.resolve();
+        scope.end();
+        return [afterSuccess, body.textContent];
+      })`);
+      assert.deepEqual(shown, ['Current', 'Current']);
+    } finally { await end(); }
+  },
+  async blockRewardIdentity() {
+    for (const replaced of [false, true]) {
+      const { node, page, open, end } = await session({ earnings: (entry, head) => {
+        const row = entry(head, 'block-pay', 100000000n);
+        if (replaced) row.at.block_id = createHash('sha256').update('another block').digest('hex');
+        return [row];
+      } });
+      try {
+        const top = node.height();
+        await open(`blocks/${top}`);
+        const card = cardOf(`Block ${top.toLocaleString('en-US')}`);
+        await page.wait(`${card}?.textContent.includes('Block ID')`, 'the block details');
+        assert.equal(await page.run(`${card}.textContent.includes('Reward')`), !replaced);
+      } finally { await end(); }
+    }
+  },
   async branch() {
     // The newest block is replaced by a longer branch. The page must not keep the old one under its height.
     const { node, page, open, asked, end } = await session();
