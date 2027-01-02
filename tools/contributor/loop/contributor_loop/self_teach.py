@@ -1,4 +1,4 @@
-"""Supervised task for teacher shard recovery, generation and preparation."""
+"""Supervise local teaching and recheck frozen teacher or fetched generations."""
 
 import base64
 import hashlib
@@ -90,6 +90,31 @@ def configure(value, base, config):
     return settings
 
 
+def configure_fetched(config, base):
+    raw = config["fetched"]
+    fields = ("directory", "steer", "tokenizer")
+    if (config["teacher_dir"] is not None or config["self_teach"] is not None
+            or not isinstance(raw, dict) or set(raw) != set(fields)
+            or not all(isinstance(raw[key], str) and raw[key] for key in fields)):
+        raise ValueError("fetched provisioning requires directory, steer and tokenizer without teacher settings")
+    settings = {key: os.path.abspath(os.path.join(base, raw[key])) for key in fields}
+    root = os.path.dirname(config["train"])
+    if (config["train"] != os.path.join(root, "train")
+            or config["heldout"] != os.path.join(root, "heldout", "heldout.bin")
+            or any(os.path.islink(p) for p in (root, config["train"], os.path.dirname(config["heldout"]),
+                                               settings["directory"]))):
+        raise ValueError("fetched training and held-out streams must share one prepared root")
+    protected = (config["data"], config["work"], settings["directory"], settings["tokenizer"])
+    resolved = os.path.realpath(root)
+    for path in protected:
+        other = os.path.realpath(path)
+        if os.path.commonpath([resolved, other]) in (resolved, other):
+            raise ValueError("the fetched output root overlaps another approved root")
+    if config["evaluate_windows"] * config["evaluate_seq_len"] < config["margin"]["heldout_min_tokens"]:
+        raise ValueError("evaluation windows cannot meet the held-out target minimum")
+    return dict(settings, output=root)
+
+
 class Wait(RuntimeError):
     """The service is waiting for a checked local dependency or operator setting."""
 
@@ -136,7 +161,8 @@ def preparation_failure(error, *, refresh=False):
 class Producer:
     def __init__(self, config, contributor, node, clock, stopped, runner=subprocess.run):
         self.config = config
-        self.settings = config["self_teach"]
+        self.fetched = config.get("provision") == "fetched"
+        self.settings = config["fetched"] if self.fetched else config["self_teach"]
         self.contributor = contributor
         self.node = node
         self.clock = clock
@@ -168,13 +194,15 @@ class Producer:
             self.log.write("teacher-skipped", reason=reason)
 
     def status(self):
-        status = store.read_json(self.status_file, {}) or {}
+        status = {} if self.fetched else store.read_json(self.status_file, {}) or {}
         error = self.refresh_error
         if error:
             status.update(reason=error[0], permission=error[1])
         return status
 
     def reconsider(self):
+        if self.fetched:
+            return
         if self.recheck is not None and self.recheck.is_alive():
             return
 
@@ -201,7 +229,7 @@ class Producer:
             return
         if self.stop_requested() or (self.refresh_thread is not None and self.refresh_thread.is_alive()):
             return
-        if ((self.thread is None or not self.thread.is_alive())
+        if (not self.fetched and (self.thread is None or not self.thread.is_alive())
                 and self.clock() >= self.status().get("next_at", 0)):
             self.thread = threading.Thread(target=self.run, name="teacher-producer", daemon=True)
             self.thread.start()
@@ -278,8 +306,9 @@ class Producer:
             self.refresh_thread.join()
 
     def stop_requested(self):
+        root = self.settings["directory"] if self.fetched else self.config["teacher_dir"]
         return (self.finished.is_set() or self.stopped()
-                or os.path.lexists(os.path.join(self.config["teacher_dir"], "STOP"))
+                or os.path.lexists(os.path.join(root, "STOP"))
                 or (self.steering_stop is not None and os.path.lexists(self.steering_stop)))
 
     def run(self):
@@ -367,6 +396,8 @@ class Producer:
                     path = os.path.join(training, name)
                     if distill.valid_root(path):
                         reviews.append(path)
+        if self.fetched:
+            reviews.append(self.settings["directory"])
         for root in (self.settings["output"], self.config["work"], self.request_journal.root, *reviews):
             for directory, _, files in os.walk(root, followlinks=False):
                 for name in files:
@@ -503,24 +534,41 @@ class Producer:
         if reply.returncode or any(flag.encode() not in reply.stdout for flag in flags):
             raise preparation_error(reply, "the installed preparer does not support verified teacher preparation")
         margin = self.config["margin"]
-        return ["--registry", sources.path(self.contributor),
-                "--evaluate-seq-len", str(self.config["evaluate_seq_len"]),
-                "--evaluate-windows", str(self.config["evaluate_windows"]),
-                "--heldout-min-tokens", str(margin["heldout_min_tokens"]),
-                "--heldout-fraction", self.settings["heldout_fraction"],
-                "--heldout-tokens", str(self.settings["heldout_tokens"])]
+        options = ["--registry", sources.path(self.contributor),
+                   "--evaluate-seq-len", str(self.config["evaluate_seq_len"]),
+                   "--evaluate-windows", str(self.config["evaluate_windows"]),
+                   "--heldout-min-tokens", str(margin["heldout_min_tokens"])]
+        if self.fetched:
+            return options
+        return options + ["--heldout-fraction", self.settings["heldout_fraction"],
+                          "--heldout-tokens", str(self.settings["heldout_tokens"])]
+
+    def approvals(self):
+        if self.fetched:
+            return inputs.fetched_approvals(self.config, self.contributor)
+        return inputs.teacher_approvals(self.contributor, self.config["teacher_dir"], self.request_journal)
 
     def prepare(self, catalog, options, binding, *, refresh=False):
         if self.stop_requested():
             return 0
-        approvals = inputs.teacher_approvals(self.contributor, self.config["teacher_dir"], self.request_journal)
+        approvals = self.approvals()
         if not approvals or self.stop_requested():
             if not approvals:
                 self.clear_catalog()
             return 0
         original = inputs.frozen(self.config, approvals) if refresh else None
         self.check_binding(binding)
-        result = self.command("prepare.py", "--add-teacher", self.config["teacher_dir"],
+        if self.fetched:
+            if not refresh or not original:
+                raise Wait("fetched provisioning requires an existing frozen generation")
+            split = original["split"]
+            options = options + ["--heldout-fraction", split["fraction"], "--heldout-tokens", str(split["tokens"])]
+            if "max_records" in split:
+                options.extend(["--max-docs", str(split["max_records"])])
+            mode = ["--fetched", self.settings["directory"]]
+        else:
+            mode = ["--add-teacher", self.config["teacher_dir"]]
+        result = self.command("prepare.py", *mode,
                               "--tokenizer", self.settings["tokenizer"], "--catalog", catalog,
                               "--out", self.settings["output"], *options, "--only", *sorted(approvals))
         try:
@@ -528,16 +576,18 @@ class Producer:
         except (ValueError, TypeError):
             raise preparation_error(result, "teacher preparation did not return a checked result") from None
         if (not isinstance(report, dict) or result.returncode or report.get("fatal")
-                or report.get("catalog") != binding["export_sha256"]):
-            raise preparation_error(result, "teacher preparation refused the current generation")
+                or report.get("catalog") != binding["export_sha256"]
+                or (self.fetched and (report.get("rejected") != [] or not report.get("train")))):
+            raise preparation_error(result, "preparation refused the current generation")
         self.check_binding(binding)
         if os.path.lexists(self.config["heldout"]):
-            current = inputs.teacher_approvals(self.contributor, self.config["teacher_dir"], self.request_journal)
+            current = self.approvals()
             frozen = inputs.frozen(self.config, current)
             if ((refresh and frozen != original) or report.get("heldout_generation") != frozen["generation"]
                     or not node.same_point(binding["point"], self.node.head())
                     or self.binding_digest() != self.catalog_binding):
-                raise Wait("the frozen teacher set has not been checked against the current catalog")
+                origin = "fetched" if self.fetched else "teacher"
+                raise Wait("the frozen %s set has not been checked against the current catalog" % origin)
             self.check_binding(binding)
             # The stamp keeps the catalog the held-out set was frozen with; the
             # current export only rechecks that original generation.

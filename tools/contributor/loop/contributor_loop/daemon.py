@@ -172,6 +172,7 @@ DEFAULTS = {
     "gpu": None,
     "teacher_dir": None,
     "self_teach": None,
+    "fetched": None,
     # The methods this machine may train with (null: every method), and an
     # optional minimum share per group of them over the recent attempts.
     "methods": None,
@@ -251,19 +252,19 @@ def make_config(raw, base="."):
     steer.update(config.get("steer") or {})
     config["steer"] = steer
     provision = config["provision"]
-    if provision not in ("builtin", "teacher") and not (isinstance(provision, list) and provision):
+    verified = provision in ("teacher", "fetched")
+    if not verified and provision != "builtin" and not (isinstance(provision, list) and provision):
         # The owner decides how a payload reaches the grant: "builtin" lets the
         # loop set build_payload in training/policy.json, a command does it
         # the owner's own way.
-        raise ConfigError('provision is "builtin", "teacher" or a command list')
+        raise ConfigError('provision is "builtin", "teacher", "fetched" or a command list')
     if config["pause_mode"] not in ("stop", "end"):
         raise ConfigError("pause_mode is stop or end")
     try:
-        # Self-teaching offers both first-class methods by default; an
-        # explicit list may narrow it, and the grant intersects it.
+        # Verified modes intersect the configured methods with the grant.
         config["methods"] = plans.check_methods(
             config["methods"] if config["methods"] is not None
-            else ["weight-space", "gradient"] if provision == "teacher" else list(plans.METHODS))
+            else ["weight-space", "gradient"] if verified else list(plans.METHODS))
         config["method_mix"] = plans.check_mix(config["method_mix"], config["methods"])
     except plans.PlanError as error:
         raise ConfigError(str(error)) from None
@@ -276,15 +277,20 @@ def make_config(raw, base="."):
         if isinstance(config.get(key), str):
             config[key] = os.path.abspath(os.path.join(base, config[key]))
     config["steer"] = {key: os.path.abspath(os.path.join(base, path)) for key, path in config["steer"].items()}
-    if provision == "teacher":
+    if config["fetched"] is not None and provision != "fetched":
+        raise ConfigError("fetched settings require fetched provisioning")
+    if verified:
         if signer or config["starter"] is not None or raw.get("search", False) is not False or config["evaluate_fields"]:
-            raise ConfigError("teacher provisioning requires installed signing, verified evaluation and local sources")
+            raise ConfigError("verified provisioning requires installed signing, verified evaluation and local sources")
         config["search"] = False
         if not isinstance(config["nacre"], str) or not config["nacre"]:
-            raise ConfigError("teacher provisioning requires a checked node binary")
+            raise ConfigError("verified provisioning requires a checked node binary")
         config["nacre"] = os.path.abspath(os.path.join(base, config["nacre"]))
         try:
-            config["self_teach"] = self_teach.configure(config["self_teach"], base, config)
+            if provision == "fetched":
+                config["fetched"] = self_teach.configure_fetched(config, base)
+            else:
+                config["self_teach"] = self_teach.configure(config["self_teach"], base, config)
         except (ValueError, TypeError, ZeroDivisionError) as error:
             raise ConfigError(str(error)) from None
     elif config["self_teach"] is not None:
@@ -417,9 +423,14 @@ def teacher_record(config, ident):
 
 
 class Daemon:
+    @property
+    def verified(self):
+        return self.teacher or self.fetched
+
     def __init__(self, config, clock=time.time, node=None, search=None, runner=subprocess.run,
                  popen=subprocess.Popen):
         self.config = config
+        self.fetched = config["provision"] == "fetched"
         self.teacher = config["provision"] == "teacher"
         self.clock = clock
         self.runner = runner
@@ -428,8 +439,8 @@ class Daemon:
         self.work = config["work"]
         self.contributor = os.path.join(config["data"], "contributor")
         os.makedirs(self.work, mode=0o700, exist_ok=True)
-        if self.teacher and not distill.valid_root(self.work):
-            raise ConfigError("teacher provisioning requires a private work directory")
+        if self.verified and not distill.valid_root(self.work):
+            raise ConfigError("verified provisioning requires a private work directory")
         os.makedirs(self.contributor, mode=0o755, exist_ok=True)
         # A network switch keeps these files in place and checks that they
         # are owner-only, and the node reads the source registry only as a
@@ -459,11 +470,11 @@ class Daemon:
         self.since = int(clock() * 1000)
         self.evidence = evidence.Journal(self.contributor, config["env"], config["data"])
         self.producer = (self_teach.Producer(config, self.contributor, self.node, clock, self.is_stopped, runner)
-                         if self.teacher else None)
-        self.dependency_error = self_teach.dependency_reason() if self.teacher else None
+                         if self.verified else None)
+        self.dependency_error = self_teach.dependency_reason() if self.verified else None
         self.planner = None
         self.seed_sources()
-        if not self.teacher:
+        if not self.verified:
             self.reconsider_teacher()
         self.recover()
 
@@ -490,12 +501,12 @@ class Daemon:
             # No process is left to resume.
             training["paused"] = False
             training.pop("paused_at", None)
-            saved = self.durable_checkpoint(training) if self.teacher and phase == "training" else None
+            saved = self.durable_checkpoint(training) if self.verified and phase == "training" else None
             if phase in ("evaluating", "reinspecting"):
                 # The attempt finished; inspect and evaluate it again.
                 training["phase"] = "trained"
                 self.record("recover", cycle=training["cycle"], resumed="evaluate")
-            elif self.teacher and phase == "compacting":
+            elif self.verified and phase == "compacting":
                 # The journaled compact pass resumes as the same request.
                 self.record("recover", cycle=training["cycle"], resumed="compact")
             elif saved:
@@ -542,7 +553,7 @@ class Daemon:
 
     def is_stopped(self):
         return (not self.control()["run"] or os.path.lexists(os.path.join(self.work, "STOP"))
-                or (self.teacher and os.path.lexists(os.path.join(self.config["data"], "agent-stop"))))
+                or (self.verified and os.path.lexists(os.path.join(self.config["data"], "agent-stop"))))
 
     def reconsider_teacher(self):
         root = self.config.get("teacher_dir")
@@ -555,13 +566,19 @@ class Daemon:
         if changed:
             self.record("sources-reconsidered", changed=changed, origin="teacher")
 
-    def teacher_approvals(self, only=None):
+    def source_approvals(self, only=None):
+        if self.fetched:
+            return inputs.fetched_approvals(self.config, self.contributor, only)
         return inputs.teacher_approvals(self.contributor, self.config["teacher_dir"], self.evidence, only=only,
                                         log=self.producer.report_shard if self.producer else None)
 
     def training_sources(self, approvals=None, *, waiting=None):
+        if self.fetched:
+            if approvals is None:
+                approvals = self.source_approvals()
+            return {ident: entry for ident, (entry, _) in approvals.items()}
         if approvals is None:
-            approvals = self.teacher_approvals() if self.config["teacher_dir"] else {}
+            approvals = self.source_approvals() if self.config["teacher_dir"] else {}
         waits = self.evidence.teacher_waits({ident: shard for ident, (_, shard) in approvals.items()})
         if waiting is not None:
             waiting.update(waits)
@@ -577,9 +594,10 @@ class Daemon:
         if waits:
             raise TeacherRunWait(next(iter(waits.values())))
 
-    def prepared_sources(self, approved, benchmark=None, teacher_approvals=None):
+    def prepared_sources(self, approved, benchmark=None, approvals=None):
         available = {}
-        teacher_approvals = teacher_approvals if teacher_approvals is not None else self.teacher_approvals(set(approved))
+        if approvals is None:
+            approvals = self.source_approvals(set(approved))
         for ident, entry in approved.items():
             if not registry.SOURCE_ID.fullmatch(ident) or not entry.get("license"):
                 continue
@@ -587,24 +605,28 @@ class Daemon:
             if not os.path.isfile(path):
                 continue
             try:
+                if self.fetched:
+                    if benchmark and ident in approvals:
+                        available[ident] = inputs.prepared(self.config, ident, approvals[ident], benchmark)
+                    continue
                 meta = store.read_json(os.path.join(self.config["train"], ident + ".json"), None)
                 local_teacher = self.config["teacher_dir"] and os.path.lexists(
                     os.path.join(self.config["teacher_dir"], ident))
                 legacy_teacher = entry.get("url") == "local:" + ident and entry.get("license") == "teacher-output"
                 if (entry.get("origin") == "teacher" or local_teacher or legacy_teacher
                         or (isinstance(meta, dict) and meta.get("kind") == "teacher")):
-                    if ident not in teacher_approvals:
+                    if ident not in approvals:
                         continue
                     if benchmark is None:
-                        if self.teacher:
-                            benchmark = self.checked_benchmark(self.teacher_approvals())
+                        if self.verified:
+                            benchmark = self.checked_benchmark(self.source_approvals())
                         else:
                             # A manual mixed preparation still needs a bound generation.
                             directory = os.path.dirname(self.config["heldout"])
                             manifest, _ = inputs.checked_file(os.path.join(directory, "manifest.json"), inputs.REF_BYTES)
                             benchmark = {"generation": manifest["sha256"]}
-                    available[ident] = inputs.prepared(self.config, ident, teacher_approvals[ident], benchmark)
-                elif not self.teacher:
+                    available[ident] = inputs.prepared(self.config, ident, approvals[ident], benchmark)
+                elif not self.verified:
                     available[ident] = {"path": path, "license": entry["license"]}
                     if entry.get("url"):
                         available[ident]["locator"] = entry["url"]
@@ -626,7 +648,7 @@ class Daemon:
                 if ident not in available:
                     raise ValueError("missing approval or prepared shard")
                 stream = dict(available[ident])
-                if "teacher" in stream:
+                if self.fetched or "teacher" in stream:
                     stream["recipe_input"] = inputs.recipe_input_hash(stream["path"], stream["sha256"])
                 else:
                     path = stream["path"]
@@ -636,7 +658,7 @@ class Daemon:
                         stream["index_sha256"] = inputs.checked_file(index, private=False)[0]["sha256"]
             except (OSError, ValueError):
                 reason = "Source %s needs current approval and a readable, intact stream and index." % ident
-                if rebound is not None or training.get("linked"):
+                if self.fetched or rebound is not None or training.get("linked"):
                     raise ConfigError(reason) from None
                 self.record("source-skipped", source=ident, reason=reason)
                 continue
@@ -660,25 +682,28 @@ class Daemon:
         return path
 
     def trainer_snapshot(self, training, selected):
-        """The source file the trainer reads: a bound teacher snapshot in teacher mode.
-
-        It names the frozen held-out generation and, per stream, only the
-        fields the trainer verifies; the trainer rereads the registry pins,
-        original shard bytes and provenance itself."""
-        if not any("teacher" in stream for stream in selected.values()):
+        """Pin the prepared generation and the fields the trainer independently checks."""
+        if not self.fetched and not any("teacher" in stream for stream in selected.values()):
             return {"version": 1, "sources": selected}
         benchmark = training.get("benchmark") or {}
-        snapshot = {"version": 1, "mode": "teacher", "teacher_dir": self.config["teacher_dir"],
+        mode = "fetched" if self.fetched else "teacher"
+        snapshot = {"version": 1, "mode": mode,
                     "heldout": {"path": self.config["heldout"], "sha256": benchmark["binary"]["sha256"],
                                 "index_sha256": benchmark["index"]["sha256"],
                                 "manifest_sha256": benchmark["manifest_sha256"],
                                 "generation": benchmark["generation"]},
-                    "sources": {ident: {"path": stream["path"], "license": stream["license"], "kind": "teacher",
+                    "sources": {ident: {"path": stream["path"], "license": stream["license"], "kind": mode,
                                         "revision": stream["revision"], "sha256": stream["sha256"],
                                         "index_sha256": stream["index_sha256"],
                                         "sidecar_sha256": stream["sidecar_sha256"]}
                                 for ident, stream in selected.items()}}
+        if self.fetched:
+            snapshot["fetched_dir"] = self.config["fetched"]["directory"]
+        else:
+            snapshot["teacher_dir"] = self.config["teacher_dir"]
         steering = training.get("steering")
+        if self.fetched and (not steering or training.get("plan_source") not in ("steering", "linked")):
+            raise ConfigError("fetched training requires a checked contributor plan")
         if steering:
             snapshot["steering"] = {"model": steering["model"], "request_ids": list(steering["request_ids"])}
         return snapshot
@@ -751,7 +776,7 @@ class Daemon:
             "trial": ({"anchor": trial["anchor"], "start": int(trial["start"]), "seal": int(trial["seal"]),
                        "draw_height": int(trial["draw_height"]), "last": int(trial["last"])} if trial else None),
             "plan": ({"method": plan["method"], "regions": plan["regions"], "data": plan["data"],
-                      "rationale": None if self.teacher else plan["rationale"],
+                      "rationale": None if self.verified else plan["rationale"],
                       "steering": {"model": steering.get("model"),
                                    "request_ids": list(steering.get("request_ids") or [])}} if plan else None),
             "local": {"exam_gain": figures.get("gain"), "heldout_before": figures.get("heldout_before"),
@@ -879,9 +904,9 @@ class Daemon:
         else:
             return
         self.end_process(training)
-        if self.teacher and training["phase"] == "training" and self.keep_checkpoint(training, why):
+        if self.verified and training["phase"] == "training" and self.keep_checkpoint(training, why):
             return
-        if self.teacher and training["phase"] in ("evaluating", "reinspecting", "compacting", "prebuild",
+        if self.verified and training["phase"] in ("evaluating", "reinspecting", "compacting", "prebuild",
                                                   "checking", "trained"):
             self.keep_training_result(training, why)
         else:
@@ -974,7 +999,7 @@ class Daemon:
         thread.start()
         try:
             while not stop():
-                if not self.teacher and os.path.exists(os.path.join(self.work, "STOP")):
+                if not self.verified and os.path.exists(os.path.join(self.work, "STOP")):
                     self.stop_training("stop file")
                     self.set_state("stopped", "stop file")
                     self.write_status()
@@ -1003,7 +1028,7 @@ class Daemon:
         return target, window
 
     def teacher_grant(self):
-        return self.training_grant() if self.teacher else None
+        return self.training_grant() if self.verified else None
 
     def training_grant(self):
         try:
@@ -1011,7 +1036,9 @@ class Daemon:
             policy = json.loads(store.private_read(path, ("policy.json",), 256 << 10))
             grant, = [item for item in policy["grants"] if item.get("principal") == self.config["principal"]
                       and item.get("network") == self.head["network"] and item.get("fork") == self.head["fork"]]
-            if self.teacher:
+            if self.verified:
+                if grant.get("provision", "teacher") != self.config["provision"]:
+                    return None
                 grant["teacher_build"] = plans.check_methods(grant["teacher_build"], "teacher_build")
                 if grant.get("build_payload") is not None or grant.get("bounty") is not None:
                     return None
@@ -1037,7 +1064,7 @@ class Daemon:
 
     def live_methods(self, inspection=None):
         allowed = self.config["methods"]
-        if self.teacher:
+        if self.verified:
             grant = self.teacher_grant()
             if grant is None:
                 return []
@@ -1056,6 +1083,8 @@ class Daemon:
         scope = {key: self.config[key] for key in ("methods", "method_mix", "hyper_bounds", "caps",
                                                    "margin", "evaluate_seq_len", "evaluate_windows",
                                                    "grow_min_attempts", "self_teach")}
+        if self.fetched:
+            scope["fetched"] = self.config["fetched"]
         scope["live_memory_gb"] = self.memory_cap()
         return evidence.sha(json.dumps(scope, sort_keys=True).encode())
 
@@ -1112,31 +1141,37 @@ class Daemon:
     def start_cycle(self, control):
         cycle = self.state["cycle"]
         submission = self.state.get("submission")
-        if submission and (self.teacher or self.node_signs() and submission["phase"] in ("build", "building", "prepare")):
+        if submission and (self.verified or
+                           self.node_signs() and submission["phase"] in ("build", "building", "prepare")):
             return
         if self.authority_waiting(self.state.get("capacity_wait", {})):
             return
         if not self.live_methods():
             self.blocked("the checked training grant allows no configured method")
             return
-        approvals = self.teacher_approvals() if self.teacher else None
+        approvals = self.source_approvals() if self.verified else None
         waiting = {}
         approved = self.training_sources(approvals, waiting=waiting)
         if not approved:
-            reason = "waiting for verified teacher source approvals" if self.teacher else "no approved data source"
+            reason = "no approved data source"
+            if self.verified:
+                reason = "waiting for verified %s source approvals" % self.config["provision"]
             if self.producer:
                 reason = self.producer.status().get("reason") or reason
             self.blocked(next(iter(waiting.values()), reason))
             return
         benchmark = None
-        if self.teacher:
+        if self.fetched and control["steering"] == "off":
+            self.blocked("fetched training requires contributor steering")
+            return
+        if self.verified:
             try:
                 benchmark = self.checked_benchmark(approvals)
             except nodes.NodeError as error:
                 self.blocked(self.note_permission(error) or self.producer.status().get("reason") or str(error))
                 return
             except (OSError, ValueError, KeyError, TypeError):
-                self.blocked(self.producer.status().get("reason") or "waiting for an intact frozen teacher held-out set")
+                self.blocked(self.producer.status().get("reason") or "waiting for an intact frozen held-out set")
                 return
         prepared = self.prepared_sources(approved, benchmark, approvals)
         if not prepared:
@@ -1148,7 +1183,7 @@ class Daemon:
             return
         digest = model_identity(info)
         signature = None
-        if self.teacher:
+        if self.verified:
             signature = evidence.sha(json.dumps({
                 "model": digest, "benchmark": benchmark, "sources": prepared, "methods": self.live_methods(),
                 "grant": self.teacher_grant(), "bounds": self.config["hyper_bounds"],
@@ -1172,8 +1207,8 @@ class Daemon:
         training = {"cycle": cycle, "phase": "inspecting", "dir": directory, "model": digest,
                     "point": self.head.copy(), "started": self.clock(), "pid": None, "paused": False,
                     "paused_seconds": 0.0, "benchmark": benchmark, "retry_binding": signature,
-                    "configuration": self.effective_configuration() if self.teacher else None}
-        linked = self.state.pop("linked", None) if self.teacher else None
+                    "configuration": self.effective_configuration() if self.verified else None}
+        linked = self.state.pop("linked", None) if self.verified else None
         if linked:
             # The one linked strict run of a plan whose live recheck failed:
             # taken with the cycle, so it runs at most once across restarts.
@@ -1198,7 +1233,7 @@ class Daemon:
             self.blocked(reason)
             self.finish_training(training, "stale-base" if moved else "refused", reason)
             return
-        if self.teacher:
+        if self.verified:
             self.launch(training, args, "inspect")
             return
         inspection = self.trainer_json(args, directory, "inspect")
@@ -1220,7 +1255,7 @@ class Daemon:
             self.finish_training(training, "stale-base" if moved else "refused", reason)
             return
         methods = self.live_methods(inspection)
-        if self.teacher:
+        if self.verified:
             source = dict(inspection.get("source") or {})
             binding = source.get("binding") if isinstance(source.get("binding"), dict) else {}
             for key in ("rules", "manifest"):
@@ -1284,7 +1319,7 @@ class Daemon:
         if steering and training.get("linked"):
             self.record("steering-skipped", cycle=training["cycle"], reason="a linked run reuses its original plan")
             training.update(request=None, plan_deadline=self.clock())
-        elif steering and (self.teacher or not zero):
+        elif steering and (self.verified or not zero):
             request = self.steer_request(training["cycle"], inspection, approved, target, window,
                                          control, training["methods"], mix, grow_blocked)
             training.update(request=request, plan_deadline=self.clock() + wait)
@@ -1302,7 +1337,7 @@ class Daemon:
         """Apply live method authority, then the mix and this pass's failures."""
         allowed = self.live_methods()
         allowed = [method for method in allowed if method in training.get("eligible", allowed)]
-        retry = self.state.get("retry") if self.teacher else None
+        retry = self.state.get("retry") if self.verified else None
         tried = retry.get("tried", []) if retry and retry["binding"] == training.get("retry_binding") else []
         mix = training.get("method_mix")
         due = mix.get("due") if mix else training.get("methods") if "method_mix" not in training else None
@@ -1461,7 +1496,7 @@ class Daemon:
 
     def take_plan(self, training):
         """Validate a current reply or make a fresh, independent local plan."""
-        if self.teacher and training.get("linked"):
+        if self.verified and training.get("linked"):
             return self.take_linked_plan(training)
         request = training.get("request")
         offer, reply = None, None
@@ -1514,7 +1549,7 @@ class Daemon:
         if isinstance(reply, dict) and reply.get("request") == request:
             try:
                 methods_at_prompt = training["methods"]
-                if self.teacher:
+                if self.verified:
                     chosen, steering = self.checked_steering(reply, offer)
                     arrived_ms = int(arrived * 1000)
                     if not offer["created"] <= arrived_ms < offer["deadline"]:
@@ -1540,6 +1575,9 @@ class Daemon:
                 self.record("plan-refused", cycle=training["cycle"], reason=str(error)[:300])
                 chosen, steering = None, {}
         while methods:
+            if self.fetched and chosen is None:
+                self.finish_training(training, "refused", "fetched training requires a checked contributor plan")
+                return False
             if chosen is None:
                 proposed = plans.bounded_default(
                     plans.default_plan(training["cycle"], history, {}, inspection, caps, methods,
@@ -1590,7 +1628,7 @@ class Daemon:
                     effective = {**plans.EFFECTIVE_DEFAULTS[method], **chosen["hyper"]}
                     if len(effective["scales"]) > chosen["budget"]["steps"]:
                         raise plans.WeightSpaceBudgetError("the step allowance cannot compare every analytic scale")
-                    if any("teacher" in available[item["source"]] and (
+                    if any((self.fetched or "teacher" in available[item["source"]]) and (
                             available[item["source"]]["train_pairs"] < effective["seq_len"]
                             or available[item["source"]]["validation_pairs"] < 1) for item in chosen["data"]):
                         raise plans.WeightSpaceBudgetError("an analytic source has too few separate training or validation pairs")
@@ -1840,7 +1878,7 @@ class Daemon:
         out = open(os.path.join(directory, "%s.out" % name), "wb")
         err = open(os.path.join(directory, "%s.err" % name), "wb")
         try:
-            options = {"umask": 0o077} if self.teacher else {}
+            options = {"umask": 0o077} if self.verified else {}
             proc = self.popen(self.trainer_command(args), stdout=out, stderr=err, **options,
                               stdin=subprocess.DEVNULL, env=self.config["trainer_env"], start_new_session=True)
         finally:
@@ -1868,7 +1906,7 @@ class Daemon:
         if training:
             if training.get("pid"):
                 self.end_process(training)
-            if self.teacher and training.get("phase") in ("trained", "prebuild", "reinspecting", "compacting",
+            if self.verified and training.get("phase") in ("trained", "prebuild", "reinspecting", "compacting",
                                                           "evaluating", "checking", "kept"):
                 # A completed attempt outlives a service stop: its saved jobs
                 # are reconciled at startup and only an evaluation or the live
@@ -1961,7 +1999,11 @@ class Daemon:
             if not nodes.same_point(self.head, training["point"]):
                 self.finish_training(training, "stale-base", "the checked point changed during inspection")
                 return
-            self.finish_inspection(training, inspection, self.training_sources(), control)
+            approved = self.training_sources()
+            if self.fetched:
+                prepared = self.prepared_sources(approved, training["benchmark"])
+                approved = {name: approved[name] for name in prepared}
+            self.finish_inspection(training, inspection, approved, control)
             if not self.state["training"]:
                 return
             phase = training["phase"]
@@ -1988,10 +2030,10 @@ class Daemon:
             except (OSError, KeyError, TypeError, ValueError, nodes.NodeError):
                 self.finish_training(training, "refused", "the saved capacity or training grant changed before training")
                 return
-            if self.teacher:
+            if self.verified:
                 try:
-                    if self.checked_benchmark(self.teacher_approvals()) != training["benchmark"]:
-                        raise ValueError("the frozen teacher benchmark changed")
+                    if self.checked_benchmark(self.source_approvals()) != training["benchmark"]:
+                        raise ValueError("the frozen benchmark changed")
                 except (OSError, KeyError, ValueError, TypeError, nodes.NodeError) as error:
                     reason = self.note_permission(error) if isinstance(error, nodes.NodeError) else None
                     self.set_state("waiting", reason or "the current exam inventory has not checked the training benchmark")
@@ -2030,7 +2072,7 @@ class Daemon:
             args = ["attempt", "--node", self.config["data"], "--plan", os.path.join(training["dir"], "plan.json"),
                     "--out", os.path.join(training["dir"], "out"), "--sources", sources,
                     "--inspection", os.path.join(training["dir"], "inspection.json")]
-            if self.teacher and plan["method"] == "weight-space":
+            if self.verified and plan["method"] == "weight-space":
                 args.append("--analytic")
             if training.get("export"):
                 args.extend(("--model-dir", training["export"]["path"]))
@@ -2051,7 +2093,7 @@ class Daemon:
             self.cut_outputs(training, "attempt")
             if code != 0:
                 outcome = TRAINER_EXIT.get(code, "failed")
-                if self.teacher and code != 4 and self.keep_checkpoint(
+                if self.verified and code != 4 and self.keep_checkpoint(
                         training, "trainer attempt exited %d after its checkpoint" % code, exit=code):
                     return
                 training["comparison_valid"] = code == 4
@@ -2062,7 +2104,7 @@ class Daemon:
                 return
             training["phase"] = "trained"
             phase = "trained"
-        if self.teacher and phase in ("trained", "prebuild", "reinspecting", "compacting", "evaluating", "checking",
+        if self.verified and phase in ("trained", "prebuild", "reinspecting", "compacting", "evaluating", "checking",
                                       "ready", "kept"):
             self.advance_teacher_attempt(training, phase, busy)
             return
@@ -2211,11 +2253,11 @@ class Daemon:
             if item.get("commit") and not nodes.same_point(self.head, item.get("build_point")):
                 raise KeepResult("the signed edit cannot change its application parent")
         try:
-            benchmark = self.checked_benchmark(self.teacher_approvals())
+            benchmark = self.checked_benchmark(self.source_approvals())
         except (OSError, KeyError, ValueError, TypeError):
-            raise ConfigError("the frozen teacher benchmark is no longer verified") from None
+            raise ConfigError("the frozen benchmark is no longer verified") from None
         if benchmark != item["benchmark"]:
-            raise ConfigError("the frozen teacher benchmark changed")
+            raise ConfigError("the frozen benchmark changed")
         self.write_trainer_sources(item)
         return grant
 
@@ -2327,7 +2369,10 @@ class Daemon:
         if strict and strict != ref:
             raise ConfigError("the candidate payload changed")
         item["strict_payload"] = ref
-        item["teacher_dir"] = self.config["teacher_dir"]
+        if self.fetched:
+            item["fetched_dir"] = self.config["fetched"]["directory"]
+        else:
+            item["teacher_dir"] = self.config["teacher_dir"]
         item["authority_binding"] = self.grant_binding(grant)
         # Pin the trained bytes and grant even if the run is still open.
         self.require_finished_runs(item["inputs"])
@@ -2343,6 +2388,10 @@ class Daemon:
         # for the same payload belongs to an ended attempt.
         staged = filing.stage(self.config["data"], dict(item, payload=ref), payload, grant, self.evidence, storage,
                               settings=self.review_settings(grant), replace=not prior)
+        if self.fetched:
+            store.write_json(os.path.join(self.contributor, "fetched-generation.json"), {
+                "version": 1, "network": grant["network"], "fork": grant["fork"],
+                "heldout": filing.hash_list(staged["heldout"])})
         item["stage"] = staged["dir"]
         item["review_digest"], item["review_heldout"] = staged["review"], staged["heldout"]
         item.pop("application", None)
@@ -3048,7 +3097,8 @@ class Daemon:
             "time": int(self.clock() * 1000), "cycle": item.get("cycle"),
             "trial": ({"anchor": deadline["anchor"], "start": int(deadline["start"]),
                        "last": int(deadline["last"])} if deadline else None),
-            "method": plan.get("method"), "data": plan.get("data"), "rationale": None if self.teacher else plan.get("rationale"),
+            "method": plan.get("method"), "data": plan.get("data"),
+            "rationale": None if self.verified else plan.get("rationale"),
             "model_size": item.get("model_size"), "gate_passed": item.get("gate_passed"),
             "comparison_valid": item.get("comparison_valid", False),
             "mix_method": item.get("mix_method", plan.get("method")),
@@ -3071,7 +3121,7 @@ class Daemon:
         if outcome == "refused":
             why = bounded_reason(why)
         training["outcome"] = outcome
-        if self.teacher and training.get("retry_binding") and outcome in (
+        if self.verified and training.get("retry_binding") and outcome in (
                 "no-gain", "gate-failed", "refused", "out-of-budget", "failed"):
             binding = training["retry_binding"]
             retry = self.state.get("retry")
@@ -3792,7 +3842,7 @@ class Daemon:
             return
         height = self.head["height"]
         phase = submission["phase"]
-        if self.teacher:
+        if self.verified:
             self.advance_teacher_filing(submission)
             return
         if phase in ("build", "building", "prepare", "signed") and not self.control()["run"]:
@@ -3923,13 +3973,13 @@ class Daemon:
                 try:
                     status = self.node.release_status(submission["commit"])
                 except nodes.NodeError as error:
-                    if (self.teacher and error.code in ("not-found", "wrong-branch", "stale-reference")
+                    if (self.verified and error.code in ("not-found", "wrong-branch", "stale-reference")
                             and height < submission["register_by"] and submission.get("commit_attempts", 0) < 2):
                         submission["phase"] = "signed"
                         self.save()
                         return
                     if height > submission["register_by"] + self.config["verdict_grace_blocks"]:
-                        if self.teacher and error.code == "not-found":
+                        if self.verified and error.code == "not-found":
                             self.keep_teacher_result(submission, "the registration window closed without the filing",
                                                      signed=True)
                             return
@@ -3952,7 +4002,7 @@ class Daemon:
             first, last = nodes.number(deadline["first"]), nodes.number(deadline["last"])
             if phase == "registered":
                 self.set_state("submitted")
-                if self.teacher:
+                if self.verified:
                     try:
                         status = self.node.release_status(submission["commit"])
                     except nodes.NodeError as error:
@@ -3969,7 +4019,7 @@ class Daemon:
                 if height < first - 1:
                     return
                 if height > last - 1:
-                    if self.teacher:
+                    if self.verified:
                         self.filing_notice(submission, phase, "opening deadline passed")
                         submission["phase"] = "revealed"
                         return
@@ -4014,7 +4064,7 @@ class Daemon:
                 return
             if phase == "revealed":
                 self.set_state("submitted")
-                if self.teacher and height < last:
+                if self.verified and height < last:
                     try:
                         status = self.node.release_status(submission["commit"])
                     except nodes.NodeError as error:
@@ -4061,7 +4111,7 @@ class Daemon:
                 return
         except nodes.NodeError as error:
             self.note_permission(error)
-            if self.teacher:
+            if self.verified:
                 self.filing_notice(submission, phase, error.code)
             else:
                 self.record("node-error", cycle=submission["cycle"], phase=phase, code=error.code)
@@ -4087,7 +4137,7 @@ class Daemon:
         prepared = (store.read_json(os.path.join(submission["dir"], "prepared.json"), None) or {}).get("data")
         if not isinstance(status, dict) or not status.get("registration") or not isinstance(prepared, dict):
             return False
-        if self.teacher:
+        if self.verified:
             registration = status["registration"]
             if registration.get("commit") != calls["commit"] or not gate.integer_value(registration.get("registered")):
                 return False

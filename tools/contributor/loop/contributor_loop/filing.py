@@ -1,4 +1,4 @@
-"""The loop's bindings for the reviewed teacher build and local check."""
+"""The loop's bindings for reviewed builds and local checks."""
 
 import base64
 import hashlib
@@ -7,9 +7,11 @@ import math
 import os
 import shutil
 import struct
+import subprocess
 import tempfile
+from pathlib import Path
 
-from . import distill, evidence, inputs, node, plan, store
+from . import distill, evidence, inputs, node, plan, sources, store
 
 REVIEW_LIMIT = 1 << 20
 PENDING_STATES = ("queued", "running", "paused")
@@ -453,18 +455,27 @@ def hash_list(value):
     return list(raw)
 
 
-def review_runs(assist, streams, steering):
+def review_runs(assist, streams, steering, *, provision="teacher"):
     """Group the ordered request IDs into the node's checked runs.
 
-    Teacher runs come first in the order of their first contributing record,
+    Fetched data requires exactly one contributor run. For teacher data,
+    teacher runs come first in the order of their first contributing record,
     each with its retained steps in execution order; one contributor run of
     the accepted steering envelope follows. A request that appears in two
     runs, out of order or without evidence invalidates the review."""
     if not assist:
         raise ValueError("a reviewed build needs a model origin")
     model, = assist
+    if provision == "fetched":
+        if (not steering or not streams or any("teacher" in stream for stream in streams)
+                or model["model"] != steering.get("model") or not model["request_ids"]
+                or model["request_ids"] != steering.get("request_ids")
+                or len(model["request_ids"]) != len(steering.get("evidence") or [])):
+            raise ValueError("fetched review needs only the complete contributor run")
+    elif provision != "teacher":
+        raise ValueError("unknown review provisioning mode")
     positions, evidence_refs = {}, {}
-    for stream in streams:
+    for stream in (streams if provision == "teacher" else ()):
         teacher = stream["teacher"]
         for rid in teacher["request_ids"]:
             where = tuple(teacher["positions"][rid])
@@ -488,8 +499,12 @@ def review_runs(assist, streams, steering):
             runs.append({"id": run, "role": role, "steps": []})
         runs[-1]["steps"].append({"ordinal": step, "request": rid, "ref": evidence_refs[rid]})
     roles = [item["role"] for item in runs]
-    if (not roles or roles[0] != "teacher" or roles.count("contributor") > 1
-            or ("contributor" in roles and roles[-1] != "contributor")):
+    if provision == "fetched":
+        if (roles != ["contributor"] or len(set(model["request_ids"])) != len(model["request_ids"])
+                or any(step["ordinal"] != i for i, step in enumerate(runs[0]["steps"]))):
+            raise ValueError("fetched review needs a single ordered contributor run")
+    elif (not roles or roles[0] != "teacher" or roles.count("contributor") > 1
+          or ("contributor" in roles and roles[-1] != "contributor")):
         raise ValueError("the reviewed runs need teacher runs first and at most one final steering run")
     return runs
 
@@ -535,6 +550,65 @@ def review_planning(attempt):
     }
 
 
+def stage_download(directory, registry, ident, expected, add, remaining):
+    """Bind the downloaded bytes and, for Git, all trees needed to replay selection."""
+    from fetch import checked_directory, git, read_regular, verified_fetched
+    from fetch_pins import approval, path_parts
+
+    if not sources.SOURCE_ID.fullmatch(ident):
+        raise ValueError("invalid fetched source ID")
+    root = Path(directory) / ident
+    record, digest = verified_fetched(root, registry)
+    if record["version"] != 1 or digest != expected:
+        raise ValueError("download differs from the prepared source")
+    entry = record["approval"]
+    files = record["files"]
+    total = sum(row["bytes"] for row in files)
+    if total > remaining():
+        raise ValueError("download exceeds the review allowance")
+    manifest = {"version": 1, "approval": approval(entry), "files": []}
+    if record["format"] == "git-tree":
+        folder = checked_directory(root / "repo")
+        commit = record["git"]
+        extensions = record["extensions"]
+        if entry.get("fetch_pin") != {"git": commit, "extensions": extensions}:
+            raise ValueError("Git selection requires the approved commit and extensions")
+
+        def git_object(kind, oid):
+            size = int(git(folder, "cat-file", "-s", oid))
+            if not 0 <= size <= remaining():
+                raise ValueError("Git proof exceeds the review allowance")
+            raw = git(folder, "cat-file", kind, oid)
+            if len(raw) != size:
+                raise ValueError("Git proof changed during staging")
+            return hash_list(add("git-object", raw))
+
+        tree = record["evidence"]["tree"]
+        trees = {tree}
+        for row in git(folder, "ls-tree", "-r", "-d", "-z", tree).split(b"\0"):
+            if row:
+                trees.add(row.split(b"\t", 1)[0].split()[2].decode("ascii"))
+        manifest["git"] = {"commit": git_object("commit", commit), "extensions": extensions,
+                           "trees": [{"id": oid, "digest": git_object("tree", oid)} for oid in sorted(trees)]}
+    else:
+        folder = checked_directory(root / "files")
+        if (len(files) != 1 or entry["revision"] != files[0]["sha256"]
+                or entry["url"].rsplit("/", 1)[-1] != files[0]["path"]
+                or not files[0]["path"].endswith((".json", ".jsonl", ".txt", ".md"))):
+            raise ValueError("a single plain file must be approved by content digest")
+    for row in files:
+        path = folder
+        *parents, filename = path_parts(row["path"])
+        for parent in parents:
+            path = checked_directory(path / parent)
+        raw = read_regular(path / filename, min(remaining(), row["bytes"]), owned=True)
+        if len(raw) != row["bytes"] or evidence.sha(raw) != row["sha256"]:
+            raise ValueError("fetched file changed during review")
+        manifest["files"].append({"path": row["path"], "bytes": len(raw), "sha256": hash_list(row["sha256"]),
+                                  "digest": hash_list(add("fetched-file", raw))})
+    return hash_list(add("fetched", evidence.compact(manifest))), total
+
+
 def stage(data_root, attempt, payload, grant, journal, storage_limit=None, *, settings, replace=False):
     """Publish `training/teacher-<work>-<payload>/` in the node's review format.
 
@@ -546,6 +620,10 @@ def stage(data_root, attempt, payload, grant, journal, storage_limit=None, *, se
     the same payload trained again from another training point then
     retires the ended attempt's directory, whose origin differs."""
     training = os.path.join(data_root, "training")
+    provision = grant.get("provision", "teacher")
+    fetched = provision == "fetched"
+    if fetched != bool(attempt.get("fetched_dir")) or fetched and attempt.get("teacher_dir"):
+        raise ValueError("review inputs do not match the grant")
     if not os.path.isdir(training) or os.path.islink(training):
         raise ValueError("the node lacks a checked private training directory")
     inspection = store.read_json(os.path.join(attempt["dir"], "inspection.json"))
@@ -569,21 +647,34 @@ def stage(data_root, attempt, payload, grant, journal, storage_limit=None, *, se
     # immutable original review: two more payload reads.
     read_bytes = 4 * len(payload) + settings["catalog_bytes"]
 
+    stored_bytes = 0
+
+    def remaining():
+        room = settings["budget"]["memory_bytes"] - len(payload) - stored_bytes
+        if charged:
+            room = min(room, storage_limit - len(payload) - stored_bytes)
+        return min(room, inputs.REF_BYTES)
+
     def add(kind, raw, digest=None):
-        nonlocal read_bytes
+        nonlocal read_bytes, stored_bytes
         digest = digest or evidence.digest(raw)
         prior = objects.get(digest)
         if prior is not None and prior["kind"] != kind:
             raise ValueError("review digest has conflicting object kinds")
         if prior is None:
-            if charged and len(payload) + sum(len(item) for item in files.values()) + len(raw) > storage_limit:
+            if fetched and (not raw or len(raw) > remaining()):
+                raise ValueError("fetched review exceeds its resource allowance")
+            if charged and len(payload) + stored_bytes + len(raw) > storage_limit:
                 raise ValueError("teacher review exceeds its storage allowance")
             objects[digest] = {"kind": kind, "digest": hash_list(digest), "bytes": len(raw)}
             files[digest] = bytes(raw)
+            stored_bytes += len(raw)
         read_bytes += len(raw)
         return digest
 
     def read(path, limit, expected=None):
+        if fetched:
+            limit = min(limit, remaining())
         details, raw = inputs.checked_file(path, limit, keep=True)
         if expected is not None and details["sha256"] != expected:
             raise ValueError("review input changed")
@@ -599,23 +690,60 @@ def stage(data_root, attempt, payload, grant, journal, storage_limit=None, *, se
     held_tokens = read(settings["heldout_path"], inputs.REF_BYTES, benchmark["binary"]["sha256"])
     held_index = read(prefix + ".idx", inputs.REF_BYTES, benchmark["index"]["sha256"])
     offsets = inputs.index_offsets(held_index, len(held_tokens) // 4)
-    heldout_object = evidence.compact({
-        "origin": "teacher", "tokenizer": hash_list(catalog["tokenizer"]), "catalog": hash_list(catalog_digest),
+    heldout = {
+        "origin": provision, "tokenizer": hash_list(catalog["tokenizer"]), "catalog": hash_list(catalog_digest),
         "tokens": hash_list(add("heldout-tokens", held_tokens)), "index": hash_list(add("index", held_index)),
         "targets": offsets[-1] - (len(offsets) - 1), "length": settings["length"],
-        "windows": settings["windows"], "split": benchmark["split"]})
-    heldout_digest = add("heldout", heldout_object)
+        "windows": settings["windows"], "split": benchmark["split"]}
+    if fetched:
+        from fetch import Registry
+
+        registry = Registry(Path(data_root) / "contributor" / "sources.json")
+        downloads = {}
+
+        def download(ident, expected):
+            nonlocal read_bytes
+            if ident not in downloads:
+                try:
+                    proof, size = stage_download(attempt["fetched_dir"], registry, ident, expected, add, remaining)
+                except subprocess.SubprocessError:
+                    raise ValueError("the reviewed Git objects are unavailable") from None
+                downloads[ident] = (proof, size, expected)
+            proof, size, digest = downloads[ident]
+            if digest != expected:
+                raise ValueError("training and held-out pins disagree")
+            # After initial verification, replay rereads the manifest and files once
+            # per appearance in the held-out and training inventories.
+            read_bytes += len(files[bytes(proof).hex()]) + size
+            return proof, size
+
+        manifest = store.decode_json(read(os.path.join(os.path.dirname(prefix), "manifest.json"),
+                                          inputs.REF_BYTES, benchmark["manifest_sha256"]))
+        retained = {ident: [] for ident in sorted(manifest["sources"])}
+        for row in manifest["heldout"]["items"]:
+            retained[row["source"]].append(row["line"])
+        heldout["sources"] = [
+            {"id": ident, "fetched": download(ident, manifest["sources"][ident]["fetched_sha256"])[0],
+             "retained": lines} for ident, lines in retained.items()]
+    heldout_raw = evidence.compact(heldout)
+    heldout_digest = add("heldout", heldout_raw)
+    if fetched:
+        # The source approval check and record replay both read the held-out object.
+        read_bytes += len(heldout_raw)
 
     streams = [attempt["inputs"][item["source"]] for item in chosen["data"]]
     selected = []
-    teacher_dir = attempt["teacher_dir"]
     for item, stream in zip(chosen["data"], streams):
         ident = item["source"]
-        shard = os.path.join(teacher_dir, ident)
-        original = read(os.path.join(shard, "data.jsonl"), distill.MAX_SHARD_BYTES)
-        if evidence.sha(original) != stream["revision"]:
-            raise ValueError("a teacher shard changed after its approval")
-        provenance_raw = read(os.path.join(shard, "provenance.json"), REVIEW_LIMIT)
+        if fetched:
+            proof, size = download(ident, stream["fetched_sha256"])
+        else:
+            shard = os.path.join(attempt["teacher_dir"], ident)
+            original = read(os.path.join(shard, "data.jsonl"), distill.MAX_SHARD_BYTES)
+            if evidence.sha(original) != stream["revision"]:
+                raise ValueError("a teacher shard changed after its approval")
+            provenance_raw = read(os.path.join(shard, "provenance.json"), REVIEW_LIMIT)
+            size = len(original)
         tokens = read(stream["path"], inputs.REF_BYTES, stream["sha256"])
         index = read(stream["index"], inputs.REF_BYTES, stream["index_sha256"])
         sidecar = store.decode_json(read(os.path.splitext(stream["path"])[0] + ".json", inputs.REF_BYTES,
@@ -627,14 +755,18 @@ def stage(data_root, attempt, payload, grant, journal, storage_limit=None, *, se
             raise ValueError("the prepared stream does not bind its retained records")
         selected.append({
             "id": ident, "revision": stream["revision"], "license": stream["license"],
-            "source_bytes": len(original), "content": hash_list(add("tokens", tokens, stream["recipe_input"])),
+            "source_bytes": size, "content": hash_list(add("tokens", tokens, stream["recipe_input"])),
             "bytes": len(tokens), "weight": float(item["weight"]), "index": hash_list(add("index", index)),
-            "index_sha256": hash_list(stream["index_sha256"]), "jsonl": hash_list(add("jsonl", original)),
-            "provenance": hash_list(add("provenance", provenance_raw)), "retained": retained,
-            "transform": transform(store.decode_json(provenance_raw))})
+            "index_sha256": hash_list(stream["index_sha256"])})
+        if fetched:
+            selected[-1].update(fetched=proof, retained=retained)
+        else:
+            selected[-1].update(jsonl=hash_list(add("jsonl", original)),
+                                provenance=hash_list(add("provenance", provenance_raw)), retained=retained,
+                                transform=transform(store.decode_json(provenance_raw)))
     runs = []
     steering = None
-    for run in review_runs(chosen["assist"], streams, attempt.get("steering")):
+    for run in review_runs(chosen["assist"], streams, attempt.get("steering"), provision=provision):
         steps = []
         for step in run["steps"]:
             request, reply = journal.read(list(step["ref"]))
@@ -658,6 +790,8 @@ def stage(data_root, attempt, payload, grant, journal, storage_limit=None, *, se
         "heldout": hash_list(heldout_digest), "transform_version": 1,
         "steering": steering, **fitted, "margins": settings["margins"],
         "sources": selected, "runs": runs, "objects": list(objects.values())}
+    if fetched:
+        review.update(provision=provision, author=hash_list(grant["account"]))
     if steering is not None:
         review.update(review_planning(attempt))
     raw = evidence.compact(review)
