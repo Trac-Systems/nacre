@@ -311,10 +311,16 @@ export class Scope {
     }
     const body = h('div', { class: 'card-body', 'aria-busy': 'true' }, h('div', { class: 'skeleton' }), h('div', { class: 'skeleton short' }));
     let shown;
+    // Polls and block updates can overlap. An older response may finish first,
+    // but it must never replace a newer result.
+    let asked = 0;
+    let known = 0;
     const reload = async () => {
+      const mine = (asked += 1);
       try {
         const data = load ? await load() : null;
-        if (this.ended) return;
+        if (this.ended || mine < known) return;
+        known = mine;
         const next = JSON.stringify(data, DATA) ?? '';
         const typing = body.contains(document.activeElement) && document.activeElement.matches('input, select, textarea');
         if (next !== shown && !typing) {
@@ -322,8 +328,10 @@ export class Scope {
           shown = next;
         }
       } catch (error) {
+        if (this.ended || mine < known) return;
+        known = mine;
         // Keep the last good values through a short outage. The top bar says so.
-        if (this.ended || (error.code === 'offline' && shown !== undefined)) return;
+        if (error.code === 'offline' && shown !== undefined) return;
         fill(body, problem(error, reload));
         shown = undefined;
       }
