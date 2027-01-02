@@ -374,7 +374,7 @@ def check_approval(entry, policy=None, max_bytes=None):
         if policy is None:
             raise FetchError("fetched source policy is missing or invalid")
         licenses, origins, cap = policy
-        size = versioned_inventory(entry)[1] if "fetch_pin" in entry else entry.get("size_bytes")
+        size = versioned_inventory(entry)[1] if fetch_pins.version_two(entry) else entry.get("size_bytes")
         if (entry["license"].casefold() not in licenses or entry["origin"] not in origins
                 or cap is not None and (type(size) is not int or not 0 <= size <= cap
                                         or max_bytes is not None and max_bytes > cap)):
@@ -383,6 +383,10 @@ def check_approval(entry, policy=None, max_bytes=None):
 
 def check_pin(entry, pin):
     """The reviewed pin must still match the approved source identity."""
+    selection = fetch_pins.git_selection(entry)
+    if selection is not None and (not isinstance(pin, dict) or pin.get("kind") != "git"
+                                  or pin.get("extensions") != selection["extensions"]):
+        raise FetchError("Git selection differs from the approved pin")
     if pin is None:
         if entry["origin"] != "proposed-by-agent":
             raise FetchError("fetched source has no reviewed pin")
@@ -489,7 +493,7 @@ def verified_fetched(directory, registry, *, check=lambda: None, identities=None
     checked_directory(directory.parent)
     entry = registry.entries.get(directory.name)
     check_approval(entry, registry.policy)
-    expected_version = 2 if "fetch_pin" in entry else 1
+    expected_version = 2 if fetch_pins.version_two(entry) else 1
     raw = paired_evidence(directory, registry, exact=expected_version == 2)
     record = parse_json(raw)
     if (not isinstance(record, dict) or type(record.get("version")) is not int
@@ -598,7 +602,7 @@ def fetch(entry, pin, out, max_bytes, allow_local=False, open_url=None, base=HF,
         raise FetchError("fetch byte limit must be positive")
     policy = registry.policy if registry else None
     check_approval(entry, policy)
-    version_two = "fetch_pin" in entry
+    version_two = fetch_pins.version_two(entry)
     if version_two:
         if registry is None or registry.entries.get(entry["id"]) != entry:
             raise FetchError("version 2 inventory requires its approved local registry")
@@ -717,7 +721,7 @@ def main(argv=None):
         try:
             maximum = args.max_bytes
             if maximum is None:
-                maximum = versioned_inventory(entry)[1] if "fetch_pin" in entry else 2 << 30
+                maximum = versioned_inventory(entry)[1] if fetch_pins.version_two(entry) else 2 << 30
             record = fetch(entry, pins.get(ident), args.out, maximum, registry=registry)
             print(json.dumps({"fetched": ident, "files": len(record.get("files", [])) or 1}))
         except (OSError, subprocess.CalledProcessError, ValueError, KeyError, TypeError) as error:

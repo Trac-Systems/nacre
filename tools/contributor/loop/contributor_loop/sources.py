@@ -37,7 +37,7 @@ import urllib.request
 from . import store
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "data"))
-from fetch_pins import inventory as fetch_inventory
+from fetch_pins import approved_size
 from registry_lock import LockBusy, SourceError, registry_lock
 
 VERSION = 1
@@ -173,7 +173,7 @@ def policy_matches(policy, entry):
         return False
     if "fetch_pin" in entry:
         try:
-            _, size = fetch_inventory(entry)
+            size = approved_size(entry)
         except ValueError:
             return False
     return (isinstance(license_value, str) and license_value.casefold() in policy["licenses"]
@@ -215,7 +215,7 @@ def add_pending(contributor, new_entries, clock=time.time):
             if entry["id"] in known or entry.get("origin") == "teacher":
                 continue
             if "fetch_pin" in entry:
-                fetch_inventory(entry)
+                approved_size(entry)
             if policy_matches(policy, entry):
                 decision = {"status": "approved", "decided_by": "policy", "decided_at": int(clock() * 1000)}
             else:
@@ -302,7 +302,7 @@ def decide(contributor, source, status, clock=time.time):
         for entry in current:
             if entry["id"] == source:
                 if status == "approved" and "fetch_pin" in entry:
-                    fetch_inventory(entry)
+                    approved_size(entry)
                 entry["status"] = status
                 entry["decided_by"] = "human"
                 # Always later than the decision it replaces, even with clock skew.

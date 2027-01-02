@@ -624,6 +624,12 @@ For example, a separate policy for fetched data could contain
 
 These two origins are the defaults. An optional size limit requires a
 known size within that limit. An absent or invalid policy grants nothing.
+For a Git tree, include a `fetch_pin` object in the manifest entry before
+review. Set its `git` field to the same full commit as `revision` and
+its `extensions` field to the same ordered suffixes as the manifest,
+for example `[".rs"]`. The registry keeps this selection for the node
+to verify against the commit. Use a fresh source ID for a new selection.
+
 For approved fetched sources, export to a fresh file and verify its
 inventory before the final command.
 
