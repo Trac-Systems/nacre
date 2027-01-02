@@ -1535,7 +1535,8 @@ def main(argv=None):
                            if args.fetch_limits is not None else None)
     except (OSError, ValueError, ImportError, KeyError, TypeError) as error:
         parser.exit(1, f"prepare: {error}\n")
-    print(json.dumps({"heldout": {k: v for k, v in manifest["heldout"].items() if k not in ("items", "keys")},
+    print(json.dumps({"heldout_generation": manifest.get("heldout_generation"), "catalog": catalog.identity,
+                      "heldout": {k: v for k, v in manifest["heldout"].items() if k not in ("items", "keys")},
                       "dropped": len(manifest["catalog"]["dropped"]), "train": manifest["train"],
                       "rejected": manifest["rejected"]}))
     return 1 if manifest["rejected"] else 0

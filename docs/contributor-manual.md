@@ -644,7 +644,29 @@ methods in the grant's `teacher_build` and daemon's `methods`. Configure the
 node. Use the [fetched source policy and preparation](#data) above,
 point `train` and `heldout` at that output and set `search:false`.
 Omit `teacher_dir`, `self_teach`, external signers and all teacher text.
-Run both the daemon and steering commands [below](#the-loop).
+The daemon runs local steering with its evidence journal. Start only
+the [daemon](#the-loop) for this mode. Add the following settings,
+resolving the paths relative to the daemon configuration.
+
+```json
+{"provision":"fetched","search":false,
+ "fetched":{"directory":"datasets/fetched","tokenizer":"tokenizer","steer":"steer.json"},
+ "train":"datasets/prepared/train","heldout":"datasets/prepared/heldout/heldout.bin"}
+```
+
+Use a dedicated work directory. The private download directory, prepared
+root and tokenizer directory are separate. Use the same node and local
+transport in the steering configuration. The service rechecks the frozen
+generation against the current catalog. It waits for an approved source
+and a checked contributor response. A missing or invalid response cannot
+start a default training attempt.
+
+The trainer supports version 1 fetched streams. A single plain text,
+Markdown, JSON or JSONL file needs its SHA-256 revision and a URL ending
+in the filename. A Git tree needs its approved commit and ordered
+extensions. Keep the Git objects for review. A version 2 frozen
+generation requires separate trainer support. A teacher-only grant
+does not authorize this mode.
 
 The [verified build](../spec/contributor-loop.md#verified-local-build)
 checks one contributor run, including repairs, and no teacher runs.
@@ -945,16 +967,19 @@ module and the running interpreter. Correct the service command or its
 environment and restart the service. Preparation errors also appear in
 `paused_reason`.
 
-The service reads the checked model and trial schedule. For
-steering, run `/opt/nacre/venv/bin/python -I tools/contributor/loop/loop.py steer --config steer.json`.
-It can request only an allowed plan. Steering off, a timeout or an
-incompatible response leads to a local plan. In teacher mode, generation
+The service reads the checked model and trial schedule. In fetched
+mode use the [local steering settings](#steered-edits-on-fetched-data).
+For separate steering outside fetched mode, run
+`/opt/nacre/venv/bin/python -I tools/contributor/loop/loop.py steer --config steer.json`.
+It can request only an allowed plan. Outside fetched mode, steering
+off, a timeout or an incompatible response leads to a local plan. In teacher mode, generation
 and any accepted steering must fit one exact model identity and the recipe
 limits including 256 ordered request IDs. Otherwise the loop replans
 independently with compatible teacher inputs. It never runs code from replies.
 
 Before a new attempt the loop hashes local prepared streams and indexes
-in chunks, including files over 1 GiB. If a source cannot be pinned,
+in chunks, including files over 1 GiB. A fetched plan requires every
+selected source. In other modes, if a source cannot be pinned,
 the loop records `source-skipped` in the journal and trains on the
 remaining inputs. It waits if none remain. Existing bound inputs,
 reviewed object limits and memory budgets still apply.

@@ -407,6 +407,153 @@ class TeacherServiceTest(unittest.TestCase):
         with self.assertRaises(daemon.ConfigError):
             daemon.make_config({**self.raw, **overrides}, self.root)
 
+    def fetched_config(self):
+        raw = dict(self.raw, provision="fetched", fetched={
+            "directory": "downloads", "steer": "steer.json", "tokenizer": "tokenizer"})
+        del raw["self_teach"], raw["teacher_dir"]
+        return raw
+
+    def test_fetched_requires_isolated_sources_and_matching_authority(self):
+        raw = self.fetched_config()
+        self.config = daemon.make_config(raw, self.root)
+        for override in ({"teacher_dir": "output/shards"}, {"self_teach": self.raw["self_teach"]},
+                         {"starter": "manifest.json"}, {"search": True}, {"heldout": "elsewhere/heldout.bin"},
+                         {"fetched": dict(raw["fetched"], directory="output/train")},
+                         {"signer": {"commit": ["external"], "opening": ["external"]}}):
+            with self.subTest(fields=list(override)), self.assertRaises(daemon.ConfigError):
+                daemon.make_config(raw | override, self.root)
+        service = self.start()
+        service.head = self.checked.head()
+        self.assertEqual(service.live_methods(), [])
+        policy = store.read_json(self.policy)
+        policy["grants"][0]["provision"] = "fetched"
+        policy["grants"][0]["teacher_build"] = ["gradient"]
+        store.write_json(self.policy, policy)
+        self.assertEqual(service.live_methods(), ["gradient"])
+        self.assertEqual(service.training_sources(), {})
+        self.assertFalse(self.teacher.calls)
+        with self.assertRaises(daemon.ConfigError):
+            service.trainer_snapshot({"benchmark": {"binary": {"sha256": "a"}, "index": {"sha256": "b"},
+                                                    "manifest_sha256": "c", "generation": "d"}}, {})
+
+    def test_fetched_review_requires_one_complete_contributor_run(self):
+        ids = ["first", "repair"]
+        steering = {"model": MODEL, "request_ids": ids, "positions": {"first": ["run", 0], "repair": ["run", 1]},
+                    "evidence": [["job-a", "reply-a"], ["job-b", "reply-b"]]}
+        assist = [{"model": MODEL, "request_ids": ids}]
+        runs = filing.review_runs(assist, [{}], steering, provision="fetched")
+        self.assertEqual([run["role"] for run in runs], ["contributor"])
+        self.assertEqual([step["ordinal"] for step in runs[0]["steps"]], [0, 1])
+        for bad in (None, {}, dict(steering, model="other"), dict(steering, evidence=[]),
+                    dict(steering, positions={"first": ["run", 0], "repair": ["another", 0]})):
+            with self.assertRaises(ValueError):
+                filing.review_runs(assist, [{}], bad, provision="fetched")
+        with self.assertRaises(ValueError):
+            filing.review_runs(assist, [{"teacher": {}}], steering, provision="fetched")
+        with self.assertRaises(ValueError):
+            filing.review_runs(assist, [], steering)
+
+    def test_fetched_generation_reaches_review_without_teacher_runs(self):
+        import io
+        from contextlib import redirect_stdout
+        from pathlib import Path
+
+        import fetch
+        import prepare
+
+        self.config = daemon.make_config(dict(self.fetched_config(), evaluate_windows=2), self.root)
+        settings = self.config["fetched"]
+        policy = store.read_json(self.policy)
+        policy["grants"][0]["provision"] = "fetched"
+        store.write_json(self.policy, policy)
+        control = os.path.join(self.contributor, "control.json")
+        store.write_json(control, {"run": True, "steering": "auto"})
+        service = self.start()
+        producer = service.producer
+        path = Path(self.root) / "sample.jsonl"
+        names = [str(n) for n in range(100)]
+        held = next(name for name in names if prepare.split_value("sample", name) < 0.5)
+        train = next(name for name in names if prepare.split_value("sample", name) >= 0.5)
+        path.write_text("".join(json.dumps({"id": name, "text": text}) + "\n"
+                                for name, text in [(held, "held"), (train, "train")]))
+        revision = evidence.sha(path.read_bytes())
+        entry = {"id": "sample", "revision": revision, "license": "cc0", "origin": "starter",
+                 "status": "approved", "decided_by": "human", "decided_at": 1,
+                 "url": path.as_uri(), "license_evidence_url": path.as_uri(), "size_bytes": path.stat().st_size}
+        registry = Path(sources.path(self.contributor))
+        store.write_json(str(registry), {"version": 1, "sources": [entry]})
+        pin = dict(entry, kind="file", format="jsonl", hash={"sha256": revision})
+        fetch.fetch(entry, pin, settings["directory"], 1 << 20, allow_local=True, registry=fetch.Registry(registry))
+
+        def encode(text):
+            return list(range(20, 33)) if text == "held" else list(range(100, 356))
+
+        def command(tool, *args, **kwargs):
+            if tool != "prepare.py" or args == ("--help",):
+                return self.prepare_tool(tool, *args, **kwargs)
+            with patch.object(prepare, "load_tokenizer", return_value=encode), redirect_stdout(io.StringIO()) as out:
+                code = prepare.main(list(args))
+            return types.SimpleNamespace(returncode=code, stdout=out.getvalue().encode())
+
+        producer.command = command
+        producer.polled_point = self.checked.head()
+        with tempfile.TemporaryDirectory(dir=self.config["work"]) as stage:
+            catalog, point, digest, inventory = producer.checked_catalog(stage)
+            options = producer.prepare_options()
+            result = command("prepare.py", "--fetched", settings["directory"], "--tokenizer", settings["tokenizer"],
+                             "--catalog", catalog, "--out", settings["output"], "--heldout-fraction", "0.5",
+                             "--heldout-tokens", "17", *options)
+            self.assertEqual(result.returncode, 0)
+            producer.prepare(catalog, options, {"point": point, "export_sha256": digest, "inventory": inventory},
+                             refresh=True)
+        service.head = point
+        self.frozen = service.checked_benchmark(service.source_approvals())
+        store.write_json(control, {"run": True, "steering": "off"})
+        service.step()
+        self.assertIsNone(service.state["training"])
+        self.assertFalse(self.teacher.calls)
+        store.write_json(control, {"run": True, "steering": "auto"})
+
+        def answer(request):
+            self.assertFalse(request["search_allowed"])
+            self.assertEqual(list(request["sources"]), ["sample"])
+            chosen = {"method": "weight-space", "regions": list(plan.BOOTSTRAP_REGIONS),
+                      "data": [{"source": "sample", "weight": 1.0}], "hyper": {"seq_len": 16, "rank": 1}}
+            self.teacher.answers[steer.prompt(request).split(" ", 1)[0]] = [json.dumps({"plan": chosen})]
+            reply = producer.steering(request)
+            store.write_json(os.path.join(self.config["steer"]["inbox"], "plan-%s.json" % request["id"]), reply)
+
+        selection = daemon.chat.Selection({"configured": True, "steering": "auto", "planners": [MODEL]})
+        with patch.object(service, "start_steering", side_effect=answer), \
+                patch.object(daemon.chat, "Client", return_value=self.teacher), \
+                patch.object(self.teacher, "selection", return_value=selection):
+            self.until(lambda: service.state["submission"] is not None)
+        item = service.state["submission"]
+        snapshot = store.read_json(os.path.join(item["dir"], "sources.json"))
+        self.assertEqual(snapshot["mode"], "fetched")
+        self.assertNotIn("teacher_dir", snapshot)
+        review = store.read_json(os.path.join(item["stage"], "review.json"))
+        self.assertEqual(review["provision"], "fetched")
+        self.assertEqual(review["author"], list(bytes.fromhex(ACCOUNT)))
+        self.assertEqual([run["role"] for run in review["runs"]], ["contributor"])
+        self.assertEqual(review["sources"][0]["retained"], [1])
+        marker = store.read_json(os.path.join(self.contributor, "fetched-generation.json"))
+        self.assertEqual(marker["heldout"], review["heldout"])
+        frozen = store.read_json(os.path.join(item["stage"], bytes(review["heldout"]).hex()))
+        self.assertEqual(frozen["sources"], [{"id": "sample", "retained": [0],
+                                              "fetched": review["sources"][0]["fetched"]}])
+        self.assertEqual(frozen["origin"], "fetched")
+        self.assertEqual(frozen["split"], {"fraction": "0.5", "tokens": 17})
+        proof = store.read_json(os.path.join(item["stage"], bytes(review["sources"][0]["fetched"]).hex()))
+        self.assertEqual(proof["approval"], entry)
+        self.assertEqual(bytes(proof["files"][0]["sha256"]).hex(), revision)
+        self.assertEqual(review["sources"][0]["source_bytes"], len(path.read_bytes()))
+        self.assertFalse(any(obj["kind"] in ("provenance", "jsonl") for obj in review["objects"]))
+        sources.decide(self.contributor, "sample", "rejected")
+        self.assertFalse(service.training_sources())
+        with self.assertRaises(daemon.ConfigError):
+            service.current_teacher_binding(item)
+
     def test_self_teach_requires_one_node_one_root_and_a_reachable_gate(self):
         self.assertEqual(self.config["methods"], ["gradient", "weight-space"])
         explicit = daemon.make_config({**self.raw, "methods": ["weight-space", "gradient"]}, self.root)
@@ -1463,7 +1610,7 @@ class TeacherServiceTest(unittest.TestCase):
                 self.assertNotEqual(after["inventory_sha256"], before["inventory_sha256"])
                 self.assertNotEqual(after["export_sha256"], before["export_sha256"])
                 self.assertEqual(after["review"]["documents"], sorted([DOCUMENT, ADDITIONAL]))
-                self.assertEqual(service.checked_benchmark(service.teacher_approvals()), self.frozen)
+                self.assertEqual(service.checked_benchmark(service.source_approvals()), self.frozen)
                 for _ in range(3):
                     producer.tick()
                 self.assertEqual(len(self.preparations), count + 1)
