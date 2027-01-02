@@ -3261,7 +3261,7 @@ const flows = {
       node.training.status.loop = null;
       await open('wallet');
       await open('home');
-      const stats = await page.run(`[...(${PART}).querySelectorAll('.stat')].map(item => item.textContent)`);
+      const stats = await page.run(`[...(${PART}).querySelectorAll('.stat')].map(item => item.textContent.trim())`);
       assert.ok(stats.includes('7 NACREEarned'));
     } finally { await end(); }
   },
