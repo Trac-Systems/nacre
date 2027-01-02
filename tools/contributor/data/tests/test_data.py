@@ -1321,10 +1321,12 @@ class PrepareTest(unittest.TestCase):
             loader.assert_called_once_with("fixture", verify_all=True)
         self.assertTrue((out / "train" / "shard.bin").exists())
 
-    def test_prepare_cli_runs_in_isolated_mode(self):
-        result = subprocess.run([sys.executable, "-I", str(Path(DATA) / "prepare.py"), "--help"],
-                                check=True, capture_output=True)
-        self.assertIn(b"--registry", result.stdout)
+    def test_data_clis_run_in_isolated_mode(self):
+        for script in ("fetch.py", "prepare.py"):
+            with self.subTest(script=script):
+                result = subprocess.run([sys.executable, "-I", str(Path(DATA) / script), "--help"],
+                                        check=True, capture_output=True, timeout=30)
+                self.assertIn(b"--registry", result.stdout)
 
     def test_explicit_heldout_document_identity_excludes_a_different_text(self):
         teacher = Path(self.root) / "teacher"
