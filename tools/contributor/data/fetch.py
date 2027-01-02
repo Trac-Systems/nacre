@@ -28,6 +28,8 @@ from pathlib import Path, PurePosixPath
 import urllib.parse
 import urllib.request
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
 from export_catalog import checked_directory, file_stamp, json_line, open_regular, read_regular, sync_directory
 import fetch_pins
 from teacher_sources import Registry, parse_json
