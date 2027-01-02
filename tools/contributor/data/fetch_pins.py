@@ -29,6 +29,33 @@ def approval(entry):
     return {key: entry.get(key) for key in APPROVAL_FIELDS}
 
 
+def git_selection(entry):
+    """The reviewed commit and ordered suffixes for an uncompressed Git tree."""
+    pin = entry.get("fetch_pin")
+    if not isinstance(pin, dict) or "git" not in pin:
+        return None
+    suffixes = pin.get("extensions")
+    if (set(pin) != {"git", "extensions"} or not isinstance(pin["git"], str)
+            or not re.fullmatch(r"[a-f0-9]{40}", pin["git"]) or pin["git"] != entry.get("revision")
+            or not isinstance(suffixes, list) or not suffixes
+            or not all(isinstance(suffix, str) and suffix.startswith(".") and len(suffix) > 1
+                       and not any(c in suffix for c in "/\\\0") for suffix in suffixes)
+            or len(set(suffixes)) != len(suffixes)):
+        raise ValueError("invalid Git fetch pin")
+    return pin
+
+
+def version_two(entry):
+    return "fetch_pin" in entry and git_selection(entry) is None
+
+
+def approved_size(entry):
+    """Validate either pin shape before a decision or a policy size comparison."""
+    if version_two(entry):
+        return inventory(entry)[1]
+    return entry.get("size_bytes")
+
+
 def inventory(entry):
     pin = entry.get("fetch_pin")
     if (not isinstance(pin, dict) or set(pin) != {"version", "files"} or type(pin["version"]) is not int

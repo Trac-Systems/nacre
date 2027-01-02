@@ -39,7 +39,7 @@ from export_catalog import (
 )
 from teacher_sources import Registry, SOURCE_ID, parse_json, read_source
 from fetch import check_actual_policy, recheck_evidence, verified_fetched
-from fetch_pins import positive
+from fetch_pins import positive, version_two
 from fetched_v2 import Budget, FetchedError, file_documents
 
 try:
@@ -1365,7 +1365,7 @@ def prepare_verified_fetched(fetched, encode, catalog, out, registry_path, fract
     def load_source(name):
         if name not in loaded:
             entry = registry.entries.get(name, {})
-            if "fetch_pin" in entry and budget is None:
+            if version_two(entry) and budget is None:
                 raise ValueError("version 2 preparation requires reviewed fetch limits")
             identities = {}
             record, digest = verified_fetched(fetched / name, registry, identities=identities)

@@ -156,6 +156,37 @@ class FetchTest(unittest.TestCase):
         docs = list(prepare.documents(os.path.join(out, "lean")))
         self.assertEqual(docs[0][0], "a.lean")
         self.assertEqual([row["path"] for row in record["files"]], ["a.lean"])
+        # A reviewed Git selection must survive the registry and prepared-data checks.
+        contributor = Path(self.root) / "contributor"
+        contributor.mkdir()
+        selection = {"git": commit, "extensions": [".lean"]}
+        pending = {**entry, "fetch_pin": selection}
+        self.assertEqual(sources.add_pending(str(contributor), [pending]), ["lean"])
+        self.assertFalse(sources.approved(sources.load(str(contributor))))
+        reviewed = sources.decide(str(contributor), "lean", "approved")
+        registry = fetch.Registry(contributor / "sources.json")
+        destination = Path(self.root) / "reviewed"
+        saved = fetch.fetch(reviewed, pin, destination, 1 << 20, allow_local=True, registry=registry)
+        self.assertEqual(saved["version"], 1)
+        self.assertEqual(fetch.verified_fetched(destination / "lean", registry)[0], saved)
+        root = Path(self.root)
+        checked_root(root, [[prepare.V - 1]])
+        export_catalog.export_checked(root, root / "exam.jsonl")
+        catalog = prepare.Catalog([root / "exam.jsonl"], encode, inventory=export_catalog.Inventory(root))
+        report = prepare.prepare(destination, encode, catalog, root / "prepared",
+                                 registry=contributor / "sources.json")
+        self.assertEqual(report["rejected"], [])
+        self.assertEqual(report["train"], {})
+        with self.assertRaisesRegex(fetch.FetchError, "selection"):
+            fetch.fetch(reviewed, dict(pin, extensions=[".rs"]), destination, 1 << 20, registry=registry)
+        policy = {"licenses": {"cc0-1.0"}, "origins": {"starter"}, "max_bytes": 100}
+        self.assertFalse(sources.policy_matches(policy, reviewed))
+        self.assertTrue(sources.policy_matches(policy, dict(reviewed, size_bytes=100)))
+        for changed in ({"git": "0" * 40}, {"extensions": []}, {"extensions": [".rs", ".rs"]},
+                        {"extensions": [".rs/path"]}, {"version": 2}):
+            with self.subTest(changed=changed), self.assertRaises(ValueError):
+                sources.add_pending(str(contributor), [dict(pending, id="bad", fetch_pin=selection | changed)])
+
         path = out / "lean" / "repo" / "a.lean"
         path.write_text(path.read_text().replace(" t ", " u "))
         with self.assertRaisesRegex(fetch.FetchError, "bytes differ"):
