@@ -11,7 +11,7 @@ import { NACRE, big, compact, count, date, money, size, until, words } from '/fo
 import { did } from '/risk.js';
 import { node } from '/state.js';
 import { canTrain, mend, thisComputer, trainHere } from '/training-keys.js';
-import { button, dialog, empty, facts, form, id, kv, lead, notice, paged, pages, pill, stats, toast } from '/ui.js';
+import { button, dialog, empty, facts, form, id, kv, lead, notice, paged, pages, pill, stats, toast, TRAINING_PAY } from '/ui.js';
 
 const CONTROL = 'work/training-control';
 const DECIDE = 'work/source-decide';
@@ -527,7 +527,8 @@ async function onChain() {
   const rows = await onRecord();
   if (!rows) return null;
   const paid = rows.length && served('wallet/earnings') ? await collect('wallet/earnings', { account }, MOST) : [];
-  return { rows, cut: paid.length >= MOST, earned: paid.filter(row => ['author', 'author-lot'].includes(row.kind) && row.asset === NACRE).reduce((all, row) => all + big(row.amount) - big(row.canceled), 0n) };
+  const earned = paid.filter(row => TRAINING_PAY.includes(row.kind) && row.asset === NACRE).reduce((all, row) => all + big(row.amount), 0n);
+  return { rows, cut: paid.length >= MOST, earned };
 }
 const REWARD = 'A quarter is paid after two weeks, the rest in six monthly parts.';
 const SENT = 'Out of those that were sent to the network.';

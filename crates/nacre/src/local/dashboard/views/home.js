@@ -220,7 +220,10 @@ function moneyMoves(scope) {
       : empty('No payments yet', 'Mined coins and payments show up here.')),
   });
 }
-const NAMES = { 'transfer-in': 'Received', 'transfer-out': 'Sent', 'block-pay': 'Mined', author: 'Training reward', installment: 'Training reward' };
+const NAMES = {
+  'transfer-in': 'Received', 'transfer-out': 'Sent', 'block-pay': 'Mined',
+  author: 'Training reward', installment: 'Training reward', 'author-vested': 'Training reward', 'repair-vested': 'Repair reward',
+};
 
 export default scope => {
   if (!node.status) return alerts(scope);

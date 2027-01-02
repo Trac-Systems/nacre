@@ -7,7 +7,7 @@ import { h } from '/dom.js';
 import { BLOCKS_PER_DAY, NACRE, ago, blocks, compact, count, money, until, words } from '/format.js';
 import { big } from '/plan.js';
 import { canReadHeaders, follows, headers, miner, minerSays, node, sample, startFollowing, stopNode } from '/state.js';
-import { account, button, confirm, dialog, empty, explain, facts, form, id, kindName, kv, lead, notice, paged, pages, pill, sections, stats, table, toast } from '/ui.js';
+import { account, button, confirm, dialog, empty, explain, facts, form, id, kindName, kv, lead, notice, paged, pages, pill, sections, stats, table, toast, TRAINING_PAY } from '/ui.js';
 import { makeAccount } from '/views/wallet.js';
 
 const MODES = { idle: 'Idle', rowless: 'Plain block', full: 'With improvements', backed: 'With improvements, on stake' };
@@ -196,7 +196,7 @@ function machine(scope) {
 const PAY = [
   ['Block reward and tips', 'var(--c1)', ['block-pay', 'tips']],
   ['Improvement share', 'var(--c3)', ['producer-cut']],
-  ['Training reward', 'var(--c2)', ['author']],
+  ['Training reward', 'var(--c2)', TRAINING_PAY],
 ];
 const LIMIT = 400;
 const mined = row => ['block-pay', 'producer-cut', 'tips'].includes(row.kind);

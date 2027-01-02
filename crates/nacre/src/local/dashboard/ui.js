@@ -727,11 +727,13 @@ const KINDS = {
   'exam-return': 'Question deposit back', 'pending-seal': 'Question deposit held', fee: 'Fee', 'transfer-in': 'Received', 'transfer-out': 'Sent',
   deposit: 'Storage deposit', 'deposit-return': 'Storage deposit back', 'grant-fund': 'Mining stake added', 'grant-lock': 'Mining stake locked',
   'author-lot': 'Training reward, in parts', installment: 'Part of a training reward',
+  'author-vested': 'Part of a training reward', 'repair-vested': 'Part of a repair reward',
   'grant-release': 'Mining stake unlocked', 'grant-return': 'Mining stake back', 'grant-loss': 'Mining stake lost',
   bounty: 'Open', 'bounty-revealed': 'Test shown', 'tab-open': 'Prepaid to a provider', 'tab-top-up': 'Prepaid to a provider',
   'stream-open': 'Scheduled payment', 'schedule-open': 'Installments',
   'grant-free': 'Mining stake, free now', 'grant-locked': 'Mining stake, locked now',
 };
+export const TRAINING_PAY = ['author', 'author-vested', 'repair-vested'];
 export const kindName = kind => KINDS[kind] ?? words(kind);
 
 export const entryRow = entry => [kindName(entry.kind), coin(entry.amount, entry.asset), id(entry.id)];

@@ -620,4 +620,17 @@ fn repair_funds_from_old_money_and_keeps_original_pledge_clock() {
     assert!(at_landing.order(0).unwrap().is_some());
     assert_eq!(at_landing.roles(AUTHOR).unwrap().orders, 1);
     assert_eq!(ledger.roles(AUTHOR).unwrap().orders, 0);
+
+    let mut paid = ledger.clone();
+    for due in [height + 100, height + 101, height + 2017] {
+        paid.due(due).unwrap();
+    }
+    let repair = paid.due(height + 2018).unwrap();
+    assert!(repair.wallet_events.iter().any(|event| {
+        event.kind == WalletKind::RepairInstallment
+            && event.id == Some(commit)
+            && event.account == AUTHOR
+            && event.amount == 500_000
+            && event.unlock == Some(height + 2018)
+    }));
 }

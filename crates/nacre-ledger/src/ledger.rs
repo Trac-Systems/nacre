@@ -1810,7 +1810,7 @@ impl Ledger {
         use crate::settlement::{WalletEvent, WalletKind};
 
         let subject = self.safety_event(due)?;
-        let (_, event) = self.expected_safety_event(&subject)?;
+        let (height, event) = self.expected_safety_event(&subject)?;
         self.delete_key(due)?;
         match (subject, event) {
             (
@@ -1850,11 +1850,15 @@ impl Ledger {
                     _ => return Err(Error::InvalidValue("author lot remainder")),
                 }
                 record(WalletEvent::native(
-                    WalletKind::Installment,
+                    if kind == 1 {
+                        WalletKind::RepairInstallment
+                    } else {
+                        WalletKind::Installment
+                    },
                     Some(commit),
                     recipient,
                     amount,
-                    None,
+                    Some(height),
                 ));
                 Ok(0)
             }
