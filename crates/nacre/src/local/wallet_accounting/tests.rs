@@ -329,7 +329,7 @@ fn history_distinguishes_the_lot_from_its_spendable_installment() {
     let installment = [WalletEvent {
         kind: WalletKind::Installment,
         amount: 83_429,
-        unlock: None,
+        unlock: Some(first),
         ..award[0]
     }];
     let checked = |height| {
@@ -356,10 +356,10 @@ fn history_distinguishes_the_lot_from_its_spendable_installment() {
     assert_eq!(history.len(), 2);
     assert_eq!(
         history[0].get("kind").and_then(Value::as_str),
-        Some(WalletKind::Installment.label())
+        Some("author-vested")
     );
     assert_eq!(history[0].get("amount"), Some(&decimal(83_429)));
-    assert_eq!(history[0].get("unlock"), Some(&Value::Null));
+    assert_eq!(history[0].get("unlock"), Some(&decimal(first.into())));
     assert_eq!(history[1].get("amount"), Some(&decimal(333_719)));
     assert_eq!(history[1].get("unlock"), Some(&Value::Null));
     assert_eq!(
@@ -369,4 +369,51 @@ fn history_distinguishes_the_lot_from_its_spendable_installment() {
     assert_eq!(history[1].get("paid"), Some(&decimal(83_429)));
     assert_eq!(history[1].get("unpaid"), Some(&decimal(250_290)));
     assert_eq!(history[1].get("canceled"), Some(&decimal(0)));
+
+    let earnings = |height| {
+        entry_page(
+            at(height),
+            &ledger,
+            account,
+            (true, false),
+            (0, 100),
+            checked,
+        )
+        .unwrap()
+    };
+    assert!(earnings(first - 1).is_empty());
+    assert_eq!(earnings(first), history[..1]);
+    assert_eq!(immature(&ledger, first, account, checked).unwrap(), 0);
+
+    let repair = [WalletEvent {
+        kind: WalletKind::RepairInstallment,
+        unlock: Some(first + 1),
+        amount: 500_000,
+        ..installment[0]
+    }];
+    let both = entry_page(
+        at(first + 1),
+        &ledger,
+        account,
+        (true, false),
+        (0, 100),
+        |height| {
+            if height == first + 1 {
+                Ok((at(height), &repair[..]))
+            } else {
+                checked(height)
+            }
+        },
+    )
+    .unwrap();
+    assert_eq!(both.len(), 2);
+    assert_eq!(
+        both[0].get("kind").and_then(Value::as_str),
+        Some("repair-vested")
+    );
+    assert_eq!(both[0].get("id"), history[0].get("id"));
+    assert_eq!(both[0].get("amount"), Some(&decimal(500_000)));
+    assert_eq!(both[0].get("unlock"), Some(&decimal((first + 1).into())));
+    assert_eq!(both[1], history[0]);
+    assert!(!WalletKind::RepairInstallment.immature_credit());
 }

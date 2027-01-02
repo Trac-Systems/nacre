@@ -213,7 +213,7 @@ fn run_chain<'a>(terms: &'a SettlementParameters, case: &Value, stop: Option<u64
                     .filter(|event| event.account == author && event.id == Some(commit))
                     .map(|event| (event.kind, event.amount, event.unlock))
                     .collect();
-                let mut expected = vec![(WalletKind::Installment, part.amount, None)];
+                let mut expected = vec![(WalletKind::Installment, part.amount, Some(part.due))];
                 if index == 0 {
                     expected.push((WalletKind::PledgeReturn, units(&case["pledge"]), None));
                 }

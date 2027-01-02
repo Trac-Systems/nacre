@@ -29,8 +29,10 @@ pub enum WalletKind {
     GrantLoss,
     /// An author lot: the whole award or repair payment, paid in parts.
     AuthorLot,
-    /// One lot installment credited to spendable at its due height.
+    /// One ordinary lot installment credited to spendable at its due height.
     Installment,
+    /// One repair lot installment credited to spendable at its due height.
+    RepairInstallment,
     Pledge,
     PledgeReturn,
     /// A reporter principal held by a reservation.
@@ -49,14 +51,23 @@ impl WalletKind {
                 | Self::Tips
                 | Self::Author
                 | Self::Reporter
-                | Self::AuthorLot
+                | Self::Installment
+                | Self::RepairInstallment
         )
     }
 
     /// Events that carry an ordinary space 17 credit at their unlock height.
     /// Lots are held in space 27 and pay installments directly.
     pub fn immature_credit(self) -> bool {
-        (self.earning() && self != Self::AuthorLot) || self == Self::ExamReturn
+        matches!(
+            self,
+            Self::BlockPay
+                | Self::ProducerCut
+                | Self::Tips
+                | Self::Author
+                | Self::Reporter
+                | Self::ExamReturn
+        )
     }
 
     pub fn label(self) -> &'static str {
@@ -83,7 +94,8 @@ impl WalletKind {
             Self::GrantReturn => "grant-return",
             Self::GrantLoss => "grant-loss",
             Self::AuthorLot => "author-lot",
-            Self::Installment => "installment",
+            Self::Installment => "author-vested",
+            Self::RepairInstallment => "repair-vested",
             Self::Pledge => "pledge",
             Self::PledgeReturn => "pledge-return",
             Self::Principal => "principal",

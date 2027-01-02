@@ -3250,17 +3250,36 @@ const flows = {
       assert.match(text, /If the report is not opened by block 234, it comes back\./);
     } finally { await end(); }
   },
+  async vestedTrainingEarnings() {
+    const { node, page, open, end } = await session({ earnings: (entry, head) => [
+      entry(head, 'repair-vested', 100000000n, undefined, head),
+      entry(head - 1, 'author-vested', 200000000n, undefined, head - 1),
+      entry(head - 2, 'block-pay', 800000000n),
+      entry(head - 3, 'author', 400000000n),
+    ] });
+    try {
+      node.training.status.loop = null;
+      await open('wallet');
+      await open('home');
+      const stats = await page.run(`[...(${PART}).querySelectorAll('.stat')].map(item => item.textContent)`);
+      assert.ok(stats.includes('7 NACREEarned'));
+    } finally { await end(); }
+  },
   async walletHistoryShowsSpendableInstallment() {
     const { page, end } = await session();
     try {
       const states = await page.run(`Promise.all([import('/ui.js'), import('/dom.js')]).then(([{ unlock }, { h }]) => [
         unlock({ kind: 'author-lot', unlock: '2217', first_installment: '2217', paid: '83429', unpaid: '250290', canceled: '0' }, '2217'),
         unlock({ kind: 'installment', unlock: null }, '2217'),
+        unlock({ kind: 'author-vested', unlock: '2217' }, '2217'),
+        unlock({ kind: 'repair-vested', unlock: '2218' }, '2218'),
         unlock({ kind: 'author-lot', unlock: '2217', paid: '83429', unpaid: '0', canceled: '250290' }, '2218'),
         unlock({ kind: 'block-pay', unlock: '2217' }, '2217'),
       ].map(state => h('p', null, state).textContent))`);
       assert.deepEqual(states, [
         '0.000834 NACRE paid, 0.0025 NACRE still to come',
+        'Ready to spend',
+        'Ready to spend',
         'Ready to spend',
         '0.000834 NACRE paid, 0.0025 NACRE cancelled',
         'Ready to spend',
