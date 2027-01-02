@@ -946,6 +946,11 @@ fn finish_round(
     settled: bool,
     link: Option<network::Link>,
 ) -> bool {
+    // The writer was released during the round. A cancel and restart
+    // can replace the job before its live progress and head are published.
+    if node.17.active() != Some(id) {
+        return node.6.check_open().is_err();
+    }
     node.17.live.record(outcome, claimed);
     // Selection may have published an activation parent. Stop at once if
     // its rules are missing (spec 06 Activation and migration).
@@ -1539,6 +1544,65 @@ mod archive_tests {
         }
     }
 
+    fn connected_peer(node: &mut Node) -> (Net, Hello) {
+        let at = node.0.read(Select::Height(0)).unwrap().at();
+        let net = Net::new(at.network, at.fork).unwrap();
+        let hello = Hello {
+            protocol: DataProtocol::Origin,
+            route: Route {
+                net: nacre_p2p::Net {
+                    network: at.network,
+                    fork: at.fork,
+                },
+                genesis: at.block_id,
+            },
+            split: None,
+            kinds: List::new(vec![5, 6]).unwrap(),
+        };
+        node.16.test_source(hello.clone(), PEER, hello.clone());
+        node.16.test_running();
+        (net, hello)
+    }
+
+    #[test]
+    fn late_round_leaves_the_replacement_job_untouched() {
+        let (_tree, launcher) = fixture();
+        copy_node_catalog(launcher.data_path());
+        copy_tokenizer(launcher.data_path());
+        let admission = reopen_daemon(&launcher, &["node/status"]);
+        admission
+            .update(|_, node| {
+                let (net, _) = connected_peer(node);
+                let link = Some(node.16.link().unwrap());
+                let old = [3; 32];
+                let new = [4; 32];
+                node.17.start("operator", net, old).unwrap();
+                node.17.update(old, State::Running, 0, 0, None);
+                assert!(node.17.cancel("operator", net, old).unwrap().unwrap());
+                node.17.start("operator", net, new).unwrap();
+
+                let late = Outcome {
+                    waiting: true,
+                    rejected: 2,
+                    invalid_copies: 1,
+                    ..Outcome::default()
+                };
+                assert!(!finish_round(node, old, &late, Some(9), false, link));
+                assert_eq!(node.17.live(), Some(Live::default()));
+
+                let confirmed = Outcome {
+                    confirmed: 1,
+                    ..Outcome::default()
+                };
+                assert!(!finish_round(node, old, &confirmed, None, true, link));
+                assert!(node.17.current().is_none());
+                assert!(!finish_round(node, new, &confirmed, None, true, link));
+                assert!(node.17.current().is_some());
+                assert_eq!(node.17.live(), Some(Live::default()));
+            })
+            .unwrap();
+    }
+
     /// After the archive identity changes, an empty retry store rebinds and
     /// follows. A queued one refuses. A rebind whose rename fails closes the
     /// store, and the job fails even after the disk recovers.
@@ -1550,24 +1614,9 @@ mod archive_tests {
         let admission = reopen_daemon(&launcher, &["node/status"]);
         let hello = admission
             .update(|_, node| {
-                let at = node.0.read(Select::Height(0)).unwrap().at();
-                let net = Net::new(at.network, at.fork).unwrap();
-                let hello = Hello {
-                    protocol: DataProtocol::Origin,
-                    route: Route {
-                        net: nacre_p2p::Net {
-                            network: at.network,
-                            fork: at.fork,
-                        },
-                        genesis: at.block_id,
-                    },
-                    split: None,
-                    kinds: List::new(vec![5, 6]).unwrap(),
-                };
+                let (net, hello) = connected_peer(node);
                 node.17.identity = (2208, 41);
                 node.17.start("operator", net, [3; 32]).unwrap();
-                node.16.test_source(hello.clone(), PEER, hello.clone());
-                node.16.test_running();
                 hello
             })
             .unwrap();
